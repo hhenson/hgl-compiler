@@ -143,8 +143,36 @@ pub struct Parsed {
     pub files: Vec<ParsedFile>,
     /// What the lexer and parser reported.
     pub diagnostics: Diagnostics,
+    /// What the parser reported for the documentation examples, where
+    /// they are read apart ([`parse_sources_examples_apart`]); empty
+    /// where they are in `diagnostics` or not read.
+    pub example_diagnostics: Diagnostics,
     /// How many of `files` are core's, supplied by the compiler.
     pub supplied: usize,
+}
+
+/// Whether documentation examples are parsed (SDOC-9), and where what
+/// the parser reports of them goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Examples {
+    /// Not parsed.
+    Unread,
+    /// Parsed, and reported with the rest of the source.
+    Read,
+    /// Parsed, and reported apart: for a command that builds or writes
+    /// the program without them, and checks its rejection cases with
+    /// them (SDOC-6, TST-13).
+    Apart,
+}
+
+impl Examples {
+    fn of(documentation_examples: bool) -> Examples {
+        if documentation_examples {
+            Examples::Read
+        } else {
+            Examples::Unread
+        }
+    }
 }
 
 /// The source inputs, read once so a build key and the parser see the
@@ -170,7 +198,11 @@ impl ProgramSources {
     }
 }
 
-/// Finds, reads, lexes and parses the source files and the supplied core.
+/// Finds, reads, lexes and parses the source files and the supplied
+/// core, for a command that leaves rejection owners out of the program
+/// (TST-13): `check`, `doc`, `emit`, `test`, `build` and `run`. Mandatory
+/// Core is supplied when every explicit `module core` file owns a
+/// rejection case (UNIT-11, TST-18).
 pub fn parse_program(
     roots: &[PathBuf],
     limits: Limits,
@@ -184,55 +216,71 @@ pub fn parse_program(
     )
 }
 
-/// Finds, reads, lexes and parses the source files for `hgl test`,
-/// supplying mandatory Core when every explicit `module core` file owns
-/// a rejection case (UNIT-11, TST-13, TST-18).
-pub fn parse_test_program(
+/// [`parse_program`], with the documentation examples parsed and what
+/// the parser reports of them kept apart, in
+/// [`Parsed::example_diagnostics`] (SDOC-6, SDOC-9): for `hgl emit`.
+pub fn parse_program_examples_apart(roots: &[PathBuf], limits: Limits) -> Result<Parsed, ExitCode> {
+    parse_sources_examples_apart(&ProgramSources::read(roots)?, limits)
+}
+
+/// [`parse_sources`], with no replacement, the documentation examples
+/// parsed, and what the parser reports of them kept apart, in
+/// [`Parsed::example_diagnostics`]: for a command that builds or writes
+/// the program without them, and checks its rejection cases with them
+/// (SDOC-6, SDOC-9, TST-13).
+pub fn parse_sources_examples_apart(
+    inputs: &ProgramSources,
+    limits: Limits,
+) -> Result<Parsed, ExitCode> {
+    parse_sources_inner(inputs, limits, None, Examples::Apart, true)
+}
+
+/// Finds, reads, lexes and parses the source files and the supplied
+/// core, reading every annotation as a comment: for the instrumentation
+/// commands, which show the source as written.
+pub fn parse_program_as_written(
     roots: &[PathBuf],
     limits: Limits,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
-    parse_test_sources(
+    parse_sources_inner(
         &ProgramSources::read(roots)?,
         limits,
         None,
-        documentation_examples,
+        Examples::of(documentation_examples),
+        false,
     )
 }
 
 /// Parses the snapshot, with supplied core if the sources have no core
-/// module. RUN-2 may substitute the new text of one named file. SDOC-9
-/// examples are parsed only from the explicit inputs and for test analysis.
+/// module that survives (UNIT-11, TST-18). RUN-2 may substitute the new
+/// text of one named file. SDOC-9 examples are parsed only from the
+/// explicit inputs and for test analysis.
 pub fn parse_sources(
     inputs: &ProgramSources,
     limits: Limits,
     replaced: Option<(&str, &str)>,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
-    parse_sources_inner(inputs, limits, replaced, documentation_examples, false)
-}
-
-/// Parses the snapshot for `hgl test`, treating annotated `module core`
-/// files (TST-18) as excluded from the surviving module when deciding
-/// whether mandatory Core must be supplied (UNIT-11).
-pub fn parse_test_sources(
-    inputs: &ProgramSources,
-    limits: Limits,
-    replaced: Option<(&str, &str)>,
-    documentation_examples: bool,
-) -> Result<Parsed, ExitCode> {
-    parse_sources_inner(inputs, limits, replaced, documentation_examples, true)
+    parse_sources_inner(
+        inputs,
+        limits,
+        replaced,
+        Examples::of(documentation_examples),
+        true,
+    )
 }
 
 fn parse_sources_inner(
     inputs: &ProgramSources,
     limits: Limits,
     replaced: Option<(&str, &str)>,
-    documentation_examples: bool,
-    for_tests: bool,
+    examples: Examples,
+    excluding_rejections: bool,
 ) -> Result<Parsed, ExitCode> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
+    let mut example_diagnostics = Diagnostics::new();
     let mut files = Vec::new();
     let parse_file =
         |sources: &SourceMap, file: FileId, limits: Limits, diagnostics: &mut Diagnostics| {
@@ -258,29 +306,33 @@ fn parse_sources_inner(
             ExitCode::from(EXIT_FAILED)
         })?;
         let mut parsed = parse_file(&sources, file, limits, &mut diagnostics);
-        if documentation_examples {
+        if examples != Examples::Unread {
+            let sink = match examples {
+                Examples::Apart => &mut example_diagnostics,
+                _ => &mut diagnostics,
+            };
             parsed.examples = hgl_parser::documentation::parse_examples(
                 &sources,
                 file,
                 &parsed.root,
                 limits,
-                &mut diagnostics,
+                sink,
             );
         }
         files.push(parsed);
     }
     // A program that brings its own `module core` is checked with that
-    // one: this is how core itself is checked. Under `hgl test`, a file
-    // whose `module core` line is annotated owns a rejection case and is
-    // omitted from the surviving source (TST-18), so it does not supply
-    // Core for surviving files (UNIT-11).
+    // one: this is how core itself is checked. A file whose `module core`
+    // line is annotated owns a rejection case and is omitted from the
+    // surviving source (TST-18), so it does not supply Core for surviving
+    // files (UNIT-11).
     let has_core = files.iter().any(|file| {
         let is_core = ast::SourceFile::cast(file.root.clone())
             .and_then(|source| source.module_decl())
             .and_then(|module| module.path())
             .is_some_and(|path| path.dotted() == CORE_MODULE);
         is_core
-            && (!for_tests
+            && (!excluding_rejections
                 || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
     });
     let mut supplied = 0;
@@ -326,6 +378,7 @@ fn parse_sources_inner(
         sources,
         files,
         diagnostics,
+        example_diagnostics,
         supplied,
     })
 }

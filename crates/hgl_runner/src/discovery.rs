@@ -1,0 +1,472 @@
+//! Finds a program's rejection cases and checks one (TST-12, TST-13,
+//! TST-18): the one selection that `hgl test` and the commands that
+//! check or build a program ([`crate::check_program`]) share.
+//!
+//! [`Discovery::of`] reads every annotation, finds the owner of each, and
+//! gives each lexer and parser error to the owner it is inside or to the
+//! surviving source. [`Discovery::without`] is the source with owners
+//! left out, and [`Discovery::check_cases`] checks each owner put back.
+//!
+//! TST-13 checks an owner "alongside the surviving module". Each case is
+//! checked beside the whole surviving source, every module, test and
+//! documentation example of it: what a case meets is the program's to
+//! say (imports, candidates, store keys and the tests that use them,
+//! UNIT-2, GEN-4b, GEN-6, TIME-12), and the whole of it is analysed once
+//! and shared. The cases are checked on several threads.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hgl_analyser::{ParsedFile, RejectionChecks, analyse};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
+use hgl_source::{FileId, SourceMap};
+
+use crate::annotation::{self, MatchRegion};
+use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
+use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
+
+/// The rejection cases of a program, found before any is checked.
+pub(crate) struct Discovery {
+    /// Invalid metadata and annotations nothing can own (TST-14).
+    pub problems: Vec<Problem>,
+    /// Everything that could own a case.
+    candidates: Vec<Owner>,
+    /// Each annotation with the position in `candidates` of its owner.
+    owned: Vec<(usize, Expectation)>,
+    /// The candidates that own a case, in source order.
+    pub owning: Vec<usize>,
+    /// Each file's text blocks and comments, for the line an error inside
+    /// one is matched at (TST-13).
+    match_regions: HashMap<FileId, Vec<MatchRegion>>,
+    /// The lexer's and parser's errors inside each owner, by position in
+    /// `candidates`.
+    front_end_of: Vec<Vec<Diagnostic>>,
+    /// The lexer's and parser's diagnostics outside every owner: the
+    /// surviving source's.
+    pub surviving_front_end: Diagnostics,
+    /// Each file's text, shared by every analysis of a case.
+    shared_sources: Vec<Arc<hgl_source::SourceFile>>,
+    /// The stack a thread that analyses the program needs.
+    stack: usize,
+}
+
+impl Discovery {
+    /// Steps 1 and 2 of TST-13: the annotations, their owners, and the
+    /// lexer's and parser's diagnostics shared out among them.
+    pub fn of(sources: &SourceMap, files: &[ParsedFile], front_end: &Diagnostics) -> Discovery {
+        let mut problems = Vec::new();
+        let mut expectations: Vec<Expectation> = Vec::new();
+        let mut match_regions: HashMap<FileId, Vec<MatchRegion>> = HashMap::new();
+        let mut candidates: Vec<Owner> = Vec::new();
+        for parsed in files.iter().filter(|parsed| !parsed.compiler_supplied) {
+            let source = sources.file(parsed.file);
+            let (file_expectations, regions) =
+                annotation::read(source, parsed.file, &parsed.root, &mut problems);
+            match_regions.insert(parsed.file, regions);
+            // TST-18, TST-19: an annotation that applies to a file's
+            // `module` or `application` line makes the file itself the
+            // sole owner of one rejection case; no item of the file owns
+            // a case of its own.
+            let owns_file =
+                file_owner(source, parsed.file, &parsed.root).and_then(|(owner, header_lines)| {
+                    file_expectations
+                        .iter()
+                        .any(|expectation| header_lines.contains(&expectation.line))
+                        .then_some(owner)
+                });
+            match owns_file {
+                Some(owner) => candidates.push(owner),
+                None => candidates.extend(owners(source, parsed.file, &parsed.root)),
+            }
+            expectations.extend(file_expectations);
+        }
+        let last_line = |file: FileId| sources.file(file).line_count() as usize - 1;
+        let end_of = |file: FileId| sources.file(file).text().len() as u32;
+        // The files the end of the file cut something short in: those
+        // with an error at their end (TST-12, TST-13).
+        let cut_short: Vec<FileId> = errors(front_end)
+            .map(|diagnostic| diagnostic.primary)
+            .filter(|primary| primary.span.start >= end_of(primary.file))
+            .map(|primary| primary.file)
+            .collect();
+
+        let mut owned: Vec<(usize, Expectation)> = Vec::new();
+        for expectation in expectations {
+            let file = expectation.at.file;
+            match owner_of(
+                &candidates,
+                file,
+                expectation.line,
+                last_line(file),
+                cut_short.contains(&file),
+            ) {
+                Some(owner) => owned.push((owner, expectation)),
+                None => problems.push(Problem::at(
+                    expectation.at,
+                    "this `expect-error` annotation applies to a line of no import, \
+                     declaration or named test (TST-12)",
+                )),
+            }
+        }
+        let mut owning: Vec<usize> = owned.iter().map(|(owner, _)| *owner).collect();
+        owning.sort_unstable();
+        owning.dedup();
+
+        // The lexer's and parser's diagnostics, each given to the owner
+        // it is inside, or to the surviving source. No warning of theirs
+        // is a case's: a warning is not matched (TST-13).
+        let mut front_end_of: Vec<Vec<Diagnostic>> = vec![Vec::new(); candidates.len()];
+        let mut surviving_front_end = Diagnostics::new();
+        for diagnostic in front_end.as_slice() {
+            let file = diagnostic.primary.file;
+            let owner = owner_of_error(
+                &candidates,
+                file,
+                diagnostic.primary.span,
+                end_of(file),
+                cut_short.contains(&file),
+            );
+            match owner {
+                Some(owner) if owning.contains(&owner) => {
+                    if diagnostic.severity == Severity::Error {
+                        front_end_of[owner].push(diagnostic.clone());
+                    }
+                }
+                _ => surviving_front_end.emit(diagnostic.clone()),
+            }
+        }
+
+        // Attach each file's `hgl_source::SourceFile` once via `Arc` so
+        // every rejection-case analysis shares the line table and text
+        // without copying.
+        let shared_sources = files
+            .iter()
+            .map(|parsed| {
+                parsed
+                    .source
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(sources.file(parsed.file).clone()))
+            })
+            .collect();
+        Discovery {
+            problems,
+            candidates,
+            owned,
+            owning,
+            match_regions,
+            front_end_of,
+            surviving_front_end,
+            shared_sources,
+            stack: stack(files),
+        }
+    }
+
+    /// Step 3 of TST-13: `files` with every owner left out but `kept`.
+    /// With `kept` `None`, this is the surviving source (TST-13, TST-18).
+    pub fn without(&self, files: &[ParsedFile], kept: Option<usize>) -> Vec<ParsedFile> {
+        let candidates = &self.candidates;
+        files
+            .iter()
+            .zip(&self.shared_sources)
+            .filter_map(|(parsed, source)| {
+                // TST-18: a file that owns a case is left out of the
+                // surviving source completely, and included only when its
+                // own case is checked.
+                let omitted_file = self.owning.iter().any(|&owner| {
+                    Some(owner) != kept
+                        && candidates[owner].whole_file
+                        && candidates[owner].file == parsed.file
+                });
+                if omitted_file {
+                    return None;
+                }
+                // Retain source scope (TST-14) and documentation
+                // examples of surviving declarations (SDOC-9).
+                let mut file = parsed.clone().with_shared_source(Arc::clone(source));
+                // TST-20: mark the file owner being checked alongside the
+                // surviving source so duplicate-file errors are reported
+                // once in this file and in no surviving file.
+                file.rejection_owner = kept.is_some_and(|owner| {
+                    candidates[owner].whole_file && candidates[owner].file == parsed.file
+                });
+                file.omit.extend(
+                    self.owning
+                        .iter()
+                        .filter(|&&owner| Some(owner) != kept)
+                        .map(|&owner| &candidates[owner])
+                        .filter(|owner| !owner.whole_file && owner.file == parsed.file)
+                        .map(|owner| owner.span),
+                );
+                Some(file)
+            })
+            .collect()
+    }
+
+    /// What names the case `owner` owns (TST-15, TST-21):
+    /// `module.path::name` for a test; the file, the line the owner
+    /// starts on and a few words for it otherwise.
+    pub fn identity(&self, sources: &SourceMap, owner: usize) -> String {
+        let owner = &self.candidates[owner];
+        match &owner.test {
+            Some((module, name)) => format!("{module}::{name}"),
+            None => format!(
+                "{}:{} {}",
+                sources.file(owner.file).name(),
+                owner.start_line + 1,
+                owner.label
+            ),
+        }
+    }
+
+    /// The identities of the named tests that own a case.
+    pub fn rejected_tests(&self, sources: &SourceMap) -> Vec<String> {
+        self.owning
+            .iter()
+            .filter(|&&owner| self.candidates[owner].test.is_some())
+            .map(|&owner| self.identity(sources, owner))
+            .collect()
+    }
+
+    /// How the case `owner` owns is selected (TST-14, TST-17).
+    pub fn selection(&self, owner: usize) -> CaseSelection {
+        let candidate = &self.candidates[owner];
+        match candidate.test {
+            Some(_) => CaseSelection::Named {
+                integration: candidate.integration,
+            },
+            None => CaseSelection::Always,
+        }
+    }
+
+    /// The file the case `owner` owns is written in.
+    pub fn file(&self, owner: usize) -> FileId {
+        self.candidates[owner].file
+    }
+
+    /// Step 4 of TST-13: each case of `chosen`, positions in `candidates`
+    /// of owners, put back alone beside the surviving source. Gives the
+    /// outcome of each and the errors its annotations met, in the order
+    /// `chosen` gives them.
+    ///
+    /// `checks` is the whole surviving source analysed in the tests'
+    /// view, which every case is checked beside: a case meets what the
+    /// whole program has (TST-13). `baseline` is what that analysis
+    /// reported. It has no error unless the caller checks cases where
+    /// the tests' view rejects the surviving source (a production build,
+    /// TST-1): each such error is then the surviving source's, not a
+    /// case's, and no case is judged by it.
+    pub fn check_cases(
+        &self,
+        sources: &SourceMap,
+        files: &[ParsedFile],
+        chosen: &[usize],
+        checks: &RejectionChecks<'_>,
+        baseline: &Diagnostics,
+    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+        // A file owner is analysed afresh with its file put back, from
+        // parsed files, which stay on this thread (TST-18). Every other
+        // case restores its item in `checks`, which the threads share.
+        let (whole_files, items): (Vec<usize>, Vec<usize>) = chosen
+            .iter()
+            .partition(|&&owner| self.candidates[owner].whole_file);
+        let mut outcomes = Vec::new();
+        for owner in whole_files {
+            let mut reported = Diagnostics::new();
+            analyse(&self.without(files, Some(owner)), &mut reported);
+            let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
+            outcomes.push((owner, outcome, expected));
+        }
+        let next = AtomicUsize::new(0);
+        // Each worker takes the next case not yet taken, so a slow case
+        // holds up no other.
+        let work = || {
+            let mut done = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&owner) = items.get(at) else {
+                    return done;
+                };
+                let candidate = &self.candidates[owner];
+                let mut reported = Diagnostics::new();
+                checks.check(Location::new(candidate.file, candidate.span), &mut reported);
+                let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
+                done.push((owner, outcome, expected));
+            }
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+            .min(items.len());
+        outcomes.extend(on_threads(threads, self.stack, &work));
+        // Back in the order asked for.
+        outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
+        outcomes
+    }
+
+    /// The outcome of `owner`'s case, from what checking it `reported`:
+    /// its errors but those of `baseline`, and the lexer's and parser's
+    /// inside it, matched one to one with its annotations (TST-13). Gives
+    /// the errors annotations met too.
+    fn judge(
+        &self,
+        sources: &SourceMap,
+        owner: usize,
+        reported: &Diagnostics,
+        baseline: &Diagnostics,
+    ) -> (Outcome, Vec<Diagnostic>) {
+        let mut unexpected: Vec<Diagnostic> = self.front_end_of[owner].clone();
+        // Each error of the surviving source, reported again beside the
+        // case, is the surviving source's (see `check_cases`).
+        let mut surviving: Vec<&Diagnostic> = errors(baseline).collect();
+        unexpected.extend(
+            errors(reported)
+                .filter(|error| match surviving.iter().position(|of| of == error) {
+                    Some(at) => {
+                        surviving.swap_remove(at);
+                        false
+                    }
+                    None => true,
+                })
+                .cloned(),
+        );
+        let mut missing: Vec<Expectation> = self
+            .owned
+            .iter()
+            .filter(|(of, _)| *of == owner)
+            .map(|(_, expectation)| expectation.clone())
+            .collect();
+
+        // TST-13: "Every primary diagnostic must match one annotation
+        // exactly by category, code, file, and next-line location; every
+        // annotation must match once."
+        let mut expected = Vec::new();
+        unexpected.retain(|diagnostic| {
+            let met = missing.iter().position(|expectation| {
+                meets(sources, &self.match_regions, diagnostic, expectation)
+            });
+            match met {
+                // The annotation is used up, and the error is expected:
+                // `false` drops it from `unexpected`.
+                Some(position) => {
+                    missing.remove(position);
+                    expected.push(diagnostic.clone());
+                    false
+                }
+                None => true,
+            }
+        });
+        let outcome = if missing.is_empty() && unexpected.is_empty() {
+            Outcome::Passed
+        } else {
+            Outcome::Failed {
+                missing,
+                unexpected,
+            }
+        };
+        (outcome, expected)
+    }
+}
+
+/// Runs `work` on `threads` threads of `stack` bytes each, and gives
+/// what they gave together. Each call of `work` takes its share of a
+/// queue they have in common, so any number of threads does it all.
+/// Where the system starts fewer threads than asked, or none, the work
+/// is done by those it starts, or on this thread.
+fn on_threads<T: Send>(
+    threads: usize,
+    stack: usize,
+    work: &(impl Fn() -> Vec<T> + Sync),
+) -> Vec<T> {
+    if threads <= 1 {
+        return work();
+    }
+    let mut done = Vec::new();
+    // `thread::scope` lets the threads borrow `work`, and joins them all
+    // before it returns.
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map_while(|_| {
+                std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
+        if workers.is_empty() {
+            done = work();
+        }
+        for worker in workers {
+            // A panic in a worker carries on here, as if there had been
+            // no thread.
+            done.extend(
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
+        }
+    });
+    done
+}
+
+/// A stack on which analysing `files` does not overflow: the analyser's
+/// for trees as deep as the deepest of them, and no less than for the
+/// default limits (`hgl_analyser::stack_size`).
+fn stack(files: &[ParsedFile]) -> usize {
+    let mut deepest = 0;
+    for parsed in files {
+        // Depth-first, with a list of its own rather than the call
+        // stack, which a deep tree would exhaust.
+        let mut pending = vec![(parsed.root.clone(), 1)];
+        while let Some((node, depth)) = pending.pop() {
+            deepest = deepest.max(depth);
+            pending.extend(node.children().map(|child| (child, depth + 1)));
+        }
+    }
+    let limits = hgl_parser::Limits {
+        nesting: deepest.max(hgl_parser::Limits::DEFAULT.nesting),
+        tree_depth: deepest.max(hgl_parser::Limits::DEFAULT.tree_depth),
+    };
+    hgl_analyser::stack_size(limits).max(limits.stack_size())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_threads;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The work of a queue of `count` items, each doubled, in order.
+    fn doubled(threads: usize, stack: usize, count: usize) -> Vec<usize> {
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let mut done = Vec::new();
+            loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                if at >= count {
+                    return done;
+                }
+                done.push(at * 2);
+            }
+        };
+        let mut done = on_threads(threads, stack, &work);
+        done.sort_unstable();
+        done
+    }
+
+    #[test]
+    fn work_is_shared_among_threads() {
+        assert_eq!(
+            doubled(4, 1 << 20, 9),
+            (0..9).map(|at| at * 2).collect::<Vec<_>>()
+        );
+    }
+
+    /// A system that starts no thread of the stack asked for leaves the
+    /// work to the calling thread, which does it all: no panic.
+    #[test]
+    fn work_is_done_here_when_no_thread_starts() {
+        let refused = std::thread::Builder::new().stack_size(1 << 60).spawn(|| ());
+        assert!(refused.is_err(), "the system starts a thread of that stack");
+        assert_eq!(doubled(4, 1 << 60, 5), vec![0, 2, 4, 6, 8]);
+    }
+}

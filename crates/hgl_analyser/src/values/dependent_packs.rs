@@ -218,8 +218,24 @@ impl<'p> PackTypes<'p> {
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
-                // A reflected callback whose suffix is not yet supplied
-                // has no tuple arity. Keep the entire type unresolved.
+                // GEN-17: the pack a callback reflects is its types and then
+                // the pack the callback forwards, which stands as its own
+                // expansion, so the result still names it.
+                if let (Some(source), Some(name)) = (
+                    pack.forwarded_from,
+                    pack.reflected
+                        .as_ref()
+                        .and_then(|reflected| reflected.forwarded.clone()),
+                ) {
+                    let mut types = types;
+                    types.push(Type::Expansion {
+                        pack: source,
+                        pattern: Box::new(Type::Parameter { name, at: source }),
+                    });
+                    return Some(types);
+                }
+                // A tuple whose suffix is not yet supplied has no arity.
+                // Keep the entire type unresolved.
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
@@ -318,6 +334,9 @@ pub(super) fn reflects(module: &Module, signature: &Signature) -> bool {
 /// The packs and callback specializations an operator's call supplies.
 pub(super) struct OperatorPacks {
     pub(super) packs: Vec<TypePackArgument>,
+    /// For each of `packs`, the written argument position of the callback
+    /// whose function type reflects it; none for a dependent pack (GEN-17).
+    pub(super) reflectors: Vec<Option<usize>>,
     /// Each supplied callback's own typed pack, by written argument position.
     pub(super) callbacks: Vec<(usize, TypePackArgument)>,
     /// The inputs supplied to the dependent callback before widening (GEN-5m).
@@ -362,6 +381,7 @@ pub(super) fn operator_packs(
         dependent.map(|index| &declared.dependent_packs[&signature.parameters[index].at]);
     let mut result = OperatorPacks {
         packs: Vec::new(),
+        reflectors: Vec::new(),
         callbacks: Vec::new(),
         inferred: None,
     };
@@ -456,6 +476,7 @@ pub(super) fn operator_packs(
                 result
                     .packs
                     .push(TypePackArgument::keyed(generic, bound.captured));
+                result.reflectors.push(None);
             }
         }
         if let Some(reflects) = &template.named_pack
@@ -466,7 +487,12 @@ pub(super) fn operator_packs(
         {
             let bounds = reflected_bounds(reflects, &signature.generics[index]);
             let count = reflected.len() as u64;
-            if count < bounds.0 || bounds.1.is_some_and(|maximum| count > maximum) {
+            // GEN-10: a callback that forwards a pack of its own reflects
+            // only the types before it, the fewest the pack can have; the
+            // width another settles is held to these bounds by the caller.
+            let forwards =
+                matches!(&value.ty, Type::Function(actual) if actual.named_pack.is_some());
+            if (count < bounds.0 && !forwards) || bounds.1.is_some_and(|maximum| count > maximum) {
                 return Err(OperatorFault {
                     callback,
                     supplied: Vec::new(),
@@ -478,9 +504,14 @@ pub(super) fn operator_packs(
                     },
                 });
             }
-            result
-                .packs
-                .push(reflected_argument(index, template, value, reflected));
+            let mut pack = reflected_argument(index, template, value, reflected);
+            // GEN-17: a callback that forwards a pack of its own gives the
+            // pack only the types before it; the rest is that pack.
+            if let Type::Function(actual) = &value.ty {
+                pack.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
+            }
+            result.packs.push(pack);
+            result.reflectors.push(Some(callback));
         }
     }
     Ok(result)
@@ -1181,7 +1212,11 @@ pub(super) fn reflected_argument(
                 )
             })
             .collect();
-        pack.reflected = Some(ReflectedInputs { fixed, prefix });
+        pack.reflected = Some(ReflectedInputs {
+            fixed,
+            prefix,
+            forwarded: actual.named_pack.as_ref().map(|pack| pack.name.clone()),
+        });
     }
     pack
 }
