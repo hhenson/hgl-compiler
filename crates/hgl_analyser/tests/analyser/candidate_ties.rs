@@ -3574,3 +3574,91 @@ fn a_search_for_readings_kept_whole_is_bounded() {
         checked.report
     );
 }
+
+/// The `requires` of a `via` candidate whose generic is `X`: the first
+/// disjunct ties on a `str?`, and `second` with `ok_str` answers once read.
+fn tied_or(first: &str, second: &str) -> String {
+    format!("({first} && marked(Grade, tuple<X, i64, bool>)) || ({second} && ok_str(X))")
+}
+
+/// GEN-5 A3, A5, GEN-6, UNIT-8: the read call admits the candidate that
+/// tied only where it fits that call as any candidate must. Read, `X` is
+/// `str`: a variadic `u: ...list<X>` takes no `list<str?>`, and an
+/// omitted `extra: X` is no longer nullable. The other candidate answers
+/// the read, and the tie refuses it (#1886).
+#[test]
+fn a_nested_tie_holds_where_the_read_call_leaves_its_candidate_unfit() {
+    let tied = tied_or("X == str?", "X == str");
+    let variadic = format!(
+        "operator via<T, U>(t: T, u: ...U) -> bool\n\
+         impl const fn via<X>(t: X, u: ...list<X>) -> bool\n    requires {tied} => true\n\
+         impl const fn via(t: str, u: ...list<str?>) -> bool => true\n"
+    );
+    let omitted = format!(
+        "operator via<T>(t: T) -> bool\n\
+         impl const fn via<X>(t: X, extra: X) -> bool\n    requires {tied} => true\n\
+         impl const fn via(t: str) -> bool => true\n"
+    );
+    for (via, asked) in [
+        (variadic.as_str(), "via(A, list<str?>)"),
+        (omitted.as_str(), "via(A)"),
+    ] {
+        let checked = describe_via(via, asked, "str?");
+        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
+        let checked = describe_via(via, asked, "str");
+        assert!(!checked.rejected, "{asked}: {}", checked.report);
+    }
+}
+
+/// GEN-5 A5, TYPE-9, TYPE-10: the read call fits its operands as any
+/// call does: a `list<str, 2>` to `list<X>`, an `atomic<str>` to `X`.
+/// Read, the second
+/// disjunct answers it without the tie. With `X == i64` there instead, the
+/// read holds only by the tied `marked`, and the tie refuses it (#1886).
+#[test]
+fn a_nested_tie_is_judged_at_a_read_call_that_converts_its_operands() {
+    let cases = [
+        (
+            "operator via<T>(u: list<T>) -> bool\n\
+             impl const fn via<X>(u: list<X>) -> bool\n    requires TIED => true\n",
+            "via(list<A, 2>)",
+        ),
+        (
+            "operator via<T, U>(t: T, u: U) -> bool\n\
+             impl const fn via<X>(t: X, u: X) -> bool\n    requires TIED => true\n",
+            "via(A, atomic<A>)",
+        ),
+    ];
+    for (via, asked) in cases {
+        let answered = via.replace("TIED", &tied_or("X != str", "X == str"));
+        for argument in ["str?", "str"] {
+            let checked = describe_via(&answered, asked, argument);
+            assert!(!checked.rejected, "{asked}, {argument}: {}", checked.report);
+        }
+        let tied = via.replace("TIED", &tied_or("X != str", "X == i64"));
+        let checked = describe_via(&tied, asked, "str?");
+        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
+    }
+}
+
+/// GEN-2, GEN-5 A4, GEN-8: a requirement with no arrow asks of its
+/// result what the call would, from the operands it is supplied: read,
+/// `via(str)` asks for a `list<str>`, not the `list<str?>` of `via(str?)`.
+/// The second disjunct answers the read without the tie; with `X == i64`
+/// there instead, the tie refuses it (#1886).
+#[test]
+fn a_nested_tie_is_judged_at_the_result_the_read_call_asks_for() {
+    let via = |second: &str| {
+        format!(
+            "operator via<T, const mode: i64 = 0>(t: T) -> list<T>\n\
+             impl const fn via<X>(t: X) -> list<X>\n    requires {} => []\n",
+            tied_or("X != str", second)
+        )
+    };
+    for argument in ["str?", "str"] {
+        let checked = describe_via(&via("X == str"), "via(A)", argument);
+        assert!(!checked.rejected, "{argument}: {}", checked.report);
+    }
+    let checked = describe_via(&via("X == i64"), "via(A)", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+}

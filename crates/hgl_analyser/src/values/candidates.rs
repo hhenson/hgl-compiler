@@ -996,6 +996,7 @@ impl<'a> Typer<'a> {
                     given,
                     bound: &bound,
                     place: wanted.place,
+                    fit: (widening, converting),
                 };
                 let ties_before = self.nullable_ties.count();
                 let ties = if options.requirement_probe || whole_generics.is_some() {
@@ -1098,6 +1099,7 @@ impl<'a> Typer<'a> {
                         given,
                         bound: &bound,
                         place: wanted.place,
+                        fit: (widening, converting),
                     };
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
@@ -2364,29 +2366,24 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// True when the candidate `signature`, of an operator whose public
-    /// signature is `public`, admits a call that gives it `given` and of
-    /// which `wanted` is expected (GEN-5). With `widening`, an integer
-    /// literal is admitted where an `f64` is taken (EXPR-5). A
-    /// requirement probe takes the requested result as written, so no
-    /// candidate's implicit result or nullable read admits it (GEN-16).
-    fn admits_call(
+    /// GEN-5 A3 to A5, GEN-6, UNIT-8: whether `signature`, the candidate
+    /// as the call takes it, fits the call before its `requires` is told:
+    /// its result fits the place and the operator's own requirement of
+    /// it, each supplied argument fits its parameter, and each parameter
+    /// left out has a default or is nullable. [`Typer::admits_call`] asks
+    /// this first; a nested tie asks it of the call once read (#1886).
+    pub(super) fn fits_call(
         &mut self,
-        (candidate, signature): (&Declaration, &Signature),
+        (module, candidate, signature): (usize, &Declaration, &Signature),
         (operator, public): (&Declaration, &Signature),
-        ((module, declaration), generics, type_packs): (
-            (usize, usize),
-            &[Argument],
-            &[hir::TypePackArgument],
-        ),
+        type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
-        (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
-    ) -> Admits {
-        let requirement_probe = options.requirement_probe;
+        (widening, converting, requirement_probe): (bool, bool, bool),
+    ) -> bool {
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
-            return Admits::Misfit;
+            return false;
         }
         let result_fits = self.candidate_result_admits(
             wanted.place,
@@ -2400,7 +2397,7 @@ impl<'a> Typer<'a> {
             (None, _) => true,
         };
         if !result_fits || !among {
-            return Admits::Misfit;
+            return false;
         }
         let mut declared = vec![None; signature.parameters.len()];
         for (parameter, index) in public
@@ -2424,7 +2421,7 @@ impl<'a> Typer<'a> {
                 _ => parameter_type(signature, type_packs, place),
             };
             let Some(ty) = ty else {
-                return Admits::Misfit;
+                return false;
             };
             if !self.candidate_argument_admits(
                 given,
@@ -2436,7 +2433,7 @@ impl<'a> Typer<'a> {
                     .parameter()
                     .is_some_and(|index| signature.parameters[index].constant),
             ) {
-                return Admits::Misfit;
+                return false;
             }
         }
         for (index, parameter) in signature.parameters.iter().enumerate() {
@@ -2472,7 +2469,48 @@ impl<'a> Typer<'a> {
                     || matches!(parameter.ty, Type::Nullable(_))
             };
             if !admitted {
-                return Admits::Misfit;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True when the candidate `signature`, of an operator whose public
+    /// signature is `public`, admits a call that gives it `given` and of
+    /// which `wanted` is expected (GEN-5). With `widening`, an integer
+    /// literal is admitted where an `f64` is taken (EXPR-5). A
+    /// requirement probe takes the requested result as written, so no
+    /// candidate's implicit result or nullable read admits it (GEN-16).
+    fn admits_call(
+        &mut self,
+        (candidate, signature): (&Declaration, &Signature),
+        (operator, public): (&Declaration, &Signature),
+        ((module, declaration), generics, type_packs): (
+            (usize, usize),
+            &[Argument],
+            &[hir::TypePackArgument],
+        ),
+        (given, bound, wanted): (&[Given], &[Place], &Wanted),
+        (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
+    ) -> Admits {
+        let requirement_probe = options.requirement_probe;
+        if !self.fits_call(
+            (module, candidate, signature),
+            (operator, public),
+            type_packs,
+            (given, bound, wanted),
+            (widening, converting, requirement_probe),
+        ) {
+            return Admits::Misfit;
+        }
+        let mut declared = vec![None; signature.parameters.len()];
+        for (parameter, index) in public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+        {
+            if let Some(index) = index {
+                declared[index] = Some(parameter);
             }
         }
         // GEN-6: "A candidate states in `requires` the values of a

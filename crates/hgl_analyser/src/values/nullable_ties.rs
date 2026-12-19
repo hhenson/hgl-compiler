@@ -27,7 +27,7 @@ use crate::{ConstantValue, Type};
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::candidates::{Given, Place};
+use super::candidates::{Given, Place, Wanted};
 use super::dependent_packs::PackTypes;
 use super::inference::{infer, infer_from_place, mentions, placed, type_pack};
 use super::operands::SourceUse;
@@ -438,7 +438,7 @@ fn packs_once_read(
 }
 
 /// GEN-2: `trial` as the read call binds it, its operands supplied as
-/// `read` and its result asked as `requested`. That call binds a generic
+/// `read` and its result asked as `call` has it. That call binds a generic
 /// parameter from the result it is asked to give first, then from its
 /// operands in parameter order, the first that decides it deciding it, as
 /// the trial did; a type pack beside them is bound by whatever operand
@@ -449,12 +449,13 @@ fn bound_at_read(
     program: &Program,
     trial: &CandidateTrial<'_>,
     read: &[Type],
-    requested: Option<&Type>,
+    call: ReadCall,
 ) -> AtRead {
     let declared = trial.declared;
     let generics = &declared.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
-    if let (Some(result), Some(place)) = (&declared.result, requested.or(trial.place)) {
+    let requested = call.as_ref().and_then(|(place, _)| place.as_ref());
+    if let (Some(result), Some(place)) = (&declared.result, requested) {
         infer_from_place(result, place, false, generics, &mut found);
     }
     // A pack's tuple capture is bound by the operands it captures.
@@ -559,7 +560,7 @@ fn bound_at_read(
         type_packs,
         taken,
         read: read.to_vec(),
-        place: requested.cloned(),
+        call,
     }
 }
 
@@ -687,8 +688,10 @@ pub(super) struct AtRead {
     taken: Signature,
     /// The operands it is supplied once read, by argument.
     read: Vec<Type>,
-    /// The result it is asked to give once read, where that is another.
-    place: Option<Type>,
+    /// What the read call asks of its result, and the types the
+    /// operator's own requirement admits for it (GEN-8). `None` where
+    /// that call would be rejected before any candidate is tried.
+    call: ReadCall,
 }
 
 /// What one trial of a candidate's conditions knows of nullable ties.
@@ -709,7 +712,16 @@ pub(super) struct TieFrame {
     /// The result it is asked to give once they are made, where that is
     /// another type.
     result_read: Option<Type>,
+    /// What the call it names asks of its result once they are made
+    /// (GEN-8), where they are.
+    read_call: Option<ReadCall>,
 }
+
+/// What the call a requirement names asks of its result once the outer
+/// reads are made, and the types the operator's own requirement admits
+/// for it (GEN-8). `None` where that call would be rejected before any
+/// candidate is tried (GEN-13).
+pub(super) type ReadCall = Option<(Option<Type>, Option<Vec<Type>>)>;
 
 impl TieFrame {
     /// Mark in `held` the parameters whose read was refused, and give
@@ -786,6 +798,24 @@ impl NullableTies {
                 && ask.result.as_ref() == result
                 && ask.operands.iter().eq(operands.iter().map(|(_, ty)| ty))
         })
+    }
+
+    /// The types the requirement being tested is supplied with once the
+    /// outer reads are made, where those are other types.
+    pub(super) fn read_operands(&self) -> Option<&[Type]> {
+        self.frame.supplied_read.as_deref()
+    }
+
+    /// The result it is asked to give once they are made, where that is
+    /// another type.
+    pub(super) fn read_arrow(&self) -> Option<&Type> {
+        self.frame.result_read.as_ref()
+    }
+
+    /// Note what the call the requirement names asks of its result once
+    /// the outer reads are made.
+    pub(super) fn ask_read_call(&mut self, call: Option<ReadCall>) {
+        self.frame.read_call = call;
     }
 
     /// Ask the next requirement tested on the quantifier passes `passes`,
@@ -976,6 +1006,9 @@ pub(super) struct CandidateTrial<'t> {
     pub(super) given: &'t [Given],
     pub(super) bound: &'t [Place],
     pub(super) place: Option<&'t Type>,
+    /// Whether the call widens an integer literal, and converts an
+    /// argument to its payload, as [`Typer::fits_call`] takes them.
+    pub(super) fit: (bool, bool),
 }
 
 /// The ways one generic parameter of a candidate can be bound, for a
@@ -1731,8 +1764,15 @@ impl Typer<'_> {
             return (AsRead::default(), None);
         };
         let generics = &trial.declared.generics;
-        let requested = self.nullable_ties.frame.result_read.as_ref();
-        let packs = packs_once_read(trial, read, requested.or(trial.place));
+        // GEN-8: the read call asks of its result what its operands and
+        // arrow do once read, as `answered` has it; with the whole place
+        // where that is not told.
+        let call = (self.nullable_ties.frame.read_call.clone()).unwrap_or_else(|| {
+            let requested = self.nullable_ties.frame.result_read.as_ref();
+            Some((requested.or(trial.place).cloned(), None))
+        });
+        let place = call.as_ref().and_then(|(place, _)| place.as_ref());
+        let packs = packs_once_read(trial, read, place);
         // GEN-10: the trial has decided how a written sequence splits
         // between its packs. Seeded with that, inference binds what stands
         // beside them whichever operand it comes to first.
@@ -1767,17 +1807,15 @@ impl Typer<'_> {
                 (!matches!(generic.kind, GenericKind::Pack { .. })).then_some((generic.at, read))
             })
             .collect();
-        let at_read = bound_at_read(self.env.program, trial, read, requested);
+        let at_read = bound_at_read(self.env.program, trial, read, call.clone());
         let public = |taken: &Signature, place: Option<&Type>| {
             self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
         // GEN-10: the operator's tuple-captured packs, as its own condition
         // is judged with them. The arrow the reads change binds them as
         // read, splitting a sequence as it does for the trial (#1902).
-        let ((whole, whole_packs), (read, read_packs)) = (
-            public(trial.taken, trial.place),
-            public(&taken, requested.or(trial.place)),
-        );
+        let ((whole, whole_packs), (read, read_packs)) =
+            (public(trial.taken, trial.place), public(&taken, place));
         // A public parameter is read where a public parameter that names it
         // takes an operand the reads change. One that only the requested
         // result decides is none, as of the candidate's own.
@@ -1978,33 +2016,47 @@ impl Typer<'_> {
         at_read: &AtRead,
         tied: &[Ask],
     ) -> bool {
-        // GEN-5 A4, A5: the read call is admitted only where each operand
-        // it supplies fits its parameter, and its result fits the place it
-        // is asked for: `via<X>(t: X, u: list<X>)` takes no `list<str?>`
-        // once `X` is `str`.
-        let place = at_read.place.as_ref().or(trial.place);
-        let operands = (trial.bound.iter().zip(&at_read.read)).all(|(place, read)| {
-            let Some(slot) = place.parameter() else {
-                return true;
-            };
-            match place {
-                Place::Pack(..) => true,
-                _ => (at_read.taken.parameters.get(slot))
-                    .is_none_or(|parameter| self.admits(&parameter.ty, read)),
-            }
-        });
-        let result = match (place, &at_read.taken.result) {
-            (Some(place), Some(result)) => self.admits(place, result),
-            _ => true,
+        // GEN-5 A3 to A5: the read call is admitted only where the
+        // candidate fits it as any call's candidate must, before its
+        // conditions are told: `via<X>(t: X, u: list<X>)` takes no
+        // `list<str?>` once `X` is `str`.
+        let Some((place, among)) = &at_read.call else {
+            return false;
         };
-        if !operands || !result {
+        let given: Vec<Given> = (trial.given.iter().zip(&at_read.read))
+            .map(|(given, read)| {
+                let mut given = given.clone();
+                given.value.ty = read.clone();
+                given
+            })
+            .collect();
+        let wanted = Wanted {
+            place: place.as_ref(),
+            among: among.clone(),
+            explicit_result: false,
+            callback: None,
+        };
+        let program = self.env.program;
+        let (module, declaration) = trial.candidate;
+        let candidate = &program.modules[module].declarations[declaration];
+        let operator =
+            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
+        let (widening, converting) = trial.fit;
+        if !self.fits_call(
+            (module, candidate, &at_read.taken),
+            (operator, trial.public),
+            &at_read.type_packs,
+            (&given, trial.bound, &wanted),
+            (widening, converting, true),
+        ) {
             return false;
         }
         let read = CandidateTrial {
             generics: &at_read.generics,
             type_packs: &at_read.type_packs,
             taken: &at_read.taken,
-            place: at_read.place.as_ref().or(trial.place),
+            given: &given,
+            place: place.as_ref(),
             ..*trial
         };
         let readings: Vec<Binding> = (at_read.generics.iter())

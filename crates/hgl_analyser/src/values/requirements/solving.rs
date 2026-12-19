@@ -1284,6 +1284,46 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-8: what the call a requirement names asks of its result,
+    /// supplied with `operands` and asked to give `result`, with the
+    /// types the operator's own requirement admits for it. `None` where
+    /// the call would be rejected so: a default it would take is not of
+    /// its parameter's type (GEN-13), or the operator's defaults make its
+    /// output another type than the arrow's.
+    pub(super) fn requirement_call(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        operands: &[&Type],
+        result: Option<&Type>,
+    ) -> Option<(Option<Type>, Option<Vec<Type>>)> {
+        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
+        from_place(public, result, &mut found);
+        let supplied = requirement_inputs(public, operands.iter().copied());
+        let Requested {
+            place: requested,
+            among,
+            unfit,
+            ..
+        } = self.output_requested(operator, public, found, &supplied, false);
+        if unfit.is_some() {
+            return None;
+        }
+        // With `operator count<T, const mode: i64 = 0>(value: T) -> i64`,
+        // `requires count(bool) -> str` holds for no candidate.
+        if let (Some(requested), Some(arrow)) = (&requested, result)
+            && !self.admits(arrow, requested)
+        {
+            return None;
+        }
+        // What the call asks of the result: with the operator's
+        // defaults, or as its arrow says.
+        let asked = requested
+            .or_else(|| result.cloned())
+            .or_else(|| fixed_result(self.env.program, operator));
+        Some((asked, among))
+    }
+
     /// What answers a requirement that `operator` is callable with
     /// values of the types `operands`, to give `result` where one is
     /// stated: see [`Typer::callable`], which says when it holds.
@@ -1310,36 +1350,22 @@ impl<'a> Typer<'a> {
         // (GEN-8). It writes no generic argument: its arrow is what its
         // place expects, and the types it is supplied with are its
         // arguments.
-        let mut found: Vec<Option<Argument>> = vec![None; public.generics.len()];
-        from_place(public, result, &mut found);
-        let supplied = requirement_inputs(public, operands.iter().map(|(_, ty)| ty));
-        let Requested {
-            place: requested,
-            among,
-            unfit,
-            ..
-        } = self.output_requested(operator, public, found, &supplied, false);
-        // GEN-13: a default the call would take is not of its
-        // parameter's type as these types resolve it. The call would be
-        // rejected, and so the operator is not callable with them.
-        if unfit.is_some() {
+        let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
+        let Some((asked, among)) = self.requirement_call(operator, public, &types, result) else {
             return Some(Answered::Unmet);
+        };
+        // GEN-2, GEN-16: a nested tie is judged at the call as the outer
+        // reads make it, which asks of its result what those operands and
+        // arrow ask, not what the whole ones do (#1886).
+        let read = self.nullable_ties.read_operands().map(<[Type]>::to_vec);
+        let arrow = self.nullable_ties.read_arrow().cloned();
+        let read_call = read.map(|read| {
+            let types: Vec<&Type> = read.iter().collect();
+            self.requirement_call(operator, public, &types, arrow.as_ref().or(result))
+        });
+        if read_call.is_some() {
+            self.nullable_ties.ask_read_call(read_call);
         }
-        // The arrow is what the place of the call would expect. Where
-        // the operator's defaults make the call's output another type,
-        // the call does not give the arrow's: with
-        // `operator count<T, const mode: i64 = 0>(value: T) -> i64`,
-        // `requires count(bool) -> str` holds for no candidate.
-        if let (Some(requested), Some(arrow)) = (&requested, result)
-            && !self.admits(arrow, requested)
-        {
-            return Some(Answered::Unmet);
-        }
-        // What the call asks of the result: with the operator's
-        // defaults, or as its arrow says.
-        let asked: Option<Type> = requested
-            .or_else(|| result.cloned())
-            .or_else(|| fixed_result(self.env.program, operator));
         if generic {
             // GEN-7: what the declaration being read states is evidence
             // for the same call: this operator, these types, and the
