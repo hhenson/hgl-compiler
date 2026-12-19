@@ -889,12 +889,267 @@ fn a_nodes_condition_borrows_no_spread_endpoint() {
     assert_eq!(found, ["9:61 Some(\"TIME-9\")"], "{emitted:?}");
 }
 
-/// FN-20, GEN-7p: a line that rejects in an instance only the target
-/// makes is reported at the call outside every instance that makes it,
-/// the failing expression related, and each call between them that
-/// makes an instance, named (#1883).
+/// FN-20, GEN-7 I3: "In the instance the call is of the type its
+/// selected candidate gives", and a line's use of it is checked there.
+/// `hgl check` reads the line in each instance its checks make: `==` of
+/// the `Total` `add_` gives and a `Money` rejects at each call outside
+/// every instance that makes it, directly and through a relay (GEN-7p),
+/// the failing expression related (#1882).
 #[test]
-fn an_instances_line_fault_is_told_at_the_outside_call() {
+fn a_line_is_judged_in_its_instance_by_the_checks() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+            "test relays_it {\n",
+            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "    assert relayed(Money(cents: 2), Money(cents: 0)).cents == 2\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:13:26 operator/operator.no_candidate OPS-2",
+            "m.hgl:15:12 operator/operator.no_candidate OPS-2",
+            "m.hgl:16:12 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked.report.contains("the instance's body rejects here")
+            && checked
+                .report
+                .contains("this call makes the instance `summed<Money>`"),
+        "{}",
+        checked.report
+    );
+    // The same line with a requirement that states `Money`, the type
+    // the candidate gives: every instance reads it.
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Money => Money(cents: lhs.cents + rhs.cents)\n",
+            "impl const fn eq_(lhs: Money, rhs: Money) -> bool => lhs.cents == rhs.cents\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-20, FN-7, GEN-7 I3: a directly invoked anonymous function in a
+/// line is read with the line, and its use of a requirement's result is
+/// judged in the instance as the line's own is (#1919, r4 finding 1).
+#[test]
+fn a_lines_anonymous_function_is_judged_in_its_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect (fn() -> bool => value + zero == value)() raises \"order.floor\"\n",
+            "=> value\n",
+            "test reaches_it { assert summed(Money(cents: 1), Money(cents: 0)).cents == 1 }\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:26 operator/operator.no_candidate OPS-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-20, FN-15, GEN-7 I2: a line's call that a generic candidate
+/// admits where the declaration is, and that gives no result, selects
+/// in the instance; there `touch(var x: i64)` asks a place of the call,
+/// and a parameter is none (#1919, r4 finding 2).
+#[test]
+fn a_lines_resultless_selection_is_judged_in_its_instance() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "operator touch<T>(x: T)\n",
+            "impl const fn touch(var x: i64) { x = x + 1 }\n",
+            "impl const fn touch<U>(x: U) {}\n",
+            "const fn guard<T>(value: T) -> T\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "test t { assert guard(1) == 1 }\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:17 name/binding.immutable FN-15"],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("this call makes the instance `guard<i64>`"),
+        "{}",
+        checked.report
+    );
+    // GEN-7: the line leaves the selection and what the candidate asks
+    // to the instances (I1, I2), and no use of a result (I3): `touch`
+    // declares none.
+    assert_eq!(line_entries(&checked, "guard"), ["I1", "I2"]);
+}
+
+/// GEN-7's entries an `expect` line of `name` in module `m` leaves to its
+/// instances, by GEN-7's names ([`hgl_analyser::obligations::Need::Lines`]).
+fn line_entries(checked: &common::Checked, name: &str) -> Vec<&'static str> {
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .position(|module| module.path == "m")
+        .expect("the module");
+    let declaration = checked.program.modules[module]
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect("the declaration");
+    checked
+        .program
+        .obligations((module, declaration))
+        .iter()
+        .filter(|obligation| obligation.need == hgl_analyser::obligations::Need::Lines)
+        .map(|obligation| obligation.entry.name())
+        .collect()
+}
+
+/// GEN-7: what a line leaves to its instances follows the called
+/// operator's signature, not how the call is admitted. A call of an
+/// operator that declares no result leaves I1 and I2, whether a
+/// membership admits it or a requirement does; a requirement written with
+/// no `->` of an operator that declares one, `add_`, leaves I3 too
+/// (#1919, Astra r6).
+#[test]
+fn a_lines_entries_follow_the_operators_signature() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "operator touch<T>(x: T)\n",
+            "impl const fn touch(x: i64) {}\n",
+            "impl const fn touch(x: f64) {}\n",
+            "const fn member<T>(value: T) -> T\n",
+            "    requires T in {i64, f64}\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn required<T>(value: T) -> T\n",
+            "    requires touch(T)\n",
+            "    expect {\n",
+            "        touch(value)\n",
+            "        true\n",
+            "    } raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "test t {\n",
+            "    assert member(1) == 1\n",
+            "    assert required(1.5) == 1.5\n",
+            "    assert summed(1, 0) == 1\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(line_entries(&checked, "member"), ["I1", "I2"]);
+    assert_eq!(line_entries(&checked, "required"), ["I1", "I2"]);
+    assert_eq!(line_entries(&checked, "summed"), ["I1", "I2", "I3"]);
+}
+
+/// FN-20, GEN-7p: a generic graph's and a generic node's line is judged
+/// in the instance, and its fault is told at each call outside every
+/// instance that makes it, the calls between them named, as a value
+/// function's is: a line is no destination of the graph and no read of
+/// a hook (#1919, r4 finding 3).
+#[test]
+fn a_graphs_and_a_nodes_line_fault_keeps_its_making_calls() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "fn scaled<T>(price: T, const value: T, const zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> price\n",
+            "fn relayed<T>(price: T, const value: T, const zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> scaled(price, value, zero)\n",
+            "fn floored<T>(price: T, floor: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect floor + floor == price raises \"order.floor\"\n",
+            "{\n",
+            "    when all_valid(price) { return price }\n",
+            "}\n",
+            "test t {\n",
+            "    assert eval relayed(price: [Money(cents: 1)], value: Money(cents: 1), zero: Money(cents: 0)) == [Money(cents: 1)]\n",
+            "    assert eval floored(price: [Money(cents: 1)], floor: [Money(cents: 0)]) == [Money(cents: 1)]\n",
+            "}\n",
+        )),
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:20:12 operator/operator.no_candidate OPS-2",
+            "m.hgl:21:12 operator/operator.no_candidate OPS-2",
+        ],
+        "{}",
+        checked.report
+    );
+    for told in [
+        "this call makes the instance `scaled<Money>`",
+        "this call makes the instance `relayed<Money>`",
+        "this call makes the instance `floored<Money>`",
+    ] {
+        assert!(checked.report.contains(told), "{}", checked.report);
+    }
+    for label in [
+        "this destination in the generic graph is checked for this instance",
+        "this endpoint read in the generic hook is checked for this instance",
+    ] {
+        assert!(!checked.report.contains(label), "{}", checked.report);
+    }
+}
+
+/// FN-20, GEN-7p: a fault only the target finds, of an instance two
+/// calls outside every instance make through one shared relay, is
+/// reported at each of them, the failing expression and the relay's
+/// call related. The checks do not make `summed<Money>` here: only a
+/// line of `guard` asks for it (#1901).
+#[test]
+fn a_shared_relay_tells_each_outside_call() {
     let checked = check(&[(
         "m.hgl",
         concat!(
@@ -910,11 +1165,16 @@ fn an_instances_line_fault_is_told_at_the_outside_call() {
             "const fn relayed<T>(value: T, zero: T) -> T\n",
             "    requires add_(T, T)\n",
             "=> summed(value, zero)\n",
-            "test relays_it {\n",
-            "    assert relayed(Money(cents: 1), Money(cents: 0)).cents == 1\n",
+            "const fn guard(x: Money) -> Money\n",
+            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "    expect relayed(x, x).cents >= 1 raises \"order.floor\"\n",
+            "=> x\n",
+            "test guards_it {\n",
+            "    assert guard(Money(cents: 1)).cents == 1\n",
             "}\n",
         ),
     )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         depth: 512,
@@ -930,25 +1190,28 @@ fn an_instances_line_fault_is_told_at_the_outside_call() {
         .as_slice()
         .iter()
         .filter(|report| report.message.starts_with("`==` takes no"))
+        .map(|fault| {
+            let related: Vec<_> = fault
+                .related
+                .iter()
+                .map(|label| format!("{} {}", place(label.location), label.message))
+                .collect();
+            (place(fault.primary), related, fault.notes.last().cloned())
+        })
         .collect();
-    assert_eq!(faults.len(), 1, "{emitted:?}");
-    let fault = faults[0];
-    assert_eq!(place(fault.primary), "14:12");
-    let related: Vec<_> = fault
-        .related
-        .iter()
-        .map(|label| format!("{} {}", place(label.location), label.message))
-        .collect();
+    let related = [
+        "8:25 the instance's body rejects here",
+        "12:4 this call makes the instance `summed<Money>`",
+    ]
+    .map(String::from);
+    let relay = Some("this call makes the instance `relayed<Money>`".to_string());
     assert_eq!(
-        related,
+        faults,
         [
-            "8:25 the instance's body rejects here",
-            "12:4 this call makes the instance `summed<Money>`",
-        ]
-    );
-    assert_eq!(
-        fault.notes.last().map(String::as_str),
-        Some("this call makes the instance `relayed<Money>`")
+            ("14:12".to_string(), related.to_vec(), relay.clone()),
+            ("15:12".to_string(), related.to_vec(), relay),
+        ],
+        "{emitted:?}"
     );
 }
 

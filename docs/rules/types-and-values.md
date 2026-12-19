@@ -200,6 +200,12 @@ transpiler: partial
   and `hgl test --target hgraph` exits 2 with the test not run at the
   constructor, "a value made of connections". Direct graph construction is
   #1225, and the tuple of a constant and a connection in it #1327.
+- Holds a struct's field of a nullable bundled struct, `working: Order?`, in
+  its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
+  struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
+  struct connection whose field is a `TS<Optional<Order>>` child, an eval's
+  trace, a dictionary's atomic entry, and a window's and a fixed list's
+  element, and takes partial deltas, the nullable field's among them.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a
@@ -358,7 +364,7 @@ transpiler: partial
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Left: a nullable of a struct with an optional struct field (deferred in
-  `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
+  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined. Lifting T to `T?` is for a scalar and an enum. See

@@ -90,7 +90,8 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// True where every field of the bundled struct `ty`, at any depth, is
 /// supported inside a nullable struct (`TS<Optional<S>>`): scalars, enums,
 /// optional scalars or enums, nested structs, and atomic structs. Optional
-/// struct fields (not yet admitted by `structs::bundle_field`) and list fields
+/// struct fields (which `structs::bundle_field` holds in a struct's bundle,
+/// but whose nullable this family does not write yet, TYPE-14) and list fields
 /// (at any depth, including behind an atomic field, because
 /// `hglrt::detail::apply_part` does not apply `list_delta` to a held struct
 /// value) are declined. Results are memoized by concrete struct type so shared

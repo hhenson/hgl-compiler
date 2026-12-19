@@ -412,6 +412,33 @@ fn one_instance_made_through_two_paths_reports_once() {
     );
 }
 
+/// CTRL-6, FN-20: an `expect` line each instance reads again does not
+/// make the body read again: the repeated label is still reported once,
+/// at the repeated label, though two calls make the instance (#1919).
+#[test]
+fn a_line_read_in_the_instance_leaves_the_labels_reported_once() {
+    let checked = module(concat!(
+        "const fn pick<T, const Key: i64>(choice: i64, x: T) -> i64\n",
+        "    requires eq_(T, T) -> bool\n",
+        "    expect x == x raises \"numeric.out_of_range\"\n",
+        "{\n",
+        "    switch choice {\n",
+        "        case Key: return 10\n",
+        "        case 1: return 20\n",
+        "        default: return 30\n",
+        "    }\n",
+        "}\n",
+        "test made {\n",
+        "    assert pick<i64, 1>(1, 5) == 10\n",
+        "    assert pick<i64, 1>(1, 5) == 10\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:14 type/switch.duplicate_label CTRL-6"]
+    );
+}
+
 /// CTRL-6, GEN-7: the check reports an instance's repeated labels once,
 /// and the monomorphisation pass that makes the program's instances for a
 /// target reads that instance from the table and reports nothing again

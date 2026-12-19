@@ -433,8 +433,8 @@ impl Reader<'_> {
             .map(|generic| Kind::of(&generic.kind));
         match kind {
             // GEN-2: "A type pack is a sequence, not a singular source
-            // type."
-            Some(Kind::Pack) if !position.pack => {
+            // type." In an expansion's pattern its pack is one (GEN-30).
+            Some(Kind::Pack) if !position.pack && !self.expanding.contains(&declared) => {
                 self.diagnostics.emit(
                     error(
                         Category::Type,
@@ -537,6 +537,10 @@ impl Reader<'_> {
                 // which is a range until the pack is resolved.
                 let mut given_fewest: u64 = 0;
                 let mut given_most: Option<u64> = Some(0);
+                // GEN-10d, condition 4: expansions of one pack give as many
+                // types each, so `...list<Ts>, ...Ts` gives twice its length.
+                let mut fixed: u64 = 0;
+                let mut spread: Vec<(Location, (u64, Option<u64>), u64)> = Vec::new();
                 for argument in list
                     .entries
                     .iter()
@@ -544,7 +548,17 @@ impl Reader<'_> {
                     // ERR-9: recovery tokens occupy no GEN-8 slot.
                     .filter(|argument| self.form(*argument) != WrittenForm::Error)
                 {
-                    let (minimum, maximum) = self.pack_bounds(argument).unwrap_or((1, Some(1)));
+                    let source = self.pack_source(argument);
+                    match source {
+                        Some((pack, bounds)) => {
+                            match spread.iter_mut().find(|(at, ..)| *at == pack) {
+                                Some((_, _, times)) => *times += 1,
+                                None => spread.push((pack, bounds, 1)),
+                            }
+                        }
+                        None => fixed += 1,
+                    }
+                    let (minimum, maximum) = source.map_or((1, Some(1)), |(_, bounds)| bounds);
                     given_fewest = given_fewest.saturating_add(minimum);
                     // `zip` gives `None`, no limit, when either has
                     // none; a sum past the largest `u64` is no limit
@@ -558,6 +572,35 @@ impl Reader<'_> {
                 // the pass that resolves it.
                 let too_many = most.is_some_and(|most| given_fewest > most);
                 let too_few = given_most.is_some_and(|given_most| given_most < fewest);
+                // One pack spread more than once: no length of it may give
+                // a count the struct takes.
+                let unfitting = match spread.as_slice() {
+                    [(_, (least, greatest), times)] if *times > 1 => {
+                        !fits_some_length(fixed, *times, (*least, *greatest), (fewest, most))
+                    }
+                    _ => false,
+                };
+                if unfitting && !too_many && !too_few {
+                    let times = spread[0].2;
+                    let given = if fixed == 0 {
+                        format!("{times} for each type of one pack are")
+                    } else {
+                        format!("{fixed} and {times} for each type of one pack are")
+                    };
+                    let problem =
+                        format!("`{}` takes {takes}, and {given} given", declaration.name);
+                    self.diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::GENERIC_ARGUMENT_COUNT,
+                            self.at(name.span),
+                            problem,
+                            "GEN-2",
+                        )
+                        .with_related(declaration.at, "declared here"),
+                    );
+                    return;
+                }
                 if !too_many && !too_few {
                     return;
                 }
@@ -588,22 +631,42 @@ impl Reader<'_> {
     /// pack of the declaration being read: the fewest and the most
     /// (GEN-10). `None` for any other argument, which is one.
     fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
-        if !self.named_type(argument) || self.specialized(argument) {
-            return None;
-        }
-        let binding = self.binding(argument)?;
-        let Binding::Local {
-            at,
-            kind: LocalKind::GenericParameter,
-        } = binding
-        else {
-            return None;
+        self.pack_source(argument).map(|(_, bounds)| bounds)
+    }
+
+    /// [`Reader::pack_bounds`], with the pack the argument spreads.
+    fn pack_source(&self, argument: Use) -> Option<(Location, (u64, Option<u64>))> {
+        // GEN-30: a pattern stands for as many as its pack holds.
+        let pattern = self
+            .expansion_of(argument)
+            .filter(|_| !(self.named_type(argument) && self.bare_named_type(argument)));
+        let at = match pattern {
+            Some(pack) => pack,
+            None => {
+                if !self.named_type(argument) || self.specialized(argument) {
+                    return None;
+                }
+                let binding = self.binding(argument)?;
+                let Binding::Local {
+                    at,
+                    kind: LocalKind::GenericParameter,
+                } = binding
+                else {
+                    return None;
+                };
+                // GEN-30 (proposed), condition 1: in its own expansion's
+                // pattern a pack's lone name is one of its types.
+                if self.expanding.contains(at) && self.expansion_of(argument).is_none() {
+                    return None;
+                }
+                *at
+            }
         };
         self.generics
             .iter()
-            .find(|generic| generic.at == *at)
+            .find(|generic| generic.at == at)
             .and_then(|generic| match generic.kind {
-                GenericKind::Pack { minimum, maximum } => Some((minimum, maximum)),
+                GenericKind::Pack { minimum, maximum } => Some((at, (minimum, maximum))),
                 _ => None,
             })
     }
@@ -967,13 +1030,16 @@ impl Reader<'_> {
                 // name is (GEN-13).
                 let unsettled = parameter.is_some() && want == Kind::Unknown;
                 let before = std::mem::replace(&mut self.unsettled_target, unsettled);
-                let ty = self.type_(argument, position);
+                let ty = self.type_argument(argument, position);
                 self.unsettled_target = before;
                 // A name that is not known may yet be a constant; one
                 // known to be a type is not: a declared type, or a
                 // generic parameter settled as a type.
                 let is_type = !self.named_type(argument)
-                    || matches!(ty, Type::TypeValue | Type::Named { .. })
+                    || matches!(
+                        ty,
+                        Type::TypeValue | Type::Named { .. } | Type::Expansion { .. }
+                    )
                     || self.is_type_parameter(&ty);
                 // Where its place is known, the parameter there takes a
                 // value; where the packs before leave several, every
@@ -1495,4 +1561,21 @@ impl Reader<'_> {
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
+}
+
+/// GEN-10d, condition 4: whether `fixed` arguments and `times` of each
+/// type of a pack that holds from `least` to `greatest` may be a count
+/// from `fewest` to `most`, for some length of the pack.
+fn fits_some_length(
+    fixed: u64,
+    times: u64,
+    (least, greatest): (u64, Option<u64>),
+    (fewest, most): (u64, Option<u64>),
+) -> bool {
+    // The least length that reaches `fewest`.
+    let needed = fewest.saturating_sub(fixed).div_ceil(times).max(least);
+    if greatest.is_some_and(|greatest| needed > greatest) {
+        return false;
+    }
+    most.is_none_or(|most| fixed.saturating_add(times.saturating_mul(needed)) <= most)
 }
