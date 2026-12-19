@@ -401,6 +401,10 @@ fn a_run_statement_calls_an_entry_under_a_configuration() {
             Stmt::Inject { local, config, .. } => {
                 assert_eq!(store.locals[*local].name, "run_config");
                 assert_eq!(store.locals[*local].ty.to_string(), "RunConfig");
+                assert_eq!(
+                    store.locals[*local].kind,
+                    hgl_analyser::LocalKind::Inject(hgl_analyser::Injectable::RunConfig)
+                );
                 config
                     .iter()
                     .map(|entry| (entry.field.clone(), entry.value.ty.to_string()))

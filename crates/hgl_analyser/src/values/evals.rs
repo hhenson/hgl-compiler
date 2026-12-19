@@ -871,7 +871,9 @@ impl<'a> Typer<'a> {
             body.statements
                 .iter()
                 .find_map(|statement| match statement {
-                    Stmt::Inject { local, .. } if body.locals[*local].name == RUN_CONFIG => {
+                    Stmt::Inject { local, .. }
+                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
+                    {
                         Some(&body.locals[*local])
                     }
                     _ => None,
