@@ -228,3 +228,61 @@ fn qualified_wake_duration_constant_is_checked() {
         checked.report
     );
 }
+
+/// TIME-8: "`inject` binds each of the others to a local of its
+/// capability's type". The analyser records the capability on the
+/// local's kind, so that no later stage reads it from the name: `out`,
+/// the timer and the other capabilities each have their own.
+#[test]
+fn an_injected_local_records_its_capability() {
+    use hgl_analyser::{Injectable, LocalKind};
+    let checked = module(concat!(
+        "fn timed(value: i64) -> i64 {\n",
+        "    inject out, scheduler, clock\n",
+        "    when { out = value }\n",
+        "}\n",
+        "fn woken(value: i64) -> i64 {\n",
+        "    inject out, alarm, logger, global_state\n",
+        "    when { out = value }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+    let injected = |function: &str| -> Vec<(String, Injectable)> {
+        common::body(&checked, function)
+            .locals
+            .iter()
+            .filter_map(|local| match local.kind {
+                LocalKind::Inject(injectable) => Some((local.name.clone(), injectable)),
+                _ => None,
+            })
+            .collect()
+    };
+    let named = |pairs: &[(&str, Injectable)]| -> Vec<(String, Injectable)> {
+        pairs
+            .iter()
+            .map(|(name, injectable)| (name.to_string(), *injectable))
+            .collect()
+    };
+    assert_eq!(
+        injected("timed"),
+        named(&[
+            ("out", Injectable::Out),
+            ("scheduler", Injectable::Scheduler),
+            ("clock", Injectable::Clock),
+        ])
+    );
+    assert_eq!(
+        injected("woken"),
+        named(&[
+            ("out", Injectable::Out),
+            ("alarm", Injectable::Alarm),
+            ("logger", Injectable::Logger),
+            ("global_state", Injectable::GlobalState),
+        ])
+    );
+}

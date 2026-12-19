@@ -41,8 +41,8 @@ use crate::body::{
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
-    Binding, Decision, DeclarationKind, ImportKind, LocalKind, Module, NameUse, PreludeName,
-    Program, RUN_CONFIG,
+    Binding, Decision, DeclarationKind, ImportKind, Injectable, LocalKind, Module, NameUse,
+    PreludeName, Program, RUN_CONFIG,
 };
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 
@@ -1614,7 +1614,7 @@ impl Resolver<'_> {
                 );
             }
             // It is bound all the same, so that its uses find it.
-            self.bind(origin, name, LocalKind::Inject);
+            self.bind(origin, name, LocalKind::Inject(Injectable::of(&name.text)));
         }
     }
 
