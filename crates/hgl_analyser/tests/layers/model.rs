@@ -149,6 +149,8 @@ pub(crate) struct Crate<'a> {
     /// Method names never matched by name alone: they belong to the standard
     /// library or to another crate.
     pub(crate) foreign_methods: HashSet<String>,
+    /// How many paths have been resolved, so a test can show the work stays small.
+    pub(crate) resolutions: std::cell::Cell<u64>,
     /// The family roots, from the table.
     families: Vec<String>,
     /// Files reached by a declaration, including those under `#[cfg(test)]`.

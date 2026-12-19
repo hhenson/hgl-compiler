@@ -98,17 +98,21 @@ impl<'a> Crate<'a> {
         name: &str,
         depth: u32,
     ) -> Res {
-        // An import's own path is read in the same blocks, so `use a; use a::b;` works,
-        // and `Self` is the `impl`'s type; the depth limit ends a loop.
-        for overlay in overlays.iter().rev() {
+        // A block's `use` paths are read as that block sees them, and no deeper: an
+        // import sees the blocks around it and the imports beside it (`use a; use a::b;`),
+        // a glob only the blocks around it. So a block's globs are not tried against one
+        // another, which would grow with every glob, and a `use` of an inner block does
+        // not change what an outer block's `use` means. `Self` is the `impl`'s type.
+        for (i, overlay) in overlays.iter().enumerate().rev() {
             if let Some(path) = overlay.imports.get(name) {
-                let (res, used) = self.resolve_from(m, self_ty, overlays, path, depth + 1);
+                let (res, used) = self.resolve_from(m, self_ty, &overlays[..=i], path, depth + 1);
                 if used == path.len() && !matches!(res, Res::None) {
                     return res;
                 }
             }
             for glob in &overlay.globs {
-                if let Some(res) = self.through_glob(m, self_ty, overlays, glob, name, depth) {
+                if let Some(res) = self.through_glob(m, self_ty, &overlays[..i], glob, name, depth)
+                {
                     return res;
                 }
             }
@@ -130,6 +134,7 @@ impl<'a> Crate<'a> {
         segs: &[String],
         depth: u32,
     ) -> (Res, usize) {
+        self.resolutions.set(self.resolutions.get() + 1);
         if segs.is_empty() || depth > DEPTH {
             return (Res::None, 0);
         }

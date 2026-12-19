@@ -792,3 +792,49 @@ fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
         assert!(error.contains(wanted), "{text:?}: {error}");
     }
 }
+
+#[test]
+fn sibling_globs_in_a_block_are_resolved_in_linear_work() {
+    let files = sources(&[
+        ("lib.rs", "mod a;\nmod b;\nmod c;\nmod d;\n"),
+        (
+            "a.rs",
+            "pub fn f() {\n    use crate::b::*;\n    use crate::c::*;\n    use crate::d::*;\n    top();\n    other();\n}\n",
+        ),
+        ("b.rs", "pub fn nothing() {}\n"),
+        ("c.rs", "pub fn other() {}\n"),
+        ("d.rs", "pub fn top() {}\n"),
+    ]);
+    let parsed = parse(&files);
+    let mut krate = Crate::load(&parsed, &[]);
+    krate.register_impls();
+    krate.resolve_signatures();
+    let facts = krate.walk();
+    let by_unit = |from: &str, to: &str| {
+        let at = |name: &str| krate.units.iter().position(|u| u == name).unwrap();
+        facts.uses.get(&(at(from), at(to))).copied().unwrap_or(0)
+    };
+    assert_eq!(
+        (by_unit("a", "d"), by_unit("a", "c"), by_unit("a", "b")),
+        (1, 1, 0)
+    );
+    // A few paths per name, not one per combination of globs.
+    assert!(krate.resolutions.get() < 200, "{}", krate.resolutions.get());
+}
+
+#[test]
+fn a_use_in_an_inner_block_does_not_change_an_outer_blocks_use() {
+    let files = [
+        ("lib.rs", "mod a;\nmod b;\nmod c;\n"),
+        (
+            "a.rs",
+            "pub fn f() {\n    use crate::b;\n    use b::top;\n    {\n        use crate::c as b;\n        top();\n        let _ = b::other;\n    }\n}\n",
+        ),
+        ("b.rs", "pub fn top() {}\n"),
+        ("c.rs", "pub fn top() {}\npub fn other() {}\n"),
+    ];
+    let found = uses(&files);
+    // `top` is `b::top` as the outer block wrote it; `b::other` is `c`'s.
+    assert_eq!(use_count(&found, "a", "b"), 1);
+    assert_eq!(use_count(&found, "a", "c"), 1);
+}
