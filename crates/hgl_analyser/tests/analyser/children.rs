@@ -735,3 +735,67 @@ fn a_widened_key_names_the_child_its_value_does() {
         ["m.hgl:9:19 phase/payload.unguarded TIME-1"]
     );
 }
+
+/// TST-5, TIME-7, TYPE-16: the analyser records whether each cell of a
+/// trace and each `yield` of a source is the whole value or a delta, so
+/// that a target does not compare types to find out. A `_` cell and a
+/// value of the cell's own type are whole; `delta<Quote>(...)` is a
+/// delta.
+#[test]
+fn a_cell_and_a_yield_record_whole_or_delta() {
+    use hgl_analyser::hir::{ExprKind, Node, Publication, Stmt, walk_statement_nodes};
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n ask: f64 }\n",
+        "fn relayed(quote: Quote) -> Quote {\n",
+        "    when all_valid(quote) { return quote }\n",
+        "}\n",
+        "fn quotes() -> Quote {\n",
+        "    yield 1s: Quote(bid: 1.0, ask: 2.0)\n",
+        "    yield 1s: delta<Quote>(ask: 3.0)\n",
+        "}\n",
+        "test cells {\n",
+        "    assert eval relayed(quote: [\n",
+        "        Quote(bid: 1.0, ask: 2.0),\n",
+        "        _,\n",
+        "        delta<Quote>(ask: 3.0),\n",
+        "    ]) == [Quote(bid: 1.0, ask: 2.0), _, Quote(bid: 1.0, ask: 3.0)]\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let mut cells = Vec::new();
+    let module = checked.program.module("m").expect("module m exists");
+    let test = module
+        .tests
+        .iter()
+        .position(|test| test.name == "cells")
+        .expect("the test exists");
+    let block = module.test_bodies[test].as_ref().expect("it has a block");
+    walk_statement_nodes(&block.statements, &mut |node| {
+        if let Node::Expression(expression) = node
+            && let ExprKind::Trace(found) = &expression.kind
+        {
+            cells.extend(found.iter().map(|cell| cell.publication));
+        }
+    });
+    // The argument's three cells, then the compared trace's.
+    assert_eq!(
+        cells,
+        [
+            Publication::Whole,
+            Publication::Whole,
+            Publication::Delta,
+            Publication::Whole,
+            Publication::Whole,
+            Publication::Whole,
+        ]
+    );
+    let yields: Vec<Publication> = common::body(&checked, "quotes")
+        .statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::Yield { publication, .. } => Some(*publication),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(yields, [Publication::Whole, Publication::Delta]);
+}

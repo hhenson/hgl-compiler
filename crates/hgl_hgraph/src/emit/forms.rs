@@ -32,7 +32,7 @@
 //! reports each form it does not write.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Expr, ExprKind, Stmt, Value};
+use hgl_analyser::hir::{Expr, ExprKind, Publication, Stmt, Value};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
@@ -133,14 +133,15 @@ pub(super) trait Family: Sync {
         None
     }
 
-    /// One cell of a trace of `ty` written out, whose value is `value`
-    /// (TST-5: "written as a `return` is").
+    /// One cell of a trace of `ty` written out, whose value is `value`,
+    /// published `publication` (TST-5: "written as a `return` is").
     fn cell(
         &self,
         _emitter: &mut Emitter<'_>,
         _scope: &mut Scope<'_>,
         _ty: &Type,
         _value: &Expr,
+        _publication: Publication,
     ) -> Option<String> {
         None
     }
@@ -361,7 +362,13 @@ impl Emitter<'_> {
 
     /// One cell of a trace of `ty` ([`Family::cell`]); one no family
     /// writes is reported at `value`.
-    pub(super) fn trace_cell(&mut self, scope: &mut Scope, ty: &Type, value: &Expr) -> String {
+    pub(super) fn trace_cell(
+        &mut self,
+        scope: &mut Scope,
+        ty: &Type,
+        value: &Expr,
+        publication: Publication,
+    ) -> String {
         // TYPE-16: a nullable tuple, alone or inside another value, takes a
         // whole value or a null alone (`nullables::tuple_delta`); a null
         // cell is the null it publishes.
@@ -375,7 +382,7 @@ impl Emitter<'_> {
         }
         match FAMILIES
             .iter()
-            .find_map(|family| family.cell(self, scope, ty, value))
+            .find_map(|family| family.cell(self, scope, ty, value, publication))
         {
             Some(cell) => cell,
             None => self.missing_reason(value.at, reasons::with(&reasons::TRACE_CELL, &[&ty])),

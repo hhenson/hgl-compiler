@@ -26,7 +26,7 @@
 //! by the analyser (`input.lifecycle`); were one to reach here, it is not
 //! written, and is reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{NamedKind, Type};
 
 use super::Emitter;
@@ -125,6 +125,7 @@ impl Family for Activity {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        _publication: Publication,
     ) -> Option<String> {
         enumeration(emitter, ty)?;
         Some(emitter.expression(scope, value))

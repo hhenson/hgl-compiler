@@ -46,7 +46,7 @@
 //! constant connection of a struct or of a tuple with an empty tuple endpoint
 //! (FN-3, #1173 for empty tuples), and a read of a part of `out`.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt, Value};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
     Argument, Constant, ConstantValue, DeclarationKind, Detail, GenericKind, GenericParameter,
     NamedKind, Program, Scalar, Type,
@@ -610,6 +610,7 @@ impl Family for Structs {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        publication: Publication,
     ) -> Option<String> {
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");
@@ -625,7 +626,7 @@ impl Family for Structs {
             }
         };
         let made = emitter.expression(scope, value);
-        if value.ty == *ty {
+        if !publication.is_delta() {
             Some(format!(
                 "{testing}::Cell<{written}>{{{testing}::Whole<{written}>{{{made}}}}}"
             ))

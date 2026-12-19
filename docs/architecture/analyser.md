@@ -631,6 +631,11 @@ form. Every value in it is one of two things (FN-3, EXPR-3, EXPR-4):
 Each expression's is recorded on it (`hir::Expr::category`), and whether a
 call is lifted on the call.
 
+Whether a published value is the whole result or its delta is recorded on
+each cell of a trace (`hir::Cell::publication`) and on each `yield`
+(`Stmt::Yield::publication`): TST-5, TIME-7 and TYPE-16. A transpiler
+writes what it says and does not compare types.
+
 The types are the ones a value function has, so a symbol and a call
 select as they do there, with two differences (FN-4, GEN-5): a call
 takes the temporal definition of a name where there is one, and an

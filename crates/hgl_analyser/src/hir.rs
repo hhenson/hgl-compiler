@@ -553,6 +553,8 @@ pub enum Stmt {
         time: Expr,
         /// The value published, of the source's result type.
         value: Expr,
+        /// Whether the value is the whole result or its delta (TIME-7).
+        publication: Publication,
         /// Where the statement is written.
         at: Location,
     },
@@ -1863,6 +1865,35 @@ pub struct Cell {
     pub time: Option<Expr>,
     /// What is published. None for `_`, no publication.
     pub value: Option<Expr>,
+    /// Whether the value is the whole value of the trace's type or its
+    /// delta (TST-5, TYPE-16). [`Publication::Whole`] for `_`.
+    pub publication: Publication,
+}
+
+/// Whether a value that is published, a cell of a trace or the value of
+/// a `yield`, is the whole value of the result's type or the change to
+/// it (TIME-7: "A runtime return publishes to its result ... a T,
+/// published whole, or a `delta<T>`"; TST-5; TYPE-16). The analyser
+/// decides it where it reads the value; a target writes what it says and
+/// does not compare types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Publication {
+    /// A complete value of the result's type, published whole.
+    Whole,
+    /// A `delta<T>` of the result `T`, published as that change.
+    Delta,
+    /// The `delta<V>` of the payload of a nullable result `V?`, which a
+    /// value of the result takes where it is given a `delta<V?>`
+    /// (TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
+    /// expected").
+    PayloadDelta,
+}
+
+impl Publication {
+    /// True for a change, of the result or of its payload.
+    pub fn is_delta(self) -> bool {
+        self != Publication::Whole
+    }
 }
 
 /// Analysed text work carried by a native formatting call.
