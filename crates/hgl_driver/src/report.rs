@@ -7,6 +7,7 @@ use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
 
 use crate::case_outcome::CaseOutcome;
+use crate::progress;
 use crate::{EXIT_FAILED, EXIT_REJECTED};
 
 /// Prints the diagnostics, in source order, and gives the exit status
@@ -14,6 +15,7 @@ use crate::{EXIT_FAILED, EXIT_REJECTED};
 pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
     // The stages report in their own order; show them in source order.
     diagnostics.sort_by_location();
+    progress::diagnostics(diagnostics.as_slice().len());
     if let Err(error) = render::to_stderr(sources, &diagnostics) {
         eprintln!("hgl: cannot write diagnostics: {error}");
         return ExitCode::from(EXIT_FAILED);
@@ -27,6 +29,7 @@ pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
 
 /// Prints runner selection and preparation problems.
 pub fn write_problems(sources: &SourceMap, problems: &[Problem]) {
+    progress::end();
     for problem in problems {
         match problem.at {
             Some(at) => {
@@ -53,6 +56,7 @@ pub fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
 /// Reports what stopped test preparation before any case (TST-14).
 pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool) -> ExitCode {
     write_problems(sources, &report.problems);
+    progress::diagnostics(report.surviving.as_slice().len());
     if let Err(error) = render::to_stderr(sources, &report.surviving) {
         eprintln!("hgl: cannot write diagnostics: {error}");
         return ExitCode::from(EXIT_FAILED);
@@ -85,6 +89,7 @@ pub fn print_report(sources: &SourceMap, report: &Report) -> ExitCode {
 /// Reports an empty selection (TST-15). A path selection also gives the
 /// zero counts consumed by callers that run a file or directory.
 pub fn print_empty_test_selection(path_selected: bool) -> ExitCode {
+    progress::end();
     println!("no case was selected: this run shows nothing");
     if path_selected {
         println!("rejection cases: 0 passed, 0 failed");
@@ -95,6 +100,8 @@ pub fn print_empty_test_selection(path_selected: bool) -> ExitCode {
 
 /// Prints current or cached case details and their separate totals (TST-14).
 pub fn print_outcomes(cases: &[(&str, CaseKind, CaseOutcome)]) -> ExitCode {
+    // The phases' lines come before the outcomes.
+    progress::end();
     if cases.is_empty() {
         return print_empty_test_selection(false);
     }
