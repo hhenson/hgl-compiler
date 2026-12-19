@@ -33,6 +33,52 @@ fail() {
     exit 1
 }
 
+# Checks release archives against their checksum files before anything
+# unpacks them. Each archive's checksum file, ARCHIVE.sha256 beside it, is
+# what scripts/package-release.sh writes: one entry, `DIGEST  ARCHIVE`, as
+# sha256sum and `shasum -a 256` print it (` *` before the name in binary
+# mode). `sha256sum -c` checks the archive an entry names, whatever file the
+# entry is in, so a Debug checksum file that is a copy of the Release one
+# passes and leaves the Debug archive unchecked (hgl-compiler#1819). Here
+# each file is bound to its own archive.
+#
+# Succeeds where every ARCHIVE (a file name in DIRECTORY, $1) has a checksum
+# file ARCHIVE.sha256 holding exactly one entry, which names ARCHIVE itself,
+# and ARCHIVE's SHA-256 digest is the entry's; says `ARCHIVE: OK` for each.
+# Otherwise says why on standard error. The digest is taken by the caller's
+# `checksum` array: sha256sum, or `shasum -a 256`.
+check_archive_checksums() {
+    local directory=$1 archive sidecar lines entry actual
+    local pattern='^([0-9a-f]{64}) [ *](.+)$'
+    shift
+    for archive in "$@"; do
+        sidecar=$directory/$archive.sha256
+        if [[ ! -f $sidecar ]]; then
+            echo "$archive has no checksum file $archive.sha256" >&2
+            return 1
+        fi
+        # Lines are counted, an unended last one too.
+        lines=$(grep -c '' "$sidecar") || lines=0
+        entry=$(sed -n 1p "$sidecar")
+        if [[ $lines != 1 || ! $entry =~ $pattern ]]; then
+            echo "$archive.sha256 does not hold one entry, 'DIGEST  $archive'" >&2
+            return 1
+        fi
+        if [[ ${BASH_REMATCH[2]} != "$archive" ]]; then
+            echo "$archive.sha256 names ${BASH_REMATCH[2]}, not $archive" >&2
+            return 1
+        fi
+        entry=${BASH_REMATCH[1]}
+        actual=$("${checksum[@]}" <"$directory/$archive") || return 1
+        actual=${actual%% *}
+        if [[ $actual != "$entry" ]]; then
+            echo "$archive's digest is $actual, and $archive.sha256 says $entry" >&2
+            return 1
+        fi
+        echo "$archive: OK"
+    done
+}
+
 [[ $# -eq 1 ]] || fail "usage: $0 DIRECTORY"
 archives=$(cd -- "$1" && pwd -P)
 source scripts/hgraph-dependencies.sh
@@ -59,10 +105,9 @@ fmt_function=fmt::v${fmt_major}::assert_fail
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/hgl-check-debug.XXXXXX")
 scratch=$(cd -- "$scratch" && pwd -P)
 trap 'rm -rf -- "$scratch"' EXIT
-(
-    cd -- "$archives"
-    "${checksum[@]}" -c "$name.tar.gz.sha256" "$debug_name.tar.gz.sha256"
-)
+# Each archive against its own checksum file, both before either is unpacked.
+check_archive_checksums "$archives" "$name.tar.gz" "$debug_name.tar.gz" ||
+    fail "the archives in $archives do not match their own checksum files"
 # Each tree is unpacked under a path with a space, as a user's may be. The
 # second is unpacked once the first is checked: a debugger on macOS may find a
 # dSYM anywhere by its UUID.
