@@ -368,14 +368,18 @@ transpiler: partial
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Writes a nullable tuple whose positions (at any depth) are scalars other
-  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
+  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
+  other than those three,
   bundled structs a nullable struct may hold, or tuples of these as one
   endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
   against null in a graph, compares two whole by each position's selected
   `==` with the test candidates in view (OPS-2), and refines in a graph and a
-  hook. It is published whole or null: a delta a declaration or a user's
-  generic instance publishes is reported; core's `replay` yields a test's
-  cells, each whole or null, and the library publishes a delta that gives
+  hook, and replays a recording kept in a `let`. It is published whole or
+  null: a delta a declaration or a user's generic instance publishes, or
+  writes as a trace cell, to it or to a value that holds one at any depth (a
+  tuple position, a list element, a dictionary value, a struct field), is
+  reported; core's `replay` yields a test's cells, each whole or null, and
+  the library publishes a delta that gives
   every position as the whole value, one that gives none as no tick, and
   fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
@@ -384,8 +388,10 @@ transpiler: partial
   connection of a struct given where its `S?` is expected (hgraph widens only a
   `TS` source) are declined, as is a connection of a tuple given where its
   `T?` is expected. A nullable of an empty tuple or of one with a collection
-  or an atomic position, a delta published to one or written as a trace cell,
-  and its `timezone`, `zoned_time` and `any` positions are declined. Lifting T to `T?` is for a scalar and an
+  or an atomic position, a delta published to one or to a value that holds
+  one, or written as a trace cell, even one that leaves the nullable tuple
+  unchanged, and its `timezone`, `zoned_time` and `any` positions, optional
+  or not, are declined. Lifting T to `T?` is for a scalar and an
   enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15

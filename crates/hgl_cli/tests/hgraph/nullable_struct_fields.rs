@@ -404,7 +404,8 @@ fn a_struct_with_a_nullable_struct_field_runs_on_the_sdk() {
 /// tuple, is one endpoint. A graph tests it against null on both ticks, a
 /// present tuple and a published null, and compares two whole, a position by
 /// the `==` the program selects for it (`Grade`'s ranks alone), `==` and `!=`;
-/// it replays and records a present value, a null and a present value again;
+/// it replays and records a present value, a null and a present value again,
+/// from a trace and from a recording kept in a `let` (CEVAL-2, CEVAL-4);
 /// a source yields whole values and a null to it; and a graph and a hook
 /// refine it and read its positions, a nested one among them (#1777).
 #[test]
@@ -452,6 +453,12 @@ fn a_nullable_tuple_runs_on_the_sdk() {
             "    let b: tuple<i64, str?, Side, tuple<f64, bool>>? = (2, \"x\", Side.buy, (-0.5, false))\n",
             "    assert eval hold(x: [a, null, b]) == [a, null, b]\n",
             "}\n",
+            "test a_recording_replays {\n",
+            "    let a: tuple<i64, str?, Side, tuple<f64, bool>>? = (1, null, Side.sell, (2.5, true))\n",
+            "    let b: tuple<i64, str?, Side, tuple<f64, bool>>? = (2, \"x\", Side.buy, (-0.5, false))\n",
+            "    let recorded = eval hold(x: [a, null, b])\n",
+            "    assert eval hold(x: recorded) == [a, null, b]\n",
+            "}\n",
             "test a_source_yields_whole_values_and_a_null {\n",
             "    let one: tuple<i64, i64>? = (1, 2)\n",
             "    let three: tuple<i64, i64>? = (3, 4)\n",
@@ -484,10 +491,11 @@ fn a_nullable_tuple_runs_on_the_sdk() {
         stdout,
         "passed   executable  audit.nullable_tuple::whole_tuple_or_null\n\
          passed   executable  audit.nullable_tuple::mixed_positions_replay\n\
+         passed   executable  audit.nullable_tuple::a_recording_replays\n\
          passed   executable  audit.nullable_tuple::a_source_yields_whole_values_and_a_null\n\
          passed   executable  audit.nullable_tuple::a_position_is_compared_by_its_selected_equality\n\
          passed   executable  audit.nullable_tuple::refined_positions\n\
          rejection cases: 0 passed, 0 failed\n\
-         executable cases: 5 passed, 0 failed, 0 not run\n"
+         executable cases: 6 passed, 0 failed, 0 not run\n"
     );
 }
