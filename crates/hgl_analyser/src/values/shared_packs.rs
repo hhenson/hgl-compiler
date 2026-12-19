@@ -239,6 +239,24 @@ fn at(settled: &[(u64, Type)], position: u64) -> Option<&Type> {
         .map(|index| &settled[index].1)
 }
 
+/// The lengths the sources together admit, leaving out one already
+/// reported and one whose lengths meet none the others admit, which has
+/// said what it has to elsewhere (GEN-10, GEN-17).
+fn settled_range(sources: &[Source], reported: &[Location]) -> (u64, Option<u64>) {
+    let mut range = (0, None);
+    for source in sources {
+        if source.at.is_some_and(|at| reported.contains(&at)) {
+            continue;
+        }
+        let low = range.0.max(source.shape.range.0);
+        let high = range.1.into_iter().chain(source.shape.range.1).min();
+        if high.is_none_or(|high| low <= high) {
+            range = (low, high);
+        }
+    }
+    range
+}
+
 /// An argument that says what the pack is, in declared order.
 struct Source {
     /// Its parameter; a source written before the arguments has none.
@@ -263,15 +281,22 @@ impl Typer<'_> {
         pack: TypePackArgument,
     ) -> (TypePackArgument, bool) {
         let at = shared.generics[pack.parameter].at;
-        let (pack, mut held) = self.settle_sources(shared, pack);
+        let (pack, mut held, settled) = self.settle_sources(shared, pack);
         // GEN-10: a function that forwards a pack of its own reflected no
         // count, so the width the call settled is held to the bounds here,
         // the function type's own among them, once. A forwarded tuple whose
         // packs each have one width settles one width too (GEN-10c.2).
+        // The width is what every source that was not reported admits
+        // together: a tuple of several widths and a function that forwards
+        // a pack of its own settle one between them, and a source that
+        // disagreed has said so and gives none.
         let width = if pack.forwarded_from.is_none() {
             Some(pack.types.len() as u64)
         } else {
-            match tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program) {
+            let range = settled.unwrap_or_else(|| {
+                tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
+            });
+            match range {
                 (low, Some(high)) if low == high => Some(low),
                 _ => None,
             }
@@ -313,12 +338,14 @@ impl Typer<'_> {
     }
 
     /// Settle the pack from its sources, and say whether a reflection that
-    /// read the pack's width has held it to its declared bound.
+    /// read the pack's width has held it to its declared bound. Also gives
+    /// the lengths every source not reported admits together, when there
+    /// were sources to read.
     fn settle_sources(
         &mut self,
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
-    ) -> (TypePackArgument, bool) {
+    ) -> (TypePackArgument, bool, Option<(u64, Option<u64>)>) {
         let at = shared.generics[pack.parameter].at;
         let name = shared.generics[pack.parameter].name.clone();
         let callbacks = self.callbacks_of(shared, at, pack.parameter);
@@ -328,7 +355,7 @@ impl Typer<'_> {
             .iter()
             .any(|callback| callback.reflected.is_some())
         {
-            return (pack, false);
+            return (pack, false, None);
         }
         // A splice no length can fill takes no place in the tuple (GEN-10).
         let pack = self.without_empty_splices(pack);
@@ -359,6 +386,7 @@ impl Typer<'_> {
         let pack = self.fit_leading(pack, &leading);
         let sources = self.sources_of(shared, &callbacks, &pack, tuple);
         let reported = self.hold_sources(&sources, &name);
+        let range = Some(settled_range(&sources, &reported));
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
         if complete && tuple_first {
             // The tuple binds the pack; a function that matches gives it
@@ -374,12 +402,12 @@ impl Typer<'_> {
                 exact.forwarded_from.is_none() && exact.types.len() == pack.types.len()
             });
             let bound = equal.map_or(pack, |bound| self.without_nested_splices(bound));
-            return (bound, bounded);
+            return (bound, bounded, range);
         }
         // A forwarded tuple that binds the pack stays as it is; the
         // functions after it have been held to it above (GEN-2).
         if tuple_first && pack.forwarded_from.is_some() {
-            return (pack, false);
+            return (pack, false, range);
         }
         // A function binds the pack, and the tuple is fitted to it,
         // completing what the tuple left open. A forwarded tuple after the
@@ -389,10 +417,14 @@ impl Typer<'_> {
             .iter()
             .any(|source| source.tuple && source.at.is_some_and(|at| reported.contains(&at)));
         match lead.and_then(|callback| callback.bound().map(|bound| (callback, bound))) {
-            Some(_) if said && pack.forwarded_from.is_some() => (pack, false),
+            Some(_) if said && pack.forwarded_from.is_some() => (pack, false, range),
             // A function that forwards a pack read no count.
-            Some((callback, bound)) => (self.without_nested_splices(bound), !callback.zero_tail),
-            None => (pack, false),
+            Some((callback, bound)) => (
+                self.without_nested_splices(bound),
+                !callback.zero_tail,
+                range,
+            ),
+            None => (pack, false, range),
         }
     }
 

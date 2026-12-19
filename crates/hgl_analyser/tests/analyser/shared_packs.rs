@@ -1159,3 +1159,84 @@ fn a_type_after_a_pack_of_one_width_is_told_once() {
     assert!(message.contains("ending in `str`"), "{}", checked.report);
     assert!(!message.contains("at index 1"), "{}", checked.report);
 }
+
+#[test]
+fn the_width_the_sources_settle_together_is_held_to_the_template_bound() {
+    // GEN-2, GEN-10c.2, ERR-9 (#1774): a forwarded tuple of several widths
+    // and a forwarding function admit one width between them, `2`, which
+    // the template's `{3}` rejects at the function, in either order.
+    for (generics, parameters) in [
+        (
+            "...Us{2}, ...Vs{0:4}",
+            "g: const fn(...{Us}) -> f64, x: tuple<...Vs>",
+        ),
+        (
+            "...Us{0:2}, ...Vs{2:4}",
+            "g: const fn(...{Us}) -> f64, x: tuple<...Vs>",
+        ),
+        // A forwarded pack that must be empty leaves two written types.
+        (
+            "...Us{0}, ...Vs{0:4}",
+            "g: const fn(i64, str, ...{Us}) -> f64, x: tuple<...Vs>",
+        ),
+    ] {
+        for first in [true, false] {
+            let program = shared(first, "{3}", generics, parameters);
+            let found = findings(&program);
+            assert!(
+                found
+                    .iter()
+                    .any(|(code, _)| code == "type/pack.cardinality"),
+                "{first} {generics}: {found:?}\n{program}"
+            );
+            // A width the bound admits is accepted; the written types of
+            // the last are not those of a tuple of unknown types.
+            if !parameters.contains("i64, str") {
+                accepts(&shared(first, "{2}", generics, parameters));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tuple_that_disagrees_gives_no_width_to_the_template_bound() {
+    // GEN-10c.2, GEN-17 (#1774): `x` reports against `g` at `x`; the width
+    // is the function's, held to the template bound once, never `x`'s.
+    let sample = "f: const fn(...{Ps}{3}) -> R, xs: tuple<...Ps>";
+    let call =
+        |generics: &str, parameters: &str| probe_of("", sample, generics, parameters, "g, x");
+    // The function's width, 3, meets the bound; only the tuple disagrees.
+    for (generics, parameters) in [
+        (
+            "...Us{3}, ...Vs{4}",
+            "g: const fn(...{Us}) -> f64, x: tuple<...Vs>",
+        ),
+        (
+            "...Us{0}, ...Vs{4}",
+            "g: const fn(i64, i64, i64, ...{Us}) -> f64, x: tuple<...Vs>",
+        ),
+    ] {
+        let found = findings(&call(generics, parameters));
+        assert!(
+            found.contains(&("type/type.mismatch".to_string(), "x".to_string())),
+            "{generics}: {found:?}"
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|(code, _)| code == "type/pack.cardinality"),
+            "{generics}: {found:?}"
+        );
+    }
+    // The function's width, 2, misses the bound, whatever the tuple says.
+    let found = findings(&call(
+        "...Us{2}, ...Vs{3}",
+        "g: const fn(...{Us}) -> f64, x: tuple<...Vs>",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, _)| code == "type/pack.cardinality"),
+        "{found:?}"
+    );
+}
