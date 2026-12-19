@@ -1321,7 +1321,12 @@ impl<'a> Typer<'a> {
                         .map_or(crate::hir::PackKey::Position(position), |name| {
                             crate::hir::PackKey::Name(name.to_string())
                         });
-                    (key, argument.ty().clone())
+                    // GEN-3, GEN-4, EXPR-5: supply the leading places
+                    // before deciding if the public pack is known.
+                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
+                        .map(|ty| self.without_empty_splices_in(ty))
+                        .unwrap_or_else(|| argument.ty().clone());
+                    (key, ty)
                 })
                 .collect();
             if entries.iter().all(|(_, ty)| whole(ty))

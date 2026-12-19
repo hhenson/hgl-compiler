@@ -1231,6 +1231,19 @@ fn pack_of(
     taken.iter().all(whole).then_some(taken)
 }
 
+/// GEN-2, GEN-17: the first forwarding callback to fix this position
+/// decides its type. Values supply only the remaining positions.
+pub(super) fn fixed_input(
+    prefixes: &[TypePackArgument],
+    parameter: usize,
+    position: usize,
+) -> Option<&Type> {
+    prefixes
+        .iter()
+        .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
+        .find_map(|pack| pack.types.get(position).filter(|ty| whole(ty)))
+}
+
 /// The declared tuple slot and the corresponding written argument that
 /// supplied a reflected pack to an operator (GEN-10, GEN-17).
 pub(super) fn operator_tuple(

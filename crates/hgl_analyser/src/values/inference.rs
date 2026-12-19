@@ -2179,10 +2179,11 @@ impl<'a> Typer<'a> {
                     if cells.iter().all(|cell| cell.value.is_none()));
             !empty_trace
         });
-        // GEN-2, GEN-10: an open reflection gave its fixed inputs to
-        // argument fitting above. Leave the final pack to the values
-        // collected by the caller, including the types beyond that prefix.
-        type_packs.retain(|pack| !from_values.contains(&pack.parameter));
+        // GEN-2, GEN-17: move the accepted prefixes out of the complete
+        // bindings. The caller fills in the remaining types from values.
+        let value_prefixes = type_packs
+            .extract_if(.., |pack| from_values.contains(&pack.parameter))
+            .collect();
         // GEN-2, GEN-17: without values the first accepted callback
         // supplies the forwarded pack in declaration order.
         type_packs.dedup_by_key(|pack| pack.parameter);
@@ -2196,6 +2197,7 @@ impl<'a> Typer<'a> {
             fallback,
             contextual,
             missing_pack_context,
+            value_prefixes,
             type_packs,
             rejected_dependent,
         }
@@ -2458,6 +2460,8 @@ pub(super) struct Inferred {
     /// Generic packs with an element that has no type of its own
     /// (GEN-8, ERR-2), even when an instance selects other argument types.
     pub(super) missing_pack_context: Vec<usize>,
+    /// Fixed leading inputs of callbacks whose tails are supplied by values.
+    pub(super) value_prefixes: Vec<hir::TypePackArgument>,
     /// Packs determined by static callback reflection (GEN-17).
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// True when a pack declared for a callback rejected its arguments

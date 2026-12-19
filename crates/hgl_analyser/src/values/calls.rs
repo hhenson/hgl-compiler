@@ -1883,6 +1883,7 @@ impl<'a> Typer<'a> {
             contextual,
             missing_pack_context,
             type_packs: reflected,
+            value_prefixes,
             rejected_dependent,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
         // FN-8: an argument the callback's pack rejects is reported at
@@ -1915,9 +1916,19 @@ impl<'a> Typer<'a> {
                         .filter(|argument| argument.parameter == Some(slot))
                         .enumerate()
                         .map(|(position, argument)| {
-                            let ty = if let Some(ty) =
-                                written.and_then(|pack| pack.types.get(position))
-                            {
+                            // GEN-17, TYPE-9, TYPE-10, TYPE-12: a fitted
+                            // expression can keep its own type at a fixed input.
+                            let fixed =
+                                written
+                                    .and_then(|pack| pack.types.get(position))
+                                    .or_else(|| {
+                                        super::shared_packs::fixed_input(
+                                            &value_prefixes,
+                                            index,
+                                            position,
+                                        )
+                                    });
+                            let ty = if let Some(ty) = fixed {
                                 ty.clone()
                             } else if matches!(parameter.ty, Type::Endpoint(_)) {
                                 match &argument.value.ty {

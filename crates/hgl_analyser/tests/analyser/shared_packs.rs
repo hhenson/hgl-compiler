@@ -2296,3 +2296,92 @@ export const fn probe<...Us{tail}, ...Vs>(g: const fn({prefix}...{{Us}}{own}) ->
         accepts(&program("", "", "{0:1}", "", "{1:3}", "i64"));
     }
 }
+
+#[test]
+fn value_pack_requirements_keep_the_fixed_inputs_of_open_callbacks() {
+    // GEN-2b.1, GEN-17, TYPE-9, TYPE-10, TYPE-12: fitting can leave
+    // the expression unchanged while the pack holds the callback type.
+    for (kind, caller, leading, actual, other) in [
+        (
+            "const fn",
+            "const fn",
+            "list<i64>",
+            "list<i64, 3>",
+            "list<i64>",
+        ),
+        ("const fn", "fn", "S", "atomic<S>", "S"),
+        ("fn", "fn", "signal", "i64", "i64"),
+    ] {
+        let program = |requirement: &str| {
+            format!("module m
+struct S {{ x: i64 }}
+{kind} vs<...Ps>(f: {kind}(...{{Ps}}) -> bool, values: ...Ps) -> bool
+    requires {requirement} => true
+export {caller} probe<...Us>(g: {kind}(a: {leading}, ...{{Us}}) -> bool, x: {actual}, y: {other}) -> bool => vs(g, x, y)\n")
+        };
+        if leading == "signal" {
+            accepts(&program("any T in types(Ps) { T == signal }"));
+            rejects(
+                &program("each T in types(Ps) { T == i64 }"),
+                "constraint/requires.unmet",
+            );
+        } else {
+            accepts(&program(&format!(
+                "each T in types(Ps) {{ T == {leading} }}"
+            )));
+            rejects(
+                &program(&format!("any T in types(Ps) {{ T == {actual} }}")),
+                "constraint/requires.unmet",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_function_returns_the_fixed_input_type_beside_the_inferred_tail() {
+    // GEN-10, GEN-17, TYPE-10: the first input is unsized.
+    accepts("module m
+native const fn vs<...Ps>(f: const fn(...{Ps}) -> bool, values: ...Ps) -> tuple<...Ps>
+export const fn probe<...Us>(g: const fn(a: list<i64>, ...{Us}) -> bool, x: list<i64, 3>) -> tuple<list<i64>, str> {
+    let pair = vs(g, x, \"tail\")
+    return pair
+}\n");
+}
+
+#[test]
+fn contextual_leading_values_still_check_the_public_operator_requirement() {
+    // GEN-3, GEN-4, GEN-17, EXPR-5: the callback gives null or [] its
+    // place, and the trailing value must still meet the requirement.
+    for (leading, literal) in [("i64?", "null"), ("list<i64>", "[]")] {
+        let program = |last| {
+            format!("module m
+operator {MANY}
+    requires each T in types(Ps) {{ T == {leading} }}
+impl const fn {MANY} => true
+export const fn probe<...Us>(g: const fn(a: {leading}, ...{{Us}}) -> bool, x: {leading}) -> bool => many(g, {literal}, {last})\n")
+        };
+        accepts(&program("x"));
+        rejects(&program("\"worse\""), "constraint/requires.unmet");
+    }
+}
+
+#[test]
+fn a_trailing_value_can_bind_the_public_result_after_a_contextual_input() {
+    // GEN-3, GEN-4, GEN-10, GEN-17: the public requirement selects the
+    // candidate from the element type of the second value.
+    let source = |ty| {
+        format!(
+            "module m
+operator pick<U, ...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> U
+    requires any T in types(Ps) {{ T == list<U> }}
+impl const fn pick<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> i64 => 1
+impl const fn pick<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> str => \"ok\"
+export const fn probe<...Us>(g: const fn(a: i64?, ...{{Us}}) -> bool, xs: list<{ty}>) -> {ty} {{
+    let selected = pick(g, null, xs)
+    return selected
+}}\n"
+        )
+    };
+    accepts(&source("i64"));
+    accepts(&source("str"));
+}
