@@ -2889,50 +2889,69 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ => {
-                // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
-                // list of the same element type in a value candidate, or at a
-                // temporal candidate's `const` parameter given a construction-
-                // time value. Generic value parameters (`Place::Generic`) keep
-                // exact size identity.
-                self.admits(ty, given.ty())
-                    // TYPE-12: "`signal` is a complete temporal input
-                    // constraint with no readable payload", so in a graph
-                    // a temporal candidate's `signal` place, an option
-                    // among them, takes any connection, as a function's
-                    // does (`fit_input`).
-                    || !value_candidate
-                        && self.composes(&given.value)
-                        && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
-                            self.admits(expected, ty)
-                        })
-                    || (value_candidate
-                        || constant && self.category(&given.value) == hir::ValueCategory::Value)
-                        && place.parameter().is_some()
-                        && fixed_list_for_unsized(ty, given.ty())
-                    // TYPE-11, FN-12: an unsized `list<T>` parameter of a
-                    // value candidate accepts a window's connection in
-                    // composition as the list it holds; the candidate is
-                    // lifted over it.
-                    || value_candidate
-                        && place.parameter().is_some()
-                        && self.lifted_window(ty, true, &given.value, Takes::Parameters)
-                    // TYPE-9, FN-12: so a parameter of a value candidate
-                    // accepts an atomic given to its complete ordinary
-                    // payload (`lifted_atomic`).
-                    || value_candidate
-                        && place.parameter().is_some()
-                        && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
-                    || converting
-                        && place.parameter().is_some()
-                        && given.explicit.is_none()
-                        && self.taken(ty, given.ty()).is_some()
-                    || widening
-                        && given.explicit.is_none()
-                        && is_integer_literal(&given.value)
-                        && accepts_float(ty)
-            }
+            _ => self.typed_argument_admits(
+                given,
+                place,
+                ty,
+                (widening, converting),
+                value_candidate,
+                constant,
+            ),
         }
+    }
+
+    /// GEN-5, ERR-12, ERR-15, FN-12: the allowed reads of an already
+    /// typed argument, also used for a forwarded callback's leading inputs.
+    pub(super) fn typed_argument_admits(
+        &self,
+        given: &Given,
+        place: Place,
+        ty: &Type,
+        (widening, converting): (bool, bool),
+        value_candidate: bool,
+        constant: bool,
+    ) -> bool {
+        // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
+        // list of the same element type in a value candidate, or at a
+        // temporal candidate's `const` parameter given a construction-
+        // time value. Generic value parameters (`Place::Generic`) keep
+        // exact size identity.
+        self.admits(ty, given.ty())
+            // TYPE-12: "`signal` is a complete temporal input
+            // constraint with no readable payload", so in a graph
+            // a temporal candidate's `signal` place, an option
+            // among them, takes any connection, as a function's
+            // does (`fit_input`).
+            || !value_candidate
+                && self.composes(&given.value)
+                && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
+                    self.admits(expected, ty)
+                })
+            || (value_candidate
+                || constant && self.category(&given.value) == hir::ValueCategory::Value)
+                && place.parameter().is_some()
+                && fixed_list_for_unsized(ty, given.ty())
+            // TYPE-11, FN-12: an unsized `list<T>` parameter of a
+            // value candidate accepts a window's connection in
+            // composition as the list it holds; the candidate is
+            // lifted over it.
+            || value_candidate
+                && place.parameter().is_some()
+                && self.lifted_window(ty, true, &given.value, Takes::Parameters)
+            // TYPE-9, FN-12: so a parameter of a value candidate
+            // accepts an atomic given to its complete ordinary
+            // payload (`lifted_atomic`).
+            || value_candidate
+                && place.parameter().is_some()
+                && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
+            || converting
+                && place.parameter().is_some()
+                && given.explicit.is_none()
+                && self.taken(ty, given.ty()).is_some()
+            || widening
+                && given.explicit.is_none()
+                && is_integer_literal(&given.value)
+                && accepts_float(ty)
     }
 
     /// Candidate-only context may choose a collection reading or extent.
@@ -5558,9 +5577,8 @@ fn candidate_bindings(
     let mut by_argument = vec![false; generics.len()];
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
-    // GEN-10, GEN-17: a requested result cannot replace a callback's
-    // forwarded pack. Leave the slot free for an actual tuple to capture
-    // before marking the reflected generic as resolved.
+    // GEN-5, GEN-17: the result can give a tuple literal its place.
+    // Only inputs can supply the reflected pack itself.
     let mut reflected_slots = Vec::new();
     for parameter in &signature.parameters {
         if let Type::Function(template) = &parameter.ty
@@ -5569,7 +5587,15 @@ fn candidate_bindings(
                 .iter()
                 .position(|generic| generic.at == reflects.at)
         {
-            found[slot] = None;
+            if reflected_slots.contains(&slot) {
+                continue;
+            }
+            if found[slot].is_some() {
+                let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
+                super::shared_packs::reflected_tuple_input(
+                    signature, given, &slots, slot, &mut found,
+                );
+            }
             reflected_slots.push(slot);
         }
     }

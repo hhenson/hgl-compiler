@@ -1257,6 +1257,13 @@ impl<'a> Typer<'a> {
         // a call whose callbacks or values disagree has no candidate, even
         // where a candidate takes its own types.
         let mut found: Vec<_> = operator_generics.iter().cloned().map(Some).collect();
+        for index in 0..public.generics.len() {
+            if resolved.packs.iter().any(|pack| pack.parameter == index) {
+                super::shared_packs::reflected_tuple_input(
+                    public, given, &slots, index, &mut found,
+                );
+            }
+        }
         let mut held = super::inference::tuple_pack_bindings(
             &public.generics,
             &mut found,
@@ -1267,7 +1274,6 @@ impl<'a> Typer<'a> {
                 .packs
                 .iter()
                 .any(|pack| pack.parameter == capture.parameter)
-                && super::shared_packs::operator_tuple(public, &slots, capture.parameter).is_some()
         });
         for (slot, parameter) in public.parameters.iter().enumerate() {
             let Some(generic) = type_pack(parameter, &public.generics) else {

@@ -10,14 +10,14 @@
 use hgl_diagnostics::{Category, Location};
 
 use super::arguments::{Assigned, Slot};
-use super::candidates::Given;
+use super::candidates::{Given, Place};
 use super::dependent_packs::reflected_bounds;
 use super::fit::whole;
 use super::inference::{has_tuple_equation, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer};
 use crate::declared::mentions;
 use crate::hir::{Expr, PackKey, TypePackArgument};
-use crate::types::{GenericKind, GenericParameter, Signature, Type};
+use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::{codes, error};
 
 /// What a call gave one pack, as the parameters and arguments say it.
@@ -464,6 +464,7 @@ impl Typer<'_> {
         shared: &SharedPack<'_>,
         parameter: usize,
         slots: &[Slot<'_>],
+        computed: bool,
     ) -> Reflections {
         let generic = &shared.generics[parameter];
         let mut callbacks = self.callbacks_of(shared, generic.at, parameter);
@@ -504,7 +505,6 @@ impl Typer<'_> {
 
         // FN-8, GEN-10: each value slot supplies a width. Assignment
         // already checked the generic's bound on those values.
-        let has_values = slots.iter().any(|slot| slot.type_pack == Some(parameter));
         let mut range = settled_range(&sources, &reported);
         for callback in &callbacks {
             let Type::Function(function) = shared.patterns[callback.slot] else {
@@ -513,16 +513,11 @@ impl Typer<'_> {
             let Some(template) = &function.named_pack else {
                 continue;
             };
-            let bounds = if has_values {
-                template.bounds
-            } else {
-                reflected_bounds(template, generic)
-            };
+            let bounds = reflected_bounds(template, generic);
             let (low, high) = intersect(range, bounds);
-            // Even without a value slot, every possible width may be
-            // too short or too long. Check the nearest endpoint once.
-            if !has_values
-                && let Some(high) = high
+            // The callbacks must admit a width before any values can
+            // supply it. Never check the values against an empty range.
+            if let Some(high) = high
                 && high < low
             {
                 let count = range.0.max(high);
@@ -534,9 +529,10 @@ impl Typer<'_> {
                         .find(|source| source.range.0 > excess as u64)
                         .map_or(callback.at, |source| source.at)
                 });
-                break;
+                return Reflections::Open(Vec::new());
             }
-            range = (low, high);
+            // Assignment already checked the generic on the values.
+            range = intersect(range, template.bounds);
         }
         for (slot, input) in slots.iter().enumerate() {
             if input.type_pack == Some(parameter) {
@@ -546,13 +542,14 @@ impl Typer<'_> {
                     .filter(|entry| entry.slot == Some(slot))
                     .map(|entry| entry.value.at())
                     .collect();
-                self.check_pack_count(list, &generic.name, range, &given);
+                self.check_value_pack_count(list, &generic.name, range, &given, computed);
             }
         }
         Reflections::Open(
             callbacks
                 .into_iter()
                 .filter_map(|callback| callback.reflected.cloned())
+                .map(|pack| self.without_nested_splices(pack))
                 .collect(),
         )
     }
@@ -953,6 +950,158 @@ impl Typer<'_> {
             })
             .collect()
     }
+
+    /// GEN-2, GEN-10, GEN-17, FN-8, FN-17: check the public signature
+    /// and each candidate against the same sources. A callback with an
+    /// open tail constrains the pack without replacing a settled binding.
+    pub(super) fn hold_reflected_packs(
+        &self,
+        signature: &Signature,
+        given: &[Given],
+        slots: &[Option<usize>],
+        (packs, reflectors): (Vec<TypePackArgument>, Vec<Option<usize>>),
+        type_packs: &mut Vec<TypePackArgument>,
+    ) -> Result<(), PackConflict> {
+        let generics = &signature.generics;
+        let mut seen: Vec<(usize, Shape)> = Vec::new();
+        let mut tuple_conflict = None;
+        for (pack, reflector) in packs.into_iter().zip(reflectors) {
+            let index = pack.parameter;
+            let Some(callback) = reflector else {
+                type_packs.retain(|current| current.parameter != index);
+                type_packs.push(pack);
+                continue;
+            };
+            let Type::Function(actual) = &given[callback].value.ty else {
+                // A provisional callback is read again after selection.
+                if !type_packs.iter().any(|current| current.parameter == index) {
+                    type_packs.push(pack);
+                }
+                continue;
+            };
+            let slot = slots[callback].ok_or(PackConflict::Candidate)?;
+            let Type::Function(template) = &signature.parameters[slot].ty else {
+                return Err(PackConflict::Candidate);
+            };
+            let reflects = template
+                .named_pack
+                .as_ref()
+                .ok_or(PackConflict::Candidate)?;
+            let generic = &generics[index];
+            let own = actual
+                .named_pack
+                .as_ref()
+                .map_or((0, None), |tail| tail.bounds);
+            let range = self.reflection_range(&pack, own);
+            let mut shape = self.reflected_shape(&pack, range);
+            shape.range = intersect(range, reflected_bounds(reflects, generic));
+            if shape.range.1.is_some_and(|high| high < shape.range.0) {
+                return Err(PackConflict::Candidate);
+            }
+
+            // GEN-17: a later tuple is not responsible for a conflict
+            // between two callbacks that precede it.
+            let mut bound = false;
+            for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
+                if !earlier.meets(&shape, crate::declared::agree) {
+                    return Err(PackConflict::Candidate);
+                }
+                bound |= !earlier.open;
+            }
+            let mut pack = self.without_nested_splices(pack);
+            // FN-8: count positional and named slots separately, even
+            // when one of them has no entries.
+            for (position, parameter) in signature.parameters.iter().enumerate() {
+                if type_pack(parameter, generics) == Some(index) {
+                    let values = given
+                        .iter()
+                        .zip(slots)
+                        .filter(|(_, slot)| **slot == Some(position))
+                        .map(|(value, _)| value);
+                    let count = values.clone().count() as u64;
+                    if count < shape.range.0 || shape.range.1.is_some_and(|high| count > high) {
+                        return Err(PackConflict::Candidate);
+                    }
+                    // GEN-17, EXPR-5: a forwarding callback supplies a
+                    // place for the leading values. Check typed arguments
+                    // here and let candidate fitting read contextual ones.
+                    if shape.open
+                        && values
+                            .zip(&pack.types)
+                            .enumerate()
+                            .any(|(entry, (value, expected))| {
+                                !value.by_place
+                                    && whole(value.ty())
+                                    && whole(expected)
+                                    && !self.typed_argument_admits(
+                                        value,
+                                        Place::Pack(position, entry),
+                                        expected,
+                                        (true, true),
+                                        true,
+                                        parameter.constant,
+                                    )
+                            })
+                    {
+                        return Err(PackConflict::Candidate);
+                    }
+                }
+            }
+            // With a concrete callback, ordinary candidate fitting checks
+            // the tuple against its inputs, including contextual literals
+            // (EXPR-5). Only a forwarding callback needs the tuple's width.
+            if pack.forwarded_from.is_some()
+                && let Some(capture) = type_packs
+                    .iter_mut()
+                    .find(|current| current.parameter == index && current.reflected.is_none())
+                && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
+            {
+                // EXPR-5, GEN-2: a literal after the callback takes its
+                // leading places from it. Leave its width intact and let
+                // candidate fitting check the literal in those places.
+                if slot < tuple && given[argument].by_place {
+                    self.fit_leading(capture, &[&pack]);
+                }
+                let tuple_shape = self.tuple_shape(capture);
+                // Keep the first tuple conflict until the remaining
+                // callbacks have also been checked against one another.
+                if tuple_conflict.is_none() && !shape.meets(&tuple_shape, crate::declared::agree) {
+                    let later = if slot < tuple { argument } else { callback };
+                    tuple_conflict = Some(PackConflict::Tuple(
+                        given[later].value.at,
+                        format!(
+                            "the tuple gives pack `{}` {}, but the callback takes {}",
+                            generic.name,
+                            tuple_shape.describe(),
+                            shape.describe()
+                        ),
+                    ));
+                }
+            }
+            if shape.open && operator_tuple(signature, slots, index).is_none() {
+                for values in type_packs
+                    .iter_mut()
+                    .filter(|values| values.parameter == index && values.reflected.is_none())
+                {
+                    for (ty, expected) in values.types.iter_mut().zip(&pack.types) {
+                        if whole(expected) {
+                            *ty = expected.clone();
+                        }
+                    }
+                }
+            }
+            if !bound && !shape.open {
+                // An empty forwarded tail leaves just the fixed inputs.
+                pack.forwarded_from = None;
+                type_packs.retain(|current| current.parameter != index);
+                type_packs.push(pack);
+            } else if !type_packs.iter().any(|current| current.parameter == index) {
+                type_packs.push(pack);
+            }
+            seen.push((index, shape));
+        }
+        tuple_conflict.map_or(Ok(()), Err)
+    }
 }
 
 /// The types `pattern` leaves for the pack `at` in the tuple `actual`, when
@@ -1032,148 +1181,44 @@ pub(super) fn operator_tuple(
         })
 }
 
+/// GEN-2b.1, GEN-5, GEN-17: a requested result supplies places for
+/// a tuple literal, never the width or the types of an independent input.
+/// Recompute the capture from the argument before comparing callbacks.
+pub(super) fn reflected_tuple_input(
+    signature: &Signature,
+    given: &[Given],
+    slots: &[Option<usize>],
+    index: usize,
+    found: &mut [Option<Argument>],
+) {
+    let requested = found[index].take();
+    let Some((slot, argument)) = operator_tuple(signature, slots, index) else {
+        return;
+    };
+    let input = &given[argument];
+    // Other parameters still bind in declaration order (GEN-2).
+    let mut inferred = found.to_vec();
+    super::inference::infer(
+        &signature.parameters[slot].ty,
+        input.ty(),
+        &signature.generics,
+        &mut inferred,
+    );
+    found[index] = inferred[index].take();
+    // EXPR-5: candidate fitting checks each literal in its place.
+    if input.by_place
+        && let Some(Argument::Type(Type::Tuple(types))) = &requested
+        && let Some(Argument::Type(Type::Tuple(actual))) = &found[index]
+        && types.len() == actual.len()
+    {
+        found[index] = requested;
+    }
+}
+
 /// Why a shared reflected pack rules out an operator reading (GEN-17).
 pub(super) enum PackConflict {
     /// The callbacks or value slots cannot share a pack.
     Candidate,
     /// A tuple and a callback disagree at this argument.
     Tuple(Location, String),
-}
-
-impl Typer<'_> {
-    /// GEN-2, GEN-10, GEN-17, FN-8, FN-17: check the public signature
-    /// and each candidate against the same sources. A callback with an
-    /// open tail constrains the pack without replacing a settled binding.
-    pub(super) fn hold_reflected_packs(
-        &self,
-        signature: &Signature,
-        given: &[Given],
-        slots: &[Option<usize>],
-        (packs, reflectors): (Vec<TypePackArgument>, Vec<Option<usize>>),
-        type_packs: &mut Vec<TypePackArgument>,
-    ) -> Result<(), PackConflict> {
-        let generics = &signature.generics;
-        let mut seen: Vec<(usize, Shape)> = Vec::new();
-        for (mut pack, reflector) in packs.into_iter().zip(reflectors) {
-            let index = pack.parameter;
-            let Some(callback) = reflector else {
-                type_packs.retain(|current| current.parameter != index);
-                type_packs.push(pack);
-                continue;
-            };
-            let Type::Function(actual) = &given[callback].value.ty else {
-                // A provisional callback is read again after selection.
-                if !type_packs.iter().any(|current| current.parameter == index) {
-                    type_packs.push(pack);
-                }
-                continue;
-            };
-            let slot = slots[callback].ok_or(PackConflict::Candidate)?;
-            let Type::Function(template) = &signature.parameters[slot].ty else {
-                return Err(PackConflict::Candidate);
-            };
-            let reflects = template
-                .named_pack
-                .as_ref()
-                .ok_or(PackConflict::Candidate)?;
-            let generic = &generics[index];
-            let own = actual
-                .named_pack
-                .as_ref()
-                .map_or((0, None), |tail| tail.bounds);
-            let range = self.reflection_range(&pack, own);
-            let mut shape = self.reflected_shape(&pack, range);
-            shape.range = intersect(range, reflected_bounds(reflects, generic));
-            if shape.range.1.is_some_and(|high| high < shape.range.0) {
-                return Err(PackConflict::Candidate);
-            }
-
-            // FN-8: count positional and named slots separately, even
-            // when one of them has no entries.
-            for (position, parameter) in signature.parameters.iter().enumerate() {
-                if type_pack(parameter, generics) == Some(index) {
-                    let values = given
-                        .iter()
-                        .zip(slots)
-                        .filter(|(_, slot)| **slot == Some(position))
-                        .map(|(value, _)| value);
-                    let count = values.clone().count() as u64;
-                    if count < shape.range.0 || shape.range.1.is_some_and(|high| count > high) {
-                        return Err(PackConflict::Candidate);
-                    }
-                    // GEN-17, EXPR-5: a forwarding callback supplies a
-                    // place for the leading values. Check typed arguments
-                    // here and let candidate fitting read contextual ones.
-                    if shape.open
-                        && values.zip(&pack.types).any(|(value, expected)| {
-                            !value.by_place
-                                && whole(value.ty())
-                                && whole(expected)
-                                && self.argument_widening(value, expected, true).is_none()
-                        })
-                    {
-                        return Err(PackConflict::Candidate);
-                    }
-                }
-            }
-            // With a concrete callback, ordinary candidate fitting checks
-            // the tuple against its inputs, including contextual literals
-            // (EXPR-5). Only a forwarding callback needs the tuple's width.
-            if pack.forwarded_from.is_some()
-                && let Some(capture) = type_packs
-                    .iter_mut()
-                    .find(|current| current.parameter == index && current.reflected.is_none())
-                && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
-            {
-                // EXPR-5, GEN-2: a literal after the callback takes its
-                // leading places from it. Leave its width intact and let
-                // candidate fitting check the literal in those places.
-                if slot < tuple && given[argument].by_place {
-                    self.fit_leading(capture, &[&pack]);
-                }
-                let tuple_shape = self.tuple_shape(capture);
-                if !shape.meets(&tuple_shape, crate::declared::agree) {
-                    let later = if slot < tuple { argument } else { callback };
-                    return Err(PackConflict::Tuple(
-                        given[later].value.at,
-                        format!(
-                            "the tuple gives pack `{}` {}, but the callback takes {}",
-                            generic.name,
-                            tuple_shape.describe(),
-                            shape.describe()
-                        ),
-                    ));
-                }
-            }
-            let mut bound = false;
-            for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
-                if !earlier.meets(&shape, crate::declared::agree) {
-                    return Err(PackConflict::Candidate);
-                }
-                bound |= !earlier.open;
-            }
-            if shape.open && operator_tuple(signature, slots, index).is_none() {
-                for values in type_packs
-                    .iter_mut()
-                    .filter(|values| values.parameter == index && values.reflected.is_none())
-                {
-                    for (ty, expected) in values.types.iter_mut().zip(&pack.types) {
-                        if whole(expected) {
-                            *ty = expected.clone();
-                        }
-                    }
-                }
-            }
-            if !bound && !shape.open {
-                // An empty forwarded tail leaves just the fixed inputs.
-                pack.forwarded_from = None;
-                type_packs.retain(|current| current.parameter != index);
-                type_packs.push(self.without_nested_splices(pack));
-            } else if !type_packs.iter().any(|current| current.parameter == index) {
-                type_packs.push(pack);
-            }
-            seen.push((index, shape));
-        }
-        Ok(())
-    }
 }
