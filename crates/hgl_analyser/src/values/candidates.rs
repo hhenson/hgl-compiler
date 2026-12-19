@@ -5445,14 +5445,15 @@ pub(super) fn hold_reflected_packs(
             .filter(|(_, parameter)| type_pack(parameter, generics) == Some(pack.parameter))
             .map(|(slot, _)| slot)
             .collect();
-        if !values.is_empty() {
-            let count = slots
-                .iter()
-                .filter(|slot| slot.is_some_and(|slot| values.contains(&slot)))
-                .count();
-            if count != pack.types.len() {
-                return false;
-            }
+        // FN-8, GEN-10: each slot that takes the pack, the positional one
+        // and the named one, is given as many arguments as the pack has
+        // types, as a function call holds it.
+        let width = pack.types.len();
+        if values
+            .iter()
+            .any(|slot| slots.iter().filter(|given| **given == Some(*slot)).count() != width)
+        {
+            return false;
         }
         bound.push(pack.clone());
         type_packs.retain(|current| current.parameter != pack.parameter);

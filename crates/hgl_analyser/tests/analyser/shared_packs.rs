@@ -1186,3 +1186,38 @@ fn a_public_requires_is_tested_on_the_pack_the_first_callback_settles() {
     let checked = common::check(&[("m.hgl", &program("sample(second, g)"))]);
     assert!(checked.rejected, "{}", checked.report);
 }
+
+#[test]
+fn a_positional_and_a_named_slot_of_one_pack_are_each_held_to_its_width() {
+    // FN-8, GEN-10 (#1910 r7): `Ps` has two types, so each slot that is
+    // given arguments is given two, not two between them.
+    let program = |call: &str, operator: bool| {
+        let signature =
+            "<...Ps>(f: const fn(...{Ps}) -> bool, items: ...Ps, kwargs: ...{Ps}) -> bool";
+        let declared = if operator {
+            format!("operator sample2{signature}\nimpl const fn sample2{signature} => true\n")
+        } else {
+            format!("const fn sample2{signature} => true\n")
+        };
+        format!(
+            "module m\nconst fn ints(a: i64, b: i64) -> bool => true\n{declared}export const fn probe() -> bool => {call}\n"
+        )
+    };
+    for operator in [true, false] {
+        accepts(&program("sample2(ints, 1, 2, x: 3, y: 4)", operator));
+    }
+    // One short slot is reported, as a function call does; the operator
+    // has no candidate for it.
+    rejects(
+        &program("sample2(ints, 1, x: 2)", true),
+        "operator/operator.no_candidate",
+    );
+    rejects(
+        &program("sample2(ints, 1, 2)", true),
+        "operator/operator.no_candidate",
+    );
+    rejects(
+        &program("sample2(ints, 1, x: 2)", false),
+        "type/pack.cardinality",
+    );
+}
