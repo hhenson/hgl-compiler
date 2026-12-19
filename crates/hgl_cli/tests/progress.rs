@@ -279,3 +279,49 @@ fn the_json_summary_counts_the_expected_errors_the_document_holds() {
     assert_eq!(summary["event"], "summary", "{stderr}");
     assert_eq!(summary["diagnostics"], 2, "{stderr}");
 }
+
+/// A form the option gives is taken, and `HGL_PROGRESS` is then not
+/// read; nor is it by a command that shows no progress, such as the
+/// build's helper. A command that reads it says when it is unknown.
+#[test]
+fn a_form_the_option_gives_is_taken_whatever_the_variable_holds() {
+    let root = scratch("variable");
+    let file = write(&root, "calc.hgl", CALC);
+    let unknown = [(PROGRESS, "unknown")];
+    let given = hgl_with(&["check", "--progress", "off", &file], &unknown);
+    assert_eq!(given.status.code(), Some(0), "{}", text(&given.stderr));
+    assert_eq!(text(&given.stderr), "");
+    let read = hgl_with(&["check", &file], &unknown);
+    assert_eq!(read.status.code(), Some(2), "{}", text(&read.stderr));
+    assert!(
+        text(&read.stderr).starts_with("hgl: invalid value 'unknown' for HGL_PROGRESS"),
+        "{}",
+        text(&read.stderr)
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let parent = std::process::id().to_string();
+        let helper = hgl_with(&["native-build-child", &parent, "true", "--"], &unknown);
+        assert_eq!(helper.status.code(), Some(0), "{}", text(&helper.stderr));
+    }
+}
+
+/// A message a command prints as it ends comes after the line of the
+/// phase it ended in, not before it: `run` of a program with no
+/// application.
+#[test]
+fn an_error_follows_the_line_of_the_phase_it_ended() {
+    let root = scratch("error_order");
+    let file = write(&root, "calc.hgl", CALC);
+    let output = hgl_with(&["run", &file], &[(PROGRESS, "plain")]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = text(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    let [reading, checking, error, done] = lines.as_slice() else {
+        panic!("{stderr}");
+    };
+    assert!(reading.starts_with("hgl: reading: 1 file"), "{stderr}");
+    assert!(checking.starts_with("hgl: checking ("), "{stderr}");
+    assert_eq!(*error, "hgl: the program has no application to run");
+    assert!(done.starts_with("hgl: done: "), "{stderr}");
+}

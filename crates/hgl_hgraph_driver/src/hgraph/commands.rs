@@ -309,6 +309,7 @@ fn bundled_debug_source(name: &str) -> Option<String> {
 }
 
 pub(super) fn build_error(reason: String) -> ExitCode {
+    hgl_driver::progress::end();
     eprintln!("hgl: {reason}");
     ExitCode::from(EXIT_FAILED)
 }
@@ -319,10 +320,12 @@ fn runnable_application<'a>(
     debug: bool,
 ) -> Result<&'a plan::Application, ExitCode> {
     let Some(application) = program.applications.iter().find(|app| app.path == path) else {
+        hgl_driver::progress::end();
         eprintln!("hgl: the target wrote no application `{path}`");
         return Err(ExitCode::from(EXIT_FAILED));
     };
     if let Some(reason) = &application.blocked {
+        hgl_driver::progress::end();
         eprintln!("{reason}");
         if !debug {
             println!(
@@ -364,6 +367,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
     if let Some(directory) = arguments.debug_build.as_deref() {
         return match legacy_debug(&request, directory) {
             Ok(launch) => {
+                hgl_driver::progress::end();
                 println!("{launch}");
                 ExitCode::SUCCESS
             }
@@ -480,6 +484,7 @@ pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
             return status;
         }
     }
+    hgl_driver::progress::end();
     let compile_commands = if arguments.compile_commands {
         match session.compile_commands() {
             Ok(path) => Some(path),
@@ -600,6 +605,7 @@ fn build_description(
 /// run has stopped, a line for each publication (core's CRUN-8), or why
 /// it failed (CRUN-6: "A run that failed has no output") or was not run.
 fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
+    hgl_driver::progress::end();
     match ran {
         RanApplication::Stopped { output, by_host } => {
             let how = if by_host { " until it was stopped" } else { "" };

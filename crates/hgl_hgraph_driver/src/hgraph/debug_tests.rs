@@ -165,6 +165,9 @@ pub(super) fn run(
         Ok(plan) => plan,
         Err(status) => return status,
     };
+    // What is printed follows the last phase's line, also where the
+    // plan was reused or selects no native case.
+    hgl_driver::progress::end();
     match serde_json::to_string(&plan) {
         Ok(json) => {
             println!("{json}");

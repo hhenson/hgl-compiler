@@ -23,6 +23,7 @@ pub const CORE_MODULE: &str = Program::CORE;
 /// Read the original bytes. The lexer diagnoses non-UTF-8 source (LEX-16).
 pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
     fs::read(path).map_err(|error| {
+        progress::end();
         eprintln!("hgl: cannot read {}: {error}", path.display());
         ExitCode::from(EXIT_FAILED)
     })
@@ -70,10 +71,12 @@ pub fn discover_sources(
         }
         let contains_source =
             walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
+                progress::end();
                 eprintln!("hgl: cannot read {}: {error}", root.display());
                 ExitCode::from(EXIT_FAILED)
             })?;
         if !contains_source {
+            progress::end();
             eprintln!("hgl: no .hgl file under {}", root.display());
             return Err(ExitCode::from(EXIT_FAILED));
         }
@@ -307,6 +310,7 @@ fn parse_sources_inner(
             _ => sources.add_bytes(name, bytes.clone()),
         }
         .map_err(|error| {
+            progress::end();
             eprintln!("hgl: {error}");
             ExitCode::from(EXIT_FAILED)
         })?;
@@ -347,6 +351,7 @@ fn parse_sources_inner(
             let file = match sources.add(name, text) {
                 Ok(file) => file,
                 Err(error) => {
+                    progress::end();
                     eprintln!("hgl: {error}");
                     return Err(ExitCode::from(EXIT_FAILED));
                 }

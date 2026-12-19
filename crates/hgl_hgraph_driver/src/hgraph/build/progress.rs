@@ -101,6 +101,8 @@ pub(super) struct Steps {
     /// Whether the compile whose status line was read last is still to
     /// be confirmed: it succeeded unless the next line is `FAILED:`.
     unconfirmed: bool,
+    /// The steps shown running last, in the phase shown.
+    running: usize,
 }
 
 /// Adds the arguments of a dry run to `command`, a launch of Ninja: it
@@ -168,6 +170,7 @@ impl Steps {
             linking: false,
             objects,
             unconfirmed: false,
+            running: 0,
         }
     }
 
@@ -192,7 +195,9 @@ impl Steps {
             Some(Kind::Link) => self.linked += 1,
             None => {}
         }
-        self.show(line.running);
+        // Ninja prints a step's status line before it stops counting the
+        // step as running.
+        self.show(line.running.saturating_sub(1));
         format!("[{}/{}] {}", line.finished, line.total, line.description)
     }
 
@@ -205,14 +210,17 @@ impl Steps {
     }
 
     /// Moves the phases on to the steps that have ended, with `running`
-    /// steps still running.
+    /// steps still running. A phase shows no more running than it has
+    /// steps left: those beyond are of the next phase.
     fn show(&mut self, running: usize) {
         let Some(planned) = self.planned else {
+            self.running = running;
             progress::advance(Phase::Compiling, self.ended, Some(running));
             return;
         };
         if !self.linking {
-            progress::advance(Phase::Compiling, self.ended, Some(running));
+            self.running = running.min(planned.compiles.saturating_sub(self.ended));
+            progress::advance(Phase::Compiling, self.ended, Some(self.running));
             // Linking begins when every compile has ended, failed or not:
             // with `-k 0` Ninja then runs each link that does not need a
             // failed unit, maybe none. A link that ended while units
@@ -223,7 +231,8 @@ impl Steps {
             }
         }
         if self.linking {
-            progress::advance(Phase::Linking, self.linked, Some(running));
+            self.running = running.min(planned.links.saturating_sub(self.linked));
+            progress::advance(Phase::Linking, self.linked, Some(self.running));
         }
     }
 
@@ -310,6 +319,22 @@ mod tests {
             (steps.ended, steps.compiled, steps.failed, steps.linked),
             (2, 1, 1, 0)
         );
+    }
+
+    /// Ninja counts the step a status line reports among those running.
+    /// Running steps beyond a phase's last are not shown in it.
+    #[test]
+    fn the_step_a_line_reports_is_not_shown_running() {
+        let mut two = steps(2, 1);
+        two.line("[hgl 1/3 2] compile modules/a.cpp");
+        assert_eq!(two.running, 1);
+        // The last compile, failed: linking begins with nothing running.
+        two.line("[hgl 2/3 1] compile entries/main.cpp");
+        two.line("FAILED: [code=1] obj/entries/main.o");
+        assert_eq!((two.linking, two.running), (true, 0));
+        let mut one = steps(1, 1);
+        one.line("[hgl 1/2 3] compile modules/a.cpp");
+        assert_eq!((one.linking, one.running), (true, 1));
     }
 
     /// Ninja prints a failed step's status line, then `FAILED:`.

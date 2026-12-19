@@ -73,6 +73,33 @@ impl Mode {
     }
 }
 
+/// The variable that gives the form where `--progress` does not.
+pub const VARIABLE: &str = "HGL_PROGRESS";
+
+/// The form the option gave, `given`, or else the one [`VARIABLE`]
+/// gives, or else [`Mode::Auto`]. The variable is read only for a
+/// command that shows progress, and only where the option gave none,
+/// so a value the option replaces is never an error.
+pub fn chosen(given: Option<Mode>) -> Result<Mode, String> {
+    chosen_from(given, std::env::var_os(VARIABLE))
+}
+
+/// [`chosen`], with `variable` the value of [`VARIABLE`].
+fn chosen_from(given: Option<Mode>, variable: Option<std::ffi::OsString>) -> Result<Mode, String> {
+    match (given, variable) {
+        (Some(mode), _) => Ok(mode),
+        (None, None) => Ok(Mode::Auto),
+        (None, Some(value)) => {
+            let value = value.to_string_lossy();
+            Mode::from_str(&value, false).map_err(|_| {
+                format!(
+                    "invalid value '{value}' for {VARIABLE}: it is one of auto, live, plain, json, off"
+                )
+            })
+        }
+    }
+}
+
 /// Installs the reporter for a command, in the form `mode` comes to;
 /// none where `quiet` is set or the form is off. `json` says whether
 /// the command's own output is JSON.
@@ -225,28 +252,45 @@ struct Live {
     drawn: Option<Instant>,
 }
 
-impl Sink for Live {
-    fn update(&mut self, status: &Status) {
+impl Live {
+    /// What to write to the terminal for `status`, if anything.
+    fn text(&mut self, status: &Status) -> Option<String> {
+        // `\r` goes back to the start of the line and `ESC [2K` clears
+        // it, so the new text replaces the old.
+        const REDRAW: &str = "\r\x1b[2K";
         // An application writes to the same terminal while it runs, so
         // its phase has a line of its own and is not drawn in place.
         let in_place = status.phase != Phase::Running;
         match status.step {
+            // Only a line drawn in place is cleared: what else is on the
+            // terminal's line, such as an application's last output, is
+            // kept.
             Step::End => {
-                say(&format!("\r\x1b[2K{}\n", line(status)));
-                self.drawn = None;
+                let clear = if self.drawn.take().is_some() {
+                    REDRAW
+                } else {
+                    ""
+                };
+                Some(format!("{clear}{}\n", line(status)))
             }
-            Step::Begin if !in_place => say(&started(status)),
-            Step::Advance if !in_place => {}
+            Step::Begin if !in_place => Some(started(status)),
+            Step::Advance if !in_place => None,
             // A phase shorter than this is not drawn in place: an error
             // printed as a command starts stays on a line of its own.
-            Step::Begin | Step::Advance if status.elapsed < LIVE_AFTER => {}
-            Step::Advance if self.drawn.is_some_and(|drawn| drawn.elapsed() < LIVE_EVERY) => {}
+            Step::Begin | Step::Advance if status.elapsed < LIVE_AFTER => None,
+            Step::Advance if self.drawn.is_some_and(|drawn| drawn.elapsed() < LIVE_EVERY) => None,
             Step::Begin | Step::Advance => {
-                // `\r` goes back to the start of the line and `ESC [2K`
-                // clears it, so the new text replaces the old.
-                say(&format!("\r\x1b[2K{}", line(status)));
                 self.drawn = Some(Instant::now());
+                Some(format!("{REDRAW}{}", line(status)))
             }
+        }
+    }
+}
+
+impl Sink for Live {
+    fn update(&mut self, status: &Status) {
+        if let Some(text) = self.text(status) {
+            say(&text);
         }
     }
 
@@ -368,6 +412,42 @@ mod tests {
         assert_eq!(
             line(&status(Phase::Testing, Step::End, 1, Some(1))),
             "hgl: testing: 1 of 1 case (3.20s)"
+        );
+    }
+
+    /// The end of a phase clears the line only where one was drawn in
+    /// place: an application's last output on that line is kept.
+    #[test]
+    fn a_live_end_clears_only_a_line_it_drew() {
+        let mut live = Live::default();
+        let ran = status(Phase::Running, Step::End, 0, None);
+        assert_eq!(live.text(&ran).as_deref(), Some("hgl: running (3.20s)\n"));
+        let compiling = status(Phase::Compiling, Step::Advance, 4, Some(9));
+        assert_eq!(
+            live.text(&compiling).as_deref(),
+            Some("\r\x1b[2Khgl: compiling... 4 of 9 units, 2 running (3.20s)")
+        );
+        let ended = status(Phase::Compiling, Step::End, 9, Some(9));
+        assert_eq!(
+            live.text(&ended).as_deref(),
+            Some("\r\x1b[2Khgl: compiling: 9 of 9 units (3.20s)\n")
+        );
+        assert_eq!(
+            live.text(&ended).as_deref(),
+            Some("hgl: compiling: 9 of 9 units (3.20s)\n")
+        );
+    }
+
+    #[test]
+    fn the_option_is_taken_over_the_variable_which_is_then_not_read() {
+        let unknown = Some("unknown".into());
+        assert_eq!(chosen_from(Some(Mode::Off), unknown.clone()), Ok(Mode::Off));
+        assert_eq!(chosen_from(None, Some("plain".into())), Ok(Mode::Plain));
+        assert_eq!(chosen_from(None, None), Ok(Mode::Auto));
+        let error = chosen_from(None, unknown).unwrap_err();
+        assert!(
+            error.starts_with("invalid value 'unknown' for HGL_PROGRESS"),
+            "{error}"
         );
     }
 

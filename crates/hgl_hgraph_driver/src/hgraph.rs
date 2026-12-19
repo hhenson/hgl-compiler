@@ -55,6 +55,7 @@ impl TargetDriver for Hgraph {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
         let files = hgl_hgraph::transpile(program, &file_name, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
+        progress::end();
         if diagnostics.has_errors() {
             println!("nothing written: the {name} target does not write all of the program yet");
             return report(sources, diagnostics);
@@ -466,7 +467,11 @@ fn print_cases(cases: &[&TestCase], run: Result<(&BuildSession, &Description), &
         }));
         let libraries = sdk::library_path(description);
         let runs = launches.iter().map(|launch| launch.tests.len()).sum();
-        progress::begin_counted(Phase::Testing, runs);
+        // A run with no executable case to launch has no testing phase,
+        // as a cold run of the same selection has none.
+        if runs > 0 {
+            progress::begin_counted(Phase::Testing, runs);
+        }
         let launched = launch_all(
             &session.workspace,
             &launches,

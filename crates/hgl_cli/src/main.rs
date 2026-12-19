@@ -88,16 +88,12 @@ struct Cli {
 
     /// How `check`, `test`, `build` and `run` show their progress on
     /// standard error: live on a terminal, plain lines otherwise, JSON
-    /// events where the command writes JSON.
-    #[arg(
-        long,
-        value_enum,
-        value_name = "FORM",
-        global = true,
-        env = "HGL_PROGRESS",
-        default_value_t
-    )]
-    progress: progress::Mode,
+    /// events where the command writes JSON. Where it is not given,
+    /// `HGL_PROGRESS` gives it, and otherwise it is `auto`.
+    // The variable is read in `progress::chosen`, not by clap, which
+    // would reject a value the option replaces.
+    #[arg(long, value_enum, value_name = "FORM", global = true)]
+    progress: Option<progress::Mode>,
 }
 
 impl Command {
@@ -459,7 +455,14 @@ enum Fragment {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Some(json) = cli.command.progress_json() {
-        progress::install(cli.progress, cli.quiet, json);
+        match progress::chosen(cli.progress) {
+            Ok(mode) => progress::install(mode, cli.quiet, json),
+            Err(message) => {
+                eprintln!("hgl: {message}");
+                // As clap ends on a value it does not know.
+                return ExitCode::from(2);
+            }
+        }
     }
     let status = match cli.command {
         Command::Tokens(arguments) => tokens(&arguments),

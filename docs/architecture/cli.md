@@ -33,7 +33,8 @@ draws it. Standard output is unchanged.
 | Running test cases on the target | `testing` | cases |
 
 `--progress FORM` (or `HGL_PROGRESS=FORM`; the option wins) chooses the
-form. `--quiet` (`-q`) shows none; diagnostics, results and the exit
+form. The variable is read only where the option is not given, and only
+by a command that shows progress; an unknown value is then an error. `--quiet` (`-q`) shows none; diagnostics, results and the exit
 status are unchanged.
 
 | Form | What |
