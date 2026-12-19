@@ -1041,3 +1041,121 @@ fn a_forwarded_tuple_of_one_width_is_held_to_the_function_types_bound() {
         "{wide:?}"
     );
 }
+
+/// A callee `sample` over the pack `Ps` with the parameters written, and a
+/// `probe` with its own generics and parameters that calls it.
+fn probe_of(
+    requires: &str,
+    sample: &str,
+    generics: &str,
+    parameters: &str,
+    arguments: &str,
+) -> String {
+    format!(
+        "module m\nconst fn sample<R, ...Ps>({sample}) -> bool{requires} => true\nconst fn probe<{generics}>({parameters}) -> bool => sample({arguments})\n"
+    )
+}
+
+#[test]
+fn a_nested_empty_pack_takes_no_place_in_what_a_function_settles() {
+    // GEN-10, FN-17 (#1771): the types a leading function settles, a
+    // tuple's or function's that binds the pack whole, and a later tuple
+    // that binds it all read `tuple<...Vs, f64>` as `tuple<f64>` for
+    // `Vs{0}`.
+    // A leading function settles the first type; `h` is held to the pack.
+    accepts(&probe_of(
+        "",
+        "f: const fn(...{Ps}) -> R, xs: tuple<...Ps>, h: const fn(...{Ps}) -> R",
+        "...Vs{0}, ...Us{1}",
+        "g: const fn(x: tuple<...Vs, f64>, ...{Us}) -> f64, x: tuple<tuple<f64>, i64>, h: const fn(x: tuple<f64>, y: i64) -> f64",
+        "g, x, h",
+    ));
+    // A function first types the tuple literal beside it.
+    accepts(&probe_of(
+        "",
+        "f: const fn(...{Ps}) -> R, xs: tuple<...Ps>",
+        "...Vs{0}",
+        "g: const fn(x: tuple<...Vs, f64>) -> f64",
+        "g, ((2,),)",
+    ));
+    // A later tuple that binds the pack whole.
+    accepts(&probe_of(
+        "",
+        "xs: tuple<...Ps>, ys: tuple<...Ps>, f: const fn(...{Ps}) -> R",
+        "...Vs{0}",
+        "b: tuple<tuple<...Vs, list<i64>>>, g: const fn(x: tuple<list<i64>>) -> f64",
+        "(([],),), b, g",
+    ));
+    // The pack read in a requirement is the tuple without the empty pack.
+    let requires = " requires any k in arg_keys(Ps) { Ps[k] == tuple<f64> }";
+    for first in [true, false] {
+        let (sample, arguments) = if first {
+            ("f: const fn(...{Ps}) -> R, xs: tuple<...Ps>", "g, x")
+        } else {
+            ("xs: tuple<...Ps>, f: const fn(...{Ps}) -> R", "x, g")
+        };
+        accepts(&probe_of(
+            requires,
+            sample,
+            "...Vs{0}",
+            "g: const fn(x: tuple<...Vs, f64>) -> f64, x: tuple<tuple<f64>>",
+            arguments,
+        ));
+    }
+}
+
+#[test]
+fn a_tuple_keeps_the_names_of_a_function_that_matches_it_past_an_empty_pack() {
+    // GEN-10, FN-17 (#1771): the function's input `x` names the pack's
+    // type once its empty pack is left out; another name does not match.
+    let requires = " requires any k in arg_keys(Ps) { k == \"x\" }";
+    let program = |name: &str| {
+        probe_of(
+            requires,
+            "xs: tuple<...Ps>, f: const fn(...{Ps}) -> R",
+            "...Vs{0}",
+            &format!("g: const fn({name}: tuple<...Vs, f64>) -> f64, x: tuple<tuple<f64>>"),
+            "x, g",
+        )
+    };
+    accepts(&program("x"));
+    rejects(&program("y"), "constraint/requires.unmet");
+}
+
+#[test]
+fn a_position_past_the_last_a_pack_can_count_is_not_settled() {
+    // GEN-10: widths that sum past `u64` settle no position, and the
+    // comparison does not overflow counting one.
+    for tuple in [
+        "tuple<...Vs, ...Vs, ...Vs, str>",
+        "tuple<str, ...Vs, ...Vs, ...Vs>",
+        "tuple<...Vs, str>",
+    ] {
+        for first in [true, false] {
+            let program = shared(
+                first,
+                "",
+                "...Us, ...Vs{9223372036854775807}",
+                &format!("g: const fn(...{{Us}}) -> f64, x: {tuple}"),
+            );
+            // The program is read to its end; the findings are not the point.
+            findings(&program);
+        }
+    }
+}
+
+#[test]
+fn a_type_after_a_pack_of_one_width_is_told_once() {
+    // GEN-10: where the length is settled, the type the end names is not
+    // told again as one between packs.
+    let program = shared(
+        false,
+        "",
+        "...Vs{1}",
+        "g: const fn(f64, i64) -> f64, x: tuple<...Vs, str>",
+    );
+    let checked = check(&[("m.hgl", &program)]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("ending in `str`"), "{}", checked.report);
+    assert!(!message.contains("at index 1"), "{}", checked.report);
+}

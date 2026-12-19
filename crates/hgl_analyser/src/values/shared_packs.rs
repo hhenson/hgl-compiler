@@ -132,7 +132,7 @@ impl Shape {
                 let back = shape
                     .back
                     .iter()
-                    .filter_map(|(from_end, _)| length.checked_sub(from_end + 1));
+                    .filter_map(|(from_end, _)| length.checked_sub(from_end.checked_add(1)?));
                 front.chain(back).collect::<Vec<_>>()
             };
             return positions(self)
@@ -155,7 +155,7 @@ impl Shape {
     /// The type this source settles at `position` of a pack of `length`.
     fn known(&self, position: u64, length: u64) -> Option<&Type> {
         at(&self.front, position).or_else(|| {
-            let from_end = length.checked_sub(position + 1)?;
+            let from_end = length.checked_sub(position.checked_add(1)?)?;
             at(&self.back, from_end)
         })
     }
@@ -202,9 +202,16 @@ impl Shape {
         } else {
             &self.back[suffix.len()..]
         };
+        // Where the length is settled, a position the end already names is
+        // not told twice.
+        let covered = match high {
+            Some(high) if high == low => low.saturating_sub(suffix.len() as u64),
+            _ => u64::MAX,
+        };
         let between =
             self.front[prefix.len()..]
                 .iter()
+                .filter(|(position, _)| *position < covered)
                 .map(|(position, ty)| format!(", with `{ty}` at index {position}"))
                 .chain(from_end.iter().map(|(from_end, ty)| {
                     format!(", with `{ty}` at index {from_end} from the end")
@@ -366,7 +373,8 @@ impl Typer<'_> {
             let bounded = callbacks.iter().filter_map(Callback::exact).any(|exact| {
                 exact.forwarded_from.is_none() && exact.types.len() == pack.types.len()
             });
-            return (equal.unwrap_or(pack), bounded);
+            let bound = equal.map_or(pack, |bound| self.without_nested_splices(bound));
+            return (bound, bounded);
         }
         // A forwarded tuple that binds the pack stays as it is; the
         // functions after it have been held to it above (GEN-2).
@@ -383,7 +391,7 @@ impl Typer<'_> {
         match lead.and_then(|callback| callback.bound().map(|bound| (callback, bound))) {
             Some(_) if said && pack.forwarded_from.is_some() => (pack, false),
             // A function that forwards a pack read no count.
-            Some((callback, bound)) => (bound, !callback.zero_tail),
+            Some((callback, bound)) => (self.without_nested_splices(bound), !callback.zero_tail),
             None => (pack, false),
         }
     }
@@ -413,7 +421,7 @@ impl Typer<'_> {
         for reflected in leading {
             for (position, settled) in reflected.types.iter().enumerate().take(known) {
                 if !claimed[position] && whole(settled) {
-                    pack.types[position] = settled.clone();
+                    pack.types[position] = self.without_empty_splices_in(settled);
                     claimed[position] = true;
                 }
             }
@@ -458,6 +466,15 @@ impl Typer<'_> {
                 .any(|element| self.is_empty_splice(element) || self.has_empty_splices_in(element)),
             _ => false,
         }
+    }
+
+    /// The pack with the empty splices of the tuples in its types left out,
+    /// the types and names it has otherwise kept (GEN-10).
+    fn without_nested_splices(&self, mut pack: TypePackArgument) -> TypePackArgument {
+        for ty in &mut pack.types {
+            *ty = self.without_empty_splices_in(ty);
+        }
+        pack
     }
 
     /// The pack without its empty splices, those of the tuples in its types
@@ -521,10 +538,9 @@ impl Typer<'_> {
             .iter()
             .find_map(|(slot, pattern, actual)| {
                 let types = pack_of(shared, pattern, actual, at)?;
-                Some((
-                    TypePackArgument::positional(pack.parameter, types),
-                    Some(*slot),
-                ))
+                // A splice no length can fill takes no place there either.
+                let tuple = TypePackArgument::positional(pack.parameter, types);
+                Some((self.without_empty_splices(tuple), Some(*slot)))
             })
             .unwrap_or((pack, tuple))
     }
@@ -555,13 +571,21 @@ impl Typer<'_> {
             let mut found = Vec::new();
             let mut position = 0u64;
             for ty in types {
+                // A position that cannot be counted past is not told; the
+                // widths so far already fill a pack of any length.
+                if position == u64::MAX {
+                    break;
+                }
                 if !self.is_pack_marker(ty) {
                     found.push((position, ty.clone()));
                 }
                 let Some(width) = width(ty) else {
                     break;
                 };
-                position = position.saturating_add(width);
+                let Some(next) = position.checked_add(width) else {
+                    break;
+                };
+                position = next;
             }
             found
         };
