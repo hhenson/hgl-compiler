@@ -751,20 +751,27 @@ impl<'a> Typer<'a> {
             // GEN-5 A6: the operator's `requires` can rule out a form of a
             // bare candidate parameter that a bare public parameter's slot
             // takes. Each such candidate parameter, by where it is
-            // declared, with the public parameter it stands for.
+            // declared, with the public parameter it stands for. GEN-2: the
+            // call binds a public generic from its place first, then from
+            // the first public parameter that names it, so the candidate
+            // parameter stands for it only where that parameter is the
+            // first and the place does not bind it (#1834).
             let public_condition = operator_declaration.requirement(program);
-            let public_names: Vec<(Location, (Location, &str))> = public
-                .parameters
-                .iter()
-                .zip(public.candidate_parameters(signature))
-                .filter_map(|(parameter, slot)| {
-                    let Type::Parameter { at: public_at, .. } = &parameter.ty else {
+            let mut by_place = vec![None; public.generics.len()];
+            from_place(public, wanted.place, &mut by_place);
+            let slots: Vec<Option<usize>> = public.candidate_parameters(signature).collect();
+            let public_names: Vec<(Location, (Location, &str))> = (public.generics.iter())
+                .zip(&by_place)
+                .filter(|(_, placed)| placed.is_none())
+                .filter_map(|(named, _)| {
+                    let (parameter, slot) = (public.parameters.iter().zip(&slots))
+                        .find(|(parameter, _)| mentions(&parameter.ty, &[named.at]))?;
+                    if !matches!(&parameter.ty, Type::Parameter { at, .. } if *at == named.at) {
+                        return None;
+                    }
+                    let Type::Parameter { at, .. } = &signature.parameters.get((*slot)?)?.ty else {
                         return None;
                     };
-                    let Type::Parameter { at, .. } = &signature.parameters.get(slot?)?.ty else {
-                        return None;
-                    };
-                    let named = public.generics.iter().find(|g| g.at == *public_at)?;
                     Some((*at, (named.at, named.name.as_str())))
                 })
                 .collect();

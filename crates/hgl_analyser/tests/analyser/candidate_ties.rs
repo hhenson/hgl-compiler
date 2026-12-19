@@ -2761,6 +2761,33 @@ fn a_nullable_tie_holds_in_a_nested_public_requirement_through_its_pack() {
     }
 }
 
+/// GEN-3, GEN-5 A6, GEN-16, GEN-17: `strip_null` of a pack entry asks the
+/// entry the read gives, as the `types` form does. `strip_null(list<str?>)`
+/// is that `list<str?>`, which ties `marked`, by type and by key (#1903).
+#[test]
+fn a_nullable_tie_holds_in_a_stripped_pack_entry() {
+    let marked = marked_tied_on("list<str?>", "list<str>");
+    for requirement in [
+        "each E in types(Ts) { marked(Grade, strip_null(E)) }",
+        "each k in arg_keys(Ts) { marked(Grade, strip_null(Ts[k])) }",
+    ] {
+        let check = |argument: &str| {
+            module(&format!(
+                "{marked}operator via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool\n    \
+                     requires {requirement}\n\
+                 impl const fn via<A, ...Ts>(a: A, rest: tuple<...Ts>) -> bool => true\n\
+                 operator describe<A>(a: A) -> i64\n\
+                 impl const fn describe<A>(a: A) -> i64 requires via(i64, tuple<list<A>, bool>) => 31\n\
+                 const fn use_it(a: {argument}) -> i64? => describe(a)\n"
+            ))
+        };
+        let checked = check("str?");
+        assert!(no_candidate(&checked), "{requirement}: {}", checked.report);
+        let checked = check("str");
+        assert!(!checked.rejected, "{requirement}: {}", checked.report);
+    }
+}
+
 /// GEN-5, GEN-10, GEN-16, GEN-17, ERR-12: a nested operator's pack keeps
 /// the entries the outer reads give it where its candidate splits the
 /// tuple into a scalar and a pack of its own. `via(tuple<X, bool>)` fails
@@ -2827,6 +2854,95 @@ fn a_result_arrow_does_not_mask_a_nullable_tie_through_a_public_pack() {
         assert!(!checked.rejected, "{asked:?}: {}", checked.report);
     }
     let checked = check(("T, ...Ts", "T"), ("A", " -> tuple<A, bool>?"), "str?");
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5, GEN-10, GEN-16: a result arrow that binds a nested operator's
+/// public scalar does not hide the tie the read of that scalar meets, as
+/// it does not for a public pack (#1902). `via(A) -> Boxed<A>` with
+/// `A = str?` ties `marked(Grade, str?)` with or without the arrow, and in
+/// the tuple-captured form; a `str` is the accepting control.
+#[test]
+fn a_result_arrow_does_not_mask_a_nullable_tie_through_a_public_scalar() {
+    let check = |via: &str, asked: &str, argument: &str| {
+        let marked = marked_tied_on("str?", "str");
+        module(&format!(
+            "{marked}struct Boxed<T> {{\n    value: T\n}}\n\
+             {via}\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {asked} => 31\n\
+             const fn use_it(a: {argument}) -> i64? => describe(a)\n"
+        ))
+    };
+    let scalar = "operator via<T>(t: T) -> Boxed<T> requires marked(Grade, T)\n\
+         impl const fn via<T>(t: T) -> Boxed<T> => Boxed(value: t)\n";
+    let captured = "operator via<T, ...Ts>(t: tuple<T, ...Ts>) -> tuple<T, ...Ts>?\n    \
+             requires marked(Grade, T)\n\
+         impl const fn via<T, ...Ts>(t: tuple<T, ...Ts>) -> tuple<T, ...Ts>? => null\n";
+    for (via, asked) in [
+        (scalar, "via(A) -> Boxed<A>"),
+        (scalar, "via(A)"),
+        (captured, "via(tuple<A, bool>) -> tuple<A, bool>?"),
+        (captured, "via(tuple<A, bool>)"),
+    ] {
+        let checked = check(via, asked, "str?");
+        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
+        let checked = check(via, asked, "str");
+        assert!(!checked.rejected, "{asked}: {}", checked.report);
+    }
+}
+
+/// GEN-2, GEN-5 A6, GEN-16: a nested tie leaves the outer read only where
+/// the candidate's conditions hold at that read, judged with the generics
+/// the read call binds: a result-bound `R` from the read result, and each
+/// generic from its first operand in parameter order. `R == str?` is
+/// false once read, so no disjunct answers the read and the tie refuses
+/// it; `R == str` holds once read and the second disjunct answers it.
+/// `via<X>(u: list<X>, t: X)` asked as `via(list<str?>, A)` binds
+/// `X = str?` from `u` at the read too, so its tie holds; without the tied
+/// disjunct the read is called for and `via(list<str?>, str)` answers it
+/// (#1886).
+#[test]
+fn a_nested_tie_is_judged_with_the_generics_the_read_binds() {
+    let marked = marked_tied_on("tuple<str?, i64, bool>", "tuple<str, i64, bool>");
+    let check = |via: &str, asked: &str, argument: &str| {
+        module(&format!(
+            "{marked}operator ok_str<T>(t: T) -> bool\n\
+             impl const fn ok_str(t: str) -> bool => true\n\
+             {via}\
+             operator describe<A>(a: A) -> i64\n\
+             impl const fn describe<A>(a: A) -> i64 requires {asked} => 31\n\
+             const fn use_it(a: {argument}) -> i64? => describe(a)\n"
+        ))
+    };
+    let result_bound = |second: &str, beside: &str| {
+        format!(
+            "operator via<T, R>(t: T) -> tuple<R>?\n\
+             impl const fn via<T, R>(t: T) -> tuple<R>?\n    \
+                 requires (R == str? && marked(Grade, tuple<T, i64, bool>)) || ({second} && ok_str(T)) => null\n\
+             {beside}"
+        )
+    };
+    let asked = "via(A) -> tuple<A>?";
+    let beside = "impl const fn via(t: str) -> tuple<str>? => null\n";
+    let checked = check(&result_bound("R == str?", beside), asked, "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(&result_bound("R == str?", beside), asked, "str");
+    assert!(!checked.rejected, "{}", checked.report);
+    let checked = check(&result_bound("R == str", ""), asked, "str?");
+    assert!(!checked.rejected, "{}", checked.report);
+    let ordered = |first: &str| {
+        format!(
+            "operator via<U, T>(u: U, t: T) -> bool\n\
+             impl const fn via<X>(u: list<X>, t: X) -> bool\n    \
+                 requires {first}(X == str && ok_str(X)) => true\n\
+             impl const fn via(u: list<str?>, t: str) -> bool => true\n"
+        )
+    };
+    let tied = "(X == str? && marked(Grade, tuple<X, i64, bool>)) || ";
+    let checked = check(&ordered(tied), "via(list<str?>, A)", "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = check(&ordered(""), "via(list<str?>, A)", "str?");
     assert!(!checked.rejected, "{}", checked.report);
 }
 
