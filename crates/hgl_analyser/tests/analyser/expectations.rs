@@ -816,6 +816,79 @@ fn a_pattern_only_a_line_reads_is_checked_in_its_instance() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// FN-20: "`expect` begins a clause ... `raises` and the code the line
+/// lists" are required. A line that writes no `raises`, or no code, is
+/// the parser's `syntax.expected_token` alone: the analyser reads the
+/// missing code as a gap, and panics no check (#1898).
+#[test]
+fn a_line_with_no_raises_is_the_parsers_report() {
+    for line in [
+        "expect x > 0",
+        "expect x > 0 raises",
+        "expect",
+        "expect raises \"order.lot\"",
+    ] {
+        let checked = common::check_broken(&[(
+            "m.hgl",
+            &module(&format!(
+                "const fn shown(x: i64) -> i64\n    {line}\n=> x\n"
+            )),
+        )]);
+        assert!(checked.findings.is_empty(), "{line}: {}", checked.report);
+        assert_eq!(
+            checked
+                .front_end_findings
+                .iter()
+                .map(|found| found.code.as_str())
+                .collect::<Vec<_>>(),
+            ["parse/syntax.expected_token"],
+            "{line}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-20, TIME-9: "A condition is no hook", so a node's condition borrows
+/// no endpoint: a spread of an input pack given to an `endpoint<T>`
+/// parameter is `endpoint.argument` in the instance, at the call that
+/// makes it, as a named input given there is.
+#[test]
+fn a_nodes_condition_borrows_no_spread_endpoint() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "native const fn held(input: endpoint<rolling_window<i64, 2, 1>>) -> bool\n",
+            "fn checked(tick: i64, items: ...rolling_window<i64, 2, 1>) -> bool\n",
+            "    expect held(...items) raises \"order.lot\"\n",
+            "{\n",
+            "    when modified(tick) { return true }\n",
+            "}\n",
+            "fn made(tick: i64, w: rolling_window<i64, 2, 1>) -> bool => checked(tick, w)\n",
+        )),
+    )]);
+    let limits = hgl_analyser::CallableLimits {
+        size: 200_000,
+        depth: 512,
+        growth: 64,
+    };
+    let mut emitted = hgl_diagnostics::Diagnostics::new();
+    let _ = hgl_analyser::monomorphise(&checked.program, limits, &mut emitted);
+    let found: Vec<_> = emitted
+        .as_slice()
+        .iter()
+        .filter(|report| report.code.as_str() == "endpoint.argument")
+        .map(|report| {
+            let source = checked.sources.file(report.primary.file);
+            format!(
+                "{} {:?}",
+                source.line_col(report.primary.span.start),
+                report.rule
+            )
+        })
+        .collect();
+    assert_eq!(found, ["9:61 Some(\"TIME-9\")"], "{emitted:?}");
+}
+
 /// FN-20, GEN-7 I3: "In the instance the call is of the type its
 /// selected candidate gives", and a line's use of it is checked there.
 /// `hgl check` reads the line in each instance its checks make: `==` of
