@@ -2254,3 +2254,45 @@ export const fn probe<...Us>(t: tuple<i64, bool, i64>, h: tuple<i64, bool>, g: c
         );
     }
 }
+
+#[test]
+fn an_impossible_forwarding_callback_is_reported_before_a_tuple() {
+    // GEN-10, GEN-17, FN-17, ERR-9: the callback cannot supply any
+    // admitted width, whether the tuple is open or fully written.
+    for first in [true, false] {
+        let program = |generic, template, tail, prefix, own, tuple| {
+            let f = format!("f: const fn(...{{Ps}}{template}) -> bool");
+            let given = "given: tuple<...Ps>";
+            let (params, args) = if first {
+                (format!("{f}, {given}"), "g, t")
+            } else {
+                (format!("{given}, {f}"), "t, g")
+            };
+            format!("module m
+const fn both<...Ps{generic}>({params}) -> bool => true
+export const fn probe<...Us{tail}, ...Vs>(g: const fn({prefix}...{{Us}}{own}) -> bool, t: tuple<{tuple}>) -> bool => both({args})\n")
+        };
+        let bad = &[("type/pack.cardinality", "g")];
+        let one = "a: i64, ";
+        let three = "a: i64, b: i64, c: i64, ";
+        accepts(&program("", "{0:3}", "", three, "", "...Vs"));
+        expect(&program("", "{0:2}", "", three, "", "...Vs"), bad);
+        expect(&program("{0:2}", "", "", three, "", "...Vs"), bad);
+        let bounded = |bound| {
+            program("", bound, "", one, "", "...Vs").replace("...Us, ...Vs>", "...Us, ...Vs{1:3}>")
+        };
+        accepts(&bounded("{3:*}"));
+        expect(&bounded("{4:*}"), bad);
+        expect(&program("", "{3:*}", "{0:1}", one, "", "...Vs"), bad);
+        expect(
+            &program("", "{3:*}", "{0:1}", one, "", "i64, i64, i64"),
+            bad,
+        );
+        expect(
+            &program("{3:*}", "", "{0:1}", one, "", "i64, i64, i64"),
+            bad,
+        );
+        expect(&program("", "", "{0:1}", "", "{2:3}", "i64"), bad);
+        accepts(&program("", "", "{0:1}", "", "{1:3}", "i64"));
+    }
+}

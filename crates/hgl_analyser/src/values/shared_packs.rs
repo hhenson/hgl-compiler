@@ -52,6 +52,16 @@ pub(super) enum Reflections {
     Open(Vec<TypePackArgument>),
 }
 
+/// GEN-10: a concrete callback already checked this generic width.
+fn concrete_checked(shared: &SharedPack<'_>, parameter: usize, width: u64) -> bool {
+    shared.reflections.iter().any(|pack| {
+        pack.parameter == parameter
+            && pack.reflected.is_some()
+            && pack.forwarded_from.is_none()
+            && pack.types.len() as u64 == width
+    })
+}
+
 /// A function argument whose type reflects the pack.
 struct Callback<'a> {
     /// Its parameter.
@@ -67,6 +77,14 @@ struct Callback<'a> {
 }
 
 impl Callback<'_> {
+    /// The receiver's function type, before applying the generic bound.
+    fn template<'a>(&self, shared: &'a SharedPack<'_>) -> Option<&'a crate::ReflectedPack> {
+        let Type::Function(function) = shared.patterns[self.slot] else {
+            return None;
+        };
+        function.named_pack.as_ref()
+    }
+
     /// The types it reflected, when the call settles all of them.
     fn exact(&self) -> Option<&TypePackArgument> {
         self.reflected.filter(|reflected| {
@@ -293,8 +311,37 @@ impl Typer<'_> {
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
     ) -> (TypePackArgument, bool) {
-        let at = shared.generics[pack.parameter].at;
-        let (pack, mut held, settled) = self.settle_sources(shared, pack);
+        let generic = &shared.generics[pack.parameter];
+        let mut callbacks = self.callbacks_of(shared, generic.at, pack.parameter);
+        // GEN-10, ERR-9: an impossible callback gives a tuple neither
+        // a place nor a width. Report it before comparing the sources.
+        let mut rejected = false;
+        callbacks.retain(|callback| {
+            let Some(reflection) = callback.reflected else {
+                return false;
+            };
+            if reflection.forwarded_from.is_none() {
+                return true;
+            }
+            let Some(template) = callback.template(shared) else {
+                return true;
+            };
+            let bounds = reflected_bounds(template, generic);
+            let range = intersect(callback.range, bounds);
+            if range.1.is_some_and(|high| high < range.0) {
+                let (low, high) = intersect(callback.range, template.bounds);
+                if high.is_some_and(|high| high < low)
+                    || !callback.zero_tail
+                    || !concrete_checked(shared, pack.parameter, callback.range.0)
+                {
+                    self.impossible_callback(callback.at, &generic.name);
+                }
+                rejected = true;
+                return false;
+            }
+            true
+        });
+        let (pack, mut held, settled) = self.settle_sources(shared, pack, &callbacks);
         // GEN-10: a function that forwards a pack of its own reflected no
         // count, so the width the call settled is held to the bounds here,
         // the function type's own among them, once. A forwarded tuple whose
@@ -315,10 +362,23 @@ impl Typer<'_> {
             }
         };
         if let Some(width) = width {
-            let callbacks = self.callbacks_of(shared, at, pack.parameter);
             held |= self.hold_callback_width(list, shared, pack.parameter, &callbacks, width);
+        } else if let Some(mut range) = settled {
+            // An open tuple can still rule out every width that the
+            // template admits, even though no single width was settled.
+            for callback in &callbacks {
+                let Some(template) = callback.template(shared) else {
+                    continue;
+                };
+                range = intersect(range, reflected_bounds(template, generic));
+                if range.1.is_some_and(|high| high < range.0) {
+                    self.impossible_callback(callback.at, &generic.name);
+                    rejected = true;
+                    break;
+                }
+            }
         }
-        (pack, held)
+        (pack, held || rejected)
     }
 
     /// GEN-10: a concrete callback has already checked the generic's
@@ -335,12 +395,7 @@ impl Typer<'_> {
         let generic = &shared.generics[parameter];
         // A concrete callback checked the count even if a different
         // input type subsequently ruled it out as a binding.
-        let mut held = shared.reflections.iter().any(|pack| {
-            pack.parameter == parameter
-                && pack.reflected.is_some()
-                && pack.forwarded_from.is_none()
-                && pack.types.len() as u64 == width
-        });
+        let mut held = concrete_checked(shared, parameter, width);
         for callback in callbacks {
             let Some(reflected) = callback.reflected else {
                 continue;
@@ -348,10 +403,7 @@ impl Typer<'_> {
             if reflected.forwarded_from.is_none() {
                 continue;
             }
-            let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied() else {
-                continue;
-            };
-            let Some(reflects) = &function.named_pack else {
+            let Some(reflects) = callback.template(shared) else {
                 continue;
             };
             let bounds = if held {
@@ -373,16 +425,11 @@ impl Typer<'_> {
         &mut self,
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
+        callbacks: &[Callback<'_>],
     ) -> (TypePackArgument, bool, Option<(u64, Option<u64>)>) {
         let at = shared.generics[pack.parameter].at;
         let name = shared.generics[pack.parameter].name.clone();
-        let callbacks = self.callbacks_of(shared, at, pack.parameter);
-        // ERR-9: a function argument that did not read as one reflects
-        // nothing, and its own error stands alone.
-        if !callbacks
-            .iter()
-            .any(|callback| callback.reflected.is_some())
-        {
+        if callbacks.is_empty() {
             return (pack, false, None);
         }
         // A splice no length can fill takes no place in the tuple (GEN-10).
@@ -412,7 +459,7 @@ impl Typer<'_> {
             _ => Vec::new(),
         };
         self.fit_leading(&mut pack, &leading);
-        let sources = self.sources_of(shared, &callbacks, &pack, tuple);
+        let sources = self.sources_of(shared, callbacks, &pack, tuple);
         let reported = self.hold_sources(&sources, &name);
         let range = Some(settled_range(&sources, &reported));
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
@@ -456,6 +503,17 @@ impl Typer<'_> {
         }
     }
 
+    /// GEN-10: no count of the other arguments can satisfy this callback.
+    fn impossible_callback(&mut self, at: Location, name: &str) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::PACK_CARDINALITY,
+            at,
+            format!("the forwarded bounds for pack `{name}` admit no length"),
+            "GEN-10",
+        ));
+    }
+
     /// GEN-2, GEN-17: keep the first complete binding even if another
     /// argument disagrees. A rejected callback supplies neither a binding
     /// nor a place for a later value (ERR-9).
@@ -475,16 +533,7 @@ impl Typer<'_> {
             if callback.reflected.is_some()
                 && callback.range.1.is_some_and(|high| high < callback.range.0)
             {
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::PACK_CARDINALITY,
-                    callback.at,
-                    format!(
-                        "the forwarded bounds for pack `{}` admit no length",
-                        generic.name
-                    ),
-                    "GEN-10",
-                ));
+                self.impossible_callback(callback.at, &generic.name);
                 return false;
             }
             callback.reflected.is_some()
@@ -508,10 +557,7 @@ impl Typer<'_> {
         // already checked the generic's bound on those values.
         let mut range = settled_range(&sources, &reported);
         for callback in &callbacks {
-            let Type::Function(function) = shared.patterns[callback.slot] else {
-                continue;
-            };
-            let Some(template) = &function.named_pack else {
+            let Some(template) = callback.template(shared) else {
                 continue;
             };
             let bounds = reflected_bounds(template, generic);
