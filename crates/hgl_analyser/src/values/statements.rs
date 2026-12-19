@@ -19,7 +19,7 @@ use super::results::{captured_binding, captured_output};
 use crate::hir::{
     BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Stmt, ValueCategory,
 };
-use crate::program::{DeclarationKind, LocalKind, RUN_CONFIG};
+use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::types::{NamedKind, Type};
 use crate::{codes, error, local_error};
 
@@ -270,7 +270,8 @@ impl<'a> Typer<'a> {
                 let mut bound = self.inject(node);
                 match bound.iter().position(|statement| {
                     matches!(statement, Stmt::Inject { local, .. }
-                        if self.flow.locals[*local].name == RUN_CONFIG)
+                        if self.flow.locals[*local].kind
+                            == LocalKind::Inject(Injectable::RunConfig))
                 }) {
                     Some(position) => bound.swap_remove(position),
                     None => self.unread(node),

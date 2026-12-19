@@ -10,7 +10,7 @@ Further passes belong beside it in `hgl_lower::optimise`.
 | Module | What it decides | Rules |
 | --- | --- | --- |
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
-| `instances`, `canonical`, `packs` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
+| `instances` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
 | `each` | Classifies composition loops. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-15 |
@@ -19,7 +19,15 @@ Further passes belong beside it in `hgl_lower::optimise`.
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
-| `calls` | What a parameter left out is given, and a field's default | UNIT-7, UNIT-8, TYPE-5 |
+| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 39 of them, in the lists `EACH`, `SELECTION` and `WIRE`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
+
+Three modules decide nothing. They re-export what the analyser decides, so
+that a target names it through lowering: `canonical`, the canonical text
+of a type and of a generic argument (`hgl_analyser::canonical`); `packs`,
+private, the parameter slots of an instance with packs
+(`hgl_analyser::pack_slots`, FN-8, GEN-10, FN-17); and `calls`, what a
+parameter left out is given and a field's default
+(`hgl_analyser::call_inputs`, UNIT-7, UNIT-8, TYPE-5).
 
 The analyser exports what it works out and a target would otherwise
 work out again: which declarations are sources (`Module::is_source`,

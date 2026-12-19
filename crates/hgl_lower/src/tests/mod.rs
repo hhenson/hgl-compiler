@@ -9,6 +9,7 @@ use hgl_source::SourceMap;
 
 mod copies;
 mod instances;
+mod nodes;
 mod selection;
 mod types;
 
