@@ -459,6 +459,113 @@ fn a_case_meets_other_modules_candidates_of_a_core_operator() {
     );
 }
 
+/// A module with a candidate of a core operator meets every case, and so
+/// do the modules it imports: an unrelated module's case is checked with
+/// both (UNIT-2, GEN-4b, TST-13).
+#[test]
+fn a_case_meets_what_a_core_operator_candidate_imports() {
+    let (status, stdout, stderr) = check_files(
+        "core_candidate_imports",
+        &[
+            (
+                "types.hgl",
+                "module demo.types\n\nexport const fn one() -> i64 => 1\n",
+            ),
+            (
+                "g.hgl",
+                concat!(
+                    "module demo.g\n\n",
+                    "use demo.types::{one}\n\n",
+                    "impl const fn add_(lhs: i64, rhs: str) -> i64 => one()\n",
+                ),
+            ),
+            (
+                "c.hgl",
+                concat!(
+                    "module demo.c\n\n",
+                    "# expect-error(type, \"type.mismatch\")\n",
+                    "const fn wrong() -> i64 => true\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// A `native impl` candidate of a core operator is a candidate as an
+/// `impl` one is, and meets every case (NATIVE-1, GEN-6, TST-13).
+#[test]
+fn a_case_meets_another_modules_native_candidate_of_a_core_operator() {
+    let (status, stdout, stderr) = check_files(
+        "native_core_candidate",
+        &[
+            (
+                "a.hgl",
+                "module demo.a\n\nnative impl const fn add_(lhs: i64, rhs: str) -> i64\n",
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "# expect-error(operator, \"operator.ambiguous\")\n",
+                    "const fn uses() -> i64 => 1 + \"x\"\n",
+                ),
+            ),
+            (
+                "c.hgl",
+                "module demo.c\n\nimpl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n",
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// GEN-6, TST-1: a module's candidate and a candidate in another
+/// module's test share an option, so the test with a candidate is kept
+/// beside the case of the importing module (TST-13).
+#[test]
+fn a_case_meets_another_modules_test_candidate() {
+    let (status, stdout, stderr) = check_files(
+        "test_candidate_across_modules",
+        &[
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "export operator taste<T>(value: T) -> i64\n",
+                    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
+                    "test generic_option {\n",
+                    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+                    "    assert true\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "use demo.a::{taste}\n\n",
+                    "# expect-error(operator, \"impl.option_kind\")\n",
+                    "impl const fn taste{mode: i64 = 4}(value: str) -> i64 => mode\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
 /// A case of core, given as source, is checked beside every module: here
 /// it is ambiguous only with another module's candidate (UNIT-11, GEN-6).
 #[test]

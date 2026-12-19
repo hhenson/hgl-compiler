@@ -68,11 +68,13 @@ case that does not match fails alone.
 Each case is checked beside its surviving module (TST-13): its own
 module, every module connected to it by a `use` either way round (UNIT-2,
 GEN-4b), and, when it uses the global store, every module that does
-(TIME-8). Core and every module that gives a core operator a candidate
-are with every case (UNIT-11, GEN-4b, GEN-6). A case of core or of such a
+(TIME-8). Core, every module that gives a core operator a candidate
+(`impl` or `native impl`), and every module such a module imports are with
+every case (UNIT-11, GEN-4b, GEN-6, NATIVE-1). A case of core or of such a
 module is checked beside the whole program. Tests and documentation
 examples of the other modules are left out, as they are private to their
-module (TST-1), but a test or file that may use the store stays. The links
+module (TST-1), but a test or file that may use the store stays, and so
+does a test that gives a candidate (GEN-6). The links
 are read from the syntax, and more is taken than is needed. The surviving
 source of each scope is analysed once, in the tests' view; a scope that is
 the whole program reuses the surviving source's analysis. Its cases are
