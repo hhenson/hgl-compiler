@@ -260,7 +260,9 @@ fn a_direct_call_is_given_its_child_through_a_reread_an_alias_and_a_nest() {
 /// is placed in each instance, an operation it requires answered there
 /// (GEN-2, GEN-7); a node's hook calls one that captures its state's
 /// snapshot and its input (TIME-1), and one that reads a field of an
-/// input whose other field has not ticked.
+/// input whose other field has not ticked. Each such read is wired in a
+/// function the eval targets: a trace is an argument of the eval's call
+/// and of no call inside it (TST-5).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn direct_anonymous_calls_run_on_the_sdk() {
@@ -327,6 +329,10 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "fn read_within(q: Quote) -> i64 {\n",
                 "    when valid(q.bid) { return (fn() -> i64 => (fn() -> i64 => q.bid)())() }\n",
                 "}\n",
+                "fn fed_bid(step: i64) -> i64 => read_bid(feed(step))\n",
+                "fn fed_looked(step: i64) -> i64 => read_looked(feed(step))\n",
+                "fn fed_aliased(step: i64) -> i64 => read_aliased(feed(step))\n",
+                "fn fed_within(step: i64) -> i64 => read_within(feed(step))\n",
                 "test the_calls_run {\n",
                 "    let x = Mixed(a: (1, 2), b: \"z\", c: 3)\n",
                 "    assert probe(x)\n",
@@ -344,10 +350,10 @@ fn direct_anonymous_calls_run_on_the_sdk() {
                 "    assert eval hooked(x: [1, 5]) == [2, 8]\n",
                 "}\n",
                 "test a_hook_reads_only_the_child {\n",
-                "    assert eval read_bid(feed(step: [3, 5])) == [10, 12]\n",
-                "    assert eval read_looked(feed(step: [7])) == [7]\n",
-                "    assert eval read_aliased(feed(step: [7])) == [7]\n",
-                "    assert eval read_within(feed(step: [7])) == [7]\n",
+                "    assert eval fed_bid(step: [3, 5]) == [10, 12]\n",
+                "    assert eval fed_looked(step: [7]) == [7]\n",
+                "    assert eval fed_aliased(step: [7]) == [7]\n",
+                "    assert eval fed_within(step: [7]) == [7]\n",
                 "}\n",
             )
         ),
