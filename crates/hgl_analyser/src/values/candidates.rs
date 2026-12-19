@@ -702,6 +702,25 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let clause = candidate.requirement(self.env.program);
+            // GEN-5 A6: the operator's `requires` is a condition of the
+            // candidate too. A public parameter it reads is decided by the
+            // candidate's parameter in that slot, so the generic parameters
+            // that one names may need another form (#1834).
+            let public_uses: Vec<Location> = operator_declaration
+                .requirement(program)
+                .iter()
+                .flat_map(|condition| condition.generic_reads(program))
+                .collect();
+            let publicly_read: Vec<&Type> = public
+                .parameters
+                .iter()
+                .zip(public.candidate_parameters(signature))
+                .filter(|(parameter, _)| mentions(&parameter.ty, &public_uses))
+                .filter_map(|(_, slot)| Some(&signature.parameters.get(slot?)?.ty))
+                .collect();
+            let publicly_decided: Vec<bool> = (signature.generics.iter())
+                .map(|generic| publicly_read.iter().any(|ty| mentions(ty, &[generic.at])))
+                .collect();
             let payload_parameters = if matches!(
                 forms,
                 ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
@@ -717,8 +736,10 @@ impl<'a> Typer<'a> {
                 signature
                     .generics
                     .iter()
-                    .map(|generic| {
+                    .zip(&publicly_decided)
+                    .map(|(generic, &publicly)| {
                         uses.contains(&generic.at)
+                            || publicly
                             || signature
                                 .parameters
                                 .iter()
@@ -732,17 +753,20 @@ impl<'a> Typer<'a> {
             };
             let condition = clause;
             // The parameters whose read a tie refused: a reading that keeps
-            // one whole is tried too.
-            let mut kept_whole = vec![false; signature.generics.len()];
-            let rejects_form = |generic: &GenericParameter, ty: &Type| {
-                let Some(condition) = &condition else {
-                    return false;
-                };
+            // one whole is tried too. GEN-5 A6, GEN-2: so is one that keeps
+            // whole a parameter the operator's `requires` reads. What that
+            // requirement makes of each form is told by the trial, with the
+            // operator's generics as the call binds them, from its place,
+            // each argument and any widening by a later one (#1834).
+            let mut kept_whole = publicly_decided;
+            // Whether `condition` does not hold with the generic parameter
+            // declared at `at`, and written `name`, of type `ty`.
+            let rejects = |condition: &SourceUse, (at, name): (Location, &str), ty: &Type| {
                 let partial: Condition = Condition {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
-                    type_of: &|name| (name == generic.name).then(|| ty.clone()),
+                    type_of: &|written| (written == name).then(|| ty.clone()),
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
                         (whole(&read.ty) && !names_parameter(&read.ty)).then(|| read.ty.clone())
@@ -751,7 +775,7 @@ impl<'a> Typer<'a> {
                     category: &|node, category| {
                         matches!(
                             program.binding_of(node.owner, node.used),
-                            Some(Binding::Local { at, .. }) if *at == generic.at && node.direct()
+                            Some(Binding::Local { at: bound, .. }) if *bound == at && node.direct()
                         )
                         .then(|| super::requirements::category_holds(program, ty, category))
                         .flatten()
@@ -760,18 +784,37 @@ impl<'a> Typer<'a> {
                 };
                 holds(condition, &partial) == Some(false)
             };
-            // Each queued alternative chooses one more result read. Try
-            // lower bounds in order and stop once they exceed an admitted
-            // read count (ERR-15).
+            let rejects_form = |generic: &GenericParameter, ty: &Type| {
+                (condition.as_ref())
+                    .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty))
+            };
+            // Each queued alternative that reads a result chooses one more
+            // result read; one that keeps a value whole chooses none, so a
+            // `T?` kept whole costs no result read. Try lower bounds in
+            // order, the queue kept in that order, and stop once they
+            // exceed an admitted read count, or one is admitted with none:
+            // no other reads fewer, nor as few otherwise (ERR-15). Each
+            // entry says whether it keeps a `T?` whole that the first
+            // reading reads.
             let mut trials = VecDeque::new();
-            let mut initial = Some((0, Vec::new()));
+            let mut initial = Some((0, Vec::new(), false));
             let mut best: Option<(Vec<usize>, Chosen)> = None;
             let mut possible_reads = None;
-            while let Some((at_least, mut trial)) = initial.take().or_else(|| trials.pop_front()) {
+            // Each parameter kept whole doubles the readings to try, so
+            // those that keep one are bounded as a tie's search is (GEN-5).
+            let mut kept_trials = 0usize;
+            while let Some((at_least, mut trial, kept)) =
+                initial.take().or_else(|| trials.pop_front())
+            {
                 if best
                     .as_ref()
-                    .is_some_and(|(reads, _)| at_least > reads.len())
+                    .is_some_and(|(reads, _)| reads.is_empty() || at_least > reads.len())
                 {
+                    break;
+                }
+                kept_trials += usize::from(kept);
+                if kept_trials > super::nullable_ties::MOST_KEPT_WHOLE_TRIALS {
+                    self.report_tie_search();
                     break;
                 }
                 let mut position = 0;
@@ -781,15 +824,19 @@ impl<'a> Typer<'a> {
                     } else {
                         let mut available = options.into_iter().flatten();
                         let first = available.next().expect("at least one form is available");
-                        if best
-                            .as_ref()
-                            .is_none_or(|(reads, _)| at_least < reads.len())
-                        {
-                            for alternative in available {
-                                let mut next = trial.clone();
-                                next.push(alternative);
-                                trials.push_back((at_least + 1, next));
+                        for alternative in available {
+                            let whole = alternative == ResultBinding::Whole;
+                            let cost = at_least + usize::from(!whole);
+                            if best.as_ref().is_some_and(|(reads, _)| cost > reads.len()) {
+                                continue;
                             }
+                            let mut next = trial.clone();
+                            next.push(alternative);
+                            // After every queued trial of no higher bound.
+                            let at = (trials.iter())
+                                .position(|(queued, ..)| *queued > cost)
+                                .unwrap_or(trials.len());
+                            trials.insert(at, (cost, next, kept || whole));
                         }
                         trial.push(first);
                         first
@@ -954,6 +1001,8 @@ impl<'a> Typer<'a> {
                     given,
                     bound: &bound,
                     place: wanted.place,
+                    fit: (widening, converting),
+                    success,
                 };
                 let ties_before = self.nullable_ties.count();
                 let ties = if options.requirement_probe || whole_generics.is_some() {
@@ -970,7 +1019,7 @@ impl<'a> Typer<'a> {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
                         trials.clear();
-                        initial = Some((0, Vec::new()));
+                        initial = Some((0, Vec::new(), false));
                     }
                     continue;
                 }
@@ -1056,11 +1105,13 @@ impl<'a> Typer<'a> {
                         given,
                         bound: &bound,
                         place: wanted.place,
+                        fit: (widening, converting),
+                        success,
                     };
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
                         trials.clear();
-                        initial = Some((0, Vec::new()));
+                        initial = Some((0, Vec::new(), false));
                     }
                     continue;
                 }
@@ -2322,29 +2373,24 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
-    /// True when the candidate `signature`, of an operator whose public
-    /// signature is `public`, admits a call that gives it `given` and of
-    /// which `wanted` is expected (GEN-5). With `widening`, an integer
-    /// literal is admitted where an `f64` is taken (EXPR-5). A
-    /// requirement probe takes the requested result as written, so no
-    /// candidate's implicit result or nullable read admits it (GEN-16).
-    fn admits_call(
+    /// GEN-5 A3 to A5, GEN-6, UNIT-8: whether `signature`, the candidate
+    /// as the call takes it, fits the call before its `requires` is told:
+    /// its result fits the place and the operator's own requirement of
+    /// it, each supplied argument fits its parameter, and each parameter
+    /// left out has a default or is nullable. [`Typer::admits_call`] asks
+    /// this first; a nested tie asks it of the call once read (#1886).
+    pub(super) fn fits_call(
         &mut self,
-        (candidate, signature): (&Declaration, &Signature),
+        (module, candidate, signature): (usize, &Declaration, &Signature),
         (operator, public): (&Declaration, &Signature),
-        ((module, declaration), generics, type_packs): (
-            (usize, usize),
-            &[Argument],
-            &[hir::TypePackArgument],
-        ),
+        type_packs: &[hir::TypePackArgument],
         (given, bound, wanted): (&[Given], &[Place], &Wanted),
-        (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
-    ) -> Admits {
-        let requirement_probe = options.requirement_probe;
+        (widening, converting, requirement_probe): (bool, bool, bool),
+    ) -> bool {
         if core_dictionary_fallback(self.env.program, module, candidate, signature)
             && !exact_dictionary_fallback(signature, given, bound)
         {
-            return Admits::Misfit;
+            return false;
         }
         let result_fits = self.candidate_result_admits(
             wanted.place,
@@ -2358,7 +2404,7 @@ impl<'a> Typer<'a> {
             (None, _) => true,
         };
         if !result_fits || !among {
-            return Admits::Misfit;
+            return false;
         }
         let mut declared = vec![None; signature.parameters.len()];
         for (parameter, index) in public
@@ -2382,7 +2428,7 @@ impl<'a> Typer<'a> {
                 _ => parameter_type(signature, type_packs, place),
             };
             let Some(ty) = ty else {
-                return Admits::Misfit;
+                return false;
             };
             if !self.candidate_argument_admits(
                 given,
@@ -2394,7 +2440,7 @@ impl<'a> Typer<'a> {
                     .parameter()
                     .is_some_and(|index| signature.parameters[index].constant),
             ) {
-                return Admits::Misfit;
+                return false;
             }
         }
         for (index, parameter) in signature.parameters.iter().enumerate() {
@@ -2430,7 +2476,48 @@ impl<'a> Typer<'a> {
                     || matches!(parameter.ty, Type::Nullable(_))
             };
             if !admitted {
-                return Admits::Misfit;
+                return false;
+            }
+        }
+        true
+    }
+
+    /// True when the candidate `signature`, of an operator whose public
+    /// signature is `public`, admits a call that gives it `given` and of
+    /// which `wanted` is expected (GEN-5). With `widening`, an integer
+    /// literal is admitted where an `f64` is taken (EXPR-5). A
+    /// requirement probe takes the requested result as written, so no
+    /// candidate's implicit result or nullable read admits it (GEN-16).
+    fn admits_call(
+        &mut self,
+        (candidate, signature): (&Declaration, &Signature),
+        (operator, public): (&Declaration, &Signature),
+        ((module, declaration), generics, type_packs): (
+            (usize, usize),
+            &[Argument],
+            &[hir::TypePackArgument],
+        ),
+        (given, bound, wanted): (&[Given], &[Place], &Wanted),
+        (widening, converting, options): (bool, bool, AdmissionOptions<'_>),
+    ) -> Admits {
+        let requirement_probe = options.requirement_probe;
+        if !self.fits_call(
+            (module, candidate, signature),
+            (operator, public),
+            type_packs,
+            (given, bound, wanted),
+            (widening, converting, requirement_probe),
+        ) {
+            return Admits::Misfit;
+        }
+        let mut declared = vec![None; signature.parameters.len()];
+        for (parameter, index) in public
+            .parameters
+            .iter()
+            .zip(public.candidate_parameters(signature))
+        {
+            if let Some(index) = index {
+                declared[index] = Some(parameter);
             }
         }
         // GEN-6: "A candidate states in `requires` the values of a
