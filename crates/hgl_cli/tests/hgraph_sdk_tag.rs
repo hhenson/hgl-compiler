@@ -4,20 +4,8 @@
 mod common;
 
 use std::fs;
-use std::process::{Command, Output};
 
-use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, scratch, text, write};
-
-/// Runs `hgl` with `arguments`, with `set` in its environment and each
-/// of `unset` taken out of it.
-fn hgl_in(arguments: &[&str], set: &[(&str, &str)], unset: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
-    command.args(arguments).envs(set.iter().copied());
-    for name in unset {
-        command.env_remove(name);
-    }
-    command.output().expect("the hgl binary runs")
-}
+use common::{HGRAPH_COMMIT, HGRAPH_TAG, argument, hgl_in, scratch, text, write};
 
 /// A compiler is known by the macros it defines, not by its name, and
 /// must be of the platform's family: one that is not says what was

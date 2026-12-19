@@ -643,6 +643,7 @@ impl Toolchain {
         if let Some(description) = self.prepared(cache, key) {
             return Ok(description);
         }
+        hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
         let cmake = which::which("cmake").map_err(|_| {
             "`cmake` is not on the PATH: the hgraph target builds its runtime library with it once \
              for each SDK (https://cmake.org)"

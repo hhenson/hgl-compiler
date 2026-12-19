@@ -13,6 +13,91 @@ implementation lives in `hgl_hgraph_driver`.
 The integration test `target_boundary` checks filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, and `hgraph`, ignoring case.
 
+## Progress
+
+`hgl check`, `test`, `build` and `run` show their progress on standard
+error (#1941). A phase is marked where it happens through
+`hgl_driver::progress`; the CLI's `progress` module chooses the form and
+draws it. Standard output is unchanged.
+
+| Phase | Name | Counts |
+| --- | --- | --- |
+| Reading the sources: discovery, reading, lexing, parsing | `reading` | files; modules declared |
+| Analysis, and the rejection cases of a test run | `checking` | |
+| Lowering and writing the target's sources in memory | `lowering` | |
+| The target's runtime library, once for each toolchain | `runtime` | |
+| Writing the sources and the build plan into the workspace | `generating` | translation units |
+| Compiling | `compiling` | units: done, total, running |
+| Linking | `linking` | executables: done, total, running |
+| Running an application | `running` | |
+| Running test cases on the target | `testing` | cases |
+
+`--progress FORM` (or `HGL_PROGRESS=FORM`; the option wins) chooses the
+form. `--quiet` (`-q`) shows none; diagnostics, results and the exit
+status are unchanged.
+
+| Form | What |
+| --- | --- |
+| `auto` | The default: `json` where the command writes JSON to standard output (`check --json`, `build --format json`, `--debug-build`), else `live` where standard error is a terminal and `TERM` is not `dumb`, else `plain` |
+| `live` | One line drawn again in place as the phase advances; each finished phase's line stays. A running application's phase has a line of its own, since the application writes to the same terminal |
+| `plain` | A line when each phase ends, and one every ten seconds while a phase goes on, for an IDE's console or a CI log |
+| `json` | JSON events, one object per line |
+| `off` | None |
+
+A plain line ends with the phase's time; a line printed while the phase
+goes on has `...` after its name. The last line is the summary: files,
+modules, diagnostics, units compiled and up to date, or that the whole
+build was reused, then each phase's time and the whole.
+
+```text
+hgl: reading: 1 file, 1 module (0.01s)
+hgl: checking (0.40s)
+hgl: lowering (0.02s)
+hgl: generating: 2 units (0.00s)
+hgl: compiling: 2 of 2 units (9.31s)
+hgl: linking: 1 of 1 executable (0.52s)
+hgl: done: 1 file, 1 module, 0 diagnostics, 2 units compiled, 0 reused; reading 0.01s, checking 0.40s, lowering 0.02s, generating 0.00s, compiling 9.31s, linking 0.52s; 10.26s in all
+```
+
+### Progress events
+
+In the `json` form each line of standard error that starts with `{` is
+one event. Standard output holds only the command's own document, such
+as `check --json`'s diagnostics, so the two never mix; a message such as
+`hgl: cannot read ...` is still a text line on standard error, and does
+not start with `{`. The field names are stable. A field added keeps
+`version` at 1; one removed or changed raises it.
+
+A phase event, at each step of a phase:
+
+| Field | Value |
+| --- | --- |
+| `version` | `1` |
+| `event` | `"phase"` |
+| `phase` | the phase's name, from the table above |
+| `step` | `"begin"`, `"advance"` or `"end"` |
+| `done` | items done, `0` for a phase that counts none |
+| `total` | items in the phase, or `null` where unknown |
+| `running` | items in progress, or `null` |
+| `modules` | for `reading`, the modules declared, else `null` |
+| `elapsed` | seconds since the phase began |
+
+The summary, once, last:
+
+| Field | Value |
+| --- | --- |
+| `version` | `1` |
+| `event` | `"summary"` |
+| `files`, `modules` | read, or `null` where nothing was read or parsed |
+| `diagnostics` | reported |
+| `compiled`, `reused` | units compiled and up to date, or `null` with no build run |
+| `buildReused` | whether a whole earlier build was reused |
+| `phases` | each phase run, in order: `phase` and `elapsed` seconds, summed where it ran twice |
+| `elapsed` | seconds from the first phase to the end |
+
+A phase may run twice: `run --arg` reads and checks the program again
+with the replacement.
+
 ## Running an application
 
 `hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config

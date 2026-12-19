@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use hgl_driver::progress::{self, Phase};
 use hgl_hgraph::application_stem;
 
 use super::build::Workspace;
@@ -227,6 +228,7 @@ pub(super) fn launch(
         ));
     }
     let executable = workspace.application(path);
+    progress::begin(Phase::Running);
     let mut command = Command::new(&executable);
     if let Some((variable, value)) = libraries {
         command.env(variable, value);
@@ -269,6 +271,8 @@ pub(super) fn launch(
         drop(state);
         thread::sleep(Duration::from_millis(20));
     };
+    // The run's line comes before what it published.
+    progress::end();
     let status = match status {
         Ok(status) => status,
         Err(error) => {

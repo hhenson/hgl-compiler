@@ -40,6 +40,7 @@
 
 mod check_json;
 mod doc;
+mod progress;
 mod test_paths;
 
 use std::path::{Path, PathBuf};
@@ -77,6 +78,38 @@ use hgl_targets::Target;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+
+    /// Show no progress of `check`, `test`, `build` and `run`. What they
+    /// print of diagnostics and results is unchanged.
+    #[arg(long, short, global = true)]
+    quiet: bool,
+
+    /// How `check`, `test`, `build` and `run` show their progress on
+    /// standard error: live on a terminal, plain lines otherwise, JSON
+    /// events where the command writes JSON.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FORM",
+        global = true,
+        env = "HGL_PROGRESS",
+        default_value_t
+    )]
+    progress: progress::Mode,
+}
+
+impl Command {
+    /// For a command that shows its progress, whether what it writes to
+    /// standard output is JSON; `None` for one that shows none.
+    fn progress_json(&self) -> Option<bool> {
+        match self {
+            Command::Check(arguments) => Some(arguments.json),
+            Command::Test(arguments) => Some(arguments.debug_build.is_some()),
+            Command::Build(arguments) => Some(matches!(arguments.format, BuildFormat::Json)),
+            Command::Run(arguments) => Some(arguments.debug_build.is_some()),
+            _ => None,
+        }
+    }
 }
 
 /// The subcommands. Each variant's doc comment is its `--help` summary.
@@ -421,7 +454,10 @@ enum Fragment {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
+    if let Some(json) = cli.command.progress_json() {
+        progress::install(cli.progress, cli.quiet, json);
+    }
+    let status = match cli.command {
         Command::Tokens(arguments) => tokens(&arguments),
         Command::Tree(arguments) => {
             let stack = arguments.limits.limits().stack_size();
@@ -504,7 +540,10 @@ fn main() -> ExitCode {
         } => Target::default()
             .driver()
             .native_build_child(parent, &program, &arguments),
-    }
+    };
+    // The summary of what the command did, after all it printed.
+    hgl_driver::progress::finish();
+    status
 }
 
 /// The stack a command that analyses needs: the parser's or the
@@ -669,8 +708,11 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         Err(status) => return status,
     };
     let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+    // Checking is over: its line comes before the result.
+    hgl_driver::progress::end();
     if arguments.json {
         diagnostics.sort_by_location();
+        hgl_driver::progress::diagnostics(diagnostics.len());
         if let Err(error) = check_json::write(std::io::stdout().lock(), &sources, &diagnostics) {
             eprintln!("hgl: cannot write diagnostics: {error}");
             return ExitCode::from(EXIT_FAILED);

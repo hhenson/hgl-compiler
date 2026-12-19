@@ -239,6 +239,7 @@ impl<'a> BuildRequest<'a> {
         sources: &SourceMap,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
     ) -> Output {
+        hgl_driver::progress::begin(hgl_driver::progress::Phase::Lowering);
         let bundled = RefCell::new(BTreeMap::new());
         let position = |at: Location, line: usize| {
             let source = sources.file(at.file);

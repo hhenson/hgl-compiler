@@ -20,15 +20,18 @@
 //! The caller publishes a content stamp after Ninja succeeds. The stamp
 //! covers the objects and the executables needed to reuse the build.
 
+mod progress;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Write as _};
+use std::io::{self, BufRead as _, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use hgl_driver::progress::Phase;
 use hgl_hgraph::{Executable, Output, application_stem};
 
 use super::{
@@ -106,6 +109,24 @@ impl Interrupt {
         output
     }
 
+    /// As [`Interrupt::output`], and gives each line the child prints on
+    /// standard output to `line` as it is printed. What `line` returns
+    /// is kept as the line's text in the output.
+    pub(super) fn output_lines(
+        &self,
+        command: &mut Command,
+        line: impl FnMut(&str) -> String,
+    ) -> io::Result<std::process::Output> {
+        self.0
+            .compare_exchange(PREPARING, WAITING, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, INTERRUPTED_BUILD))?;
+        let output = streamed(command, line);
+        let _ = self
+            .0
+            .compare_exchange(WAITING, PREPARING, Ordering::SeqCst, Ordering::SeqCst);
+        output
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         if self.0.load(Ordering::SeqCst) == INTERRUPTED {
             Err(INTERRUPTED_BUILD.to_string())
@@ -121,6 +142,46 @@ impl Interrupt {
             .map(|_| ())
             .map_err(|_| INTERRUPTED_BUILD.to_string())
     }
+}
+
+/// Runs `command` to its end with its standard output and error piped,
+/// giving each line of its standard output to `line` as it comes.
+fn streamed(
+    command: &mut Command,
+    mut line: impl FnMut(&str) -> String,
+) -> io::Result<std::process::Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stderr = child.stderr.take().expect("piped above");
+    // Standard error is read on a thread of its own, so that neither
+    // pipe fills while the other is read.
+    let errors = std::thread::spawn(move || {
+        let mut printed = Vec::new();
+        let _ = stderr.read_to_end(&mut printed);
+        printed
+    });
+    let mut stdout = Vec::new();
+    let mut reader = io::BufReader::new(child.stdout.take().expect("piped above"));
+    let mut read = Vec::new();
+    while reader.read_until(b'\n', &mut read)? > 0 {
+        let text = String::from_utf8_lossy(&read);
+        let (text, end) = match text.strip_suffix('\n') {
+            Some(text) => (text, "\n"),
+            None => (&*text, ""),
+        };
+        stdout.extend_from_slice(line(text).as_bytes());
+        stdout.extend_from_slice(end.as_bytes());
+        read.clear();
+    }
+    let status = child.wait()?;
+    let stderr = errors.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 /// The variable that names the cache, where neither it nor the user's
@@ -280,6 +341,8 @@ impl Workspace {
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
+        let units = translation_units(output, tests);
+        hgl_driver::progress::begin_counted(Phase::Generating, units);
         for file in &output.files {
             let path = file
                 .path
@@ -295,7 +358,9 @@ impl Workspace {
                 write_if_changed(&path, &file.text)?;
             }
         }
-        write_if_changed(&self.manifest(), &ninja_file(output, description, tests))
+        write_if_changed(&self.manifest(), &ninja_file(output, description, tests))?;
+        hgl_driver::progress::advance(Phase::Generating, units, None);
+        Ok(())
     }
 
     /// The manifest Ninja uses for this workspace.
@@ -376,7 +441,7 @@ impl Workspace {
         );
         if !targets.is_empty() {
             Stamp::remove_unverified(previous, self, &artifacts)?;
-            self.build_targets(ninja, &targets, jobs, interrupt)?;
+            self.build_targets(ninja, &targets, objects(&artifacts), jobs, interrupt)?;
         }
         Ok(artifacts)
     }
@@ -414,16 +479,18 @@ impl Workspace {
         let artifacts: Vec<_> = artifacts.into_iter().collect();
         if !targets.is_empty() {
             Stamp::remove_unverified(previous, self, &artifacts)?;
-            self.build_targets(ninja, &targets, jobs, interrupt)?;
+            self.build_targets(ninja, &targets, objects(&artifacts), jobs, interrupt)?;
         }
         Ok(artifacts)
     }
 
     /// Runs Ninja for every requested artifact. A failed build is never stamped.
+    /// `objects` is how many objects the targets need, for progress.
     fn build_targets(
         &self,
         ninja: &Path,
         targets: &[String],
+        objects: usize,
         jobs: Option<&str>,
         interrupt: &Interrupt,
     ) -> Result<(), String> {
@@ -432,8 +499,21 @@ impl Workspace {
         if let Some(jobs) = jobs {
             command.arg("-j").arg(jobs);
         }
-        let finished = interrupt
-            .output(command.args(targets))
+        command.args(targets);
+        // Ninja is read as it runs only where progress is reported.
+        let mut steps = hgl_driver::progress::active()
+            .then(|| progress::Steps::planned(ninja, &self.directory, targets, objects));
+        let finished = match &mut steps {
+            Some(steps) => interrupt
+                .output_lines(command.env(progress::STATUS, progress::FORMAT), |line| {
+                    steps.line(line)
+                }),
+            None => interrupt.output(&mut command),
+        };
+        if let Some(steps) = steps {
+            steps.finish();
+        }
+        let finished = finished
             .map_err(|error| format!("`{}` could not be started: {error}", ninja.display()))?;
         if finished.status.success() {
             return Ok(());
@@ -630,6 +710,27 @@ pub(super) fn application_target(path: &str) -> String {
         application_stem(path),
         std::env::consts::EXE_SUFFIX
     )
+}
+
+/// How many translation units the build of `output` has: a module's
+/// unit each, an entry unit for each application, and, with `tests`, an
+/// entry unit for each test executable.
+fn translation_units(output: &Output, tests: bool) -> usize {
+    let applications = output
+        .applications
+        .iter()
+        .filter(|application| application.source.is_some())
+        .count();
+    let executables = if tests { output.executables.len() } else { 0 };
+    output.units.len() + applications + executables
+}
+
+/// How many of a build's `artifacts` are objects.
+fn objects<S: AsRef<str>>(artifacts: &[S]) -> usize {
+    artifacts
+        .iter()
+        .filter(|artifact| artifact.as_ref().starts_with("obj/"))
+        .count()
 }
 
 /// The object a unit at `source` is compiled to, such as

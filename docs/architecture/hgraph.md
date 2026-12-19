@@ -547,6 +547,15 @@ test build omitted those owners, its stamp covers test commands.
 A build selects a manifest for its requested inventory. An application
 run can reuse its verified executable from a mixed build.
 
+Where a command shows its progress ([CLI](cli.md#progress)), the
+driver first runs Ninja with `-n`, which builds nothing and writes no
+log, to count the `compile` and `link` steps the build will run. The
+build's Ninja then runs with `NINJA_STATUS` set to `[hgl %f/%t %r] `,
+and its standard output is read as it is printed: each status line ends
+a step and advances the compile or link phase. Each line is kept as
+Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
+without progress. With no progress, Ninja runs as before.
+
 The driver writes each generated file and `build.ninja` where its
 contents change. Ninja compiles each module unit with the precompiled
 header. A test entry uses the light host header (`hglrt/host.h`). A test

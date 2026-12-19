@@ -15,6 +15,7 @@ use hgl_source::{FileId, SourceMap};
 use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
+use crate::progress::{self, Phase};
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -157,15 +158,18 @@ pub struct ProgramSources {
 impl ProgramSources {
     /// Discovers a program's sources and reads their bytes once.
     pub fn read(roots: &[PathBuf]) -> Result<Self, ExitCode> {
+        progress::begin(Phase::Reading);
         Self::read_paths(&find_sources(roots)?)
     }
 
     /// Reads a source list that has already been discovered and ordered.
     pub fn read_paths(paths: &[PathBuf]) -> Result<Self, ExitCode> {
+        progress::begin(Phase::Reading);
         let files = paths
             .iter()
             .map(|path| Ok((path.display().to_string(), read_source(path)?)))
-            .collect::<Result<_, ExitCode>>()?;
+            .collect::<Result<Vec<_>, ExitCode>>()?;
+        progress::read(files.len());
         Ok(Self { files })
     }
 }
@@ -231,6 +235,7 @@ fn parse_sources_inner(
     documentation_examples: bool,
     for_tests: bool,
 ) -> Result<Parsed, ExitCode> {
+    progress::begin(Phase::Reading);
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut files = Vec::new();
@@ -283,6 +288,7 @@ fn parse_sources_inner(
             && (!for_tests
                 || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
     });
+    progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
     if !has_core {
         for (name, text) in hgl_analyser::CORE_FILES {
@@ -328,4 +334,19 @@ fn parse_sources_inner(
         diagnostics,
         supplied,
     })
+}
+
+/// How many modules `files` declare by their `module` lines (UNIT-1):
+/// several files of one module count once. For progress only.
+fn declared_modules(files: &[ParsedFile]) -> usize {
+    files
+        .iter()
+        .filter_map(|file| {
+            ast::SourceFile::cast(file.root.clone())?
+                .module_decl()?
+                .path()
+                .map(|path| path.dotted())
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }

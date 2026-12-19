@@ -110,6 +110,7 @@ exec "$HGL_TEST_REAL_NINJA" "$@"
         let mut command = Command::new(hgl);
         command
             .args(arguments)
+            .env(super::common::PROGRESS, "off")
             .env("PATH", &self.path)
             .env("HGL_TEST_REAL_NINJA", &self.native)
             .env("HGL_TEST_BUILD_TRACE", &self.trace)
@@ -1652,6 +1653,7 @@ fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
     let lock_path = lock_path.canonicalize().unwrap();
     let mut build = Command::new(env!("CARGO_BIN_EXE_hgl"))
         .args(["build", &source, "--out", &argument(&workspace)])
+        .env(super::common::PROGRESS, "off")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
