@@ -25,7 +25,7 @@ draws it. Standard output is unchanged.
 | Reading the sources: discovery, reading, lexing, parsing | `reading` | files; modules declared |
 | Analysis, and the rejection cases of a test run | `checking` | |
 | Lowering and writing the target's sources in memory | `lowering` | |
-| The target's runtime library, once for each toolchain | `runtime` | |
+| Finding the target's runtime library for the toolchain, waiting for another run making it, or building it once | `runtime` | |
 | Writing the sources and the build plan into the workspace | `generating` | translation units |
 | Compiling | `compiling` | units: done, total, running |
 | Linking | `linking` | executables: done, total, running |
@@ -53,10 +53,11 @@ build was reused, then each phase's time and the whole.
 hgl: reading: 1 file, 1 module (0.01s)
 hgl: checking (0.40s)
 hgl: lowering (0.02s)
+hgl: preparing the runtime library (0.01s)
 hgl: generating: 2 units (0.00s)
 hgl: compiling: 2 of 2 units (9.31s)
 hgl: linking: 1 of 1 executable (0.52s)
-hgl: done: 1 file, 1 module, 0 diagnostics, 2 units compiled, 0 reused; reading 0.01s, checking 0.40s, lowering 0.02s, generating 0.00s, compiling 9.31s, linking 0.52s; 10.26s in all
+hgl: done: 1 file, 1 module, 0 diagnostics, 2 units compiled, 0 reused; reading 0.01s, checking 0.40s, lowering 0.02s, runtime 0.01s, generating 0.00s, compiling 9.31s, linking 0.52s; 10.27s in all
 ```
 
 ### Progress events

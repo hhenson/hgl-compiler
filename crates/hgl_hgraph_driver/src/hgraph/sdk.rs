@@ -634,6 +634,9 @@ impl Toolchain {
                     .to_string(),
             );
         }
+        // The phase holds the wait for another run making the library,
+        // and the check that it is made, as well as its build.
+        hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
         let directory = cache.join("toolchains").join(key);
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
@@ -643,7 +646,6 @@ impl Toolchain {
         if let Some(description) = self.prepared(cache, key) {
             return Ok(description);
         }
-        hgl_driver::progress::begin(hgl_driver::progress::Phase::Runtime);
         let cmake = which::which("cmake").map_err(|_| {
             "`cmake` is not on the PATH: the hgraph target builds its runtime library with it once \
              for each SDK (https://cmake.org)"

@@ -6,12 +6,12 @@ use super::{CALC, argument, common::PROGRESS, hgl_in, scratch, sdk_named, text, 
 
 /// The lines of `stderr` that are progress, each with its time taken
 /// off, without those printed while a phase goes on, and without the
-/// runtime library's, which only a toolchain's first build has.
+/// runtime library's, which waits for any other test making it.
 fn phases(stderr: &str) -> Vec<String> {
     stderr
         .lines()
         .filter(|line| line.starts_with("hgl: ") && !line.contains("... "))
-        .filter(|line| !line.starts_with("hgl: building the runtime library"))
+        .filter(|line| !line.starts_with("hgl: preparing the runtime library"))
         .map(|line| match line.rsplit_once(" (") {
             Some((head, _)) if line.ends_with(')') => head.to_string(),
             _ => line.split("; ").next().unwrap_or(line).to_string(),

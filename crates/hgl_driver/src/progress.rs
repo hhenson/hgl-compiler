@@ -28,7 +28,8 @@ pub enum Phase {
     Checking,
     /// Lowering the checked program and writing the target's sources in memory.
     Lowering,
-    /// Building the target's runtime library, once for each toolchain.
+    /// Finding the target's runtime library for the toolchain, waiting
+    /// for another run that makes it, or building it, once for each.
     Runtime,
     /// Writing the target's sources and build plan into the workspace.
     Generating,

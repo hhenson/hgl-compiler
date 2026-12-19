@@ -120,7 +120,7 @@ fn label(phase: Phase) -> &'static str {
         Phase::Reading => "reading",
         Phase::Checking => "checking",
         Phase::Lowering => "lowering",
-        Phase::Runtime => "building the runtime library",
+        Phase::Runtime => "preparing the runtime library",
         Phase::Generating => "generating",
         Phase::Compiling => "compiling",
         Phase::Linking => "linking",
