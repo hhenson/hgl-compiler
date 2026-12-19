@@ -1,0 +1,12 @@
+module notes.quotes
+
+fn quoted(quote: tuple<i64, i64>?) -> bool => quote != null
+
+test a_withdrawal_clears_the_quote {
+    let bid_ask: tuple<i64, i64>? = (99, 101)
+    assert eval quoted(quote: [null, bid_ask, null]) == [false, true, false]
+}
+
+# expect-error(parse, "syntax.expected_token")
+const fn spread(bid: i64, ask: i64) -> i64 expect bid <= ask
+=> ask - bid
