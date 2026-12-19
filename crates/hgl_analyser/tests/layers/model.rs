@@ -51,7 +51,7 @@ pub(crate) enum Ty {
 }
 
 /// The names a module or a block brings into scope with `use`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub(crate) imports: HashMap<String, Vec<String>>,
     pub(crate) globs: Vec<Vec<String>>,

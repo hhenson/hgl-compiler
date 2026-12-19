@@ -100,9 +100,10 @@ impl<'a> Crate<'a> {
     ) -> Res {
         // A block's `use` paths are read as that block sees them, and no deeper: an
         // import sees the blocks around it and the imports beside it (`use a; use a::b;`),
-        // a glob only the blocks around it. So a block's globs are not tried against one
-        // another, which would grow with every glob, and a `use` of an inner block does
-        // not change what an outer block's `use` means. `Self` is the `impl`'s type.
+        // a glob the blocks around it and the imports beside it, but not the globs beside
+        // it. So a block's globs are not tried against one another, which would grow with
+        // every glob, and a `use` of an inner block does not change what an outer block's
+        // `use` means. `Self` is the `impl`'s type.
         for (i, overlay) in overlays.iter().enumerate().rev() {
             if let Some(path) = overlay.imports.get(name) {
                 let (res, used) = self.resolve_from(m, self_ty, &overlays[..=i], path, depth + 1);
@@ -110,9 +111,17 @@ impl<'a> Crate<'a> {
                     return res;
                 }
             }
+            if overlay.globs.is_empty() {
+                continue;
+            }
+            // The blocks around, then this block's imports with its globs left off.
+            let mut seen: Vec<Scope> = overlays[..i].to_vec();
+            seen.push(Scope {
+                imports: overlay.imports.clone(),
+                globs: Vec::new(),
+            });
             for glob in &overlay.globs {
-                if let Some(res) = self.through_glob(m, self_ty, &overlays[..i], glob, name, depth)
-                {
+                if let Some(res) = self.through_glob(m, self_ty, &seen, glob, name, depth) {
                     return res;
                 }
             }

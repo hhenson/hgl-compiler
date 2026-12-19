@@ -799,7 +799,7 @@ fn sibling_globs_in_a_block_are_resolved_in_linear_work() {
         ("lib.rs", "mod a;\nmod b;\nmod c;\nmod d;\n"),
         (
             "a.rs",
-            "pub fn f() {\n    use crate::b::*;\n    use crate::c::*;\n    use crate::d::*;\n    top();\n    other();\n}\n",
+            "use crate::b;\nuse crate::c;\nuse crate::d;\npub fn f() {\n    use b::*;\n    use c::*;\n    use d::*;\n    top();\n    other();\n}\n",
         ),
         ("b.rs", "pub fn nothing() {}\n"),
         ("c.rs", "pub fn other() {}\n"),
@@ -820,6 +820,32 @@ fn sibling_globs_in_a_block_are_resolved_in_linear_work() {
     );
     // A few paths per name, not one per combination of globs.
     assert!(krate.resolutions.get() < 200, "{}", krate.resolutions.get());
+}
+
+#[test]
+fn a_glob_sees_the_imports_made_before_it_in_its_block() {
+    let files = [
+        ("lib.rs", "mod a;\nmod high;\n"),
+        (
+            "a.rs",
+            "pub fn f() {\n    use crate::high;\n    use high::*;\n    top();\n}\n",
+        ),
+        ("high.rs", "pub fn top() {}\n"),
+    ];
+    assert_eq!(use_count(&uses(&files), "a", "high"), 1);
+}
+
+#[test]
+fn a_glob_of_an_imported_enum_gives_its_variants() {
+    let files = [
+        ("lib.rs", "mod a;\nmod high;\n"),
+        (
+            "a.rs",
+            "pub fn f() {\n    use crate::high::E;\n    use E::*;\n    let _ = V;\n}\n",
+        ),
+        ("high.rs", "pub enum E {\n    V,\n}\n"),
+    ];
+    assert_eq!(use_count(&uses(&files), "a", "high"), 1);
 }
 
 #[test]
