@@ -65,6 +65,36 @@ Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
 case that does not match fails alone.
 
+Each case is checked beside its surviving module (TST-13): the whole
+surviving source, every module, test and documentation example of it. What
+a case meets is the program's to say: imports, candidates of operators,
+store keys and the tests that use them (UNIT-2, GEN-4b, GEN-6, TIME-12).
+The whole surviving source is analysed once, in the tests' view, and its
+cases are checked against that analysis on up to eight threads, or on the
+calling thread where the system starts none.
+
+`hgl check`, `doc`, `emit`, `build` and `run` read a program the same
+way, through `hgl_runner::check_program` and the same selection (owner
+report on #1940; hgl_spec#504 asks TST-14 to say so): every rejection
+owner is left out of the program, and every case is checked, integration
+tests' among them. An error an annotation met rejects nothing: `check`
+counts it (`rejection cases: N passed, M failed; K errors expected`) and
+`check --json` lists it with `expected: true`. An annotation no error
+met (`annotation.unmet`), an error in an owner no annotation expects,
+and invalid metadata (`annotation.invalid`) are errors. A production
+`build` or `run` analyses the surviving source in the production view: it
+checks test bodies, and leaves out what only tests see, their candidates
+(GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
+its tests and without its documentation examples. Either checks its cases
+in the tests' view, examples among them (SDOC-9). The driver keeps what the
+parser reports of the examples apart for them: an error in a rejection
+owner's example is its case's, and any other neither rejects the command
+nor stops a case (SDOC-6). Where that view rejects
+the surviving source and the command's own view does not, the command is
+not rejected by it: each case is still checked, and judged by its own
+errors, not by the surviving source's. The instrumentation commands
+`dump-typed-bodies` and `dump-body-tree` read annotations as comments.
+
 The runner knows no target. It hands the selected tests, each named
 `module.path::name`, and the surviving source's analysed program to an
 `Executor`, which says what became of each. `hgl test --target hgraph`

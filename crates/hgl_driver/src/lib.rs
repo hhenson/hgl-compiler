@@ -3,6 +3,7 @@
 //! target interface used after checking or when reusing a cached build.
 
 pub mod case_outcome;
+pub mod checked;
 pub mod program;
 pub mod replace;
 pub mod report;

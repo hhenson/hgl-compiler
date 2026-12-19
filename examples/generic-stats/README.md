@@ -520,6 +520,17 @@ rejection cases: 1 passed, 0 failed
 executable cases: 12 passed, 0 failed, 0 not run
 ```
 
+`hgl check` leaves `mixed_currencies` out of the program and checks its
+case as `hgl test` does ([TST-13][tests]): the error its annotation
+expects is counted, not reported, and the program is accepted:
+
+```console
+$ hgl check .
+checked 1 file in 1 module: no errors
+rejection cases: 1 passed, 0 failed; 1 error expected
+modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
 An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).

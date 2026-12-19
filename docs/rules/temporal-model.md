@@ -285,4 +285,8 @@ transpiler: partial
 
 analyser: unscheduled
 
-- Added by the Spec pin raise (#1453). No stage cites or tests it yet.
+- Added by the Spec pin raise (#1453). The analyser checks a key's type
+  across one program (`store.key_type`) and the run's own key
+  (`store.reserved_key`), but cites them as TIME-8 (#1964). The runner's
+  rejection cases of `store.key_type` cite TIME-12
+  (`crates/hgl_cli/tests/rejection_owners.rs`).
