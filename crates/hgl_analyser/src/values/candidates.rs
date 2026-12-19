@@ -930,6 +930,7 @@ impl<'a> Typer<'a> {
                             &slots,
                             (resolved.packs, resolved.reflectors),
                             &mut type_packs,
+                            candidate.kind.role(),
                         )
                         .is_err()
                     {
@@ -2956,7 +2957,7 @@ impl<'a> Typer<'a> {
 
     /// Candidate-only context may choose a collection reading or extent.
     /// It cannot provide the schema for a shorthand struct construction.
-    fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
+    pub(super) fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
         let Some(source) = &given.node else {
             return false;
         };
@@ -5592,8 +5593,15 @@ fn candidate_bindings(
             }
             if found[slot].is_some() {
                 let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
+                // GEN-5: this binding is provisional. Candidate admission
+                // checks the literal against the full specialized parameter.
                 super::shared_packs::reflected_tuple_input(
-                    signature, given, &slots, slot, &mut found,
+                    signature,
+                    given,
+                    &slots,
+                    slot,
+                    &mut found,
+                    |input, _, _| input.by_place,
                 );
             }
             reflected_slots.push(slot);
@@ -5837,6 +5845,7 @@ fn candidate_bindings(
                 &slots,
                 (reflected.packs, reflected.reflectors),
                 &mut type_packs,
+                declaration.kind.role(),
             )
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);

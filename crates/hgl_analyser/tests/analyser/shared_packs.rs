@@ -1979,7 +1979,7 @@ fn returning_tuple(first: bool, bound: &str, leading: &str, tuple: &str, result:
     format!("module m
 operator {signature}
 native impl const fn {signature}
-export const fn probe<...Us>(g: const fn({leading}...{{Us}}) -> bool, t: tuple<i64, i64>) -> tuple<{result}> => both({arguments})\n")
+export const fn probe<...Us>(g: const fn({leading}...{{Us}}) -> bool, t: tuple<i64, i64>, x: i64) -> tuple<{result}> => both({arguments})\n")
 }
 
 #[test]
@@ -2012,6 +2012,48 @@ fn the_result_can_give_a_tuple_literal_its_remaining_places() {
             "operator/operator.no_candidate",
         );
     }
+}
+
+#[test]
+fn an_unusable_result_place_does_not_change_the_tuple_supplied() {
+    // GEN-5, GEN-17, EXPR-5: the callback and tuple agree, but the
+    // requested result cannot type the literal or widen the variable.
+    for first in [false, true] {
+        let program = |tuple, result| returning_tuple(first, "", "a: i64, ", tuple, result);
+        for (tuple, result) in [("(1, 2)", "str, i64"), ("(x, 2)", "f64, i64")] {
+            accepts(&program(tuple, "i64, f64"));
+            expect(
+                &program(tuple, result),
+                &[("operator/operator.no_candidate", "both")],
+            );
+        }
+    }
+    // The requested pack covers only the suffix of the input tuple.
+    let signature = "both<T, ...Ps>(head: T, given: tuple<T, ...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>";
+    accepts(&format!("module m
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> tuple<f64, i64> => both(true, (true, 1, 2), g)\n"));
+}
+
+#[test]
+fn a_temporal_candidate_takes_a_connection_at_a_forwarded_signal_input() {
+    // TYPE-12, GEN-17, FN-1: a signal place admits an i64 connection.
+    let signature = "many<...Ps>(f: fn(...{Ps}) -> bool, values: ...Ps) -> bool";
+    let program = |leading, tail| {
+        format!(
+            "module m
+operator {signature}
+impl fn {signature} => true
+export fn probe<...Us{tail}>(g: fn({leading}...{{Us}}) -> bool, x: i64) -> bool => many(g, x, 2)\n"
+        )
+    };
+    accepts(&program("a: signal, b: i64, ", "{0}"));
+    accepts(&program("a: signal, ", ""));
+    expect(
+        &program("a: str, ", ""),
+        &[("operator/operator.no_candidate", "many")],
+    );
 }
 
 const MANY: &str = "many<...Ps>(f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool";

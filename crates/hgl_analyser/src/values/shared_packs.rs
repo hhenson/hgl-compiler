@@ -17,6 +17,7 @@ use super::inference::{has_tuple_equation, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer};
 use crate::declared::mentions;
 use crate::hir::{Expr, PackKey, TypePackArgument};
+use crate::program::Role;
 use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::{codes, error};
 
@@ -951,6 +952,36 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// FN-1, TYPE-12: a public operator has no role. Keep a typed
+    /// argument that either role can take until the candidate is known.
+    /// Candidate fitting reads contextual arguments (EXPR-5).
+    fn forwarded_input_admits(
+        &self,
+        value: &Given,
+        place: Place,
+        expected: &Type,
+        constant: bool,
+        role: Option<Role>,
+    ) -> bool {
+        if value.by_place || !whole(value.ty()) || !whole(expected) {
+            return true;
+        }
+        let admits = |role| {
+            self.typed_argument_admits(
+                value,
+                place,
+                expected,
+                (true, true),
+                role == Role::Value,
+                constant,
+            )
+        };
+        match role {
+            Some(role) => admits(role),
+            None => admits(Role::Value) || admits(Role::Temporal),
+        }
+    }
+
     /// GEN-2, GEN-10, GEN-17, FN-8, FN-17: check the public signature
     /// and each candidate against the same sources. A callback with an
     /// open tail constrains the pack without replacing a settled binding.
@@ -961,6 +992,7 @@ impl Typer<'_> {
         slots: &[Option<usize>],
         (packs, reflectors): (Vec<TypePackArgument>, Vec<Option<usize>>),
         type_packs: &mut Vec<TypePackArgument>,
+        role: Option<Role>,
     ) -> Result<(), PackConflict> {
         let generics = &signature.generics;
         let mut seen: Vec<(usize, Shape)> = Vec::new();
@@ -1023,24 +1055,19 @@ impl Typer<'_> {
                         return Err(PackConflict::Candidate);
                     }
                     // GEN-17, EXPR-5: a forwarding callback supplies a
-                    // place for the leading values. Check typed arguments
-                    // here and let candidate fitting read contextual ones.
+                    // place for the leading values.
                     if shape.open
                         && values
                             .zip(&pack.types)
                             .enumerate()
                             .any(|(entry, (value, expected))| {
-                                !value.by_place
-                                    && whole(value.ty())
-                                    && whole(expected)
-                                    && !self.typed_argument_admits(
-                                        value,
-                                        Place::Pack(position, entry),
-                                        expected,
-                                        (true, true),
-                                        true,
-                                        parameter.constant,
-                                    )
+                                !self.forwarded_input_admits(
+                                    value,
+                                    Place::Pack(position, entry),
+                                    expected,
+                                    parameter.constant,
+                                    role,
+                                )
                             })
                     {
                         return Err(PackConflict::Candidate);
@@ -1190,6 +1217,7 @@ pub(super) fn reflected_tuple_input(
     slots: &[Option<usize>],
     index: usize,
     found: &mut [Option<Argument>],
+    takes_place: impl FnOnce(&Given, &Type, &[Type]) -> bool,
 ) {
     let requested = found[index].take();
     let Some((slot, argument)) = operator_tuple(signature, slots, index) else {
@@ -1205,11 +1233,12 @@ pub(super) fn reflected_tuple_input(
         &mut inferred,
     );
     found[index] = inferred[index].take();
-    // EXPR-5: candidate fitting checks each literal in its place.
-    if input.by_place
-        && let Some(Argument::Type(Type::Tuple(types))) = &requested
+    // EXPR-5: the public check must establish that the literal fits
+    // before using its contextual types to diagnose a callback.
+    if let Some(Argument::Type(Type::Tuple(types))) = &requested
         && let Some(Argument::Type(Type::Tuple(actual))) = &found[index]
         && types.len() == actual.len()
+        && takes_place(input, &signature.parameters[slot].ty, types)
     {
         found[index] = requested;
     }

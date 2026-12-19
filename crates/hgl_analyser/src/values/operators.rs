@@ -1260,7 +1260,31 @@ impl<'a> Typer<'a> {
         for index in 0..public.generics.len() {
             if resolved.packs.iter().any(|pack| pack.parameter == index) {
                 super::shared_packs::reflected_tuple_input(
-                    public, given, &slots, index, &mut found,
+                    public,
+                    given,
+                    &slots,
+                    index,
+                    &mut found,
+                    |input, pattern, types| {
+                        if !input.by_place {
+                            return false;
+                        }
+                        // EXPR-5: try the entire input, including any fixed
+                        // elements around the pack, in the requested place.
+                        let map: Vec<_> = public
+                            .generics
+                            .iter()
+                            .zip(operator_generics)
+                            .filter(|(generic, _)| {
+                                !matches!(generic.kind, GenericKind::Pack { .. })
+                            })
+                            .map(|(generic, argument)| (generic.at, argument))
+                            .collect();
+                        let pack = hir::TypePackArgument::positional(index, types.to_vec());
+                        PackTypes::new(&public.generics, &[pack])
+                            .project(pattern, &map)
+                            .is_ok_and(|place| self.fits_argument_place(input, &place, true))
+                    },
                 );
             }
         }
@@ -1306,6 +1330,7 @@ impl<'a> Typer<'a> {
             &slots,
             (resolved.packs.clone(), resolved.reflectors.clone()),
             &mut held,
+            None,
         ) {
             if let super::shared_packs::PackConflict::Tuple(at, message) = conflict {
                 self.results.diagnostics.emit(error(
