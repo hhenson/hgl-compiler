@@ -1083,6 +1083,11 @@ struct Typer<'a> {
     /// to, so a reading taken back, as an overload's trial (GEN-5), is
     /// cut from it ([`Typer::take_back`]).
     deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
+    /// OPS-2, LEX-21: where the operator of each symbol read is written,
+    /// by where the whole symbol is: the site a replayed part check
+    /// reports at, as its reading reports there. Source structure, so a
+    /// reading taken back leaves it as it is.
+    symbol_tokens: HashMap<Location, Location>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -1204,6 +1209,7 @@ impl<'a> Typer<'a> {
             anonymous_flow: None,
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
+            symbol_tokens: HashMap::new(),
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -1420,6 +1426,15 @@ impl<'a> Typer<'a> {
             scope.immediate_calls.truncate(mark.immediate_calls);
         }
         let local_count = mark.flow.locals.len();
+        // TIME-1: a child lifted into a discarded local is dropped with it,
+        // and a later read of the child takes a local of its own.
+        if let Some(lift) = self
+            .anonymous_flow
+            .as_mut()
+            .and_then(|scope| scope.lift.as_mut())
+        {
+            lift.reads.retain(|child| child.input < local_count);
+        }
         if self.flow.locals.len() > local_count {
             // A later declaration can reuse the number of a discarded local.
             if let Some(known) = self

@@ -402,11 +402,16 @@ impl Lower<'_> {
             None => self.missing(clause, self.insertion(clause, &[K::Ident])),
         };
         self.root(Slot::Expect(index), condition);
+        // The clause's origin is the code's use only when the code is
+        // written there; a missing code is a gap at its own origin.
         let code = match tokens(clause).find(|token| token.kind() == K::Str) {
-            Some(text) => self.atom(Literal::String(text.text().into()), at),
+            Some(text) => {
+                let code = self.atom(Literal::String(text.text().into()), at);
+                self.record(clause, code);
+                code
+            }
             None => self.missing(clause, clause.span().end),
         };
-        self.record(clause, code);
         self.root(Slot::ExpectCode(index), code);
     }
 

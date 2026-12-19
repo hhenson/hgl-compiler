@@ -15,13 +15,14 @@
 //! alone is not enough for a nullable: `tuple<set<i64>, i64>?` has a named
 //! payload that is neither native nor hashed, and is `configured<T>`.
 //!
-//! So is a non-empty tuple or fixed list whose every part is a supported
-//! native part (`native`, `part`, hgraph#2000), and a nullable of one, as
-//! hgraph's `Optional`. A supported part is a scalar other than `any`,
-//! `timezone` and `zoned_time`, `error`, an enum, a bundled struct, such a
-//! tuple or fixed list, or an unsized list or a nullable that is itself held
-//! as it is. A part is judged more narrowly than a whole configuration: a
-//! `timezone` is held as it is, but `tuple<timezone, i64>` and
+//! A non-empty tuple or fixed list whose every part is a supported native
+//! part (`native`, `part`, hgraph#2000) is held as it is too (`direct`), as
+//! hgraph's native value, not as `configured<T>`; a nullable of one is held
+//! as hgraph's `Optional` of that value (FN-1). A supported part is a scalar
+//! other than `any`, `timezone` and `zoned_time`, `error`, an enum, a bundled
+//! struct, such a tuple or fixed list, or an unsized list or a nullable that
+//! is itself held as it is. A part is judged more narrowly than a whole
+//! configuration: a `timezone` is held as it is, but `tuple<timezone, i64>` and
 //! `list<timezone, 2>` are not. A direct unsized list or nullable may hold
 //! sets and dictionaries: it is an opaque scalar and a supported part, as in
 //! `tuple<set<i64>?, i64>`.

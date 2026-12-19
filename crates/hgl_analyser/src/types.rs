@@ -1029,6 +1029,23 @@ pub struct CallArguments {
     pub at: Location,
     /// Each argument with where it is written, in order.
     pub arguments: Vec<(Location, Argument)>,
+    /// The members of a pair (FN-4) that an expansion among `arguments`
+    /// gives a parameter that is no type pack (GEN-29). The reader keeps
+    /// the call where another member takes it; the member selected
+    /// rejects it there.
+    pub declined: Vec<DeclinedExpansion>,
+}
+
+/// An expansion among a call's generic arguments that one member of a
+/// pair does not take (GEN-29, FN-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclinedExpansion {
+    /// The member: its module and its declaration there.
+    pub callee: (usize, usize),
+    /// The `...` of the expansion.
+    pub at: Location,
+    /// What is wrong, or `None` where it is already reported.
+    pub problem: Option<String>,
 }
 
 /// What the types of one declaration are. `Module::details` has one for

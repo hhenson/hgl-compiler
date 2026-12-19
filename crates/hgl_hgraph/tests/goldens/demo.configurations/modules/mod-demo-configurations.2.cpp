@@ -8,7 +8,7 @@ namespace hgl::demo_hgl::configurations_hgl::m_
 // pair_over(x: f64, by: tuple<f64, f64>) -> bool (`const fn`), module demo.configurations, line 262
 ::hgraph::Bool pair_over_hgl([[maybe_unused]] ::hgraph::Float x_hgl, [[maybe_unused]] const ::std::tuple<::hgraph::Float, ::hgraph::Float>& by_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, ::std::get<1>(by_hgl)), 0.0);
+    return ::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(x_hgl, ::hglrt::tuple_position<1>(by_hgl)), 0.0);
 }
 
 namespace n_::lifted_pair_signs_hgl
@@ -194,7 +194,7 @@ struct impl_
     {
         // when, line 307 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::std::get<1>(by_hgl.value().held)), 0.0));
+            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value().held)), 0.0));
             return;
         }
     }
@@ -231,7 +231,7 @@ struct impl_
     {
         // when, line 311 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(::std::get<0>(by_hgl.value()), 0)), 0.0));
+            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0)), 0.0));
             return;
         }
     }

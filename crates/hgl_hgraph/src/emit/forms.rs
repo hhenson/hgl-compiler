@@ -32,7 +32,7 @@
 //! reports each form it does not write.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Expr, Stmt};
+use hgl_analyser::hir::{Expr, ExprKind, Stmt, Value};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
@@ -362,6 +362,17 @@ impl Emitter<'_> {
     /// One cell of a trace of `ty` ([`Family::cell`]); one no family
     /// writes is reported at `value`.
     pub(super) fn trace_cell(&mut self, scope: &mut Scope, ty: &Type, value: &Expr) -> String {
+        // TYPE-16: a nullable tuple, alone or inside another value, takes a
+        // whole value or a null alone (`nullables::tuple_delta`); a null
+        // cell is the null it publishes.
+        if !matches!(value.kind, ExprKind::Literal(Value::Null))
+            && super::nullables::tuple_delta(self.program, ty, &value.ty)
+        {
+            return self.missing_reason(
+                value.at,
+                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
+            );
+        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value))

@@ -1240,6 +1240,7 @@ impl<'a> Typer<'a> {
                     required: false,
                     pack: parameter.pack,
                     pack_bounds: (0, None),
+                    written_out: None,
                     type_pack: None,
                     listed: false,
                 })
@@ -1644,6 +1645,29 @@ impl<'a> Typer<'a> {
         else {
             return self.unread_call(list);
         };
+        // FN-4, GEN-29: the selected member of a pair takes no expansion
+        // its generic parameters have no type pack for.
+        if let Some(given) = given
+            && given
+                .declined
+                .iter()
+                .any(|declined| declined.callee == (module, declaration))
+        {
+            for declined in &given.declined {
+                if declined.callee == (module, declaration)
+                    && let Some(problem) = &declined.problem
+                {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::GENERIC_ARGUMENT_COUNT,
+                        declined.at,
+                        problem.clone(),
+                        "GEN-29",
+                    ));
+                }
+            }
+            return self.unread_call(list);
+        }
         let computed = self.deferred_computed_spread(list);
         // What a parameter takes: its type, or in an eval a trace for
         // one that is not `const`. TST-5: "Each cell is one cycle's
@@ -1682,10 +1706,7 @@ impl<'a> Typer<'a> {
         };
         let enclosing = &self.env.signature.generics;
         let read_pack_bounds = |parameter: &Parameter, written: Option<&hir::TypePackArgument>| {
-            written
-                .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
-                .and_then(|pack| written_out_bounds(pack, enclosing, program))
-                .unwrap_or_else(|| pack_bounds(parameter, generics, written))
+            call_pack_bounds(parameter, generics, written, enclosing, program)
         };
         let Some(ExplicitGenerics {
             fixed: mut found,
@@ -1712,7 +1733,8 @@ impl<'a> Typer<'a> {
                     ty: taken(parameter, known(&parameter.ty)),
                     required: required(parameter),
                     pack: parameter.pack,
-                    pack_bounds: read_pack_bounds(parameter, None),
+                    pack_bounds: read_pack_bounds(parameter, None).0,
+                    written_out: None,
                     type_pack: type_pack(parameter, generics),
                     listed,
                 })
@@ -1742,9 +1764,14 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             // OPS-2: a structural `==` that answers a requirement here
-            // has an equality for each part (GEN-16).
+            // has an equality for each part (GEN-16), checked once the
+            // enclosing candidates are ranked (GEN-5, FN-17).
             let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
-            self.check_answers(&requirements, at);
+            let given = given_types(&arguments);
+            self.note_rejected_reading(reported, at, (module, declaration), (&[], &[]), &arguments);
+            if !self.modes.defer_parts {
+                self.check_call_parts(at, (module, declaration), (&[], &given), &requirements);
+            }
             let callee = Callee::Function {
                 module,
                 declaration,
@@ -1816,7 +1843,8 @@ impl<'a> Typer<'a> {
                 },
                 required: required(parameter),
                 pack: parameter.pack,
-                pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()),
+                pack_bounds: read_pack_bounds(parameter, written_pack.as_ref()).0,
+                written_out: read_pack_bounds(parameter, written_pack.as_ref()).1,
                 type_pack: type_pack(parameter, generics),
                 listed,
             })
@@ -1868,6 +1896,15 @@ impl<'a> Typer<'a> {
             return (unread_call_kind(arguments), Type::Unknown);
         }
         let mut type_packs = vec![None; generics.len()];
+        // GEN-29a (proposed): types written for the pack that expand a
+        // pack of the caller's are the pack as written, not one entry for
+        // each argument written out for them.
+        if let Some(pack) = written_pack
+            .as_ref()
+            .filter(|pack| forwards_caller_pack(&pack.types, enclosing))
+        {
+            type_packs[pack.parameter] = Some(pack.clone());
+        }
         // FN-8 and GEN-10: collect the individual types in capture order.
         for (slot, parameter) in slots.iter().enumerate() {
             if let Some(index) = parameter.type_pack {
@@ -2134,8 +2171,37 @@ impl<'a> Typer<'a> {
         };
         // OPS-2: a structural `==` that answers a requirement at this
         // call, where its types are known, has an equality for each
-        // part (GEN-16).
-        self.check_answers(&requirements, at);
+        // part (GEN-16). Beside a type pack, where its `requires` was
+        // judged with the packs settled and nothing else was reported of
+        // the call (GEN-3, ERR-9; [`Typer::check_pack_call_parts`]). Not
+        // while an enclosing call's candidates are ranked: the selected
+        // reading checks it, a kept lambda's replay included (GEN-5,
+        // FN-17).
+        // Each reading decides for itself, a deferred one included.
+        let given = given_types(&arguments);
+        self.note_rejected_reading(
+            reported,
+            at,
+            (module, declaration),
+            (&resolved, &type_packs),
+            &arguments,
+        );
+        if self.modes.defer_parts {
+        } else if first_pack.is_none() {
+            self.check_call_parts(
+                at,
+                (module, declaration),
+                (&resolved, &given),
+                &requirements,
+            );
+        } else if judged
+            && self.results.diagnostics.len() == reported
+            && unresolved.is_empty()
+            && type_packs.iter().all(|pack| !pack.infer_from_arguments)
+            && !defer_pack_members
+        {
+            self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs), &given);
+        }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
         if self.modes.graph
@@ -2459,6 +2525,7 @@ impl<'a> Typer<'a> {
                     required: false,
                     pack: parameter.pack,
                     pack_bounds: parameter.pack_bounds,
+                    written_out: None,
                     type_pack: None,
                     listed,
                 };
@@ -2532,7 +2599,20 @@ impl<'a> Typer<'a> {
             // OPS-2, GEN-16: as where the call is read with its types,
             // a structural `==` answering a requirement has an equality
             // for each part.
-            self.check_answers(requirements, call.at);
+            self.check_call_parts(
+                call.at,
+                callee,
+                (&resolved, &given_types(arguments)),
+                requirements,
+            );
+        } else if self.results.diagnostics.len() == before && !*defer_pack_members {
+            // GEN-10: so with a type pack, once the graph settles it.
+            self.check_pack_call_parts(
+                call.at,
+                callee,
+                (&resolved, &packs),
+                &given_types(arguments),
+            );
         }
         call.ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2551,6 +2631,108 @@ impl<'a> Typer<'a> {
             super::call_checks::CheckedArguments::Settled,
         );
         true
+    }
+
+    /// GEN-3, ERR-9, CTRL-12: records this reading of the call of
+    /// `callee` at `at`, given `generics` and `type_packs`, as rejected
+    /// where it reported an error since `from`, its arguments not fitting
+    /// the callee as one: not an error inside an argument, which is of the
+    /// call that argument holds, and leaves this one as it was written
+    /// (`same(p.a, pass_pair(item))`, CTRL-12). A part check, and the
+    /// replay of a kept one, find each reading of a site rejected or not
+    /// by what it gives the callee ([`rejected_reading`]).
+    ///
+    /// [`rejected_reading`]: super::requirements::rejected_reading
+    fn note_rejected_reading(
+        &self,
+        from: usize,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[hir::Argument],
+    ) {
+        let inside = |report: &hgl_diagnostics::Diagnostic| {
+            let site = report.primary;
+            // The argument's value not fitting its parameter is this
+            // call's own report, at the argument's span (EXPR-5): the
+            // call that argument holds, rejected, keeps its result, and
+            // that result may not fit (`same(item, pass_i(item))`).
+            let fit = report.code == hgl_diagnostics::Code::Catalogued(crate::codes::TYPE_MISMATCH);
+            arguments.iter().any(|argument| {
+                let given = argument.value.at;
+                // An error at the argument's own span, but a fit, is the
+                // argument call's where that call was rejected, and this
+                // call's where it was not.
+                (site != given
+                    || (!fit
+                        && super::requirements::rejected_call(self.env.program, &argument.value)))
+                    && site.file == given.file
+                    && given.span.start <= site.span.start
+                    && site.span.end <= given.span.end
+            })
+        };
+        if self.results.diagnostics.as_slice()[from..]
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error && !inside(report))
+        {
+            self.record_rejected_reading(
+                at,
+                callee,
+                (generics, type_packs),
+                &given_types(arguments),
+            );
+        }
+    }
+
+    /// OPS-2, GEN-16: the part check of a call of `callee` at `at`, with
+    /// `generics`, whose requirements `requirements` answer: each
+    /// structural `==` that answers one has an equality for each part.
+    /// Not for a call rejected, its report left out as a repeat or not:
+    /// no part is reported beside the rejection, one its answers'
+    /// candidates reach included (GEN-3, ERR-9).
+    pub(super) fn check_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, arguments): (&[Argument], &[Type]),
+        requirements: &[hir::Answer],
+    ) {
+        if !super::requirements::rejected_reading(
+            self.env.program,
+            (callee, at),
+            (generics, &[]),
+            arguments,
+            self.results.diagnostics,
+        ) {
+            self.check_answers(requirements, at);
+        }
+    }
+
+    /// OPS-2, GEN-10, GEN-16: the part check of a call of `callee` with
+    /// a type pack, at `at`, with `generics` and `type_packs` settled and
+    /// its `requires` judged: its scalar requirements and those it states
+    /// of every member of a pack are answered for this check alone
+    /// ([`Typer::member_answers`]), and each structural `==` that
+    /// answers one has an equality for each part (#1779). Not for a call
+    /// rejected, its report left out as a repeat or not (GEN-3, ERR-9).
+    pub(super) fn check_pack_call_parts(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
+    ) {
+        if super::requirements::rejected_reading(
+            self.env.program,
+            (callee, at),
+            (generics, type_packs),
+            arguments,
+            self.results.diagnostics,
+        ) {
+            return;
+        }
+        let answers = self.pack_answers(callee, generics, type_packs);
+        self.check_answers(&answers, at);
     }
 
     /// GEN-8, GEN-10 and FN-8: an inferred pack keeps its capture order
@@ -2755,32 +2937,74 @@ pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) 
 }
 
 /// GEN-29a (proposed), condition 3: where the types a call writes for the
-/// callee's pack expand a pack of the caller's, the arguments written out
-/// for it are as many as it holds for every pack the caller may be given.
-/// An argument beyond the least number rejects, at that argument, and
-/// fewer than the greatest reject at the call's closing parenthesis: the
-/// bounds are those two, the greatest first. `None` where no pack of the
-/// caller's is written.
+/// callee's pack expand a pack of the caller's, the least and the greatest
+/// number of types they stand for, for the packs the caller may be given.
+/// `None` where no pack of the caller's is written.
 fn written_out_bounds(
     written: &hir::TypePackArgument,
     enclosing: &[crate::types::GenericParameter],
     program: &Program,
 ) -> Option<(u64, Option<u64>)> {
-    let forwards = written.types.iter().any(|ty| {
-        matches!(ty, Type::Parameter { at, .. } if enclosing.iter().any(|generic| {
-            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
-        }))
-    });
-    if !forwards {
+    if !forwards_caller_pack(&written.types, enclosing) {
         return None;
     }
-    let (least, greatest) = tuple_pack_cardinality(written, enclosing, program);
-    Some((greatest.unwrap_or(u64::MAX), Some(least)))
+    Some(tuple_pack_cardinality(written, enclosing, program))
+}
+
+/// The bounds of a call's arguments for a pack parameter: the fewest and
+/// the most it takes, and, for arguments written out for a caller's pack,
+/// the least and the greatest that pack may hold (GEN-29a).
+pub(super) type CallPackBounds = ((u64, Option<u64>), Option<(u64, Option<u64>)>);
+
+/// GEN-10, GEN-29a (proposed): how many arguments a call gives
+/// `parameter`, a parameter of a callee with `generics`, where `written`
+/// are the types it writes for the callee's pack: the fewest and the most.
+/// Where they expand a pack of `enclosing`, the declaration the call is
+/// written in, the parameter's own bounds are kept, and the count holds
+/// besides for every pack the caller may be given.
+pub(super) fn call_pack_bounds(
+    parameter: &Parameter,
+    generics: &[crate::types::GenericParameter],
+    written: Option<&hir::TypePackArgument>,
+    enclosing: &[crate::types::GenericParameter],
+    program: &Program,
+) -> CallPackBounds {
+    match written
+        .filter(|pack| type_pack(parameter, generics) == Some(pack.parameter))
+        .and_then(|pack| written_out_bounds(pack, enclosing, program))
+    {
+        Some(caller) => (pack_bounds(parameter, generics, None), Some(caller)),
+        None => (pack_bounds(parameter, generics, written), None),
+    }
+}
+
+/// GEN-29a (proposed): whether the types a call writes for a pack expand a
+/// type pack of `enclosing`, the declaration the call is written in.
+pub(super) fn forwards_caller_pack(
+    types: &[Type],
+    enclosing: &[crate::types::GenericParameter],
+) -> bool {
+    types.iter().any(|ty| {
+        matches!(ty, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+            if enclosing.iter().any(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        }))
+    })
 }
 
 #[cfg(test)]
 pub(super) fn count_anonymous_read() {
     tests::ANONYMOUS_READS.with(|count| count.set(count.get() + 1));
+}
+
+/// The types of the arguments a call gave, as they stand in the call: what
+/// tells one reading of a site from another that gives the callee the same
+/// generic arguments (CTRL-12).
+fn given_types(arguments: &[hir::Argument]) -> Vec<Type> {
+    arguments
+        .iter()
+        .map(|argument| argument.value.ty.clone())
+        .collect()
 }
 
 #[cfg(test)]

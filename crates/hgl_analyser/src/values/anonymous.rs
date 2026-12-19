@@ -11,14 +11,16 @@ use hgl_diagnostics::Location;
 
 use super::Typer;
 use super::arguments::{Slot, Takes};
+use super::children::ChildPath;
+use super::fit::whole;
 use super::lifting::ImmediateValues;
 use crate::declared::substitute_within;
 use crate::hir::{
-    Argument, Body, Callee, Expr, ExprKind, Form, LocalId, Node, PackKey, ValueCategory,
-    walk_statement_nodes, walk_statements_mut,
+    AnonymousFunction, AnonymousSpecialization, Argument, Body, Callee, Expr, ExprKind, Form,
+    LocalId, Node, PackKey, ValueCategory, walk_statement_nodes, walk_statements_mut,
 };
 use crate::program::LocalKind;
-use crate::types::Type;
+use crate::types::{FunctionParameter, FunctionType, Type};
 
 mod flow;
 
@@ -42,12 +44,44 @@ pub(super) struct AnonymousFlow {
     pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.
     pub(super) immediate_calls: Vec<(Location, Rc<flow::ImmediateCall>)>,
+    /// The children of an enclosing hook's inputs a direct call's body
+    /// reads, given it as inputs of its own (FN-14, TIME-1). `None`
+    /// where the body is not a direct call's in a hook.
+    pub(super) lift: Option<ChildLift>,
+}
+
+/// The reads of an enclosing hook's temporal children by a direct call's
+/// body (TIME-1): each is evaluated where the call is, and the body is
+/// given its value, not the whole input, which reads every field.
+pub(super) struct ChildLift {
+    /// What the hook had proved where the call is written. A child is
+    /// lifted only where these admit it; one a test in the body admits
+    /// is read where that test is.
+    pub(super) facts: Vec<super::Fact>,
+    /// Each child lifted, in the order the body is given them.
+    pub(super) reads: Vec<LiftedChild>,
+}
+
+/// A child of an enclosing hook's input that a direct call's body is given.
+#[derive(Clone)]
+pub(super) struct LiftedChild {
+    /// The child, as the hook names it.
+    pub(super) path: ChildPath,
+    /// True where it is read whole, a struct, a tuple or a fixed list.
+    pub(super) whole: bool,
+    /// The local of the body that holds it.
+    pub(super) input: LocalId,
+    /// Its read where the call is.
+    pub(super) read: Expr,
 }
 
 pub(super) struct AnonymousDefinition {
     pub(super) body: Body,
     pub(super) captures: Vec<LocalId>,
     pub(super) pack_captures: Vec<(usize, PackKey)>,
+    /// The reads of an enclosing hook's children, where a direct call is,
+    /// that its body is given after its other inputs (TIME-1).
+    pub(super) lifted: Vec<LiftedChild>,
 }
 
 impl Typer<'_> {
@@ -198,6 +232,11 @@ impl Typer<'_> {
             .0
     }
 
+    /// Reads the body of `function` with `parameters` and `result`.
+    /// `specialization` is `Some(temporal)` for a static argument read in
+    /// the phase FN-17 gives it, and `direct_call` the site and arguments
+    /// of a direct call (FN-7). Either is given its closed definition; a
+    /// direct call's only where it is value code ([`Self::closes_direct`]).
     fn checked_anonymous(
         &mut self,
         function: &SourceUse,
@@ -206,6 +245,7 @@ impl Typer<'_> {
         specialization: Option<bool>,
         direct_call: Option<(Location, &[Argument])>,
     ) -> (Option<AnonymousDefinition>, bool, bool) {
+        let closes = specialization.is_some() || (direct_call.is_some() && self.closes_direct());
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
         let record_keys = !keyed.is_empty() && self.results.capture_key_reads.is_none();
@@ -245,9 +285,15 @@ impl Typer<'_> {
             }),
             ..(*self.env).clone()
         };
+        // TIME-1: a direct call in a hook is given the children it reads.
+        let lift = (direct_call.is_some() && closes && self.reads_children()).then(|| ChildLift {
+            facts: self.flow.present.clone(),
+            reads: Vec::new(),
+        });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
             immediate_values,
             immediate_calls: Vec::new(),
+            lift,
         });
         let outer_knows_values = outer_flow
             .as_ref()
@@ -307,8 +353,8 @@ impl Typer<'_> {
                 && statements
                     .as_deref()
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
-            // UNIT-8: the typed call keeps no callee, so keep the body for
-            // the cycle check. A dependency in an arm that never runs counts.
+            // UNIT-8: a call not closed into a callee keeps none, so keep
+            // the body for the cycle check. A dependency in an arm that never runs counts.
             if let Some((at, _)) = direct_call
                 && let Some(statements) = &statements
             {
@@ -336,19 +382,35 @@ impl Typer<'_> {
                     };
                     Some((at, Rc::new(body)))
                 });
-            let output = specialization.and(statements).map(|statements| {
-                // GEN-7: a deferred selection survives closing over its
-                // lexical scope. Diagnostics still use the local IDs from
-                // the first reading, before close renumbers them.
-                typer
-                    .results
-                    .record_selection_scope(selections_before, &typer.flow.locals);
-                let body = Body {
-                    locals: typer.flow.locals.clone(),
-                    statements,
-                };
-                close(body, first_local, count, specialization == Some(false))
-            });
+            let lifted = typer
+                .anonymous_flow
+                .as_mut()
+                .and_then(|scope| scope.lift.take())
+                .map(|lift| lift.reads)
+                .unwrap_or_default();
+            let output = statements
+                .filter(|_| closes && !needs_pack_inputs)
+                .map(|statements| {
+                    // GEN-7: a deferred selection survives closing over its
+                    // lexical scope. Diagnostics still use the local IDs from
+                    // the first reading, before close renumbers them.
+                    typer
+                        .results
+                        .record_selection_scope(selections_before, &typer.flow.locals);
+                    let body = Body {
+                        locals: typer.flow.locals.clone(),
+                        statements,
+                    };
+                    close(
+                        body,
+                        (first_local, count),
+                        &lifted,
+                        specialization != Some(true),
+                    )
+                })
+                // FN-7: a direct call whose closed body is not typed is
+                // not its callee; what its body selected is taken back.
+                .filter(|definition| direct_call.is_none() || typed(result, &definition.body));
             if output.is_none() {
                 typer.results.discard_selections(&mark.results);
             }
@@ -360,6 +422,13 @@ impl Typer<'_> {
             scope.immediate_calls.push(call);
         }
         (output, needs_pack_inputs, live_result)
+    }
+
+    /// Whether a direct call's body is closed into a callee: in value
+    /// code, not a graph's composition or a `type(...)` query's cold
+    /// operand (FN-7, TYPE-18).
+    fn closes_direct(&self) -> bool {
+        !self.modes.graph && !self.modes.type_query
     }
 
     /// The direct call `(fn(x) => x + 1)(7)` supplies the parameter
@@ -388,11 +457,12 @@ impl Typer<'_> {
                 required: !matches!(ty, Some(Type::Nullable(_))),
                 pack: None,
                 pack_bounds: (0, None),
+                written_out: None,
                 type_pack: None,
                 listed: false,
             })
             .collect();
-        let arguments = self.bind(keyword, list, &slots, Takes::Parameters);
+        let mut arguments = self.bind(keyword, list, &slots, Takes::Parameters);
         for argument in &arguments {
             if let Some(index) = argument.parameter {
                 parameters[index]
@@ -404,19 +474,81 @@ impl Typer<'_> {
             .anonymous_result(function)
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
-        let (_, needs_pack_inputs, live_result) = self.checked_anonymous(
+        let mut template = FunctionType {
+            value: true,
+            parameters: parameters
+                .iter()
+                .map(|(name, ty)| FunctionParameter::Fixed {
+                    name: Some(name.text.as_ref().to_string()),
+                    ty: ty.clone().unwrap_or(Type::Unknown),
+                })
+                .collect(),
+            named_pack: None,
+            result: Some(result.clone()),
+            result_admits_none: false,
+            reference: false,
+        };
+        let (definition, needs_pack_inputs, live_result) = self.checked_anonymous(
             function,
             parameters,
             (Some(&result), false),
             None,
             Some((at, &arguments)),
         );
-        // A later instance must still check the body even though the
-        // direct anonymous call has no native representation (CTRL-16).
+        // FN-7, FN-14: value code calls the body it closed, with its
+        // captures, as it calls a static function argument (FN-17). A
+        // later instance must still check a body that waits for pack
+        // inputs, even though the direct anonymous call then has no
+        // representation (CTRL-16), as a graph's direct call has none.
         let callee = if needs_pack_inputs {
             Callee::DeferredPackCall
         } else if live_result {
             Callee::UnreadWithConnection
+        } else if let Some(definition) = definition {
+            let AnonymousDefinition {
+                mut body,
+                captures,
+                pack_captures,
+                lifted,
+            } = definition;
+            // TIME-1: the body's other inputs are the children it reads.
+            for child in lifted {
+                // A call in a direct call that is given its children is
+                // given them by that call in turn, not the whole input.
+                let value = match self.lift_child(&child.path, child.whole, &child.read) {
+                    Some(input) => Expr {
+                        kind: ExprKind::Local(input),
+                        ..child.read
+                    },
+                    None => child.read,
+                };
+                template.parameters.push(FunctionParameter::Fixed {
+                    name: None,
+                    ty: value.ty.clone(),
+                });
+                arguments.push(Argument {
+                    parameter: Some(template.parameters.len() - 1),
+                    pack: None,
+                    value,
+                });
+            }
+            super::record(self.env.program, &mut body, false);
+            Callee::Anonymous(Box::new(AnonymousFunction {
+                at: function.at(),
+                template,
+                body,
+                captures,
+                pack_captures,
+                specialization: AnonymousSpecialization {
+                    pack_pass_keys: self
+                        .flow
+                        .pack_passes
+                        .iter()
+                        .map(|(_, key)| key.clone())
+                        .collect(),
+                    ..Default::default()
+                },
+            }))
         } else {
             Callee::Unread
         };
@@ -432,9 +564,23 @@ impl Typer<'_> {
     }
 }
 
+/// True where a direct call's closed body can stand as its callee: its
+/// result and every local of the closed body, its inputs and captures
+/// among them, have a known type (FN-7). One that names a generic
+/// parameter is placed in each instance, as a static function argument
+/// is (GEN-2, FN-17).
+fn typed(result: Option<&Type>, body: &Body) -> bool {
+    result.is_some_and(whole) && body.locals.iter().all(|local| whole(&local.ty))
+}
+
 /// Put the anonymous function's inputs and captures first in its own
 /// local table. Every outer reference then has an explicit input.
-fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> AnonymousDefinition {
+fn close(
+    mut body: Body,
+    (first, parameters): (LocalId, usize),
+    lifted: &[LiftedChild],
+    value: bool,
+) -> AnonymousDefinition {
     let mut captures = Vec::new();
     let mut packed = Vec::new();
     let mut capture_entry = |pack: LocalId, key: &PackKey, ty: &Type| {
@@ -513,10 +659,13 @@ fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> Anon
     let ordinary_captures = captures.len();
     let pack_captures = materialize_pack_captures(&mut body, &mut captures, &packed);
     let mut remapped = vec![0; body.locals.len()];
+    // TIME-1: the children a direct call is given follow its parameters.
+    let given = |local: &LocalId| lifted.iter().any(|child| child.input == *local);
     let order = (first..first + parameters)
+        .chain(lifted.iter().map(|child| child.input))
         .chain(captures[..ordinary_captures].iter().copied())
         .chain(ordinary_locals..body.locals.len())
-        .chain(first + parameters..ordinary_locals);
+        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
     body.locals = order
         .enumerate()
         .map(|(new, old)| {
@@ -533,6 +682,7 @@ fn close(mut body: Body, first: LocalId, parameters: usize, value: bool) -> Anon
         body,
         captures,
         pack_captures,
+        lifted: lifted.to_vec(),
     }
 }
 

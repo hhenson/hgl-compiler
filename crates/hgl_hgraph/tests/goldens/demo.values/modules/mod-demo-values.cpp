@@ -109,7 +109,7 @@ const ::hgraph::TimeDelta& step_hgl()
 // swapped(pair: tuple<i64, str>) -> tuple<str, i64> (`const fn`), module demo.values, line 77
 ::std::tuple<::hgraph::Str, ::hgraph::Int> swapped_hgl([[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Str>& pair_hgl)
 {
-    return ::std::tuple<::hgraph::Str, ::hgraph::Int>{::std::get<1>(pair_hgl), ::std::get<0>(pair_hgl)};
+    return ::std::tuple<::hgraph::Str, ::hgraph::Int>{::hglrt::tuple_position<1>(pair_hgl), ::hglrt::tuple_position<0>(pair_hgl)};
 }
 
 // checked(value: i64) -> result<i64, error> (`const fn`), module demo.values, line 80
