@@ -120,9 +120,11 @@ impl Expectations {
 pub struct Expectation {
     /// The condition, a `bool`.
     pub condition: Expr,
-    /// The condition as written, its grouping kept (EXPR-1): FN-20's
-    /// error message is `expect` and the condition as written.
-    pub written: Location,
+    /// The condition as written, its grouping kept (EXPR-1), in the
+    /// spelling the parser saw (SDOC-9 margins are spaces). FN-20's error
+    /// message is `expect` and this text. Empty where the line wrote no
+    /// condition.
+    pub written: String,
     /// The code the line lists, an accepted code of the module (ERR-16).
     /// Empty where the line wrote none that could be read.
     pub code: String,
