@@ -3669,40 +3669,57 @@ fn a_nested_tie_is_judged_at_the_result_the_read_call_asks_for() {
 }
 
 /// GEN-5, GEN-6, GEN-8: a candidate that gives a `str` is tried for the
-/// success of a `result<str, error>` place, and judged at the read call so
-/// too: its result is the read call's success, with an arrow or without
-/// one, and binds `X` from it. Read, the second disjunct answers the read
-/// without the tie; with `X == i64` there instead, the tie refuses it
-/// (#1886).
+/// success of a `result<str, error>` place, or of one made nullable, and
+/// judged at the read call so too: its result is the read call's success,
+/// with an arrow or without one, and binds `X` from it. Read, the second
+/// disjunct answers the read without the tie; with `X == i64` there
+/// instead, the tie refuses it. A candidate must guarantee that success at
+/// the read too: `via<X, Y>` gives the `result<T, error>` of `T = str?`
+/// whole, and not once `T` is read to `str`, so the tie stands, though
+/// its second disjunct holds there (#1886).
 #[test]
 fn a_nested_tie_is_judged_at_the_success_a_result_place_asks_for() {
-    let fixed = |second: &str| {
+    let fixed = |second: &str, nullable: &str| {
         format!(
-            "operator via<T>(t: T) -> result<str, error>\n\
+            "operator via<T>(t: T) -> result<str, error>{nullable}\n\
              impl const fn via<X>(t: X) -> str\n    requires {} => \"ok\"\n",
             tied_or("X != str", second)
         )
     };
-    let generic = |second: &str| {
+    let generic = |second: &str, nullable: &str| {
         format!(
-            "operator via<T, const mode: i64 = 0>(t: T) -> result<T, error>\n\
+            "operator via<T, const mode: i64 = 0>(t: T) -> result<T, error>{nullable}\n\
              impl const fn via<X>(t: X) -> X\n    requires {} => t\n",
             tied_or("X != str", second)
         )
     };
-    for (via, asked) in [
-        (fixed as fn(&str) -> String, "via(A)"),
-        (fixed, "via(A) -> result<str, error>"),
-        (generic, "via(A)"),
-        (generic, "via(A) -> result<A, error>"),
-    ] {
-        for argument in ["str?", "str"] {
-            let checked = describe_via(&via("X == str"), asked, argument);
-            assert!(!checked.rejected, "{asked}, {argument}: {}", checked.report);
+    type Via = fn(&str, &str) -> String;
+    for nullable in ["", "?"] {
+        for (via, asked) in [
+            (fixed as Via, "via(A)".to_string()),
+            (fixed, format!("via(A) -> result<str, error>{nullable}")),
+            (generic, "via(A)".to_string()),
+            (generic, format!("via(A) -> result<A, error>{nullable}")),
+        ] {
+            for argument in ["str?", "str"] {
+                let checked = describe_via(&via("X == str", nullable), &asked, argument);
+                assert!(!checked.rejected, "{asked}, {argument}: {}", checked.report);
+            }
+            let checked = describe_via(&via("X == i64", nullable), &asked, "str?");
+            assert!(no_candidate(&checked), "{asked}: {}", checked.report);
         }
-        let checked = describe_via(&via("X == i64"), asked, "str?");
-        assert!(no_candidate(&checked), "{asked}: {}", checked.report);
     }
+    let guaranteed = format!(
+        "operator via<T, U>(t: T, u: U) -> result<T, error>\n\
+         impl const fn via<X, Y>(t: X, u: Y) -> Y\n    requires {} => u\n\
+         impl const fn via<Z>(t: str, u: Z) -> result<Z, error> => ok(u)\n",
+        tied_or("X == str?", "X == str")
+    );
+    let asked = "via(A, str?) -> result<str?, error>";
+    let checked = describe_via(&guaranteed, asked, "str?");
+    assert!(no_candidate(&checked), "{}", checked.report);
+    let checked = describe_via(&guaranteed, asked, "str");
+    assert!(!checked.rejected, "{}", checked.report);
 }
 
 /// GEN-5 A5, GEN-10: a value pack takes its operands as the read call

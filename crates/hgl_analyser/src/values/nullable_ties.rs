@@ -567,11 +567,15 @@ fn bound_at_read(
     }
 }
 
-/// The `T` of a `result<T, error>` place, or of one that is nullable: the
-/// success a candidate tried for it alone gives (GEN-5, GEN-6).
-fn success_of(place: Option<&Type>) -> Option<&Type> {
+/// The `result<T, error>` of a place that is one, or that is one made
+/// nullable, with its `T`: the success a candidate tried for it alone
+/// gives (GEN-5, GEN-6). The result is without the place's `?`, as the
+/// trial has it.
+fn success_of(place: Option<&Type>) -> Option<(&Type, &Type)> {
     match super::fit::not_null(place) {
-        Some(Type::Result { value, error }) if **error == Type::Error => Some(value),
+        Some(result @ Type::Result { value, error }) if **error == Type::Error => {
+            Some((result, value))
+        }
         _ => None,
     }
 }
@@ -1795,9 +1799,9 @@ impl Typer<'_> {
         let mut success = None;
         let call = call.map(
             |(place, among)| match (trial.success, success_of(place.as_ref())) {
-                (Some(_), Some(payload)) => {
+                (Some(_), Some((result, payload))) => {
                     let payload = payload.clone();
-                    success = place;
+                    success = Some(result.clone());
                     (Some(payload), among)
                 }
                 _ => (place, among),
