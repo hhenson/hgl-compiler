@@ -290,12 +290,11 @@ if(NOT "${_hglrt_threads_redirect}" STREQUAL "")
         endif()
     endforeach()
     if(_hglrt_threads_ours)
-        # Under CMP0126 NEW, giving the cache entry back leaves a variable of
-        # the same name as it is; that is given back after it.
-        cmake_policy(PUSH)
-        cmake_policy(SET CMP0126 NEW)
+        # Under CMP0126 OLD, giving the cache entry back drops a variable of
+        # the same name; the loop after it gives that back. A policy set here
+        # would not reach the macro, which runs under the policies it was
+        # defined with.
         _hglrt_give_back_entry(Threads)
-        cmake_policy(POP)
         foreach(_hglrt_variable IN LISTS _hglrt_threads_variables ITEMS Threads_DIR)
             if(NOT DEFINED _hglrt_had_${_hglrt_variable})
                 unset(${_hglrt_variable})
