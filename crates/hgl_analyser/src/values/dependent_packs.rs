@@ -218,8 +218,24 @@ impl<'p> PackTypes<'p> {
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
             if pack.forwarded_from.is_some() && !pack.holds_its_source() {
-                // A reflected callback whose suffix is not yet supplied
-                // has no tuple arity. Keep the entire type unresolved.
+                // GEN-17: the pack a callback reflects is its types and then
+                // the pack the callback forwards, which stands as its own
+                // expansion, so the result still names it.
+                if let (Some(source), Some(name)) = (
+                    pack.forwarded_from,
+                    pack.reflected
+                        .as_ref()
+                        .and_then(|reflected| reflected.forwarded.clone()),
+                ) {
+                    let mut types = types;
+                    types.push(Type::Expansion {
+                        pack: source,
+                        pattern: Box::new(Type::Parameter { name, at: source }),
+                    });
+                    return Some(types);
+                }
+                // A tuple whose suffix is not yet supplied has no arity.
+                // Keep the entire type unresolved.
                 untold_sequence.set(true);
                 return Some(Vec::new());
             }
@@ -1196,7 +1212,11 @@ pub(super) fn reflected_argument(
                 )
             })
             .collect();
-        pack.reflected = Some(ReflectedInputs { fixed, prefix });
+        pack.reflected = Some(ReflectedInputs {
+            fixed,
+            prefix,
+            forwarded: actual.named_pack.as_ref().map(|pack| pack.name.clone()),
+        });
     }
     pack
 }

@@ -1251,10 +1251,35 @@ impl<'a> Typer<'a> {
             return Err(Vec::new());
         }
         // GEN-2, GEN-17: the callbacks that reflect one pack are held to
-        // one another; the first to settle it stands, and a callback that
-        // forwards a pack of its own settles nothing. Where they disagree
-        // the candidates report it.
+        // one another and to the values the call gives it; the first to
+        // settle it stands, and a callback that forwards a pack of its own
+        // settles nothing. The public signature states that they share it:
+        // a call whose callbacks or values disagree has no candidate, even
+        // where a candidate takes its own types.
         let mut held = Vec::new();
+        for (slot, parameter) in public.parameters.iter().enumerate() {
+            let Some(generic) = type_pack(parameter, &public.generics) else {
+                continue;
+            };
+            let entries: Vec<_> = given
+                .iter()
+                .zip(&slots)
+                .filter(|(_, placed)| **placed == Some(slot))
+                .enumerate()
+                .map(|(position, (argument, _))| {
+                    let key = argument
+                        .key
+                        .name()
+                        .map_or(crate::hir::PackKey::Position(position), |name| {
+                            crate::hir::PackKey::Name(name.to_string())
+                        });
+                    (key, argument.ty().clone())
+                })
+                .collect();
+            if entries.iter().all(|(_, ty)| whole(ty)) {
+                held.push(crate::hir::TypePackArgument::keyed(generic, entries));
+            }
+        }
         if super::candidates::hold_reflected_packs(
             public,
             given,
@@ -1264,6 +1289,21 @@ impl<'a> Typer<'a> {
         ) {
             held.sort_by_key(|pack| pack.parameter);
             resolved.packs = held;
+        } else {
+            let wanted = super::candidates::Wanted {
+                place: None,
+                among: None,
+                explicit_result: false,
+                callback: None,
+            };
+            let report = self.no_one_candidate(
+                (name.text.as_ref(), Location::new(self.env.file, name.span)),
+                public,
+                (given, &wanted),
+                (true, &[]),
+            );
+            self.results.diagnostics.emit(report);
+            return Err(Vec::new());
         }
         let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);

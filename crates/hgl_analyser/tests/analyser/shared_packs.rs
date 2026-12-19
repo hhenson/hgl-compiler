@@ -1439,10 +1439,21 @@ fn a_forwarding_callback_is_held_to_its_bounds_by_the_values_that_settle_the_wid
 
 #[test]
 fn callbacks_that_only_forward_leave_the_pack_to_the_enclosing_one() {
-    // GEN-17 (#1910 r7): `sample(g, g)` settles nothing, so `Ps` is `Us`,
-    // not an empty pack: the result is `tuple<...Us>`.
+    // GEN-17 (#1910 r7, r17): `sample(g, g)` settles nothing, so `Ps` is
+    // `Us`, not an empty pack and not an unknown one: the result is
+    // `tuple<...Us>`, and no other type stands for it.
+    let program = |result: &str| {
+        format!(
+            "module m\noperator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>\nnative impl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> {result} => sample(g, g)\n"
+        )
+    };
+    accepts(&program("tuple<...Us>"));
+    rejects(&program("str"), "operator/operator.no_candidate");
+    rejects(&program("tuple<str>"), "operator/operator.no_candidate");
+    // The candidate whose result is the expansion is no tie with one that
+    // is not (GEN-5).
     accepts(
-        "module m\noperator sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nnative impl const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> tuple<...Us> => sample(g, g)\n",
+        "module m\noperator sample<R, T, ...Ps>(x: T, f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> R\nnative impl const fn sample<T, ...Ps>(x: T, f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nimpl const fn sample<T, ...Ps>(x: T, f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> list<T> => [x]\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> list<i64> => sample(1, g, g)\n",
     );
 }
 
@@ -1509,8 +1520,7 @@ fn a_public_requires_is_tested_on_the_pack_the_first_callback_settles() {
     };
     accepts(&program("sample(first, g)"));
     accepts(&program("sample(g, first)"));
-    let checked = common::check(&[("m.hgl", &program("sample(second, g)"))]);
-    assert!(checked.rejected, "{}", checked.report);
+    rejects(&program("sample(second, g)"), "constraint/requires.unmet");
 }
 
 #[test]
@@ -1546,4 +1556,68 @@ fn a_positional_and_a_named_slot_of_one_pack_are_each_held_to_its_width() {
         &program("sample2(ints, 1, x: 2)", false),
         "type/pack.cardinality",
     );
+}
+
+#[test]
+fn a_forwarding_bound_is_held_to_each_slot_the_values_settle() {
+    // FN-8, GEN-10 (#1910 r17): `{2:2}` holds `items` and `kwargs` each to
+    // two, whichever is short.
+    let signature =
+        "<...Ps>(f: const fn(...{Ps}{2:2}) -> bool, items: ...Ps, kwargs: ...{Ps}) -> bool";
+    let program = |call: &str| {
+        format!(
+            "module m\noperator sample2{signature}\nimpl const fn sample2{signature} => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => {call}\n"
+        )
+    };
+    accepts(&program("sample2(g, 1, 2, x: 3, y: 4)"));
+    rejects(
+        &program("sample2(g, 1, 2, x: 3)"),
+        "operator/operator.no_candidate",
+    );
+    rejects(
+        &program("sample2(g, 1, x: 3, y: 4)"),
+        "operator/operator.no_candidate",
+    );
+}
+
+#[test]
+fn the_first_callback_settles_its_pack_without_an_empty_splice() {
+    // GEN-10, GEN-17 (#1910 r17): `g` reflects `tuple<...Vs, f64>` with
+    // `Vs` empty, which is `tuple<f64>`; the pack the call settles is that.
+    accepts(
+        "module m\nconst fn sample<R, ...Ps>(f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R) -> bool\n    requires any k in arg_keys(Ps) { Ps[k] == tuple<f64> } => true\nexport const fn probe<...Vs{0}>(g: const fn(x: tuple<...Vs, f64>) -> f64, h: const fn(x: tuple<f64>) -> f64) -> bool => sample(g, h)\n",
+    );
+}
+
+#[test]
+fn a_public_requires_is_tested_on_the_values_that_settle_the_pack() {
+    // GEN-3, GEN-10, GEN-17 (#1910 r17): `g` forwards its pack and settles
+    // nothing, so `values: ...Ps` does, and the operator's own `requires`
+    // reads it.
+    let program = |call: &str| {
+        format!(
+            "module m\noperator many<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool\n    requires each T in types(Ps) {{ T == i64 }}\nimpl const fn many<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => {call}\n"
+        )
+    };
+    accepts(&program("many(g, 1, 2)"));
+    rejects(
+        &program("many(g, \"bad\", \"worse\")"),
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn a_candidate_that_takes_its_own_types_is_held_to_the_public_shared_pack() {
+    // GEN-4, GEN-10, GEN-17 (#1910 r17): the operator says its callbacks
+    // share `Ps`, so a candidate that takes other types for each is no
+    // candidate for callbacks that disagree, or for values of another width.
+    let header = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\nconst fn strs(a: str, b: str) -> bool => true\n";
+    let callbacks = format!(
+        "{header}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample(f: const fn(a: i64, b: i64) -> bool, h: const fn(a: str, b: str) -> bool) -> bool => true\nexport const fn probe() -> bool => sample(ints, strs)\n"
+    );
+    rejects(&callbacks, "operator/operator.no_candidate");
+    let values = format!(
+        "{header}operator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool\nimpl const fn sample(f: const fn(a: i64, b: i64) -> bool, values: ...i64) -> bool => true\nexport const fn probe() -> bool => sample(ints, 1)\n"
+    );
+    rejects(&values, "operator/operator.no_candidate");
 }

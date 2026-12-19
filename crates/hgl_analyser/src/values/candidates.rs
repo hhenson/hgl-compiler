@@ -5393,11 +5393,19 @@ pub(super) fn hold_reflected_packs(
     let mut open: Vec<(usize, (u64, Option<u64>))> = Vec::new();
     // GEN-10: the widths the call's values settled before any
     // callback was read; a forwarding callback is held to them too.
-    let settled: Vec<(usize, u64)> = type_packs
+    let mut settled: Vec<(usize, u64)> = type_packs
         .iter()
         .filter(|pack| pack.forwarded_from.is_none() && pack.reflected.is_none())
         .map(|pack| (pack.parameter, pack.types.len() as u64))
         .collect();
+    // Each slot that takes a pack settles its width on its own: the
+    // positional one and the named one.
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
+        if let Some(pack) = type_pack(parameter, generics) {
+            let width = slots.iter().filter(|given| **given == Some(slot)).count();
+            settled.push((pack, width as u64));
+        }
+    }
     let reflectors = reflectors.into_iter().chain(std::iter::repeat(None));
     for (pack, reflector) in packs.into_iter().zip(reflectors) {
         let Some(callback) = reflector else {
@@ -5460,17 +5468,16 @@ pub(super) fn hold_reflected_packs(
         type_packs.push(pack);
     }
     open.into_iter().all(|(parameter, (low, high))| {
-        let width = bound
-            .iter()
-            .find(|pack| pack.parameter == parameter)
-            .map(|pack| pack.types.len() as u64)
-            .or_else(|| {
-                settled
-                    .iter()
-                    .find(|(settled, _)| *settled == parameter)
-                    .map(|(_, width)| *width)
-            });
-        width.is_none_or(|width| width >= low && high.is_none_or(|high| width <= high))
+        let within = |width: u64| width >= low && high.is_none_or(|high| width <= high);
+        // The width an exact callback settled, else each the values settled
+        // in their positional and named slots (FN-8, GEN-10).
+        match bound.iter().find(|pack| pack.parameter == parameter) {
+            Some(pack) => within(pack.types.len() as u64),
+            None => settled
+                .iter()
+                .filter(|(settled, _)| *settled == parameter)
+                .all(|(_, width)| within(*width)),
+        }
     })
 }
 

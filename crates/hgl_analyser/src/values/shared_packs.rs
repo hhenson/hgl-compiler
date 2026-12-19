@@ -454,6 +454,8 @@ impl Typer<'_> {
         let (pack, mut read) = callbacks
             .iter()
             .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))?;
+        // An empty splice in a tuple it takes is no place (GEN-10).
+        let pack = self.without_nested_splices(pack);
         // GEN-10: the function that binds the pack held its width to the
         // generic's bound at its own argument; each forwarding one is held
         // to its own function type's.
