@@ -105,8 +105,9 @@ with the replacement. Linking begins as the last compile ends. A link
 that ends while units still compile is counted when linking begins, and
 its time is in the compile phase's. A compile counts toward `done` when
 it ends, failed or not; only one that succeeded counts among the units
-compiled. Where a compile has failed, linking begins with the first link
-Ninja still runs, if any. Where Ninja's
+compiled. Where a compile has failed, linking still begins as the last
+compile ends, and counts the links Ninja still runs, maybe none. Where
+Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
 

@@ -213,12 +213,11 @@ impl Steps {
         };
         if !self.linking {
             progress::advance(Phase::Compiling, self.ended, Some(running));
-            // Linking begins when every compile has ended: at once where
-            // none is known to have failed, or with the first link Ninja
-            // still runs after one did. A link that ended while units
+            // Linking begins when every compile has ended, failed or not:
+            // with `-k 0` Ninja then runs each link that does not need a
+            // failed unit, maybe none. A link that ended while units
             // still compiled is counted when linking begins.
-            let compiles_ended = self.ended >= planned.compiles;
-            if planned.links > 0 && compiles_ended && (self.failed == 0 || self.linked > 0) {
+            if planned.links > 0 && self.ended >= planned.compiles {
                 progress::begin_counted(Phase::Linking, planned.links);
                 self.linking = true;
             }
@@ -315,7 +314,7 @@ mod tests {
 
     /// Ninja prints a failed step's status line, then `FAILED:`.
     #[test]
-    fn a_failed_compile_is_not_counted_and_does_not_begin_linking() {
+    fn a_failed_compile_is_not_counted_and_linking_begins_as_the_compiles_end() {
         let mut steps = steps(3, 1);
         for line in [
             "[hgl 1/4 3] compile modules/a.cpp",
@@ -329,7 +328,28 @@ mod tests {
             steps.line(line);
         }
         steps.confirm();
-        assert_eq!((steps.compiled, steps.failed, steps.linking), (2, 1, false));
+        assert_eq!((steps.compiled, steps.failed, steps.linking), (2, 1, true));
+    }
+
+    /// With two independent targets and `-k 0`, the link that does not
+    /// need the failed unit still runs, and is timed as linking.
+    #[test]
+    fn a_link_that_survives_a_failed_compile_is_timed_as_linking() {
+        let mut steps = steps(2, 2);
+        for line in [
+            "[hgl 1/4 1] compile entries/a.cpp",
+            "FAILED: [code=1] obj/entries/a.o",
+            "[hgl 2/4 1] compile entries/b.cpp",
+        ] {
+            steps.line(line);
+        }
+        // Before link B ends.
+        assert_eq!(
+            (steps.ended, steps.failed, steps.linked, steps.linking),
+            (2, 1, 0, true)
+        );
+        steps.line("[hgl 3/4 0] link bin/b");
+        assert_eq!((steps.compiled, steps.linked), (1, 1));
     }
 
     /// With two jobs, a link can end before the last compile.
