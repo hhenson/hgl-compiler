@@ -27,11 +27,13 @@
 #                      holds more, Arrow among it, does: nothing more is used.
 #   HGL_HGRAPH_SOURCE  a checkout of hgraph at TAG to build. Without it, TAG
 #                      is cloned from GitHub into a temporary directory. A
-#                      staged tree with no .git (an archive, as a builder
-#                      stages: read-only, in a directory the caller copies)
-#                      must be accompanied by HGL_HGRAPH_COMMIT, its commit:
-#                      an archive of a tag carries its commit ID, and the
-#                      stamp below records it.
+#                      checkout has a .git directory, or a .git file, as a
+#                      linked worktree and a clone with --separate-git-dir
+#                      have. A staged tree with no .git (an archive, as a
+#                      builder stages: read-only, in a directory the caller
+#                      copies) must be accompanied by HGL_HGRAPH_COMMIT, its
+#                      commit: an archive of a tag carries its commit ID, and
+#                      the stamp below records it.
 #   HGL_HGRAPH_COMMIT  the commit of a staged HGL_HGRAPH_SOURCE that has no
 #                      .git. Ignored for a checkout, whose commit is read from
 #                      it.
@@ -280,8 +282,12 @@ main() {
     grep -q 'option(HGRAPH_WITH_ARROW' "$source/CMakeLists.txt" ||
         fail "hgraph $tag cannot be built without Arrow: 0.9.12 or later is needed"
     local commit tagged
-    if [[ -d $source/.git ]]; then
-        commit=$(git -C "$source" rev-parse HEAD)
+    # A checkout's .git is a directory, or a file naming the Git directory
+    # elsewhere (a linked worktree, a clone with --separate-git-dir): either
+    # way its HEAD and tag are checked (hgl-compiler#1800).
+    if [[ -e $source/.git ]]; then
+        commit=$(git -C "$source" rev-parse --verify --quiet 'HEAD^{commit}') ||
+            fail "$source has a .git, and Git reads no HEAD commit from it"
         tagged=$(git -C "$source" rev-parse "refs/tags/$tag^{commit}") || fail "$source has no tag $tag"
         [[ $commit == "$tagged" ]] || fail "$source is at $commit, not at the tag $tag ($tagged)"
     else
