@@ -17,17 +17,18 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::Type;
 use crate::body::Site;
 use crate::body::terms::{Operand, Predicate};
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{OperatorRef, Program};
 use crate::types::{Argument, GenericKind, Signature};
+use crate::{ConstantValue, Type};
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
-use super::candidates::{Given, Place};
+use super::candidates::{Given, Place, Wanted};
+use super::dependent_packs::PackTypes;
 use super::inference::{infer, infer_from_place, mentions, placed, type_pack};
 use super::operands::SourceUse;
 use super::requirement_solver::Tested;
@@ -40,9 +41,11 @@ pub(super) fn holds_nullable(ty: &Type) -> bool {
 }
 
 /// GEN-10: on a pass of `each E in types(Ps)` or `any E in types(Ps)`,
-/// the name `E` stands for one entry of the pack `Ps`. A requirement in
-/// the body is asked with one of these for each such quantifier it is in.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// the name `E` stands for one entry of the pack `Ps`. GEN-17: on a pass
+/// of `each k in arg_keys(Ps)`, `k` is that entry's key, and `Ps[k]` the
+/// entry. A requirement in the body is asked with one of these for each
+/// such quantifier it is in.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct PackEntry {
     /// Where the quantifier's name is bound.
     pub(super) name: Location,
@@ -50,6 +53,10 @@ pub(super) struct PackEntry {
     pub(super) pack: Location,
     /// The entry's position in the pack.
     pub(super) position: usize,
+    /// GEN-17: the entry's key, where the name stands for that and not
+    /// for its type. The key can name an entry of another pack too:
+    /// `Ts[k]` on a pass of `each k in arg_keys(Ps)`.
+    pub(super) key: Option<hir::PackKey>,
 }
 
 /// One requirement as it is asked: where it is written, and the types it
@@ -74,6 +81,8 @@ struct AsRead {
     /// `Rc` shares them, unchanged, among the copies made for each
     /// requirement and quantifier pass.
     packs: Rc<[PackAsRead]>,
+    /// GEN-17: the key a quantifier pass binds, by where it is bound.
+    members: Vec<(Location, hir::PackKey)>,
 }
 
 /// One type pack as [`AsRead`] has it.
@@ -85,6 +94,8 @@ struct PackAsRead {
     /// The types it takes once the reads are made, where those are other
     /// types.
     read: Option<Vec<Type>>,
+    /// GEN-17: each type's name or position, in the same order.
+    keys: Vec<hir::PackKey>,
 }
 
 impl AsRead {
@@ -106,10 +117,17 @@ impl AsRead {
     /// The same, with the name of each quantifier pass in `passes` bound
     /// to what its entry of a read pack is once read (GEN-10). On a pass
     /// of `each E in types(Us)`, `E` is one entry of `Us`, so a read that
-    /// changes that entry changes `E`.
+    /// changes that entry changes `E`. The name of a pass of `arg_keys` is
+    /// bound to its key, read or not: the key can name an entry of a pack
+    /// the read changes, though the pack it is a key of is not (GEN-17).
     fn on_passes(&self, passes: &[PackEntry]) -> AsRead {
         let mut changed = self.changed.clone();
+        let mut members = self.members.clone();
         for pass in passes {
+            if let Some(key) = &pass.key {
+                members.push((pass.name, key.clone()));
+                continue;
+            }
             let read = (self.packs.iter())
                 .find(|pack| pack.at == pass.pack)
                 .and_then(|pack| pack.read.as_ref()?.get(pass.position));
@@ -120,7 +138,28 @@ impl AsRead {
         AsRead {
             changed,
             packs: Rc::clone(&self.packs),
+            members,
         }
+    }
+
+    /// GEN-17: what `Ps[key]` of the pack declared at `pack` is once read,
+    /// where the key is written or a quantifier pass binds it, and the
+    /// read changes the pack. The key names the entry by `Ps`'s own keys.
+    fn member(&self, pack: Location, key: &ConstantValue) -> Option<&Type> {
+        let key = match key {
+            ConstantValue::Parameter { at, .. } => (self.members.iter())
+                .find(|(name, _)| name == at)?
+                .1
+                .clone(),
+            ConstantValue::Str(name) => hir::PackKey::Name(name.clone()),
+            ConstantValue::Int(position) => {
+                hir::PackKey::Position(usize::try_from(*position).ok()?)
+            }
+            _ => return None,
+        };
+        let pack = self.packs.iter().find(|read| read.at == pack)?;
+        let position = pack.keys.iter().position(|entry| *entry == key)?;
+        pack.read.as_ref()?.get(position)
     }
 }
 
@@ -146,6 +185,14 @@ fn supplied_once_read(template: &Type, supplied: &Type, as_read: &AsRead) -> Typ
     }
     if let Type::StripNull(inner) = template {
         return stripped_once_read(inner, supplied, as_read);
+    }
+    // GEN-17: `Ps[k]` on a pass is the entry its key names. One that no
+    // pass or position resolves is as supplied: it names no other type.
+    if let Type::PackMember { pack, key, .. } = template {
+        return as_read
+            .member(*pack, &key.value)
+            .unwrap_or(supplied)
+            .clone();
     }
     let part = |template: &Type, supplied: &Type| {
         Box::new(supplied_once_read(template, supplied, as_read))
@@ -384,9 +431,153 @@ fn packs_once_read(
                 at: generics.get(pack.parameter)?.at,
                 length: pack.types.len(),
                 read: types.filter(|types| *types != pack.types),
+                keys: pack.keys.clone(),
             })
         })
         .collect()
+}
+
+/// GEN-2: `trial` as the read call binds it, its operands supplied as
+/// `read` and its result asked as `call` has it. That call binds a generic
+/// parameter from the result it is asked to give first, then from its
+/// operands in parameter order, the first that decides it deciding it, as
+/// the trial did; a type pack beside them is bound by whatever operand
+/// splits it, and a parameter its conditions alone decide by them (GEN-3,
+/// GEN-10). This is not [`AsRead`], which takes a parameter from the
+/// operand a read changes first, to say which ties are on the read.
+fn bound_at_read(
+    program: &Program,
+    trial: &CandidateTrial<'_>,
+    read: &[Type],
+    call: ReadCall,
+) -> AtRead {
+    let declared = trial.declared;
+    let generics = &declared.generics;
+    let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
+    let requested = call.as_ref().and_then(|(place, _)| place.as_ref());
+    if let (Some(result), Some(place)) = (&declared.result, requested) {
+        infer_from_place(result, place, false, generics, &mut found);
+    }
+    // A value pack is bound by the operands it captures, each as read,
+    // whatever the result says of it, as the call binds it (GEN-10).
+    let mut operands: Vec<(usize, &Type)> = Vec::new();
+    let mut captures: Vec<usize> = Vec::new();
+    for (place, read) in trial.bound.iter().zip(read) {
+        let Some(slot) = place.parameter() else {
+            continue;
+        };
+        let Some(generic) = type_pack(&declared.parameters[slot], generics) else {
+            operands.push((slot, read));
+            continue;
+        };
+        let captured = trial.type_packs.iter().find(|p| p.parameter == generic);
+        if let (Place::Pack(_, position), Some(captured)) = (*place, captured) {
+            if !captures.contains(&generic) {
+                captures.push(generic);
+                found[generic] = Some(Argument::Type(Type::Tuple(captured.types.clone())));
+            }
+            if let Some(Argument::Type(Type::Tuple(types))) = &mut found[generic]
+                && let Some(entry) = types.get_mut(position)
+            {
+                *entry = read.clone();
+            }
+        }
+    }
+    // `sort_by_key` is stable: the operands of one slot keep their order.
+    operands.sort_by_key(|(slot, _)| *slot);
+    let bound = |found: &[Option<Argument>]| found.iter().filter(|f| f.is_some()).count();
+    // One operand can split between two packs only once another has bound
+    // one of them, so go on until none binds more.
+    loop {
+        let before = bound(&found);
+        for (slot, read) in &operands {
+            infer(&declared.parameters[*slot].ty, read, generics, &mut found);
+        }
+        if bound(&found) == before {
+            break;
+        }
+    }
+    let type_packs: Vec<hir::TypePackArgument> = (trial.type_packs.iter())
+        .map(|pack| {
+            let types = match found.get(pack.parameter) {
+                Some(Some(Argument::Type(Type::Tuple(types))))
+                    if types.len() == pack.types.len() =>
+                {
+                    types.clone()
+                }
+                _ => pack.types.clone(),
+            };
+            hir::TypePackArgument {
+                types,
+                ..pack.clone()
+            }
+        })
+        .collect();
+    // GEN-3, GEN-10: a parameter that only a positive equality or `any`
+    // of the conditions decides, `K` of `requires K == T`, is decided by
+    // them from what the read binds, not kept as the trial bound it.
+    let (module, declaration) = trial.candidate;
+    let declaration = &program.modules[module].declarations[declaration];
+    super::quantifiers::bind(program, declaration, generics, &type_packs, &mut found);
+    let is_pack = |index: usize| matches!(generics[index].kind, GenericKind::Pack { .. });
+    let at_read: Vec<Argument> = (trial.generics.iter().zip(&found).enumerate())
+        .map(|(index, (bound, found))| match found {
+            Some(found) if !is_pack(index) => found.clone(),
+            _ => bound.clone(),
+        })
+        .collect();
+    // The parameters and result as the read call takes them: each that
+    // names a parameter or pack the read binds otherwise is the declared
+    // one specialized again (GEN-10, GEN-17).
+    let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
+    let changed: Vec<Location> = (own.iter().zip(at_read.iter().zip(trial.generics)))
+        .map(|(at, (now, then))| (*at, now != then))
+        .chain(
+            (type_packs.iter().zip(trial.type_packs))
+                .filter_map(|(now, then)| Some((generics.get(now.parameter)?.at, now != then))),
+        )
+        .filter_map(|(at, changed)| changed.then_some(at))
+        .collect();
+    let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&at_read).collect();
+    let types = PackTypes::new(generics, &type_packs);
+    let project = |written: &Type| {
+        let projected = types.project(written, &map).unwrap_or(Type::Unknown);
+        placed(projected, &own)
+    };
+    // A value pack's parameter stays its pack's, as the trial's does: the
+    // entries it takes are the pack's types (GEN-10).
+    let mut taken = trial.taken.clone();
+    for (parameter, written) in taken.parameters.iter_mut().zip(&declared.parameters) {
+        if mentions(&written.ty, &changed) && type_pack(written, generics).is_none() {
+            parameter.ty = project(&written.ty);
+        }
+    }
+    if let Some(written) = &declared.result
+        && mentions(written, &changed)
+    {
+        taken.result = Some(project(written));
+    }
+    AtRead {
+        generics: at_read,
+        type_packs,
+        taken,
+        read: read.to_vec(),
+        call,
+        success: None,
+    }
+}
+
+/// The `result<T, error>` of a place that is one, or that is one made
+/// nullable, with its `T`: the success a candidate tried for it alone
+/// gives (GEN-5, GEN-6). The result is without the place's `?`, as the
+/// trial has it.
+fn success_of(place: Option<&Type>) -> Option<(&Type, &Type)> {
+    match super::fit::not_null(place) {
+        Some(result @ Type::Result { value, error }) if **error == Type::Error => {
+            Some((result, value))
+        }
+        _ => None,
+    }
 }
 
 /// The operator's tuple-captured type packs, bound to `whole`, with what
@@ -406,6 +597,7 @@ fn public_packs_as_read(
                 read: read
                     .filter(|read| read.types.len() == pack.types.len() && read.types != pack.types)
                     .map(|read| read.types.clone()),
+                keys: pack.keys.clone(),
             })
         })
         .collect()
@@ -417,16 +609,21 @@ fn public_packs_as_read(
 /// the two are walked together.
 fn stripped_once_read(inner: &Type, supplied: &Type, as_read: &AsRead) -> Type {
     match inner {
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => {
-            match substitute_within(inner, &as_read.map()) {
-                Type::Nullable(payload) => *payload,
-                Type::Parameter { .. }
-                | Type::PackMember { .. }
-                | Type::StripNull(_)
-                | Type::Unknown => supplied.clone(),
-                read => read,
-            }
-        }
+        // GEN-17: `Ps[k]` is the entry its key names once read, as it is
+        // unstripped (#1903).
+        Type::PackMember { pack, key, .. } => match as_read.member(*pack, &key.value) {
+            Some(Type::Nullable(payload)) => payload.as_ref().clone(),
+            Some(read) => read.clone(),
+            None => supplied.clone(),
+        },
+        Type::Parameter { .. } | Type::Unknown => match substitute_within(inner, &as_read.map()) {
+            Type::Nullable(payload) => *payload,
+            Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::StripNull(_)
+            | Type::Unknown => supplied.clone(),
+            read => read,
+        },
         Type::Nullable(payload) => supplied_once_read(payload, supplied, as_read),
         shaped => supplied_once_read(shaped, supplied, as_read),
     }
@@ -483,20 +680,37 @@ enum Asking {
     /// The conditions of a candidate for a requirement. A tie of one whose
     /// operands change once `as_read` is read is a tie on the outer
     /// requirement's operand. A tie on a `T?` the candidate writes itself,
-    /// or infers from the requested result, is not.
-    Requirement { as_read: AsRead },
+    /// or infers from the requested result, is not. `at_read` is the trial
+    /// as the outer reads make it, where they change it.
+    Requirement {
+        as_read: AsRead,
+        at_read: Option<Rc<AtRead>>,
+    },
     /// The same conditions at another reading, asked whether they could
     /// hold. One that ties, and whose operands change once `as_read` is
-    /// read, is taken to hold. One that does not hold and names a
-    /// parameter in `read`, in an operand or its arrow, or whose operands
-    /// or arrow change once `as_read` is read, is not told: the reading
-    /// under judgement gives it other types. While `searching`
-    /// for a tie none is told, so that each one is come to.
-    Proof {
-        as_read: AsRead,
-        read: Vec<Location>,
-        searching: bool,
-    },
+    /// read, is taken to hold. One that does not hold there is told so,
+    /// though the reading under judgement gives it other types: the
+    /// conditions then fail for more than the tie, and the read is called
+    /// for (#1832). While `searching` for a tie none is told, so that each
+    /// one is come to.
+    Proof { as_read: AsRead, searching: bool },
+}
+
+/// A candidate trial for a requirement as the outer reads make it: its
+/// generic arguments, its inferred type packs, and its parameters.
+pub(super) struct AtRead {
+    generics: Vec<Argument>,
+    type_packs: Vec<hir::TypePackArgument>,
+    taken: Signature,
+    /// The operands it is supplied once read, by argument.
+    read: Vec<Type>,
+    /// What the read call asks of its result, and the types the
+    /// operator's own requirement admits for it (GEN-8). `None` where
+    /// that call would be rejected before any candidate is tried.
+    call: ReadCall,
+    /// The `result<T, error>` the read call asks for, where the trial is
+    /// for its success alone and `call` has that `T`.
+    success: Option<Type>,
 }
 
 /// What one trial of a candidate's conditions knows of nullable ties.
@@ -517,7 +731,16 @@ pub(super) struct TieFrame {
     /// The result it is asked to give once they are made, where that is
     /// another type.
     result_read: Option<Type>,
+    /// What the call it names asks of its result once they are made
+    /// (GEN-8), where they are.
+    read_call: Option<ReadCall>,
 }
+
+/// What the call a requirement names asks of its result once the outer
+/// reads are made, and the types the operator's own requirement admits
+/// for it (GEN-8). `None` where that call would be rejected before any
+/// candidate is tried (GEN-13).
+pub(super) type ReadCall = Option<(Option<Type>, Option<Vec<Type>>)>;
 
 impl TieFrame {
     /// Mark in `held` the parameters whose read was refused, and give
@@ -540,8 +763,13 @@ pub(super) struct NullableTies {
     count: u32,
     /// The requirements counted, so that a kept answer is counted again
     /// for the next candidate that asks it. One that tied only below
-    /// itself is counted again for the same outer reads.
-    requirements: Vec<(Tested, Option<Vec<Type>>)>,
+    /// itself is counted again for the same outer reads, of its operands
+    /// and of its result (#1886, #1902).
+    requirements: Vec<(Tested, Option<OuterReads>)>,
+    /// Each requirement tested with outer reads, with those reads: whether
+    /// it ties below itself depends on them, so a kept answer tells it only
+    /// for the same reads.
+    tested_reads: Vec<(Tested, OuterReads)>,
     frame: TieFrame,
     /// The construct whose search for readings was last reported as too
     /// long.
@@ -550,6 +778,11 @@ pub(super) struct NullableTies {
     /// on (GEN-10). Its test takes them.
     passes: Vec<PackEntry>,
 }
+
+/// The types a requirement under test is asked with once the outer reads
+/// are made, and the result it is asked to give then, where that is
+/// another.
+type OuterReads = (Vec<Type>, Option<Type>);
 
 /// What [`NullableTies::begin_requirement`] set aside for one test.
 pub(super) struct RequirementScope {
@@ -567,8 +800,6 @@ pub(super) struct RequirementOutcome {
     /// The requirement as it is asked once the outer reads are made,
     /// where those give it other operands.
     read: Option<Ask>,
-    /// Those reads ask it for another result.
-    result_changed: bool,
 }
 
 impl NullableTies {
@@ -586,6 +817,24 @@ impl NullableTies {
                 && ask.result.as_ref() == result
                 && ask.operands.iter().eq(operands.iter().map(|(_, ty)| ty))
         })
+    }
+
+    /// The types the requirement being tested is supplied with once the
+    /// outer reads are made, where those are other types.
+    pub(super) fn read_operands(&self) -> Option<&[Type]> {
+        self.frame.supplied_read.as_deref()
+    }
+
+    /// The result it is asked to give once they are made, where that is
+    /// another type.
+    pub(super) fn read_arrow(&self) -> Option<&Type> {
+        self.frame.result_read.as_ref()
+    }
+
+    /// Note what the call the requirement names asks of its result once
+    /// the outer reads are made.
+    pub(super) fn ask_read_call(&mut self, call: Option<ReadCall>) {
+        self.frame.read_call = call;
     }
 
     /// Ask the next requirement tested on the quantifier passes `passes`,
@@ -611,7 +860,7 @@ impl NullableTies {
         };
         let passes = std::mem::take(&mut self.passes);
         let (supplied_read, result_read) = match &self.frame.asking {
-            Asking::Requirement { as_read } | Asking::Proof { as_read, .. } => {
+            Asking::Requirement { as_read, .. } | Asking::Proof { as_read, .. } => {
                 let on_passes;
                 let as_read = if passes.is_empty() {
                     as_read
@@ -644,7 +893,6 @@ impl NullableTies {
         let below = std::mem::replace(&mut self.frame, scope.frame);
         let tied = self.count > scope.count;
         self.count = scope.count;
-        let result_changed = below.result_read.is_some();
         let read = below.supplied_read.map(|operands| Ask {
             site: scope.asked.site,
             operands,
@@ -654,22 +902,16 @@ impl NullableTies {
             tied,
             asked: scope.asked,
             read,
-            result_changed,
         }
     }
 
-    /// What the requirement at `node` comes to for the conditions being
-    /// judged, given what its test came to and how it went.
+    /// What a requirement comes to for the conditions being judged, given
+    /// what its test came to and how it went.
     pub(super) fn judged(
         &mut self,
-        program: &Program,
-        node: &SourceUse,
         outcome: RequirementOutcome,
         verdict: Option<bool>,
     ) -> Option<bool> {
-        // The outer reads give it other operands or another result, a
-        // quantifier pass's entry or a read pack's included (GEN-10).
-        let asked_otherwise = outcome.read.is_some() || outcome.result_changed;
         let tied = outcome.read.filter(|_| outcome.tied);
         match &self.frame.asking {
             Asking::Call => verdict,
@@ -684,17 +926,11 @@ impl NullableTies {
                 }
                 verdict
             }
-            Asking::Proof {
-                read, searching, ..
-            } => {
+            Asking::Proof { searching, .. } => {
                 let searching = *searching;
-                let changes =
-                    asked_otherwise || node.generic_reads(program).any(|at| read.contains(&at));
                 let holds = if let Some(read) = tied {
                     self.frame.noted.push(read);
                     Some(true)
-                } else if verdict == Some(false) && changes {
-                    None
                 } else {
                     verdict
                 };
@@ -709,10 +945,27 @@ impl NullableTies {
         self.count
     }
 
+    /// The outer reads the requirement about to be tested is asked with,
+    /// where there are any.
+    fn outer_reads(&self) -> Option<OuterReads> {
+        let supplied = self.frame.supplied_read.clone()?;
+        Some((supplied, self.frame.result_read.clone()))
+    }
+
+    /// Whether a kept answer to `key` tells whether it ties for the outer
+    /// reads it is asked with now: there are none, or it was tested with
+    /// the same. Otherwise it is to be tested again (#1886, #1902).
+    pub(super) fn replays(&self, key: &Tested) -> bool {
+        self.outer_reads().is_none_or(|reads| {
+            (self.tested_reads.iter()).any(|(tested, read)| tested == key && *read == reads)
+        })
+    }
+
     /// Count a kept answer again where it was a tie.
     pub(super) fn kept(&mut self, key: Option<&Tested>) {
-        let again = |(tested, read): &(Tested, Option<Vec<Type>>)| {
-            Some(tested) == key && (read.is_none() || *read == self.frame.supplied_read)
+        let reads = self.outer_reads();
+        let again = |(tested, read): &(Tested, Option<OuterReads>)| {
+            Some(tested) == key && (read.is_none() || *read == reads)
         };
         if self.requirements.iter().any(again) {
             self.count += 1;
@@ -736,9 +989,15 @@ impl NullableTies {
             _ => nullable_operand,
         };
         self.count = before + u32::from(tied);
+        if let (Some(key), Some(reads)) = (key, self.outer_reads()) {
+            let tested = (key.clone(), reads);
+            if !self.tested_reads.contains(&tested) {
+                self.tested_reads.push(tested);
+            }
+        }
         if let Some(key) = key.filter(|_| tied) {
             let below = if selected == 0 {
-                self.frame.supplied_read.clone()
+                self.outer_reads()
             } else {
                 None
             };
@@ -766,6 +1025,13 @@ pub(super) struct CandidateTrial<'t> {
     pub(super) given: &'t [Given],
     pub(super) bound: &'t [Place],
     pub(super) place: Option<&'t Type>,
+    /// Whether the call widens an integer literal, and converts an
+    /// argument to its payload, as [`Typer::fits_call`] takes them.
+    pub(super) fit: (bool, bool),
+    /// GEN-5, GEN-6: the `result<T, error>` the call's place expects,
+    /// where the candidate is tried for its success alone: `place` is
+    /// then that `T`, and the candidate must guarantee the success.
+    pub(super) success: Option<&'t Type>,
 }
 
 /// The ways one generic parameter of a candidate can be bound, for a
@@ -775,8 +1041,6 @@ struct Binding {
     /// Per form: what it becomes once the `T?` in it that the trial reads
     /// is read. The form itself where the trial reads none.
     as_read: Vec<Argument>,
-    /// Per form: the trial binds the parameter to another type.
-    read: Vec<bool>,
 }
 
 impl Binding {
@@ -784,7 +1048,6 @@ impl Binding {
         Binding {
             forms: vec![argument.clone()],
             as_read: vec![as_read.unwrap_or(argument).clone()],
-            read: vec![as_read.is_some()],
         }
     }
 
@@ -830,12 +1093,7 @@ impl Binding {
                 if reads { taken } else { whole }.clone()
             })
             .collect();
-        let read = forms.iter().map(|form| form != taken).collect();
-        Binding {
-            forms,
-            as_read,
-            read,
-        }
+        Binding { forms, as_read }
     }
 }
 
@@ -886,6 +1144,10 @@ const MOST_EVALUATIONS: usize = 1 << 16;
 /// with kept whole, each with and without its read.
 const MOST_KEPT_WHOLE: usize = 8;
 
+/// The most readings of one candidate for a call tried with a `T?` kept
+/// whole: as many as [`MOST_KEPT_WHOLE`] parameters give.
+pub(super) const MOST_KEPT_WHOLE_TRIALS: usize = 1 << MOST_KEPT_WHOLE;
+
 /// The conditions of one candidate trial, ready to be judged at other
 /// readings of the call.
 struct Proof<'t> {
@@ -905,6 +1167,14 @@ struct Proof<'t> {
     /// What each atom came to, by the forms of the parameters it names.
     told: HashMap<(usize, Vec<usize>), Truth>,
     left: usize,
+    /// Where set, each atom is judged as a call judges it, with these
+    /// requirements not holding, and holds only where it is told to.
+    without: Option<Vec<Ask>>,
+    /// Where the candidate is tried for a requirement: what the outer
+    /// reads bind the generic parameters to, the operator's among them.
+    /// The operator's are read from the result asked once read, which the
+    /// trial's own place does not give (#1902).
+    outer: Option<Rc<[(Location, Argument)]>>,
 }
 
 impl<'t> Proof<'t> {
@@ -953,6 +1223,7 @@ impl<'t> Proof<'t> {
                     at: trial.declared.generics.get(pack.parameter)?.at,
                     length: pack.types.len(),
                     read: None,
+                    keys: pack.keys.clone(),
                 })
             })
             .collect();
@@ -968,6 +1239,8 @@ impl<'t> Proof<'t> {
             roots: Vec::new(),
             told: HashMap::new(),
             left: MOST_EVALUATIONS,
+            without: None,
+            outer: None,
         };
         for (writer, condition) in [(Writer::Operator, operator), (Writer::Candidate, candidate)] {
             if let Some(condition) = condition {
@@ -1046,31 +1319,6 @@ impl<'t> Proof<'t> {
         names.sort_unstable();
         names.dedup();
         names
-    }
-
-    /// The parameters of both declarations that the trial binds to
-    /// another type than the chosen forms of `atom`'s parameters do.
-    fn read_parameters(&self, atom: &Atom, chosen: &[usize]) -> Vec<Location> {
-        let is = |index: &usize| {
-            atom.names.contains(index) && self.readings[*index].read[chosen[*index]]
-        };
-        let own = self
-            .trial
-            .declared
-            .generics
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| is(index))
-            .map(|(_, generic)| generic.at);
-        let public = self
-            .trial
-            .public
-            .generics
-            .iter()
-            .zip(&self.decided_by)
-            .filter(|(_, deciders)| deciders.iter().any(is))
-            .map(|(generic, _)| generic.at);
-        own.chain(public).collect()
     }
 
     /// The generic arguments and inferred type packs of `writer`'s
@@ -1201,6 +1449,7 @@ impl<'t> Proof<'t> {
                     .map(|generic| generic.at)
                     .zip(arguments)
                     .collect(),
+                members: Vec::new(),
             };
             operands_once_read(typer.env.program, node, &asked.operands, &kept).is_some()
         })
@@ -1216,11 +1465,24 @@ impl<'t> Proof<'t> {
         };
         let (arguments, packs) =
             self.written_with(typer, atom.writer, &of(|binding| &binding.forms));
-        let (read, read_packs) =
-            self.written_with(typer, atom.writer, &of(|binding| &binding.as_read));
         let generics = match atom.writer {
             Writer::Candidate => &self.trial.declared.generics,
             Writer::Operator => &self.trial.public.generics,
+        };
+        let (read, read_packs) = match (atom.writer, &self.outer) {
+            // GEN-2: the result asked once read binds the operator's
+            // generics before the operands do, so they are those the outer
+            // reads give. Its packs are `self.packs` already.
+            (Writer::Operator, Some(outer)) => {
+                let read = (generics.iter().zip(&arguments))
+                    .map(|(generic, whole)| {
+                        let read = outer.iter().find(|(at, _)| *at == generic.at);
+                        read.map_or(whole, |(_, read)| read).clone()
+                    })
+                    .collect();
+                (read, packs.clone())
+            }
+            _ => self.written_with(typer, atom.writer, &of(|binding| &binding.as_read)),
         };
         let as_read = AsRead {
             packs: self.packs(atom.writer, &packs, &read_packs),
@@ -1230,16 +1492,29 @@ impl<'t> Proof<'t> {
                 .filter(|(_, (whole, read))| *whole != read)
                 .map(|(generic, (_, read))| (generic.at, read))
                 .collect(),
+            members: Vec::new(),
         };
-        let frame = TieFrame {
-            asking: Asking::Proof {
-                as_read,
-                read: self.read_parameters(atom, chosen),
-                searching: atom.tie.is_some(),
+        let frame = match &self.without {
+            Some(blocked) => TieFrame {
+                blocked: blocked.clone(),
+                ..TieFrame::default()
             },
-            ..TieFrame::default()
+            None => TieFrame {
+                asking: Asking::Proof {
+                    as_read,
+                    searching: atom.tie.is_some(),
+                },
+                ..TieFrame::default()
+            },
         };
         let (held, frame) = self.judge(typer, atom, (&arguments, &packs), frame);
+        if self.without.is_some() {
+            let holds = held == Some(true);
+            return Truth {
+                holds,
+                fails: !holds,
+            };
+        }
         match &atom.tie {
             Some(ask) => {
                 let holds = frame.noted.contains(ask);
@@ -1487,9 +1762,11 @@ impl Typer<'_> {
         whole: Option<(&[Argument], &[bool])>,
     ) -> TieFrame {
         if requirement {
+            let (as_read, at_read) = self.parameters_once_read(trial);
             return TieFrame {
                 asking: Asking::Requirement {
-                    as_read: self.parameters_once_read(trial),
+                    as_read,
+                    at_read: at_read.map(Rc::new),
                 },
                 ..TieFrame::default()
             };
@@ -1504,14 +1781,34 @@ impl Typer<'_> {
     /// parameters, and the operator's, are bound to once the outer reads
     /// are made, for those that the requirement's operands decide
     /// otherwise then. A parameter that only the requested result decides
-    /// is none of them.
-    fn parameters_once_read(&self, trial: &CandidateTrial<'_>) -> AsRead {
+    /// is none of them. With it, the trial as those reads make it.
+    fn parameters_once_read(&self, trial: &CandidateTrial<'_>) -> (AsRead, Option<AtRead>) {
         let Some(read) = &self.nullable_ties.frame.supplied_read else {
-            return AsRead::default();
+            return (AsRead::default(), None);
         };
         let generics = &trial.declared.generics;
-        let requested = self.nullable_ties.frame.result_read.as_ref();
-        let packs = packs_once_read(trial, read, requested.or(trial.place));
+        // GEN-8: the read call asks of its result what its operands and
+        // arrow do once read, as `answered` has it; with the whole place
+        // where that is not told.
+        let call = (self.nullable_ties.frame.read_call.clone()).unwrap_or_else(|| {
+            let requested = self.nullable_ties.frame.result_read.as_ref();
+            Some((requested.or(trial.place).cloned(), None))
+        });
+        // GEN-5, GEN-6: a trial for the success of a `result<T, error>`
+        // place is for the read call's `T` (#1886).
+        let mut success = None;
+        let call = call.map(
+            |(place, among)| match (trial.success, success_of(place.as_ref())) {
+                (Some(_), Some((result, payload))) => {
+                    let payload = payload.clone();
+                    success = Some(result.clone());
+                    (Some(payload), among)
+                }
+                _ => (place, among),
+            },
+        );
+        let place = call.as_ref().and_then(|(place, _)| place.as_ref());
+        let packs = packs_once_read(trial, read, place);
         // GEN-10: the trial has decided how a written sequence splits
         // between its packs. Seeded with that, inference binds what stands
         // beside them whichever operand it comes to first.
@@ -1540,36 +1837,60 @@ impl Typer<'_> {
                 }
             }
         }
-        let own = generics.iter().zip(trial.generics).zip(found).filter_map(
-            |((generic, bound), found)| {
+        let own: Vec<(Location, Argument)> = (generics.iter().zip(trial.generics).zip(found))
+            .filter_map(|((generic, bound), found)| {
                 let read = found.filter(|read| read != bound)?;
                 (!matches!(generic.kind, GenericKind::Pack { .. })).then_some((generic.at, read))
-            },
-        );
-        let public = |taken: &Signature| {
-            self.public_bindings(
-                trial.operator,
-                trial.public,
-                taken,
-                trial.place,
-                trial.given,
-            )
+            })
+            .collect();
+        let at_read = AtRead {
+            success,
+            ..bound_at_read(self.env.program, trial, read, call.clone())
+        };
+        let public = |taken: &Signature, place: Option<&Type>| {
+            self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
         // GEN-10: the operator's tuple-captured packs, as its own condition
-        // is judged with them.
-        let ((whole, whole_packs), (read, read_packs)) = (public(trial.taken), public(&taken));
-        let public_packs = public_packs_as_read(trial.public, &whole_packs, &read_packs);
+        // is judged with them. The arrow the reads change binds them as
+        // read, splitting a sequence as it does for the trial (#1902).
+        let ((whole, whole_packs), (read, read_packs)) =
+            (public(trial.taken, trial.place), public(&taken, place));
+        // A public parameter is read where a public parameter that names it
+        // takes an operand the reads change. One that only the requested
+        // result decides is none, as of the candidate's own.
+        let supplied: Vec<Location> = (trial.public.generics.iter())
+            .filter(|generic| {
+                (trial.public.parameters.iter())
+                    .zip(trial.public.candidate_parameters(trial.declared))
+                    .any(|(parameter, slot)| {
+                        let changed = slot.is_some_and(|slot| {
+                            trial.taken.parameters.get(slot).map(|p| &p.ty)
+                                != taken.parameters.get(slot).map(|p| &p.ty)
+                        });
+                        changed && mentions(&parameter.ty, &[generic.at])
+                    })
+            })
+            .map(|generic| generic.at)
+            .collect();
+        let public_packs = public_packs_as_read(trial.public, &whole_packs, &read_packs)
+            .into_iter()
+            .map(|pack| PackAsRead {
+                read: pack.read.filter(|_| supplied.contains(&pack.at)),
+                ..pack
+            });
         let public = trial
             .public
             .generics
             .iter()
             .zip(whole.into_iter().zip(read))
-            .filter(|(_, (whole, read))| whole != read)
+            .filter(|(generic, (whole, read))| whole != read && supplied.contains(&generic.at))
             .map(|(generic, (_, read))| (generic.at, read));
-        AsRead {
-            changed: own.chain(public).collect(),
+        let as_read = AsRead {
+            changed: own.into_iter().chain(public).collect(),
             packs: packs.into_iter().chain(public_packs).collect(),
-        }
+            members: Vec::new(),
+        };
+        (as_read, Some(at_read))
     }
 
     /// GEN-5, GEN-16: the requirements of `trial`'s conditions, as they
@@ -1687,7 +2008,7 @@ impl Typer<'_> {
         frame: &TieFrame,
         before: u32,
     ) {
-        let Asking::Requirement { as_read } = &frame.asking else {
+        let Asking::Requirement { as_read, at_read } = &frame.asking else {
             return;
         };
         if frame.noted.is_empty() {
@@ -1707,21 +2028,106 @@ impl Typer<'_> {
         let mut fixed = vec![None; readings.len()];
         let mut proof = Proof::new(self, trial, readings);
         proof.packs = Rc::clone(&as_read.packs);
+        proof.outer = Some(as_read.changed.iter().cloned().collect());
         let count = self.nullable_ties.count;
         let possible = proof.possible(self, (None, &[]), &mut fixed, &allowed);
         if possible.is_err() {
             self.report_tie_search();
         }
-        self.nullable_ties.count = if matches!(possible, Ok(false)) {
-            before
-        } else {
-            count
+        // GEN-5, GEN-16: the outer read may bring the conditions to hold
+        // without what tied, by another disjunct or another pass of an
+        // `any` (GEN-10). The read then answers the outer requirement, and
+        // the tie refuses only the requirement that tied, not the read
+        // (#1886).
+        let tied = match (possible, at_read) {
+            (Ok(false), _) => false,
+            (Ok(true), Some(at_read)) => !self.holds_without(trial, at_read, &frame.noted),
+            _ => true,
         };
+        self.nullable_ties.count = if tied { count } else { before };
+    }
+
+    /// Whether the conditions of `trial`, as `at_read` has it, hold with
+    /// none of the requirements in `tied` holding.
+    fn holds_without(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        at_read: &AtRead,
+        tied: &[Ask],
+    ) -> bool {
+        // GEN-5 A3 to A5: the read call is admitted only where the
+        // candidate fits it as any call's candidate must, before its
+        // conditions are told: `via<X>(t: X, u: list<X>)` takes no
+        // `list<str?>` once `X` is `str`.
+        let Some((place, among)) = &at_read.call else {
+            return false;
+        };
+        let given: Vec<Given> = (trial.given.iter().zip(&at_read.read))
+            .map(|(given, read)| {
+                let mut given = given.clone();
+                given.value.ty = read.clone();
+                given
+            })
+            .collect();
+        let wanted = Wanted {
+            place: place.as_ref(),
+            among: among.clone(),
+            explicit_result: false,
+            callback: None,
+        };
+        let program = self.env.program;
+        let (module, declaration) = trial.candidate;
+        let candidate = &program.modules[module].declarations[declaration];
+        let operator =
+            &program.modules[trial.operator.module].declarations[trial.operator.declaration];
+        let (widening, converting) = trial.fit;
+        if !self.fits_call(
+            (module, candidate, &at_read.taken),
+            (operator, trial.public),
+            &at_read.type_packs,
+            (&given, trial.bound, &wanted),
+            (widening, converting, true),
+        ) {
+            return false;
+        }
+        // GEN-6: one tried for the success of a `result<T, error>` must
+        // guarantee it at the read too.
+        if let Some(result) = &at_read.success
+            && !candidate.kind.candidate().is_some_and(|(role, _)| {
+                super::candidate_contracts::guarantees_success(
+                    trial.public,
+                    &at_read.taken,
+                    role,
+                    result,
+                )
+            })
+        {
+            return false;
+        }
+        let read = CandidateTrial {
+            generics: &at_read.generics,
+            type_packs: &at_read.type_packs,
+            taken: &at_read.taken,
+            given: &given,
+            place: place.as_ref(),
+            ..*trial
+        };
+        let readings: Vec<Binding> = (at_read.generics.iter())
+            .map(|argument| Binding::fixed(argument, None))
+            .collect();
+        let allowed = vec![vec![0]; readings.len()];
+        let mut fixed = vec![None; readings.len()];
+        let mut proof = Proof::new(self, &read, readings);
+        proof.without = Some(tied.to_vec());
+        matches!(
+            proof.possible(self, (None, &[]), &mut fixed, &allowed),
+            Ok(true)
+        )
     }
 
     /// The compiler's own bound on a search for readings was passed, so
     /// the call is not judged.
-    fn report_tie_search(&mut self) {
+    pub(super) fn report_tie_search(&mut self) {
         if self.nullable_ties.limited == Some(self.construct) {
             return;
         }
