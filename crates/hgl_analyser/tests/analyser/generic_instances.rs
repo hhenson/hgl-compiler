@@ -5081,11 +5081,60 @@ const fn probe<T>(p: T?) -> bool requires T in {{{members}}} {{
         ));
         assert_eq!(checked.summary(), NONE, "{operand}\n{}", checked.report);
     }
-    for (members, other) in [("str", r#"Tag<type("")>"#), ("i64", "Tag<type(true)>")] {
-        let source = declaration("(1, describe(p))[1]", members, &format!("{other}(rank: 1)"));
+    for (operand, members, other) in [
+        ("(1, describe(p))[1]", "str", r#"Tag<type("")>"#),
+        ("(1, describe(p))[1]", "i64", "Tag<type(true)>"),
+        ("(1, describe(p))", "str", r#"Tag<type((1, ""))>"#),
+        ("(1, describe(p))", "i64", "Tag<type((1, true))>"),
+    ] {
+        let source = declaration(operand, members, &format!("{other}(rank: 1)"));
         let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            NONE,
+            "{operand} {members}\n{}",
+            checked.report
+        );
+    }
+    // The whole tuple is each member's own: `i64` gives `(i64, bool)`.
+    rejects_member(
+        &declaration(
+            "(1, describe(p))",
+            "i64, str",
+            r#"Tag<type((1, ""))>(rank: 1)"#,
+        ),
+        "==",
+        "OPS-2",
+        "i64",
+    );
+}
+
+/// TYPE-18, ERR-12, GEN-7: a guarded parameter is captured in its own
+/// slot, by its refined type, while an unrefined parameter beside it is
+/// typed from the signature. Neither binds a generic (#1895).
+#[test]
+fn a_guarded_parameter_is_captured_beside_an_unrefined_one() {
+    let declaration = |members: &str, first: &str| {
+        format!(
+            r#"struct Tag<const K: Type> {{ rank: i64 }}
+operator describe<I, O>(input: I) -> O
+impl const fn describe(input: i64) -> bool => true
+impl const fn describe<A>(input: A) -> str => ""
+const fn probe<T>(p: T?, q: T?) -> bool requires T in {{{members}}} {{
+    if p != null {{
+        let tag = Tag<type((describe(p), q))>(rank: 1)
+        return (tag, 1) == (Tag<type(({first}, q))>(rank: 1), 1)
+    }}
+    return false
+}}
+"#
+        )
+    };
+    for (members, first) in [("i64", "true"), ("str", r#""""#)] {
+        let checked = module(&declaration(members, first));
         assert_eq!(checked.summary(), NONE, "{members}\n{}", checked.report);
     }
+    rejects_member(&declaration("i64, str", "true"), "==", "OPS-2", "str");
 }
 
 /// TYPE-18, GEN-7, OPS-2: outside a guard too, a position read from a

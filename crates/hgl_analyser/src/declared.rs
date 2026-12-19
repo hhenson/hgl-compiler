@@ -1259,12 +1259,14 @@ pub(crate) fn substitute_with_members(
 /// (TYPE-18: a query's replay markers are such bindings, #1895).
 fn heaviest_substituted(ty: &Type, map: &[(Location, &Argument)]) -> usize {
     map.iter()
-        .filter(|(_, argument)| !matches!(argument, Argument::NoResult))
-        .filter(|(at, _)| {
+        .filter(|(_, argument)| {
+            // Every binding visited is counted, looked for or not, so a
+            // test sees a map that carries more than the generics.
             #[cfg(test)]
             MENTION_SCANS.set(MENTION_SCANS.get() + 1);
-            mentions(ty, &[*at])
+            !matches!(argument, Argument::NoResult)
         })
+        .filter(|(at, _)| mentions(ty, &[*at]))
         .map(|(_, argument)| argument_weight(argument))
         .max()
         .unwrap_or(1)
@@ -1272,7 +1274,7 @@ fn heaviest_substituted(ty: &Type, map: &[(Location, &Argument)]) -> usize {
 
 #[cfg(test)]
 thread_local! {
-    /// Bindings [`heaviest_substituted`] looks for in a type.
+    /// Bindings [`heaviest_substituted`] visits for a type.
     pub(crate) static MENTION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
