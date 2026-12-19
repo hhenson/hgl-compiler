@@ -28,6 +28,7 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
     )]);
     let body = body(&program, "m", "node");
     let signature = signature(&program, "m", "node");
+    let parameters = signature.parameters.len();
     let signature = Some(signature);
     let named = |name: &str| {
         body.locals
@@ -62,7 +63,7 @@ fn a_local_is_an_input_by_its_position_and_out_by_its_kind() {
     locals.push(extra);
     let removed = locals.len() - 1;
     assert_eq!(locals[removed].kind, LocalKind::Parameter);
-    assert!(removed >= signature.expect("a signature").parameters.len());
+    assert!(removed >= parameters);
     assert!(!is_input(&locals, signature, removed));
     assert!(!is_reference(&locals, signature, removed));
     // `out` and the timer, by kind and not by name.
