@@ -116,6 +116,10 @@ errors {
     "order.position",
     /** A fill would take the exposure past its limit. */
     "order.exposure",
+    /** The desk is given no instruments. */
+    "instruments.empty",
+    /** The desk is given an instrument's name more than once. */
+    "instruments.repeated",
 }
 
 /** The size of a number, whatever its sign. */
@@ -253,10 +257,17 @@ const fn news(before: Book, after: Book) -> str {
     return said
 }
 
-/** The line of a book at a quote, with what happened since the book before. */
-const fn row_of(quote: Quote, average: f64, before: Book, book: Book) -> Row =>
+/** Two pieces of news, the earlier first. */
+const fn joined(earlier: str, later: str) -> str {
+    if earlier == "" { return later }
+    if later == "" { return earlier }
+    return earlier + ", " + later
+}
+
+/** The line of a book at a quote, with what happened since the book before, after the news `told` earlier in the cycle. */
+const fn row_of(quote: Quote, average: f64, told: str, before: Book, book: Book) -> Row =>
     Row(quote: quote, average: average, position: book.position, pnl: book.cash + book.position * mid_of(quote),
-        last: book.last, status: book.status, refusal: book.refusal, event: news(before, book))
+        last: book.last, status: book.status, refusal: book.refusal, event: joined(told, news(before, book)))
 
 /** One instrument's book: each order checked and worked until a quote fills it or `good_for` has passed. */
 export fn book(
@@ -273,12 +284,15 @@ export fn book(
     inject scheduler
     state held: Book = Book()
     state shown: Book = Book()
+    state told: str = ""
     when scheduled() && valid(mid, average, spread) {
         if held.working != null {
             held = expired(held)
+            told = news(shown, held)
+            shown = held
             if !modified() {
-                let row = row_of(quote_at(mid, spread), average, shown, held)
-                shown = held
+                let row = row_of(quote_at(mid, spread), average, told, shown, held)
+                told = ""
                 return row
             }
         }
@@ -290,7 +304,8 @@ export fn book(
             if held.last == order.id { schedule(scheduler, good_for, tag: "expiry") }
         }
         held = matched(held, quote_at(mid, spread))
-        let row = row_of(quote_at(mid, spread), average, shown, held)
+        let row = row_of(quote_at(mid, spread), average, told, shown, held)
+        told = ""
         shown = held
         return row
     }
@@ -366,7 +381,25 @@ export fn blotter(rows: dict<str, atomic<Row>>, const names: list<str>) -> str {
     }
 }
 
-/** Each instrument's line: the market, the traders' orders and a book for each instrument. */
+/** Whether a name is in a list. */
+const fn listed(name: str, names: list<str>) -> bool {
+    for other in names {
+        if other == name { return true }
+    }
+    return false
+}
+
+/** Whether no name is in a list twice. */
+const fn distinct(names: list<str>) -> bool {
+    var seen: list<str> = []
+    for name in names {
+        if listed(name, seen) { return false }
+        append(seen, name)
+    }
+    return true
+}
+
+/** Each instrument's line: the market, the traders' orders and a book for each instrument, built only for one instrument or more, each named once. */
 export fn desk_rows(
     const instruments: list<tuple<str, i64>>,
     const seed: i64,
@@ -380,7 +413,10 @@ export fn desk_rows(
     const exposure_limit: i64,
     const band_bps: i64,
     const good_for: duration,
-) -> dict<str, atomic<Row>> {
+) -> dict<str, atomic<Row>>
+    expect count_of(names_of(instruments)) > 0 raises "instruments.empty"
+    expect distinct(names_of(instruments)) raises "instruments.repeated"
+{
     let mids = market(instruments, seed, volatility, quote_every)
     let orders = by_instrument(traders(beats(order_every), mids, names_of(instruments), seed + 1, reach))
     return map{join: .left}(instrument, mids, spread, lot, position_limit, exposure_limit, band_bps, good_for, orders)
@@ -514,6 +550,22 @@ test a_refusal_leaves_the_working_order_alone {
     ) == [1s: "#1 working", 2s: "#1 working   #2 order.lot", 4s: "#1 expired   #2 order.lot"]
 }
 
+/** What happened, as a row tells it. */
+const fn event_of(row: Row) -> str => row.event
+
+/** An expiry and a new order in one cycle are both told (TIME-3, CAP-4, TST-7). */
+test an_expiry_and_an_order_in_one_cycle_are_both_told {
+    fn events(mid: i64, order: atomic<Order>) -> str =>
+        event_of(instrument(mid, 5, 100, 500, 150000, 25, 2s, order))
+    assert eval events(
+        mid: [1s: 10000],
+        order: [
+            1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990),
+            3s: Order(id: 3, instrument: "X", quantity: 100, limit: 9980),
+        ],
+    ) == [1s: "#1 working", 3s: "#1 expired, #3 working", 5s: "#3 expired"]
+}
+
 test the_blotter_says_what_happened {
     fn day(const instruments: list<tuple<str, i64>>) -> str {
         let rows = desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s)
@@ -526,6 +578,27 @@ test the_blotter_says_what_happened {
         4s: "AAPL #4 working",
         5s: "AAPL #5 filled",
     ]
+}
+
+/** Names keep their written order, and a repeat is found (EXPR-9, EXPR-17). */
+test the_names_are_kept_in_order_and_each_once {
+    assert names_of(["MSFT": 41520, "AAPL": 18750]) == ["MSFT", "AAPL"]
+    assert distinct(["MSFT", "AAPL"])
+    assert !distinct(["AAPL", "MSFT", "AAPL"])
+}
+
+/** The graph build guards its instruments before it builds (FN-20, ERR-5, TST-10). */
+test the_instruments_are_checked_before_the_desk_is_built {
+    fn day(const instruments: list<tuple<str, i64>>) -> str {
+        let rows = desk_rows(instruments, 71, 15, 5, 1s, 1s, 60, 100, 500, 150000, 25, 3s)
+        return blotter(rows, names_of(instruments))
+    }
+    assert raises("instruments.repeated") {
+        eval{length: 2s} day(instruments: ["AAPL": 18750, "AAPL": 18750])
+    }
+    assert raises("instruments.empty") {
+        eval{length: 2s} day(instruments: [])
+    }
 }
 
 test the_desk_view_is_a_table {

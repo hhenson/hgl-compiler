@@ -4,7 +4,7 @@
 use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner};
 use crate::selection::{Output, Step};
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
-use hgl_analyser::{Detail, Phase, Type};
+use hgl_analyser::{Detail, Phase, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
 
 /// The operation on a payload, without the connection it comes from.
@@ -39,6 +39,10 @@ pub struct Read {
     pub ty: Type,
     /// Where a failure is reported.
     pub at: Location,
+    /// For [`ReadKind::Compare`], the test candidates in view where the
+    /// comparison is written (TST-1): what `==` of the payload selects is
+    /// recorded for them (OPS-2).
+    pub test_candidates: Option<TestCandidateScope>,
 }
 
 impl Read {
@@ -49,6 +53,12 @@ impl Read {
             input_at: input.at,
             ty: value.ty.clone(),
             at: value.at,
+            test_candidates: match value.kind {
+                ExprKind::Binary {
+                    test_candidates, ..
+                } => test_candidates,
+                _ => None,
+            },
         }
     }
 }
@@ -90,6 +100,7 @@ impl Builder<'_, '_> {
             input_at: value.at,
             ty: value.ty.clone(),
             at: value.at,
+            test_candidates: None,
         };
         self.push(
             value.at,
@@ -142,8 +153,10 @@ impl Builder<'_, '_> {
                 } else {
                     return None;
                 };
+                // TYPE-14, TYPE-15: a nullable scalar or tuple is compared
+                // whole; the target says whether it writes the payload.
                 if !input.is_connection()
-                    || !matches!(&input.ty,Type::Nullable(inner) if matches!(**inner, Type::Scalar(_)))
+                    || !matches!(&input.ty, Type::Nullable(inner) if matches!(**inner, Type::Scalar(_) | Type::Tuple(_)))
                 {
                     return None;
                 }

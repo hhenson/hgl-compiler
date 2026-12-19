@@ -675,17 +675,10 @@ impl<'a> Typer<'a> {
                 let borrowed =
                     slot.is_some_and(|index| matches!(slots[index].ty, Type::Endpoint(_)));
                 let entry = if borrowed {
-                    self.borrow_forwarded_entry(entry, input)
+                    self.borrow_forwarded_entry(entry, input.as_ref())
                 } else {
-                    if let Some(input) = input {
-                        // FN-19: an ordinary slot reads its matched payload.
-                        self.pack_input_read(
-                            input,
-                            Some(key.clone()),
-                            value.view(),
-                            super::children::read_whole_all_valid(&entry.ty),
-                        );
-                        self.signal_read(input, entry.at, Some((&entry.ty, value.text())));
+                    if let Some(input) = &input {
+                        self.read_forwarded_entry(input, &key, &entry, &value);
                     }
                     entry
                 };

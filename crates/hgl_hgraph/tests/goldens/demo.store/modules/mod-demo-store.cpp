@@ -45,7 +45,7 @@ struct impl_
         // when, line 25 (TIME-3)
         {
             ::hglrt::put_GlobalState_str_V<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"}), ::std::tuple<::hgraph::Int, ::hgraph::Str>{::hglrt::checked_value(value_hgl), ::hgraph::Str{"x"}});
-            out_.set(::std::get<0>(::hglrt::require_result(::hglrt::get_store_result<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"})), ::std::source_location::current())));
+            out_.set(::hglrt::tuple_position<0>(::hglrt::require_result(::hglrt::get_store_result<::std::tuple<::hgraph::Int, ::hgraph::Str>>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"pair"})), ::std::source_location::current())));
             return;
         }
     }
