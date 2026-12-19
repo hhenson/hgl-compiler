@@ -63,6 +63,7 @@ sdk_tests! {
     the_2026_12_4_release_note_runs_as_shown: "docs/releases/2026.12.4.md";
     the_2026_12_5_release_note_runs_as_shown: "docs/releases/2026.12.5.md";
     the_2026_12_6_release_note_runs_as_shown: "docs/releases/2026.12.6.md";
+    the_2026_12_7_release_note_runs_as_shown: "docs/releases/2026.12.7.md";
 }
 
 /// The tests `gate.txt` names that are compiled on Unix alone. The gate
