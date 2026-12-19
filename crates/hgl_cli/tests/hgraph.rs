@@ -6732,21 +6732,23 @@ fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
     write(&root, "endless.hgl", ENDLESS);
     let kept = root.join("build");
     let results = kept.join("results/app-demo-ticks-endless.run.txt");
+    // Build in the workspace that `run` will reuse so the startup hang
+    // guard excludes compilation and any wait for the toolchain lock.
+    let sources = argument(&root);
+    let workspace = argument(&kept);
+    let built = hgl_in(
+        &["build", &sources, "--target", "hgraph", "--out", &workspace],
+        &[],
+        &[],
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
     let mut child = Command::new(env!("CARGO_BIN_EXE_hgl"))
-        .args([
-            "run",
-            &argument(&root),
-            "--target",
-            "hgraph",
-            "--keep",
-            &argument(&kept),
-        ])
+        .args(["run", &sources, "--target", "hgraph", "--keep", &workspace])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the hgl binary runs");
-    // Wait for the running application rather than guessing how long its
-    // build takes. An interrupt during the build has a different outcome.
+    // Only interrupt once the application has recorded its start.
     let started = std::time::Instant::now();
     loop {
         let recorded = fs::read_to_string(&results).unwrap_or_default();
