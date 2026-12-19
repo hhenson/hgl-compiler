@@ -1,0 +1,369 @@
+//! TST-12, TST-13, TST-14: the commands that check or build a program
+//! leave each rejection owner out of it and check its case, as `hgl test`
+//! does (owner report on #1940; hgl_spec#504 asks TST-14 to say so).
+//!
+//! The programs mix a library, an application and a module of rejection
+//! cases, written by each test into a scratch directory of its own.
+
+mod common;
+
+use common::{argument, hgl, hgl_with, scratch, text, write};
+use serde_json::Value;
+
+/// A library module with an entry for an application.
+const TICKS: &str = concat!(
+    "module demo.ticks\n",
+    "\n",
+    "export fn counted(const upto: i64, const every: duration = 1s) -> i64 {\n",
+    "    cache count: i64 = 0\n",
+    "    while count < upto {\n",
+    "        count += 1\n",
+    "        yield every: count\n",
+    "    }\n",
+    "}\n",
+);
+
+/// An application of the library.
+const BACKTEST: &str = concat!(
+    "application demo.ticks.backtest\n",
+    "\n",
+    "use demo.ticks::{counted}\n",
+    "\n",
+    "inject run_config{length: 10s}\n",
+    "eval counted(upto: 3)\n",
+);
+
+/// A module of three rejection cases, each met by its annotation, and
+/// one declaration that survives. It imports the library, so its cases
+/// are checked beside it.
+const CASES: &str = concat!(
+    "module demo.cases\n",
+    "\n",
+    "use demo.ticks::{counted}\n",
+    "\n",
+    "const fn kept() -> i64 => 1\n",
+    "\n",
+    "# expect-error(parse, \"string.unknown_escape\")\n",
+    "const fn bad_escape() -> str => \"a\\q\"\n",
+    "\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "const fn mixed() -> i64 => \"text\"\n",
+    "\n",
+    "test rejected {\n",
+    "    # expect-error(parse, \"string.unknown_escape\")\n",
+    "    assert \"a\\q\" == \"a\"\n",
+    "}\n",
+);
+
+/// A scratch tree of the library, the application and `cases`.
+fn tree(test: &str, cases: &str) -> (std::path::PathBuf, String) {
+    let root = scratch(test);
+    write(&root, "ticks.hgl", TICKS);
+    write(&root, "backtest.hgl", BACKTEST);
+    let file = write(&root, "cases.hgl", cases);
+    (root, file)
+}
+
+/// The report `hgl check --json` writes for `root`, and its status.
+fn json(root: &std::path::Path) -> (Option<i32>, Value) {
+    let output = hgl(&["check", "--json", &argument(root)]);
+    let report = serde_json::from_slice(&output.stdout).expect("a JSON report");
+    (output.status.code(), report)
+}
+
+/// TST-13: `hgl check` of a tree that mixes library sources and
+/// rejection cases accepts it when every case's annotations are met:
+/// status 0, the cases counted apart and their errors counted as
+/// expected, none shown.
+#[test]
+fn check_accepts_a_tree_whose_cases_all_match() {
+    let (root, _) = tree("check_matches", CASES);
+    let output = hgl(&["check", &argument(&root)]);
+    assert_eq!(text(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        text(&output.stdout).lines().take(2).collect::<Vec<_>>(),
+        [
+            "checked 3 files in 2 modules and 1 application: no errors",
+            "rejection cases: 3 passed, 0 failed; 3 errors expected",
+        ]
+    );
+}
+
+/// TST-13: an expected error is in `--json` with `expected` true and the
+/// identity of its case (TST-15); every other entry has `expected` false
+/// and `case` null. The plugin reads both (hgl_jetbrains_plugin#256).
+#[test]
+fn json_flags_each_expected_error_with_its_case() {
+    let (root, file) = tree("json_expected", CASES);
+    let (status, report) = json(&root);
+    assert_eq!(status, Some(0), "{report}");
+    let entries = report["diagnostics"].as_array().unwrap();
+    let flagged: Vec<(&str, &str, &str)> = entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["severity"], "error", "{entry}");
+            assert_eq!(entry["expected"], true, "{entry}");
+            (
+                entry["code"].as_str().unwrap(),
+                entry["case"].as_str().unwrap(),
+                entry["primary"]["file"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let bad_escape = format!("{file}:8 const fn bad_escape");
+    let mixed = format!("{file}:11 const fn mixed");
+    assert_eq!(
+        flagged,
+        [
+            ("string.unknown_escape", bad_escape.as_str(), file.as_str()),
+            ("type.mismatch", mixed.as_str(), file.as_str()),
+            (
+                "string.unknown_escape",
+                "demo.cases::rejected",
+                file.as_str()
+            ),
+        ]
+    );
+    // An ordinary diagnostic is not expected, and is of no case.
+    let plain = scratch("json_plain");
+    write(
+        &plain,
+        "m.hgl",
+        "module m\nconst fn f() -> i64 => \"text\"\n",
+    );
+    let (status, report) = json(&plain);
+    assert_eq!(status, Some(1));
+    let entry = &report["diagnostics"][0];
+    assert_eq!(entry["code"], "type.mismatch");
+    assert_eq!(entry["expected"], false);
+    assert_eq!(entry["case"], Value::Null);
+}
+
+/// TST-13: an annotation no error of its case meets rejects, at the
+/// annotation, with the annotation's category and the local code
+/// `annotation.unmet`.
+#[test]
+fn an_annotation_no_error_meets_rejects() {
+    let unmet = CASES.replace(
+        "\"a\\q\"\n\n# expect-error(type",
+        "\"a\\n\"\n\n# expect-error(type",
+    );
+    assert_ne!(unmet, CASES);
+    let (root, file) = tree("check_unmet", &unmet);
+    let output = hgl(&["check", &argument(&root)]);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("rejection cases: 2 passed, 1 failed; 2 errors expected\n"),
+        "{stdout}"
+    );
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with(&format!(
+            "error[parse/annotation.unmet]: this annotation expects parse/string.unknown_escape \
+             on line 8, and the rejection case `{file}:8 const fn bad_escape` reports none there\n"
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("┌─ {file}:7:1\n")), "{stderr}");
+    let (_, report) = json(&root);
+    let entry = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["code"] == "annotation.unmet")
+        .unwrap();
+    assert_eq!(entry["catalogued"], false);
+    assert_eq!(entry["expected"], false);
+    assert_eq!(entry["rule"], "TST-13");
+}
+
+/// TST-13: an error inside a rejection owner that no annotation of it
+/// expects rejects, as reported, with a note naming the case.
+#[test]
+fn an_unexpected_error_in_an_owner_rejects() {
+    let unexpected = CASES.replace(
+        "    assert \"a\\q\" == \"a\"\n",
+        "    assert \"a\\q\" == \"a\"\n    assert 1 == \"one\"\n",
+    );
+    assert_ne!(unexpected, CASES);
+    let (root, _) = tree("check_unexpected", &unexpected);
+    let output = hgl(&["check", &argument(&root)]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.starts_with("error[operator/operator.no_candidate]:"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "= reported by the rejection case `demo.cases::rejected`, and no annotation of it \
+             expects this (TST-13)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        text(&output.stdout).contains("rejection cases: 2 passed, 1 failed; 3 errors expected\n"),
+        "{}",
+        text(&output.stdout)
+    );
+}
+
+/// TST-12, TST-14: invalid metadata, and an annotation that applies to a
+/// line nothing owns, reject with the local code `annotation.invalid`;
+/// no case is then checked.
+#[test]
+fn invalid_metadata_rejects() {
+    for (test, invalid) in [
+        (
+            "check_invalid_form",
+            "# expect-error(type \"type.mismatch\")\n",
+        ),
+        (
+            "check_invalid_owner",
+            "\n# expect-error(type, \"type.mismatch\")\n\n",
+        ),
+    ] {
+        let cases = CASES.replace("const fn kept()", &format!("{invalid}const fn kept()"));
+        let (root, file) = tree(test, &cases);
+        let output = hgl(&["check", &argument(&root)]);
+        assert_eq!(output.status.code(), Some(1), "{test}");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.starts_with("error[parse/annotation.invalid]:"),
+            "{test}: {stderr}"
+        );
+        assert!(stderr.contains(&format!("┌─ {file}:")), "{test}: {stderr}");
+        assert!(stderr.contains("= rule TST-14\n"), "{test}: {stderr}");
+        assert!(
+            !text(&output.stdout).contains("rejection cases"),
+            "{test}: {}",
+            text(&output.stdout)
+        );
+    }
+}
+
+/// `hgl build` checks a program as `hgl check` does (TST-13): the tree
+/// whose cases match gets as far as its build, which here has no SDK,
+/// status 2; with an annotation no error meets it is rejected, status 1.
+#[test]
+fn build_leaves_matched_cases_out_and_rejects_a_failed_one() {
+    let (root, _) = tree("build_matches", CASES);
+    let missing = argument(&root.join("no-such-sdk"));
+    let build = |root: &std::path::Path| {
+        hgl_with(
+            &["build", &argument(root), "--target", "hgraph"],
+            &[("HGL_HGRAPH_SDK", &missing)],
+        )
+    };
+    let output = build(&root);
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stderr).contains("no-such-sdk"),
+        "{}",
+        text(&output.stderr)
+    );
+
+    let unmet = CASES.replace(
+        "\"a\\q\"\n\n# expect-error(type",
+        "\"a\\n\"\n\n# expect-error(type",
+    );
+    let (root, _) = tree("build_unmet", &unmet);
+    let output = build(&root);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stderr).starts_with("error[parse/annotation.unmet]:"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+/// TST-13: one rejection case on the path does not reject an unrelated
+/// application (#1940): `hgl run` gets as far as its build, which here
+/// has no SDK, status 2, and does not say the program is rejected.
+#[test]
+fn run_is_not_stopped_by_a_matched_case_elsewhere() {
+    let (root, _) = tree("run_matches", CASES);
+    let missing = argument(&root.join("no-such-sdk"));
+    let output = hgl_with(
+        &[
+            "run",
+            &argument(&root),
+            "--application",
+            "demo.ticks.backtest",
+            "--target",
+            "hgraph",
+        ],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        text(&output.stderr).contains("demo.ticks.backtest was not run: HGL_HGRAPH_SDK names"),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+/// TST-13: `hgl doc` and `hgl emit` leave a rejection owner out of what
+/// they write, and accept the tree.
+#[test]
+fn doc_and_emit_leave_owners_out() {
+    let (root, _) = tree("doc_emit", CASES);
+    let out = root.join("doc.json");
+    let output = hgl(&[
+        "doc",
+        &argument(&root),
+        "--format",
+        "json",
+        "--private",
+        "--out",
+        &argument(&out),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let written: String = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(written.contains("\"kept\""), "{written}");
+    assert!(!written.contains("bad_escape"), "{written}");
+    assert!(!written.contains("\"mixed\""), "{written}");
+
+    let emitted = root.join("emitted");
+    let output = hgl(&["emit", &argument(&root), "--out", &argument(&emitted)]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let unit = std::fs::read_to_string(emitted.join("modules/mod-demo-cases.cpp")).unwrap();
+    assert!(unit.contains("kept_hgl"), "{unit}");
+    assert!(!unit.contains("bad_escape"), "{unit}");
+}
+
+/// The owner's case on #1940: the compiler's own examples hold a
+/// rejection case (`generic_stats.hgl`, `mixed_currencies`), and it does
+/// not reject `examples.backtest_and_live.backtest`, which gets as far
+/// as its build: here no SDK, status 2.
+#[test]
+fn an_example_application_runs_beside_the_examples_rejection_case() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let missing = argument(&scratch("examples_run").join("no-such-sdk"));
+    let output = hgl_with(
+        &[
+            "run",
+            "--application",
+            "examples.backtest_and_live.backtest",
+            "--target",
+            "hgraph",
+            "--",
+            &argument(&examples),
+        ],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "");
+    assert!(
+        text(&output.stderr)
+            .contains("examples.backtest_and_live.backtest was not run: HGL_HGRAPH_SDK names"),
+        "{}",
+        text(&output.stderr)
+    );
+}

@@ -6,7 +6,8 @@
 //! ```text
 //! hgl tokens <file>     source text --[lex]--> tokens, printed one per line
 //! hgl tree <file>       tokens --[parse]--> syntax tree, printed as an outline
-//! hgl check <roots>     syntax trees --[analyse]--> program; its errors reported
+//! hgl check <roots>     syntax trees --[analyse]--> program; its errors reported, each
+//!                       rejection case left out and checked
 //! hgl doc <roots>       program --[document]--> JSON API model
 //! hgl test <roots>      the program's cases, each checked; the outcome of each
 //! hgl emit <roots>      program --[transpile]--> files for a target, written
@@ -48,10 +49,11 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use hgl_analyser::{Detail, ImportKind, Program};
 use hgl_diagnostics::{Diagnostics, Severity};
+use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::replace::{self, Replacement};
 use hgl_driver::report::{count, print_empty_test_selection, print_report, report};
 use hgl_driver::source::{
-    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_test_program, parse_test_sources,
+    CORE_MODULE, Parsed, ProgramSources, parse_program, parse_program_as_written, parse_sources,
     read_source,
 };
 use hgl_driver::target::{
@@ -61,7 +63,7 @@ use hgl_driver::target::{
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
 use hgl_lexer::{Token, TokenKind, lex, literal};
 use hgl_parser::{Entry, Limits};
-use hgl_runner::Selection;
+use hgl_runner::{Analysis, Selection};
 use hgl_source::{FileId, SourceMap};
 use hgl_targets::Target;
 
@@ -86,7 +88,8 @@ enum Command {
     Tokens(TokensArgs),
     /// Print the syntax tree of a source file.
     Tree(TreeArgs),
-    /// Check a program: every `.hgl` file under the source roots.
+    /// Check a program: every `.hgl` file under the source roots, each
+    /// rejection case (`# expect-error`) left out and checked as `test` does.
     Check(CheckArgs),
     /// Write the API documentation of a checked program.
     Doc(doc::DocArgs),
@@ -161,7 +164,8 @@ struct CheckArgs {
     #[arg(long)]
     modules: bool,
 
-    /// Write versioned JSON diagnostics with UTF-16 ranges to stdout.
+    /// Write versioned JSON diagnostics with UTF-16 ranges to stdout; an
+    /// error a rejection case's annotation met has `"expected": true`.
     #[arg(long, conflicts_with = "modules")]
     json: bool,
 
@@ -654,6 +658,14 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
 ///
 /// An application is counted apart: `in 2 modules and 1 application`.
 ///
+/// Each rejection owner is left out of the program and its case checked,
+/// as `hgl test` does (TST-13, #1940). Where there are cases, a line
+/// counts them and the errors their annotations met, which are not shown:
+///
+/// ```text
+/// rejection cases: 625 passed, 0 failed; 636 errors expected
+/// ```
+///
 /// The analyser reads modules, declarations and imports, resolves names,
 /// reads the types written, and types the bodies of value functions,
 /// nodes, sources, graphs and tests. The output says what is checked,
@@ -662,16 +674,26 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     let Parsed {
         sources,
         files: parsed,
-        mut diagnostics,
+        diagnostics: front_end,
         supplied,
     } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
     };
-    let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+    // TST-13: the rejection owners are left out, and each case checked;
+    // an error its annotation expects rejects nothing (#1940).
+    let CheckedProgram {
+        program,
+        mut diagnostics,
+        expected,
+        passed,
+        failed,
+    } = checked::check(&sources, &parsed, &front_end, Analysis::Tests);
     if arguments.json {
         diagnostics.sort_by_location();
-        if let Err(error) = check_json::write(std::io::stdout().lock(), &sources, &diagnostics) {
+        if let Err(error) =
+            check_json::write(std::io::stdout().lock(), &sources, &diagnostics, &expected)
+        {
             eprintln!("hgl: cannot write diagnostics: {error}");
             return ExitCode::from(EXIT_FAILED);
         }
@@ -729,6 +751,14 @@ fn check(arguments: &CheckArgs) -> ExitCode {
             warnings => format!(", {}", count(warnings, "warning")),
         }
     );
+    // TST-15: the rejection cases are counted apart; the errors their
+    // annotations expect are counted and not shown.
+    if passed + failed > 0 {
+        println!(
+            "rejection cases: {passed} passed, {failed} failed; {} expected",
+            count(expected.len(), "error")
+        );
+    }
     println!(
         "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run"
     );
@@ -744,7 +774,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
         files: parsed,
         mut diagnostics,
         ..
-    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -769,7 +799,7 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
         files: parsed,
         diagnostics,
         ..
-    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -843,13 +873,18 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
     let Parsed {
         sources,
         files: parsed,
-        mut diagnostics,
+        diagnostics: front_end,
         ..
     } = match parse_program(&arguments.roots, arguments.limits.limits(), false) {
         Ok(program) => program,
         Err(status) => return status,
     };
-    let program = hgl_analyser::analyse(&parsed, &mut diagnostics);
+    // TST-13: rejection owners are not written (#1940).
+    let CheckedProgram {
+        program,
+        diagnostics,
+        ..
+    } = checked::check(&sources, &parsed, &front_end, Analysis::Tests);
     if diagnostics.has_errors() {
         println!("nothing written: the program is rejected");
         return report(&sources, diagnostics);
@@ -909,8 +944,8 @@ fn test(arguments: TestArgs) -> ExitCode {
     }
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)
-            .and_then(|inputs| parse_test_sources(&inputs, arguments.limits.limits(), None, true)),
-        None => parse_test_program(&arguments.roots, arguments.limits.limits(), true),
+            .and_then(|inputs| parse_sources(&inputs, arguments.limits.limits(), None, true)),
+        None => parse_program(&arguments.roots, arguments.limits.limits(), true),
     };
     let Parsed {
         sources,

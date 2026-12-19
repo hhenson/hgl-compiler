@@ -170,7 +170,11 @@ impl ProgramSources {
     }
 }
 
-/// Finds, reads, lexes and parses the source files and the supplied core.
+/// Finds, reads, lexes and parses the source files and the supplied
+/// core, for a command that leaves rejection owners out of the program
+/// (TST-13): `check`, `doc`, `emit`, `test`, `build` and `run`. Mandatory
+/// Core is supplied when every explicit `module core` file owns a
+/// rejection case (UNIT-11, TST-18).
 pub fn parse_program(
     roots: &[PathBuf],
     limits: Limits,
@@ -184,38 +188,28 @@ pub fn parse_program(
     )
 }
 
-/// Finds, reads, lexes and parses the source files for `hgl test`,
-/// supplying mandatory Core when every explicit `module core` file owns
-/// a rejection case (UNIT-11, TST-13, TST-18).
-pub fn parse_test_program(
+/// Finds, reads, lexes and parses the source files and the supplied
+/// core, reading every annotation as a comment: for the instrumentation
+/// commands, which show the source as written.
+pub fn parse_program_as_written(
     roots: &[PathBuf],
     limits: Limits,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
-    parse_test_sources(
+    parse_sources_inner(
         &ProgramSources::read(roots)?,
         limits,
         None,
         documentation_examples,
+        false,
     )
 }
 
 /// Parses the snapshot, with supplied core if the sources have no core
-/// module. RUN-2 may substitute the new text of one named file. SDOC-9
-/// examples are parsed only from the explicit inputs and for test analysis.
+/// module that survives (UNIT-11, TST-18). RUN-2 may substitute the new
+/// text of one named file. SDOC-9 examples are parsed only from the
+/// explicit inputs and for test analysis.
 pub fn parse_sources(
-    inputs: &ProgramSources,
-    limits: Limits,
-    replaced: Option<(&str, &str)>,
-    documentation_examples: bool,
-) -> Result<Parsed, ExitCode> {
-    parse_sources_inner(inputs, limits, replaced, documentation_examples, false)
-}
-
-/// Parses the snapshot for `hgl test`, treating annotated `module core`
-/// files (TST-18) as excluded from the surviving module when deciding
-/// whether mandatory Core must be supplied (UNIT-11).
-pub fn parse_test_sources(
     inputs: &ProgramSources,
     limits: Limits,
     replaced: Option<(&str, &str)>,
@@ -229,7 +223,7 @@ fn parse_sources_inner(
     limits: Limits,
     replaced: Option<(&str, &str)>,
     documentation_examples: bool,
-    for_tests: bool,
+    excluding_rejections: bool,
 ) -> Result<Parsed, ExitCode> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
@@ -270,17 +264,17 @@ fn parse_sources_inner(
         files.push(parsed);
     }
     // A program that brings its own `module core` is checked with that
-    // one: this is how core itself is checked. Under `hgl test`, a file
-    // whose `module core` line is annotated owns a rejection case and is
-    // omitted from the surviving source (TST-18), so it does not supply
-    // Core for surviving files (UNIT-11).
+    // one: this is how core itself is checked. A file whose `module core`
+    // line is annotated owns a rejection case and is omitted from the
+    // surviving source (TST-18), so it does not supply Core for surviving
+    // files (UNIT-11).
     let has_core = files.iter().any(|file| {
         let is_core = ast::SourceFile::cast(file.root.clone())
             .and_then(|source| source.module_decl())
             .and_then(|module| module.path())
             .is_some_and(|path| path.dotted() == CORE_MODULE);
         is_core
-            && (!for_tests
+            && (!excluding_rejections
                 || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
     });
     let mut supplied = 0;

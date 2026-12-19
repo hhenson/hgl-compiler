@@ -65,6 +65,27 @@ Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
 case that does not match fails alone.
 
+Each case is checked beside its surviving module (TST-13): the files of
+its own module and of every module connected to it by a `use`, either
+way round (UNIT-2, GEN-4b), and core's. Tests and documentation examples
+of the other modules are left out of that check, as they are private to
+their module (TST-1). The surviving source of each such group is
+analysed once for all its cases; a group that is the whole program
+reuses the surviving source's analysis.
+
+`hgl check`, `doc`, `emit`, `build` and `run` read a program the same
+way, through `hgl_runner::check_program` and the same selection (owner
+report on #1940; hgl_spec#504 asks TST-14 to say so): every rejection
+owner is left out of the program, and every case is checked, integration
+tests' among them. An error an annotation met rejects nothing: `check`
+counts it (`rejection cases: N passed, M failed; K errors expected`) and
+`check --json` lists it with `expected: true`. An annotation no error
+met (`annotation.unmet`), an error in an owner no annotation expects,
+and invalid metadata (`annotation.invalid`) are errors. A production
+`build` or `run` analyses the surviving source without its tests, and
+checks the cases in the tests' view. The instrumentation commands
+`dump-typed-bodies` and `dump-body-tree` read annotations as comments.
+
 The runner knows no target. It hands the selected tests, each named
 `module.path::name`, and the surviving source's analysed program to an
 `Executor`, which says what became of each. `hgl test --target hgraph`
