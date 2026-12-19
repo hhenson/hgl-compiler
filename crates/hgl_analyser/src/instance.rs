@@ -34,13 +34,15 @@
 //! [`crate::values::Selecting`]).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
 use crate::declared::substitute_within;
 use crate::hir::{
-    AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expr, ExprKind,
-    PackInput, TypePackArgument, Value, ValueCategory, walk_statements, walk_statements_mut,
+    AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
+    ExprKind, Node, PackInput, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
+    walk_statements, walk_statements_mut,
 };
 use crate::program::{LocalKind, Phase, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Parameter, Scalar, Signature, Type};
@@ -79,6 +81,9 @@ struct InstanceArguments<'a> {
     constants: &'a [crate::ConstInput],
     test_candidates: Option<crate::TestCandidateScope>,
     requirements: &'a [Answer],
+    /// The calls of what is placed that each instance selects for itself
+    /// (GEN-7): the body's, or its `expect` lines' (FN-20).
+    selections: &'a [crate::values::Selecting],
     diagnostics: &'a RefCell<Diagnostics>,
     changed_results: RefCell<Vec<Location>>,
 }
@@ -107,6 +112,11 @@ pub(crate) struct CheckedInstance {
     pub(crate) signature: Signature,
     /// The body with its concrete types and callees.
     pub(crate) body: Body,
+    /// The declaration's `expect` lines, placed as the body is (FN-20):
+    /// `None` for a declaration with none, and where they do not read in
+    /// the instance: read again with its types (GEN-7), they report an
+    /// error, which is the instance's own.
+    pub(crate) expectations: Option<Expectations>,
     /// The instance read the body from its store root with concrete types.
     pub(crate) reread_body: bool,
     /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
@@ -133,6 +143,15 @@ impl CheckedInstance {
     /// Visit calls and references in the final body, including nested functions.
     pub(crate) fn walk_calls(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
         crate::values::walk_body_calls(&self.body, visit);
+    }
+
+    /// [`CheckedInstance::walk_calls`], then the calls of its `expect`
+    /// lines where it reads them (FN-20).
+    pub(crate) fn walk_calls_with_lines(&self, visit: &mut dyn FnMut(&crate::hir::Expr)) {
+        self.walk_calls(visit);
+        if let Some(lines) = &self.expectations {
+            crate::values::walk_body_calls(&lines.as_body(), visit);
+        }
     }
 }
 
@@ -282,6 +301,7 @@ impl Program {
             constants: &[],
             test_candidates: None,
             requirements: &requirements,
+            selections: selecting(self, operator),
             diagnostics: &reports,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -384,6 +404,7 @@ impl Program {
             constants: inputs.constants,
             test_candidates: inputs.test_candidates,
             requirements,
+            selections: selecting(self, (module, declaration)),
             diagnostics,
             changed_results: RefCell::new(Vec::new()),
         };
@@ -496,9 +517,51 @@ impl Program {
         if !reread_body {
             crate::values::check_instance_switch_labels(self, &body, &mut label_reports);
         }
+        // FN-20, GEN-7: the `expect` lines, read again with the
+        // instance's types and inputs and then placed as the body is.
+        // What only the instance decides is judged there: the type a
+        // selected candidate gives (I3), a result's failure type
+        // (`result.propagation_type`), a dependent pattern (FMT-3), the
+        // labels of a `switch` (CTRL-6), and a pack's entries (FN-8,
+        // FN-19), which the lines read whether or not the body does.
+        let has_lines = declared
+            .expectations
+            .get(declaration)
+            .is_some_and(|lines| !lines.lines.is_empty());
+        let expectations = has_lines
+            .then(|| {
+                crate::values::reread_instance_expectations(
+                    self,
+                    (module, declaration),
+                    (&taken, &map),
+                    InstanceInputs {
+                        functions: &functions,
+                        ..inputs
+                    },
+                    &project,
+                    body_diagnostics,
+                )
+            })
+            .flatten()
+            .and_then(|lines| {
+                // The lines' own pack entries, which an anonymous
+                // function written in them carries (FN-17, FN-19), and
+                // not the body's: the body may forward none.
+                let placing = InstanceArguments {
+                    selections: declared
+                        .expect_selecting
+                        .get(declaration)
+                        .map_or(&[], Vec::as_slice),
+                    pack_inputs: inputs.pack_inputs.unwrap_or_default(),
+                    changed_results: RefCell::new(Vec::new()),
+                    ..arguments
+                };
+                self.placed_expectations(&lines, &placing, &functions)
+            });
         Some(CheckedInstance {
             signature: taken,
             body,
+            expectations,
             reread_body,
             selected_pack_branches,
             result_uses,
@@ -528,10 +591,41 @@ impl Program {
             instance.generics,
             instance.packs,
             instance.test_candidates,
+            instance.selections,
             body,
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+    }
+
+    /// FN-20: a declaration's `expect` `lines` as one instance reads
+    /// them (`values::reread_instance_expectations`), placed as its body
+    /// is ([`Program::place_body`]): each call a membership authorises
+    /// with the candidate the instance selects (GEN-7), and each call of
+    /// a function parameter the function given (FN-17).
+    ///
+    /// `None` for a declaration with no line, and where a condition is
+    /// still left with a part the instance does not decide
+    /// ([`open_part`]): a target declines the instance then, and no line
+    /// is left unchecked.
+    fn placed_expectations(
+        &self,
+        lines: &Expectations,
+        instance: &InstanceArguments<'_>,
+        functions: &[(usize, Callee)],
+    ) -> Option<Expectations> {
+        if lines.lines.is_empty() {
+            return None;
+        }
+        let mut body = lines.as_body();
+        self.place_body(&mut body, instance, functions);
+        // A condition is value code, in a graph too (FN-20).
+        crate::values::record(self, &mut body, false);
+        let mut open = false;
+        walk_within(&body.statements, true, &mut |expression, discarded| {
+            open |= open_part(expression, discarded);
+        });
+        (!open).then(|| lines.with_body(body))
     }
 
     /// Puts the instance's arguments in place in an expression's type,
@@ -1006,6 +1100,139 @@ pub(crate) fn used_function_parameters(body: &Body, used: &mut Vec<usize>) {
             _ => {}
         }
     });
+}
+
+/// The calls of the body of `declaration` that each instance selects
+/// for itself (GEN-7): none for one the program does not hold.
+fn selecting(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> &[crate::values::Selecting] {
+    program
+        .modules
+        .get(module)
+        .and_then(|unit| unit.selecting.get(declaration))
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Visits each expression of `statements`, those of an anonymous
+/// function's body written in them included, at any depth. `visit`
+/// also hears whether the expression's value is discarded: a statement
+/// of its own, a resultless call or a pack loop's passes (FN-7, FN-19),
+/// and the branches of a discarded `if` and the value of a discarded
+/// block (CTRL-10). Where `lines` is true, `statements` are a line's
+/// conditions, whose values are not discarded; an anonymous body's own
+/// statements are, as its value is a `return` (FN-14).
+fn walk_within(statements: &[Stmt], lines: bool, visit: &mut dyn FnMut(&Expr, bool)) {
+    // The expressions found discarded, by address: each is visited
+    // after the statement or the expression that discards it.
+    let mut discarded: HashSet<*const Expr> = HashSet::new();
+    walk_statement_nodes(statements, &mut |node| match node {
+        // `std::ptr::eq` compares addresses: is this statement one of
+        // `statements`?
+        Node::Statement(statement @ Stmt::Expr(expression)) => {
+            if !(lines && statements.iter().any(|top| std::ptr::eq(top, statement))) {
+                discarded.insert(expression);
+            }
+        }
+        Node::Statement(_) => {}
+        Node::Expression(expression) => {
+            let statement = discarded.contains(&std::ptr::from_ref(expression));
+            if statement {
+                match &expression.kind {
+                    ExprKind::If {
+                        then, otherwise, ..
+                    } => {
+                        discarded.insert(&**then);
+                        if let Some(otherwise) = otherwise {
+                            discarded.insert(&**otherwise);
+                        }
+                    }
+                    ExprKind::Block {
+                        value: Some(value), ..
+                    } => {
+                        discarded.insert(&**value);
+                    }
+                    _ => {}
+                }
+            }
+            visit(expression, statement);
+            let callee = match &expression.kind {
+                ExprKind::Call { callee, .. } => Some(callee),
+                ExprKind::StaticCallable(callee) => Some(&**callee),
+                _ => None,
+            };
+            if let Some(Callee::Anonymous(function)) = callee {
+                walk_within(&function.body.statements, false, visit);
+            }
+        }
+    });
+}
+
+/// True for a block with no value, and for an `if` each of whose
+/// branches is such a block or such an `if` (CTRL-10): what they do is
+/// in their statements.
+fn valueless(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Block { value, .. } => value.is_none(),
+        ExprKind::If {
+            then, otherwise, ..
+        } => valueless(then) && otherwise.as_deref().is_none_or(valueless),
+        _ => false,
+    }
+}
+
+/// True for a part of a placed `expect` condition that the instance
+/// does not decide (FN-20, [`Program::placed_expectations`]): a type
+/// that names a generic parameter or a pack's member, or that is not
+/// known; a form that waits for an instance or a graph's settling, a
+/// pack read or loop, a generic value, an unread expression; or a call
+/// whose candidate is still to be read. A `discarded` expression, a
+/// statement of its own, and a block or an `if` that gives no value
+/// ([`valueless`]) have no value to know: the type of one may be
+/// `Unknown` (FN-7: a resultless call; FN-19: a pack loop's passes;
+/// CTRL-10: an `if` with no `else`), and its parts are still each
+/// judged.
+fn open_part(expression: &Expr, discarded: bool) -> bool {
+    let no_value = discarded || valueless(expression);
+    let generic = expression.ty.any_part(
+        &|part| match part {
+            Type::Parameter { .. } | Type::PackMember { .. } => true,
+            Type::Unknown => !no_value,
+            _ => false,
+        },
+        &|constant| constant.value.key().is_none(),
+    );
+    let waiting = matches!(
+        expression.kind,
+        ExprKind::DeferredPackRead
+            | ExprKind::DeferredPackKeyLoop
+            | ExprKind::DeferredPackCondition
+            | ExprKind::DeferredPresent(_)
+            | ExprKind::DeferredNegation { .. }
+            | ExprKind::DeferredBinary { .. }
+            | ExprKind::DeferredEnumFrom(_)
+            | ExprKind::DeferredMember { .. }
+            | ExprKind::GenericValue { .. }
+            | ExprKind::Unread
+    );
+    let callee = match &expression.kind {
+        ExprKind::Call { callee, .. } => Some(callee),
+        ExprKind::StaticCallable(callee) => Some(&**callee),
+        _ => None,
+    };
+    let unread = callee.is_some_and(|callee| {
+        matches!(
+            callee,
+            Callee::Required { .. }
+                | Callee::DeferredOperator(_)
+                | Callee::DeferredPackCall
+                | Callee::DeferredValue
+                | Callee::UnreadWithConnection
+                | Callee::Unread
+        )
+    });
+    generic || waiting || unread
 }
 
 /// Carry an anonymous function's immutable environment as ordinary

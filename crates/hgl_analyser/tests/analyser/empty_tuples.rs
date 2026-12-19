@@ -86,14 +86,14 @@ fn a_call_of_empty_parentheses_supplies_one_argument() {
 
 #[test]
 fn an_empty_tuple_binds_an_empty_type_pack() {
-    // GEN-10: passing `()` to a `tuple<Ts>` parameter binds `Ts` to the
-    // empty pack, `tuple<Ts>` becoming `tuple<>`; a requirement may say
+    // GEN-10: passing `()` to a `tuple<...Ts>` parameter binds `Ts` to the
+    // empty pack, `tuple<...Ts>` becoming `tuple<>`; a requirement may say
     // so, and the pack is forwarded whole.
     accepts(
-        "module m\nconst fn echo<...Ts>(value: tuple<Ts>) -> tuple<Ts> => value\n\
-         const fn forward<...Us>(value: tuple<Us>) -> tuple<Us> => echo(value)\n\
-         const fn is_unit<...Ts>(value: tuple<Ts>) -> bool requires tuple<Ts> == tuple<> => true\n\
-         const fn is_pair<...Ts>(value: tuple<Ts>) -> bool requires tuple<Ts> == tuple<i64, str> => true\n\
+        "module m\nconst fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value\n\
+         const fn forward<...Us>(value: tuple<...Us>) -> tuple<...Us> => echo(value)\n\
+         const fn is_unit<...Ts>(value: tuple<...Ts>) -> bool requires tuple<...Ts> == tuple<> => true\n\
+         const fn is_pair<...Ts>(value: tuple<...Ts>) -> bool requires tuple<...Ts> == tuple<i64, str> => true\n\
          test t {\n\
          let back: tuple<> = echo(())\n\
          assert back == ()\n\
@@ -104,7 +104,7 @@ fn an_empty_tuple_binds_an_empty_type_pack() {
          }",
     );
     rejects(
-        "module m\nconst fn is_pair<...Ts>(value: tuple<Ts>) -> bool requires tuple<Ts> == tuple<i64, str> => true\n\
+        "module m\nconst fn is_pair<...Ts>(value: tuple<...Ts>) -> bool requires tuple<...Ts> == tuple<i64, str> => true\n\
          test t { assert is_pair(()) }",
         "constraint/requires.unmet",
     );
@@ -116,8 +116,8 @@ fn universal_and_existential_requirements_over_an_empty_pack() {
     // not, and the negation of an `any` does.
     accepts(
         "module m\nstruct P { x: i64 }\n\
-         const fn each_struct<...Ts>(value: tuple<Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n\
-         const fn no_struct<...Ts>(value: tuple<Ts>) -> bool requires !(any T in types(Ts) { T in struct }) => true\n\
+         const fn each_struct<...Ts>(value: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n\
+         const fn no_struct<...Ts>(value: tuple<...Ts>) -> bool requires !(any T in types(Ts) { T in struct }) => true\n\
          test t {\n\
          assert each_struct(())\n\
          assert each_struct((P(x: 1),))\n\
@@ -125,7 +125,7 @@ fn universal_and_existential_requirements_over_an_empty_pack() {
          }",
     );
     rejects(
-        "module m\nconst fn any_struct<...Ts>(value: tuple<Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n\
+        "module m\nconst fn any_struct<...Ts>(value: tuple<...Ts>) -> bool requires any T in types(Ts) { T in struct } => true\n\
          test t { assert any_struct(()) }",
         "constraint/requires.unmet",
     );
@@ -138,7 +138,7 @@ fn a_fixed_empty_tuple_overload_outranks_a_pack() {
     accepts(
         "module m\noperator shown<T>(value: T) -> str\n\
          impl const fn shown(value: tuple<>) -> str => \"empty\"\n\
-         impl const fn shown<...Ts>(value: tuple<Ts>) -> str => \"pack\"\n\
+         impl const fn shown<...Ts>(value: tuple<...Ts>) -> str => \"pack\"\n\
          test t {\n\
          assert shown(()) == \"empty\"\n\
          assert shown((1, 2)) == \"pack\"\n\
@@ -163,11 +163,11 @@ fn indexing_an_empty_tuple_reports_it() {
     // A written bound proves the member exists; without one the index
     // must select an element for every admitted pack length.
     accepts(
-        "module m\nconst fn first<...Ts{1:*}>(value: tuple<Ts>) -> bool { let x = value[0]\n return true }\n\
+        "module m\nconst fn first<...Ts{1:*}>(value: tuple<...Ts>) -> bool { let x = value[0]\n return true }\n\
          test t { assert first((1, \"a\")) }",
     );
     rejects(
-        "module m\nconst fn first<...Ts>(value: tuple<Ts>) -> bool { let x = value[0]\n return true }",
+        "module m\nconst fn first<...Ts>(value: tuple<...Ts>) -> bool { let x = value[0]\n return true }",
         "type/tuple.index",
     );
 }

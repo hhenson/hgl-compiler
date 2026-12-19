@@ -3,4 +3,4 @@
 # The threshold sits at clippy's count for the longest function today
 # (`instances_hold`, hgl-compiler#1658), so no function grows past it. It falls
 # when that function is split; clippy cannot fail a threshold that is too high.
-too-many-lines-threshold = 914
+too-many-lines-threshold = 903

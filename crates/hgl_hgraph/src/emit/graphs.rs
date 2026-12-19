@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of `compose`, before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct is reported, hgraph widening a `TS` only |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! Only ordinary choices and blocks with statements await the graph walk.
 
@@ -71,11 +71,8 @@ impl Emitter<'_> {
         let declaration = &program.modules[self.module].declarations[index];
         let at = declaration.at;
         let end = declaration.span().end;
-        // FN-20: an instance has no lines read (#1871), and is declined.
-        let expectations = match instance {
-            None => program.modules[self.module].expectations.get(index),
-            Some(_) => None,
-        };
+        // FN-20: an instance's lines have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
         let Some(text) =
             self.guarded_definition(IMPLEMENTATION, signature, body, (at, end), expectations)
         else {
@@ -223,14 +220,15 @@ impl Emitter<'_> {
         self.print_run(scope, run, HeldInputs::default())
     }
 
-    /// TYPE-14: hgraph widens a scalar port, not a struct bundle.
+    /// TYPE-14: hgraph widens a scalar port, not a struct's or a tuple's
+    /// bundle (`Port::as` of a `TS` alone).
     pub(super) fn struct_widening(&mut self, inner: &Type, expected: &Type, at: Location) -> bool {
         let is_struct = matches!(
             inner,
             Type::Named {
                 kind: NamedKind::Struct,
                 ..
-            }
+            } | Type::Tuple(_)
         );
         if is_struct {
             self.refuse(

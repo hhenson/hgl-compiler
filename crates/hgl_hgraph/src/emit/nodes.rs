@@ -81,6 +81,11 @@ pub(super) struct Context {
     pub(super) result: Option<Type>,
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
+    /// True where an instance of core's `replay` is written: it yields
+    /// the cells a test gives, each of which `nullables` writes whole or
+    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
+    /// TST-5, `nullables::refuses_tuple_delta`).
+    pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
     /// The delta type when a source can yield both it and a whole value.
@@ -119,6 +124,7 @@ impl Context {
             roles: vec![Role::Plain; locals],
             result: None,
             result_forms: None,
+            replay: false,
             input_reads: Vec::new(),
             mixed_source_delta: None,
             lifted: Vec::new(),
@@ -336,8 +342,8 @@ impl Emitter<'_> {
         };
         let instances = self.instances;
         for instance in instances.declared(self.module, index) {
-            if self.declines_instance_expectations(index) {
-                // Declined: the piece is broken (FN-20, #1871).
+            if self.declines_instance_expectations(index, instance) {
+                // Declined: the piece is broken (FN-20).
             } else if let Some(at) = instance.pack_use {
                 self.unsupported(at, "a read of a pack as a whole");
             } else {
@@ -600,15 +606,9 @@ impl Emitter<'_> {
         }
         // FN-20: the node's `expect` lines. One that reads no input is
         // checked as the node starts; one that reads an input in each
-        // evaluation, where each input it reads is valid. An instance
-        // has none read, and is declined (#1871).
-        let expectations = match instance {
-            None => program.modules[self.module]
-                .expectations
-                .get(index)
-                .filter(|expectations| !expectations.lines.is_empty()),
-            Some(_) => None,
-        };
+        // evaluation, where each input it reads is valid. An instance's
+        // have its arguments in place.
+        let expectations = self.expectations_of(index, instance);
         let mut starting = Vec::new();
         let mut evaluated = Vec::new();
         for line in expectations.map_or(&[][..], |expectations| &expectations.lines) {
@@ -1911,6 +1911,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "a `return` with a value here");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 text.push_str(&format!("{indent}return;\n"));
@@ -1931,6 +1934,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "this assignment to `out`");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 true

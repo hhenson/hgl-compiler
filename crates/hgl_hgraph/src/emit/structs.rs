@@ -165,8 +165,9 @@ fn bundle_generics(generics: &[GenericParameter]) -> bool {
 
 /// The type of a field of type `ty` in a struct's nominal schema, as
 /// hgraph holds it (`hgraph::NominalBundle`): a scalar or an enum as its
-/// C++ type, a nullable of one as hgraph's `Optional`, and a struct, or
-/// an atomic one, as that struct's own schema. Collections use hgraph's
+/// C++ type, a nullable of one as hgraph's `Optional`, a struct, or an
+/// atomic one, as that struct's own schema, and a nullable struct as
+/// hgraph's `Optional` of that schema. Collections use hgraph's
 /// corresponding value schemas. `None` for any unsupported form.
 fn bundle_field(
     program: &Program,
@@ -190,8 +191,17 @@ fn bundle_field(
             ))
         }
         Type::Named { .. } if enumeration(program, ty) => cpp_type(program, ty),
+        // TYPE-14: an optional struct field holds the struct's own schema,
+        // or nothing, as hgraph's `Optional` of it (`std::optional<S>`).
         Type::Nullable(inner)
-            if matches!(**inner, Type::Scalar(_)) || enumeration(program, inner) =>
+            if matches!(
+                **inner,
+                Type::Scalar(_)
+                    | Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+            ) || enumeration(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))

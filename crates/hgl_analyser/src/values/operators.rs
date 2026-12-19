@@ -24,7 +24,7 @@ use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole}
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, placed, type_pack, unsaid,
+    placed, type_pack, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -1706,6 +1706,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
                 .collect(),
+            declined: given.declined.clone(),
         });
         self.index_instance_locals();
         let selected = self.with_position(
@@ -1937,12 +1938,46 @@ impl<'a> Typer<'a> {
                     && ready.is_none()
                     && (public_type.is_some_and(fixed_template)
                         || public_type.is_none() && candidate_callback());
+                // GEN-29a (proposed), condition 2: where the written
+                // types expand a pack of the caller's, an argument
+                // written out for them has the type at its place among
+                // them, where that is known.
+                // GEN-8, GEN-29: a fixed input whose type spreads the pack
+                // the call writes, `xs: tuple<...Ts>`, takes the written
+                // types there.
+                let spread_input = pack.and_then(|pack| {
+                    let slot = key.public_parameter(public)?;
+                    let parameter = &public.parameters[slot];
+                    let at = public.generics.get(pack.parameter)?.at;
+                    (parameter.pack.is_none()
+                        && parameter
+                            .ty
+                            .any_part(&|part| crate::declared::spreads(part, at), &|_| false))
+                    .then(|| {
+                        PackTypes::new(&public.generics, std::slice::from_ref(pack))
+                            .project(&parameter.ty, &map)
+                            .ok()
+                    })
+                    .flatten()
+                    .filter(|ty| *ty != Type::Unknown)
+                });
                 let explicit = match &key {
-                    Key::Position(position) => position
-                        .checked_sub(fixed)
-                        .and_then(|index| pack?.types.get(index)),
+                    _ if spread_input.is_some() => spread_input,
+                    Key::Position(position) => position.checked_sub(fixed).and_then(|index| {
+                        let types = &pack?.types;
+                        if super::calls::forwards_caller_pack(types, &self.env.signature.generics) {
+                            super::members::tuple_element(
+                                self.env.program,
+                                types,
+                                i64::try_from(index).ok()?,
+                            )
+                        } else {
+                            types.get(index).cloned()
+                        }
+                    }),
                     _ => None,
                 };
+                let explicit = explicit.as_ref();
                 if let Some(replayed) = replay {
                     let by_place = replayed.contextual[position] && !by_function;
                     Given {
@@ -2615,23 +2650,28 @@ impl<'a> Typer<'a> {
             .call_entries(list)
             .into_iter()
             .map(|(brace, name, node)| (brace, name, node, None));
-        let expanded = spreads
-            .into_iter()
-            .map(|entry| (false, None, entry.source, Some((entry.key, entry.value))));
+        let expanded = spreads.into_iter().map(|entry| {
+            (
+                false,
+                None,
+                entry.source,
+                Some((entry.key, entry.value, entry.input)),
+            )
+        });
         for (brace, name, value, forwarded) in explicit.chain(expanded) {
             let at = name.as_ref().map_or_else(
                 || value.at(),
                 |name| Location::new(self.env.file, name.span),
             );
             let key = match (&forwarded, name) {
-                (Some((hir::PackKey::Name(name), _)), _) => {
+                (Some((hir::PackKey::Name(name), ..)), _) => {
                     if dependent.is_some() {
                         Key::Name(name.clone())
                     } else {
                         options.name_key(name, false)
                     }
                 }
-                (Some((hir::PackKey::Position(_), _)), _) => {
+                (Some((hir::PackKey::Position(_), ..)), _) => {
                     let slot = public
                         .positional_parameters()
                         .find(|(index, _)| !filled.contains(index))
@@ -2757,7 +2797,16 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            arguments.push((key, value, forwarded.map(|(_, value)| value)));
+            // FN-19, TIME-4: an operator's argument reads a forwarded
+            // temporal entry's payload under the same checks as a
+            // function's (`bind_arguments`).
+            let forwarded = forwarded.map(|(entry_key, entry, input)| {
+                if let Some(input) = &input {
+                    self.read_forwarded_entry(input, &entry_key, &entry, &value);
+                }
+                entry
+            });
+            arguments.push((key, value, forwarded));
         }
         // The complete pack determines its cardinality (FN-8, FN-19).
         if before_spread {
@@ -2783,7 +2832,16 @@ impl<'a> Typer<'a> {
                 Some(Pack::Named) => &named,
                 None => continue,
             };
-            let bounds = pack_bounds(parameter, &public.generics, written_pack);
+            let (bounds, written_out) = super::calls::call_pack_bounds(
+                parameter,
+                &public.generics,
+                written_pack,
+                &self.env.signature.generics,
+                self.env.program,
+            );
+            if let Some(caller) = written_out {
+                self.check_written_out_count(list, &parameter.name, caller, captured);
+            }
             self.check_pack_count(list, &parameter.name, bounds, captured);
         }
         arguments

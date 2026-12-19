@@ -78,12 +78,23 @@ pub(crate) fn defer_pack_branch_reports(
     }
 }
 
+/// The temporal input behind a forwarded entry, carried from the spread's
+/// loop so a read or a borrow needs no search of the inputs (TYPE-9).
+#[derive(Clone)]
+pub(super) struct ForwardedInput {
+    /// The node's input pack parameter.
+    pub(super) pack: LocalId,
+    /// The entry's input type before a hook projects it to its payload.
+    pub(super) raw: Type,
+}
+
 /// A concrete entry supplied by one spread in the original call.
 pub(super) struct ForwardedArgument {
     /// The source pack key before binding to the destination.
     pub(super) key: PackKey,
-    /// The node's temporal input pack when forwarding its entries wholesale.
-    pub(super) input: Option<LocalId>,
+    /// The node's temporal input pack and this entry's own input type,
+    /// when forwarding its entries wholesale.
+    pub(super) input: Option<ForwardedInput>,
     /// Where the spread's pack expression is written.
     pub(super) source: SourceUse,
     /// The typed read of the entry in the enclosing instance.
@@ -364,8 +375,10 @@ impl<'a> Typer<'a> {
         let at = node.at();
         let input = self.is_temporal_input(pack);
         let local_category = self.flow.locals[pack].category;
+        // FN-20: and so in a node's condition (FN-12).
+        let reads_payload = self.modes.hook.is_some() || self.node_condition();
         let payload = |ty: &Type| {
-            if input && self.modes.hook.is_some() {
+            if input && reads_payload {
                 super::fit::hook_payload_type(ty)
             } else {
                 ty.clone()
@@ -823,26 +836,42 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let category = self.flow.locals[local].category;
-            let temporal =
-                (self.modes.hook.is_some() && self.is_temporal_input(local)).then_some(local);
+            // FN-20: a node's condition spreads an input pack as a hook
+            // does, and reads each entry's payload (FN-12, TYPE-11).
+            let condition = self.node_condition() && self.is_temporal_input(local);
+            let temporal = (condition
+                || (self.modes.hook.is_some() && self.is_temporal_input(local)))
+            .then_some(local);
             for input in inputs
                 .values
                 .iter()
                 .filter(|input| input.parameter == local)
             {
                 let key = input.key.clone();
+                // FN-12, FN-19: a hook reads each entry of an input pack
+                // it spreads as its payload, as an index of it does
+                // (TYPE-9, TYPE-11).
+                let ty = if temporal.is_some() {
+                    super::fit::hook_payload_type(&input.ty)
+                } else {
+                    input.ty.clone()
+                };
+                let carried = temporal.map(|pack| ForwardedInput {
+                    pack,
+                    raw: input.ty.clone(),
+                });
                 let value = Expr {
                     kind: ExprKind::PackEntry {
                         pack: local,
                         key: key.clone(),
                     },
-                    ty: input.ty.clone(),
+                    ty,
                     at: source.at(),
                     category,
                 };
                 forwarded.push(ForwardedArgument {
                     key,
-                    input: temporal,
+                    input: carried,
                     source: source.clone(),
                     value,
                 });
@@ -850,6 +879,21 @@ impl<'a> Typer<'a> {
         }
         forwarded.sort_by_key(|entry| matches!(entry.key, PackKey::Position(_)));
         forwarded
+    }
+
+    /// FN-19, TIME-4, TYPE-9: an ordinary parameter reads a forwarded
+    /// entry's matched payload, all valid as the input's own type needs,
+    /// with the same lifecycle and guard checks as an index of it.
+    pub(super) fn read_forwarded_entry(
+        &mut self,
+        input: &ForwardedInput,
+        key: &PackKey,
+        entry: &Expr,
+        source: &SourceUse,
+    ) {
+        let whole = super::children::read_whole_all_valid(&input.raw);
+        self.pack_input_read(input.pack, Some(key.clone()), source.view(), whole);
+        self.signal_read(input.pack, entry.at, Some((&entry.ty, source.text())));
     }
 
     /// FN-19 and CTRL-16: each pass reads its key as a constant and

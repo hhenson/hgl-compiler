@@ -1,0 +1,166 @@
+//! The rejection of one reading of a call, for the part checks ([`super`]):
+//! which readings of a site the typer rejected, each by what it gave the
+//! callee (GEN-3, ERR-9, CTRL-12), and the bound a part check follows
+//! declared equalities to (GEN-13d).
+
+use hgl_diagnostics::{Diagnostics, Location, Severity};
+
+use super::{Program, Typer, instance_limit, pack_types, unmet_reported};
+use crate::hir;
+use crate::types::{Argument, Type};
+
+impl Typer<'_> {
+    /// Records that the call or application of `callee` at `at`, given
+    /// `generics` and `type_packs`, is rejected (GEN-3), whether or not
+    /// it is reported: a second application written at a location where
+    /// a `requires.unmet` is reported already is rejected too, though its
+    /// report is left out as a repeat (ERR-9).
+    pub(in crate::values) fn record_rejected(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) {
+        self.record_rejection(at, callee, (generics, type_packs), None);
+    }
+
+    /// [`Typer::record_rejected`], of the one reading of the site that
+    /// gave the arguments of types `arguments` (CTRL-12): its arguments
+    /// did not fit the callee.
+    pub(in crate::values) fn record_rejected_reading(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: &[Type],
+    ) {
+        self.record_rejection(at, callee, (generics, type_packs), Some(arguments.to_vec()));
+    }
+
+    fn record_rejection(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        arguments: Option<Vec<Type>>,
+    ) {
+        let rejected = crate::program::RejectedInstance {
+            at,
+            callee,
+            generics: generics.to_vec(),
+            type_packs: pack_types(type_packs),
+            arguments,
+        };
+        let mut recorded = self.env.program.rejected_instances.borrow_mut();
+        if !recorded.contains(&rejected) {
+            recorded.push(rejected);
+        }
+    }
+}
+
+/// True where the typer rejected this reading of the call of `callee` at
+/// `at`, given `generics` and `type_packs`: as [`rejected_instance`], or
+/// by an error within the call, its arguments not fitting the callee
+/// there. Each reading of one site, as a field loop's for each field, has
+/// its own verdict by what it gives the callee (GEN-3, ERR-9, CTRL-12).
+pub(in crate::values) fn rejected_reading(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    arguments: &[Type],
+    diagnostics: &Diagnostics,
+) -> bool {
+    let errors_within = || {
+        diagnostics.as_slice().iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == at.file
+                && at.span.start <= report.primary.span.start
+                && report.primary.span.end <= at.span.end
+        })
+    };
+    (unmet_reported(diagnostics, at) || errors_within())
+        && recorded_rejection(
+            program,
+            (callee, at),
+            (generics, type_packs),
+            Some(arguments),
+        )
+}
+
+/// True where `value` is a call the typer rejected, by what it gave its
+/// callee (GEN-3, ERR-9, CTRL-12). The error that rejects it lies at
+/// `value`'s own span, which is the span of the argument that holds it:
+/// it is the inner call's, and says nothing of the call it is an argument
+/// of (`same(p.a, pass_pair(p.a, item))`).
+pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> bool {
+    let hir::ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return false;
+    };
+    let Some(declaration) = callee.declaration() else {
+        return false;
+    };
+    let given: Vec<Type> = arguments
+        .iter()
+        .map(|argument| argument.value.ty.clone())
+        .collect();
+    recorded_rejection(
+        program,
+        (declaration, value.at),
+        (callee.generics(), callee.type_packs()),
+        Some(&given),
+    )
+}
+
+/// True where the typer recorded the rejection of this call
+/// ([`Program::rejected_instances`]).
+pub(super) fn recorded_rejection(
+    program: &Program,
+    (callee, at): ((usize, usize), Location),
+    (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    arguments: Option<&[Type]>,
+) -> bool {
+    let type_packs = pack_types(type_packs);
+    program.rejected_instances.borrow().iter().any(|rejected| {
+        rejected.at.file == at.file
+            && rejected.at.span.start == at.span.start
+            && rejected.callee == callee
+            && rejected.generics == generics
+            && rejected.type_packs == type_packs
+            // A rejection of one reading by its arguments is that reading's
+            // alone: another that gives the callee the same generic
+            // arguments, and fits it, is not rejected by it (CTRL-12).
+            && rejected
+                .arguments
+                .as_deref()
+                .is_none_or(|own| arguments == Some(own))
+    })
+}
+
+/// Report the GEN-13d bound on the equalities a part check follows: the
+/// declared equality of `callee` is reached through the parts of types
+/// each new, as `Box<T>` requiring a comparison of a `Box<list<T>>`.
+pub(in crate::values) fn past_part_nesting(
+    at: Location,
+    (module, declaration): (usize, usize),
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) {
+    let name = &program.modules[module].declarations[declaration].name;
+    instance_limit(
+        &[at],
+        format!(
+            "the parts this comparison compares reach the equality `{name}` through a type \
+             that keeps growing, past what this compiler follows: {} visits at once, {} in a \
+             row each heavier than the last, or a type whose weight, or the weight its \
+             substitution is estimated to come to, is past {}",
+            crate::values::requirement_solver::REQUIRING,
+            crate::values::part_equalities::GROWING,
+            crate::declared::WEIGHT
+        ),
+        diagnostics,
+    );
+}

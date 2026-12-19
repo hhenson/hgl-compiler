@@ -23,7 +23,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Module `demo.calc` (UNIT-1, UNIT-2) | `modules/mod-demo-calc.h` and `modules/mod-demo-calc.cpp` in namespace `hgl::demo::calc::m_`. Its header includes `modules/type-demo-calc.h` where it declares types, with each struct after those it holds (UNIT-6) |
 | `const fn` (FN-1); an HGL candidate of an operator (GEN-4) | A function, with its HGL name, signature and line in a comment; a candidate an overload of its operator's name in `c_` |
 | A generic one (GEN-2) | One function for each instance `hgl_lower` collects (`Instances::typed`), named by its suffix in `i_::name`: `i_::first::of_i64` |
-| An `expect` line (FN-20) | A guard, in the order written, `if (!(cond)) ::hglrt::fail(code, "expect cond");` with the line's `#line`: a value function's before its body, or returning `std::unexpected` where it gives `result<U, error>`; a graph's at the top of `compose`; a source's, and a node's that reads no input, in `start`; a node's that reads an input in `eval`, before its first `when`, under the validity of what it reads (`expectations`). An instance of a generic declaration with one is declined (#1871) |
+| An `expect` line (FN-20) | A guard, in the order written, `if (!(cond)) ::hglrt::fail(code, "expect cond");` with the line's `#line`: a value function's before its body, or returning `std::unexpected` where it gives `result<U, error>`; a graph's at the top of `compose`; a source's, and a node's that reads no input, in `start`; a node's that reads an input in `eval`, before its first `when`, under the validity of what it reads (`expectations`). An instance of a generic declaration writes its declaration's, with its arguments in place (`hgl_lower::instances::Instance::expectations`); one whose line does not read in it is declined |
 | A parameter; a `var` parameter (FN-15) | By value where it is small (`types::by_value`), a `const` reference otherwise; a reference to the place the call gives |
 | `i64`, `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `zoned_datetime`, `tenor` | hgraph's `Int`, `Float`, `Bool`, `Str`, `Bytes`, `Date`, `Time`, `DateTime`, `TimeDelta`, `CivilDateTime`, `ZonedDateTime`, `Tenor`, and their literals |
 | An enum (TYPE-7); one of core's the library declares | An `enum class` of the module's, and beside it its `hgl_enum`, by which the runtime library names it ("The C++ runtime library" below); the library's, `::hglrt::ZeroPolicy` |
@@ -305,7 +305,17 @@ an `Unwritten` with the source location and a named reason from
 `hgl_lower::reasons::WIRE`. The printer reports it at its use through
 `Emitter::unwritten_wire` in `emit/graphs.rs`. Statements and expressions
 that no family claims fall to the value writer, which reports any form it
-cannot write. Each reason is a key of `crates/hgl_hgraph/ci/unsupported_cases.toml`.
+cannot write. `crates/hgl_hgraph/ci/unsupported_cases.toml` holds only the
+reasons observed for listed Core cases: `hgl_build_tool check-core
+--write-list` keys each case by the reason fragment `X` of the "executable not
+run" diagnostic `FILE.hgl:L:C: the hgraph target does not write X yet`,
+without its source location and wording; the `[rejections]` entries are
+kept, but the table is written anew, its case names sorted and its
+formatting normalised.
+A named reason no listed case reaches has no key there; for example
+`COMPOSED_SOURCE_SIZE` is in `hgl_lower::reasons::WIRE` and its text is not
+a key. The catalogues of every named refusal are `hgl_lower::reasons` and
+`hgl_hgraph::emit::reasons`.
 
 **Adding a family**, as `nullables` adds `T?`:
 
