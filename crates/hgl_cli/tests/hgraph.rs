@@ -74,6 +74,8 @@ mod result_only;
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/test_candidate_options.rs"]
+mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]
 mod tuple_fields;
 #[path = "hgraph/type_values.rs"]
@@ -1990,7 +1992,8 @@ fn running_an_application_ignores_documentation_examples() {
         return;
     }
     let root = scratch("application-with-documentation-example");
-    let example = "/** Example.\n\nExamples:\n    ```hgl\n    assert 1\n    ```\n*/\n";
+    // A type error, and a parser error: a helper after the statements.
+    let example = "/** Example.\n\nExamples:\n    ```hgl\n    assert 1\n    const fn late() -> bool => true\n    ```\n*/\n";
     let app = format!(
         "application demo.app\n\n{example}fn echo(const value: i64) -> i64 {{\n    yield 1s: value\n}}\n\neval echo(value: 2)\n"
     );
@@ -2151,52 +2154,6 @@ test second {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(stderr.matches("error[").count(), 1, "{stderr}");
     assert!(stderr.contains("`+` takes no `i64` and `bool`"), "{stderr}");
-}
-
-/// GEN-6 and TST-1: conflicting test candidates report one option kind
-/// error during test analysis, and an application still uses production.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn test_candidate_option_conflicts_do_not_affect_an_application() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("test-candidate-option-kind");
-    let file = write(
-        &root,
-        "taste.hgl",
-        include_str!("fixtures/test_candidate_option_kind.hgl"),
-    );
-    let checked = hgl_in(&["check", &file], &[], &[]);
-    assert_eq!(checked.status.code(), Some(1));
-    assert!(text(&checked.stderr).contains("error[operator/impl.option_kind]"));
-    let tests = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let outcomes = text(&tests.stdout);
-    assert!(tests.status.success(), "{outcomes}{}", text(&tests.stderr));
-    assert!(
-        outcomes.contains("rejection cases: 1 passed, 0 failed"),
-        "{outcomes}"
-    );
-
-    let app = write(
-        &root,
-        "taste.app.hgl",
-        r#"application demo.taste.app
-use demo.test_candidate_option_kind::{taste}
-fn present(const values: list<i64>) -> i64 {
-    for value in values { yield 1s: value }
-}
-eval present(values: [taste(7)])
-"#,
-    );
-    let run = hgl_in(&["run", &file, &app, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&run.stdout);
-    assert!(run.status.success(), "{stdout}{}", text(&run.stderr));
-    assert!(stdout.contains("  0\n"), "{stdout}");
-    assert!(
-        stdout.contains("ran demo.taste.app on hgraph: 1 publication\n"),
-        "{stdout}"
-    );
 }
 
 /// TST-2: an application build omits test units, and a mixed build keeps

@@ -2089,6 +2089,7 @@ mod tests {
         reflected.reflected = Some(ReflectedInputs {
             fixed: 1,
             prefix: vec![(None, ty.clone())],
+            forwarded: None,
         });
         let mut instance = ForwardingInstance {
             declaration: (0, 0),

@@ -550,17 +550,24 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
     }
 }
 
-/// TST-14: "Other commands treat annotations as comments." `hgl check`
-/// reports the annotated error as any other and reads no annotation.
+/// TST-13, TST-14: `hgl check` leaves each rejection owner out of the
+/// program and checks its case as `hgl test` does (owner report on
+/// #1940; hgl_spec#504 asks TST-14 to say so). A case whose annotations
+/// are met rejects nothing, and its errors are counted as expected;
+/// invalid metadata rejects.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
-fn other_commands_treat_an_annotation_as_a_comment() {
+fn check_leaves_rejection_owners_out_and_checks_their_cases() {
     let root = scratch("comments");
     write(&root, "cases.hgl", PASSING);
     let checked = hgl(&["check", &argument(&root)]);
-    assert_eq!(checked.status.code(), Some(1));
+    assert_eq!(text(&checked.stderr), "");
+    assert_eq!(checked.status.code(), Some(0));
     assert!(
-        text(&checked.stdout).starts_with("checked 1 file in 1 module: 2 errors\n"),
+        text(&checked.stdout).starts_with(concat!(
+            "checked 1 file in 1 module: no errors\n",
+            "rejection cases: 2 passed, 0 failed; 2 errors expected\n",
+        )),
         "{}",
         text(&checked.stdout)
     );
@@ -572,8 +579,12 @@ fn other_commands_treat_an_annotation_as_a_comment() {
         "module m\n# expect-error(nothing at all\nfn f() {}\n",
     );
     let checked = hgl(&["check", &argument(&invalid)]);
-    assert_eq!(text(&checked.stderr), "");
-    assert_eq!(checked.status.code(), Some(0));
+    assert_eq!(checked.status.code(), Some(1));
+    assert!(
+        text(&checked.stderr).contains("error[parse/annotation.invalid]"),
+        "{}",
+        text(&checked.stderr)
+    );
 }
 
 /// The specification's own rejection illustration (tests-and-eval.md):
@@ -889,14 +900,22 @@ fn dependent_call_packs_reject_invalid_arguments() {
         stdout.contains("rejection cases: 11 passed, 0 failed"),
         "{stdout}"
     );
-    let checked = hgl(&["check", &declarations, &cases]);
-    let stderr = text(&checked.stderr);
-    assert_eq!(checked.status.code(), Some(1), "{stderr}");
+    // TST-13: `hgl check` meets the same annotations, and reports each
+    // error they expect as expected (#1940).
+    let checked = hgl(&["check", "--json", &declarations, &cases]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert!(
-        stderr.contains(
-            "error[type/type.mismatch]: `true` must be a compile-time `str` or `i64` pack key"
-        ),
-        "{stderr}"
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["expected"] == true
+                    && entry["code"] == "type.mismatch"
+                    && entry["message"] == "`true` must be a compile-time `str` or `i64` pack key"
+            }),
+        "{report}"
     );
 }
 
@@ -923,13 +942,22 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
         stdout.contains("rejection cases: 17 passed, 0 failed"),
         "{stdout}"
     );
-    let checked = hgl(&["check", &file]);
-    let report = text(&checked.stderr);
-    assert_eq!(
-        report.matches("this is `list<i64, N>`").count(),
-        2,
-        "{report}"
-    );
+    let checked = hgl(&["check", "--json", &file]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let expected = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| {
+            entry["expected"] == true
+                && entry["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("this is `list<i64, N>`")
+        })
+        .count();
+    assert_eq!(expected, 2, "{report}");
 }
 
 /// FN-19: concrete pack keys use the ordinary call diagnostics and

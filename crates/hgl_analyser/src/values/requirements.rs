@@ -6367,10 +6367,14 @@ fn requires_holds(
             return None;
         };
         let parameter = parameters.iter().position(|generic| generic.at == *at)?;
+        // GEN-17: a pack the caller's own pack completes is known once the
+        // caller is: what it says of this pack is unknown, and the rest of
+        // the condition is still tested.
         place
             .type_packs
             .iter()
             .find(|pack| pack.parameter == parameter)
+            .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
     let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
