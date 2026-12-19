@@ -1,15 +1,19 @@
 //! Checks a build or run's source snapshot and applies application overrides.
+//! Rejection owners are left out of the program, and each rejection case
+//! is checked first (TST-13, [`crate::checked`]).
 
 use std::process::ExitCode;
 
 use hgl_analyser::{ParsedFile, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_parser::Limits;
+use hgl_runner::{Analysis, surviving_program};
 use hgl_source::SourceMap;
 
+use crate::checked::{self, CheckedProgram};
 use crate::replace::{self, Replacements};
 use crate::report::{count, report};
-use crate::source::{Parsed, ProgramSources, parse_sources};
+use crate::source::{Parsed, ProgramSources, parse_sources, parse_sources_examples_apart};
 use crate::{EXIT_FAILED, EXIT_REJECTED};
 
 /// The application `hgl run` runs, by its path: the one `named`, or the
@@ -70,24 +74,50 @@ pub fn prepare_program(
     debug: bool,
     documentation_examples: bool,
 ) -> Result<PreparedProgram, ExitCode> {
+    // SDOC-9: the examples are read whatever is built, as a rejection
+    // case is checked with them (TST-13). A production build analyses
+    // its program without them, and is not rejected by them: what the
+    // parser reports of them is kept apart (SDOC-6).
     let Parsed {
         mut sources,
         files: mut parsed,
         diagnostics: mut front_end,
+        example_diagnostics,
         ..
-    } = parse_sources(inputs, limits, None, documentation_examples)?;
-    let analyse = if documentation_examples {
-        hgl_analyser::analyse
+    } = if documentation_examples {
+        parse_sources(inputs, limits, None, true)?
     } else {
-        hgl_analyser::analyse_production
+        parse_sources_examples_apart(inputs, limits)?
     };
-    let mut diagnostics = front_end.clone();
-    let mut program = analyse(&parsed, &mut diagnostics);
+    let analysis = if documentation_examples {
+        Analysis::Tests
+    } else {
+        Analysis::Production
+    };
+    // TST-13: rejection owners are left out of the program, and each
+    // rejection case is checked; one whose annotations are met rejects
+    // nothing (#1940).
+    let CheckedProgram {
+        mut program,
+        diagnostics,
+        ..
+    } = checked::check(
+        &sources,
+        &parsed,
+        &front_end,
+        &example_diagnostics,
+        analysis,
+    );
     if diagnostics.has_errors() {
         if running && !debug {
             println!("not run: the program is rejected");
         }
         return Err(report(&sources, diagnostics));
+    }
+    if !documentation_examples {
+        for file in &mut parsed {
+            file.examples.clear();
+        }
     }
     let chosen = if running
         || replacements.application.is_some()
@@ -139,14 +169,17 @@ pub fn prepare_program(
             };
             let name = sources.file(file).name().to_string();
             let Ok(Parsed {
+                sources: read_sources,
                 files,
-                diagnostics: mut found,
+                diagnostics: read_front_end,
                 ..
             }) = parse_sources(inputs, limits, Some((&name, &text)), documentation_examples)
             else {
                 return false;
             };
-            let read = analyse(&files, &mut found);
+            let mut found = Diagnostics::new();
+            let read =
+                surviving_program(&read_sources, &files, &read_front_end, analysis, &mut found);
             !found.has_errors() && replace::EntryCall::of(&read, chosen) == written
         });
         let (file, text, edits) = match replace::replaced(
@@ -172,8 +205,14 @@ pub fn prepare_program(
             diagnostics: read_diagnostics,
             ..
         } = parse_sources(inputs, limits, Some((&name, &text)), documentation_examples)?;
-        let mut found = read_diagnostics.clone();
-        program = analyse(&read_files, &mut found);
+        let mut found = Diagnostics::new();
+        program = surviving_program(
+            &read_again,
+            &read_files,
+            &read_diagnostics,
+            analysis,
+            &mut found,
+        );
         parsed = read_files;
         front_end = read_diagnostics;
         if debug {

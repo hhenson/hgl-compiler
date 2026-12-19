@@ -346,7 +346,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) 
         files,
         diagnostics,
         ..
-    } = match super::parse_test_sources(&inputs, arguments.limits.limits(), None, true) {
+    } = match super::parse_sources(&inputs, arguments.limits.limits(), None, true) {
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
