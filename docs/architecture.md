@@ -89,7 +89,10 @@ the compiler bounds nesting. The analyser lists its local codes in
 `hgl_analyser::codes::local`. They are `loop.carried` (CTRL-15),
 `schemas.form` (GEN-10) and `generic.choice_limit` (GEN-14). The last
 bounds overlapping parser alternatives during lowering. The separate
-`reading.limit` (EXPR-5) is catalogued.
+`reading.limit` (EXPR-5) is catalogued. The commands that check or build
+a program report two of their own for its rejection cases
+(`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and
+`annotation.unmet` (TST-13), in the annotation's category.
 An expression that takes its type from its place is read again as
 each candidate's parameter it is tried as, and those readings nest.
 Each statement read where no expression is, each

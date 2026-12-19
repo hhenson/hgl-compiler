@@ -38,10 +38,17 @@ and tests; it runs no test.
 `primary`, nullable `rule`, `notes` and `related`. A location has `file`
 and half-open `start` and `end` positions. Both `line` and UTF-16
 `character` are zero-based, measured after any leading BOM. A related entry
-has `location` and `message`. File names follow the input paths, relative to
+has `location` and `message`. Each entry also has `expected` and `case`:
+an error a rejection case's `# expect-error` annotation met is `expected:
+true`, with `case` the identity of that case (`module.path::name` for a
+test, `file:line words` otherwise; TST-13, TST-15), and rejects nothing;
+any other entry is `expected: false` and `case: null`. Expected entries
+are in the one source order with the others; at one place the others come
+first. Both fields are for the IDE plugin (hgl_jetbrains_plugin#256), which
+does not read them yet: their names are stable. File names follow the input paths, relative to
 the working directory when supplied that way. Bundled core uses its compiler
-display names. A clean report has an empty array. Warnings exit 0, source
-errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.
+display names. A clean report has an empty array. Warnings and expected errors exit 0,
+source errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.
 `--modules` is a text listing and conflicts with `--json`.
 
 ## Body tree
@@ -630,6 +637,13 @@ form. Every value in it is one of two things (FN-3, EXPR-3, EXPR-4):
 
 Each expression's is recorded on it (`hir::Expr::category`), and whether a
 call is lifted on the call.
+
+What an `inject` binds is recorded on the local's kind
+(`LocalKind::Inject(Injectable)`: `out`, the timer, or another
+capability, TIME-8), so lowering and a transpiler read it there and not
+from the name. A parameter is the local at its position in the body's
+locals, which start with the parameters in order (FN-3); lowering reads
+the parameter's flags from the signature by that position.
 
 The types are the ones a value function has, so a symbol and a call
 select as they do there, with two differences (FN-4, GEN-5): a call

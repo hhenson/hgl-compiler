@@ -8,6 +8,9 @@ set -euo pipefail
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-staged-copy.XXXXXX")
 trap 'chmod -R -- u+w "$scratch"; rm -rf -- "$scratch"' EXIT
+# Absolute, so the stand-ins in PATH and the staged source still resolve
+# where a check changes directory, with a relative TMPDIR too (#1859).
+scratch=$(cd -- "$scratch" && pwd)
 # shellcheck source=hgraph-dependencies.sh
 source scripts/hgraph-dependencies.sh
 

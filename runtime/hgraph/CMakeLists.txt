@@ -37,7 +37,10 @@ set(HGL_HGRAPH_SDK "$ENV{HGL_HGRAPH_SDK}" CACHE PATH "The hgraph SDK's install p
 set(HGL_HGRAPH_DEPS "$ENV{HGL_HGRAPH_DEPS}" CACHE PATH "The prefix of the hgraph SDK's dependencies")
 option(HGLRT_SANITIZE "Build with the address and undefined-behaviour sanitizers" OFF)
 
-if(NOT HGL_HGRAPH_SDK OR NOT HGL_HGRAPH_DEPS)
+# Each is tested as a string, never with `if(VALUE)`: CMake's `if` takes a
+# path ending in `-NOTFOUND` as false, and such a directory is as good as any
+# (hgl-compiler#1804).
+if("${HGL_HGRAPH_SDK}" STREQUAL "" OR "${HGL_HGRAPH_DEPS}" STREQUAL "")
     message(FATAL_ERROR "HGL_HGRAPH_SDK and HGL_HGRAPH_DEPS must name the hgraph SDK and its dependencies")
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 15)

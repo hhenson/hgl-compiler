@@ -60,6 +60,7 @@ formatter: planned
 analyser: done
 
 - Runnable documentation examples enter the analysed program as tests only. They leave application emission, execution, overload resolution and provider selection unaffected.
+- `build`, `run` and `emit` read them only to check rejection cases, and a parser error in one rejects neither (driver, #1940).
 
 ## SDOC-7
 

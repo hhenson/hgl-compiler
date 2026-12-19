@@ -585,7 +585,7 @@ impl<'a> Typer<'a> {
             | LocalKind::Var
             | LocalKind::State
             | LocalKind::Cache
-            | LocalKind::Inject => true,
+            | LocalKind::Inject(_) => true,
             _ => false,
         }
     }
@@ -2089,6 +2089,7 @@ mod tests {
         reflected.reflected = Some(ReflectedInputs {
             fixed: 1,
             prefix: vec![(None, ty.clone())],
+            forwarded: None,
         });
         let mut instance = ForwardingInstance {
             declaration: (0, 0),

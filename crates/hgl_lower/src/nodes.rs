@@ -7,7 +7,7 @@
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
 use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
-use hgl_analyser::{LocalKind, NamedKind, Signature, Type};
+use hgl_analyser::{Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::types::fixed_list_size;
@@ -28,10 +28,10 @@ impl Timer {
     /// The timer an `inject` of the capability `injected` gives a node:
     /// `scheduler` and `alarm` (core's CAP-4, CAP-5), and `None` for any
     /// other capability.
-    pub fn of(injected: &str) -> Option<Timer> {
+    pub fn of(injected: Injectable) -> Option<Timer> {
         match injected {
-            "scheduler" => Some(Timer::Scheduler),
-            "alarm" => Some(Timer::Alarm),
+            Injectable::Scheduler => Some(Timer::Scheduler),
+            Injectable::Alarm => Some(Timer::Alarm),
             _ => None,
         }
     }
@@ -191,34 +191,35 @@ pub fn guarded_inputs(required: Vec<usize>, guards: &[Vec<usize>]) -> Vec<usize>
 /// of it: a parameter of its `signature` that is not `const` (FN-3). A
 /// test or a module's store, which have no signature, has none.
 pub fn is_input(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
-    let declared = &locals[local];
-    declared.kind == LocalKind::Parameter
-        && signature.is_some_and(|signature| {
-            signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.name == declared.name && !parameter.constant)
-        })
+    parameter(locals, signature, local).is_some_and(|parameter| !parameter.constant)
+}
+
+/// The parameter of `signature` that `local` is, or `None` for any other
+/// local. A body's locals start with its parameters, in order (FN-3), so
+/// a parameter is the local at its position.
+fn parameter<'s>(
+    locals: &[Local],
+    signature: Option<&'s Signature>,
+    local: usize,
+) -> Option<&'s hgl_analyser::Parameter> {
+    if locals[local].kind != LocalKind::Parameter {
+        return None;
+    }
+    signature?.parameters.get(local)
 }
 
 /// True when `local`, among a function's `locals`, is a temporal input
 /// of it that is marked `ref` (FN-16): an endpoint whose value is not
 /// read.
 pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
-    let declared = &locals[local];
-    declared.kind == LocalKind::Parameter
-        && signature.is_some_and(|signature| {
-            signature.parameters.iter().any(|parameter| {
-                parameter.name == declared.name && !parameter.constant && parameter.reference
-            })
-        })
+    parameter(locals, signature, local)
+        .is_some_and(|parameter| !parameter.constant && parameter.reference)
 }
 
 /// True when `local`, among a node's `locals`, is its `inject out`
 /// (TIME-7).
 pub fn is_out(locals: &[Local], local: usize) -> bool {
-    let declared = &locals[local];
-    declared.kind == LocalKind::Inject && declared.name == "out"
+    locals[local].kind == LocalKind::Inject(Injectable::Out)
 }
 
 /// Each designation of a temporal input that the node whose statements

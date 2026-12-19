@@ -13,7 +13,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
+| Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; `anonymous` (the function behind a checked static argument), `configuration` (a `const` parameter held as a node's configuration), `each` (composition passes lowering chose), `equality` (`==` by parts), `formatting` (core's format call), `lifecycle` (a run's bounds and `run_config`), `mapping` (`map` over split dictionaries and lists), `reasons` (the emitter's named refusals), `reduction` (the growing ordered reduction), `store` (the checks of the run's store keys); the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
 | Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
 | Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
@@ -860,7 +860,13 @@ has one boundary, the first import (#1805):
    theirs from another package; or it has disabled a search that is needed.
 2. Threads is found by the consumer's own search. Without it, hglrt is not
    found and nothing has been imported, but what that search did, with its
-   redirects and hooks, is the consumer's own and stays done.
+   redirects and hooks, is the consumer's own and stays done. A module is
+   asked once: where one answered, the packages' later searches for Threads
+   are answered by a package redirect of hglrt's, so the consumer's
+   redirects and provider see its own module path (#1838). After the import
+   the redirect is removed and `Threads_DIR` and the `Threads_` variables
+   are as they were, unless something wrote over the redirect. A redirect
+   or config file of the consumer's that answered answers each time.
 3. Then the packages are imported once, in the consumer's project, with its
    package redirects, hooks and dependency provider as they are, lazy
    `FetchContent` included. Each import is held to the recorded version,

@@ -11,7 +11,7 @@ use hgl_driver::report::{
     count, print_empty_test_selection, print_outcomes, print_problems, print_report,
     print_test_prevention, report, write_problems,
 };
-use hgl_driver::source::{Parsed, ProgramSources, parse_test_sources};
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, BuildFormat, LimitArgs, RunArgs, TestArgs};
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, case_outcome, replace, target};
 

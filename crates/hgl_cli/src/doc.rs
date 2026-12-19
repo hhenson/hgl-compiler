@@ -7,8 +7,10 @@ use std::process::ExitCode;
 
 use clap::{Args, ValueEnum};
 use hgl_driver::EXIT_FAILED;
+use hgl_driver::checked::{self, CheckedProgram};
 use hgl_driver::report::report;
 use hgl_driver::source::parse_program;
+use hgl_runner::Analysis;
 
 use crate::LimitArgs;
 
@@ -47,12 +49,24 @@ enum Format {
 /// Analyses a program, then writes its API documentation when the source is accepted.
 pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
     let limits = arguments.limits.limits();
-    let mut parsed = match parse_program(&arguments.roots, limits, true) {
+    let parsed = match parse_program(&arguments.roots, limits, true) {
         Ok(program) => program,
         Err(status) => return status,
     };
-    let program = hgl_analyser::analyse(&parsed.files, &mut parsed.diagnostics);
-    let status = report(&parsed.sources, parsed.diagnostics);
+    // TST-13: a rejection owner is not documented, and a case whose
+    // annotations are met rejects nothing (#1940).
+    let CheckedProgram {
+        program,
+        diagnostics,
+        ..
+    } = checked::check(
+        &parsed.sources,
+        &parsed.files,
+        &parsed.diagnostics,
+        &parsed.example_diagnostics,
+        Analysis::Tests,
+    );
+    let status = report(&parsed.sources, diagnostics);
     if status != ExitCode::SUCCESS {
         return status;
     }

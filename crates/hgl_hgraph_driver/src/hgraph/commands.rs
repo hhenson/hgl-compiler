@@ -172,7 +172,7 @@ impl<'a> BuildRequest<'a> {
         let has_replacements =
             !self.replacements.arguments.is_empty() || !self.replacements.configuration.is_empty();
         if self.tests && !has_replacements {
-            let parsed = crate::parse_test_sources(inputs, limits, None, true)?;
+            let parsed = crate::parse_sources(inputs, limits, None, true)?;
             return self.prepare_tests(
                 parsed.sources,
                 &parsed.files,

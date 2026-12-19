@@ -1756,10 +1756,24 @@ impl<'a> Typer<'a> {
             reflections: &type_packs,
             widths: captures_width,
         };
-        let shared_packs: Vec<_> = captures
+        // GEN-17: a pack no tuple captures is bound by the first function
+        // argument that reflects it, and the others are held to it.
+        let mut uncaptured: Vec<usize> = type_packs
+            .iter()
+            .map(|pack| pack.parameter)
+            .filter(|parameter| captures.iter().all(|pack| pack.parameter != *parameter))
+            .collect();
+        uncaptured.sort_unstable();
+        uncaptured.dedup();
+        let mut shared_packs: Vec<_> = captures
             .into_iter()
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
+        shared_packs.extend(
+            uncaptured
+                .into_iter()
+                .filter_map(|parameter| self.settle_reflections(list, &shared, parameter)),
+        );
         drop(shared);
         for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
@@ -1811,7 +1825,12 @@ impl<'a> Typer<'a> {
                         // the declaration gives the types the expansion
                         // decided their keys, whether it is matched
                         // before the expansion or after it.
-                        if input.pack == Some(Pack::Named) && Some(given.len() as u64) == length {
+                        // A pack a function argument reflects keeps the names
+                        // that function gave it (GEN-2, GEN-17).
+                        if input.pack == Some(Pack::Named)
+                            && pack.reflected.is_none()
+                            && Some(given.len() as u64) == length
+                        {
                             pack.keys = assigned
                                 .iter()
                                 .filter(|entry| entry.slot == Some(slot))
