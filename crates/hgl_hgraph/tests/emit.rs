@@ -3265,6 +3265,110 @@ export fn restore(step: i64) -> dict<i64, {entry}> {{
     }
 }
 
+/// TIME-7 (hgl-compiler#1822): staging counts the potential writes along one
+/// path through the selected handlers, mutually exclusive ones included. A
+/// whole read of a dictionary `out` in a condition or a body writes
+/// directly; one confined to `stop` leaves staging in place. Each read is
+/// written as `::hglrt::keyed_value(out_)`, the `stop` one too.
+#[test]
+fn a_whole_dictionary_read_in_evaluation_alone_writes_directly() {
+    for (read, staged) in [
+        ("", true),
+        ("when valid(out) && seen(out) { return [4: []] }\n", false),
+        ("when step > 1 { let seen = out }\n", false),
+        ("stop { let seen = out }\n", true),
+    ] {
+        let source = format!(
+            r#"module m
+const fn seen(values: dict<i64, dict<i64, i64>>) -> bool => true
+export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
+    inject out
+    when step > 0 {{ out = [1: []] }}
+    when step <= 0 {{ return [2: []] }}
+    {read}}}
+"#
+        );
+        let unit = keyed_unit(&source, read);
+        assert_eq!(
+            unit.contains("::hglrt::KeyedEvaluation<"),
+            staged,
+            "{read}\n{unit}"
+        );
+        assert_eq!(
+            unit.contains("::hglrt::keyed_value(out_)"),
+            !read.is_empty(),
+            "{read}\n{unit}"
+        );
+    }
+}
+
+/// TIME-7 (hgl-compiler#1822): a `return` ends its path, so handlers that
+/// each only return write at most once and stay direct, where a handler
+/// that assigns `out` and may continue makes two.
+#[test]
+fn handlers_that_only_return_write_directly() {
+    for (first, staged) in [("return [1: []]", false), ("out = [1: []]", true)] {
+        let source = format!(
+            r#"module m
+export fn restore(step: i64) -> dict<i64, dict<i64, i64>> {{
+    inject out
+    when step > 0 {{ {first} }}
+    when step <= 0 {{ return [2: []] }}
+}}
+"#
+        );
+        let unit = keyed_unit(&source, first);
+        assert_eq!(
+            unit.contains("::hglrt::KeyedEvaluation<"),
+            staged,
+            "{first}\n{unit}"
+        );
+    }
+}
+
+/// The text of `modules/mod-m.cpp` emitted for `source`, which reports
+/// nothing; `case` names the case in a failure.
+fn keyed_unit(source: &str, case: &str) -> String {
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{case}");
+    emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text
+        .clone()
+}
+
+/// TIME-7 (hgl-compiler#1822): a set `out` read whole is not yet written on
+/// hgraph, in a condition, a body or `stop`; analysis accepts each.
+#[test]
+fn a_whole_set_read_of_out_is_reported() {
+    for read in [
+        "when valid(out) && seen(out) { return [2] }\n",
+        "when step > 1 { let seen = out }\n",
+        "stop { let seen = out }\n",
+    ] {
+        let source = format!(
+            r#"module m
+const fn seen(values: set<i64>) -> bool => true
+export fn grow(step: i64) -> set<i64> {{
+    inject out
+    when step > 0 {{ return [1] }}
+    {read}}}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported.len(), 1, "{read}: {:?}", emitted.reported);
+        assert!(
+            emitted.reported[0].ends_with("the hgraph target does not write a read of `out` yet"),
+            "{read}: {:?}",
+            emitted.reported
+        );
+    }
+}
+
 /// TST-5, hgl-compiler#1429: a trace of a dictionary of atomic structs, an
 /// eval's recording of one, one written out and one replayed, is reported:
 /// a trace is of the C++ type, whose library delta is the struct's own,
