@@ -24,6 +24,7 @@ pub(super) fn type_pass(
             name: bound_at,
             pack,
             position,
+            key: None,
         }),
     });
     let type_of = |name: &str| {
