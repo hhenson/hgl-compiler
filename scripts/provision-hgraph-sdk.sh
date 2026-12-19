@@ -286,6 +286,14 @@ main() {
     # elsewhere (a linked worktree, a clone with --separate-git-dir): either
     # way its HEAD and tag are checked (hgl-compiler#1800).
     if [[ -e $source/.git || -L $source/.git ]]; then
+        # Git looks for a repository from $source upward, so a .git that is no
+        # whole repository (a dangling link, an incomplete directory) would
+        # take an enclosing repository's HEAD. The checkout must be the top of
+        # a repository of its own.
+        local real top
+        real=$(cd -- "$source" && pwd -P)
+        top=$(git -C "$source" rev-parse --show-toplevel 2>/dev/null) && [[ $top == "$real" ]] ||
+            fail "$source has a .git, and Git finds no repository of its own there"
         commit=$(git -C "$source" rev-parse --verify --quiet 'HEAD^{commit}') ||
             fail "$source has a .git, and Git reads no HEAD commit from it"
         tagged=$(git -C "$source" rev-parse "refs/tags/$tag^{commit}") || fail "$source has no tag $tag"

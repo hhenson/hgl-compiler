@@ -562,18 +562,41 @@ fn a_checkout_with_a_git_file_is_checked_as_a_checkout() {
     let output = run("sdk-broken", &broken, &[("HGL_HGRAPH_COMMIT", &commit)]);
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{said}");
-    assert!(said.contains("Git reads no HEAD commit"), "{said}");
+    assert!(said.contains("finds no repository of its own"), "{said}");
     assert!(!said.contains(" ran"), "{said}");
 
-    // A `.git` that is a dangling link is refused the same way, not taken for
-    // an archive.
-    let dangling = archive(root.path(), "dangling", "the tag's node\n");
-    std::os::unix::fs::symlink(root.path().join("no-such-git"), dangling.join(".git")).unwrap();
-    let output = run("sdk-dangling", &dangling, &[("HGL_HGRAPH_COMMIT", &commit)]);
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(said.contains("Git reads no HEAD commit"), "{said}");
-    assert!(!said.contains(" ran"), "{said}");
+    // A `.git` that is a dangling link, or an incomplete directory, inside a
+    // Git repository of its own parent is refused, not taken for an archive
+    // or read as the parent's checkout: Git would read the parent's HEAD, which
+    // is the commit the tag is checked against here.
+    let outer = root.path().join("outer");
+    std::fs::create_dir_all(&outer).unwrap();
+    git_in(&outer, &["init", "--quiet"]);
+    git_in(
+        &outer,
+        &["commit", "--quiet", "--allow-empty", "-m", "outer"],
+    );
+    for name in ["dangling", "incomplete"] {
+        let inner = archive(&outer, name, "the tag's node\n");
+        if name == "dangling" {
+            std::os::unix::fs::symlink(root.path().join("no-such-git"), inner.join(".git"))
+                .unwrap();
+        } else {
+            std::fs::create_dir(inner.join(".git")).unwrap();
+        }
+        let output = run(
+            &format!("sdk-{name}"),
+            &inner,
+            &[("HGL_HGRAPH_COMMIT", &commit)],
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(
+            said.contains("finds no repository of its own"),
+            "{name}: {said}"
+        );
+        assert!(!said.contains(" ran"), "{name}: {said}");
+    }
 
     // A Git-free archive of the tag's files is built with its commit given,
     // and refused without it.
