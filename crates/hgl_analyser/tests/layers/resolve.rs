@@ -55,7 +55,7 @@ impl<'a> Crate<'a> {
             }
         }
         for glob in &module.scope.globs {
-            if let Some(res) = self.through_glob(m, glob, name, depth) {
+            if let Some(res) = self.through_glob(m, None, &[], glob, name, depth) {
                 return res;
             }
         }
@@ -63,8 +63,16 @@ impl<'a> Crate<'a> {
     }
 
     /// `name` through the glob `use glob::*` written in module `m`.
-    fn through_glob(&self, m: ModId, glob: &[String], name: &str, depth: u32) -> Option<Res> {
-        let (res, used) = self.resolve_from(m, None, &[], glob, depth + 1);
+    fn through_glob(
+        &self,
+        m: ModId,
+        self_ty: Option<DefId>,
+        overlays: &[Scope],
+        glob: &[String],
+        name: &str,
+        depth: u32,
+    ) -> Option<Res> {
+        let (res, used) = self.resolve_from(m, self_ty, overlays, glob, depth + 1);
         if used != glob.len() {
             return None;
         }
@@ -82,16 +90,25 @@ impl<'a> Crate<'a> {
 
     /// Resolves the first segment of a path written in module `m`: a name in a
     /// block's own `use` (`overlays`), then in the module.
-    fn first_segment(&self, m: ModId, overlays: &[Scope], name: &str, depth: u32) -> Res {
+    fn first_segment(
+        &self,
+        m: ModId,
+        self_ty: Option<DefId>,
+        overlays: &[Scope],
+        name: &str,
+        depth: u32,
+    ) -> Res {
+        // An import's own path is read in the same blocks, so `use a; use a::b;` works,
+        // and `Self` is the `impl`'s type; the depth limit ends a loop.
         for overlay in overlays.iter().rev() {
             if let Some(path) = overlay.imports.get(name) {
-                let (res, used) = self.resolve_from(m, None, &[], path, depth + 1);
+                let (res, used) = self.resolve_from(m, self_ty, overlays, path, depth + 1);
                 if used == path.len() && !matches!(res, Res::None) {
                     return res;
                 }
             }
             for glob in &overlay.globs {
-                if let Some(res) = self.through_glob(m, glob, name, depth) {
+                if let Some(res) = self.through_glob(m, self_ty, overlays, glob, name, depth) {
                     return res;
                 }
             }
@@ -121,7 +138,7 @@ impl<'a> Crate<'a> {
             "self" => Res::Module(m),
             "super" => self.modules[m].parent.map_or(Res::None, Res::Module),
             "Self" => self_ty.map_or(Res::None, Res::Def),
-            name => self.first_segment(m, overlays, name, depth),
+            name => self.first_segment(m, self_ty, overlays, name, depth),
         };
         for (i, seg) in segs.iter().enumerate().skip(1) {
             match cur {

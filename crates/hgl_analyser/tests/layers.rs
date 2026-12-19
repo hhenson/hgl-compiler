@@ -124,16 +124,18 @@ fn read_tree(dir: &Path) -> BTreeMap<String, String> {
     out
 }
 
-/// Collects the names of methods that take `self`, from the crates beside this one.
-struct MethodNames<'a>(&'a mut BTreeSet<String>);
-
-impl<'ast> syn::visit::Visit<'ast> for MethodNames<'_> {
-    fn visit_signature(&mut self, sig: &'ast syn::Signature) {
-        if sig.receiver().is_some() {
-            self.0.insert(sig.ident.to_string());
-        }
-        syn::visit::visit_signature(self, sig);
-    }
+/// The names of the methods that take `self` in a crate's files, read as the analyser
+/// is: what is under `#[cfg(test)]` is not part of the crate.
+fn receiver_methods(files: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let parsed = parse(files);
+    let mut krate = Crate::load(&parsed, &[]);
+    krate.register_impls();
+    krate
+        .defs
+        .iter()
+        .filter(|d| d.receiver)
+        .map(|d| d.name.clone())
+        .collect()
 }
 
 /// The crates the analyser depends on, and the methods those of this workspace define.
@@ -153,10 +155,7 @@ fn foreign() -> Foreign {
         foreign.crates.insert(name.replace('-', "_"));
         let src = manifest.join("..").join(name).join("src");
         if src.is_dir() {
-            for text in read_tree(&src).values() {
-                let file = syn::parse_file(text).expect("a workspace file parses");
-                syn::visit::Visit::visit_file(&mut MethodNames(&mut foreign.methods), &file);
-            }
+            foreign.methods.extend(receiver_methods(&read_tree(&src)));
         }
     }
     foreign
@@ -353,7 +352,7 @@ fn a_door_that_is_no_unit_fails_and_so_do_four_doors() {
         &table.replace("doors = []", "doors = [\"nowhere\"]"),
     );
     assert!(has(&found, "`nowhere` is no unit"), "{found:?}");
-    let four = "doors = [\"lib\", \"low\", \"high\", \"lib\"]";
+    let four = "doors = [\"lib\", \"low\", \"high\", \"extra\"]";
     assert!(has(
         &problems(&up_sources(), &table.replace("doors = []", four)),
         "the most is 3"
@@ -716,4 +715,80 @@ fn the_table_reads_back_what_it_was_written_as() {
     assert_eq!(table.exceptions["low"]["high"], 4);
     assert_eq!(table.counts["functions_over_150"], 7);
     assert!(Table::parse("surprise = 1").is_err());
+}
+
+#[test]
+fn a_sibling_crates_test_only_methods_are_not_its_methods() {
+    let files = sources(&[
+        (
+            "lib.rs",
+            "mod helpers;\npub struct S;\nimpl S { pub fn shown(&self) {} #[cfg(test)] pub fn hidden(&self) {} }\n#[cfg(test)]\nmod tests;\n",
+        ),
+        (
+            "helpers.rs",
+            "impl crate::S { pub fn also(&self) {} pub fn assoc() {} }\n",
+        ),
+        ("tests.rs", "impl crate::S { pub fn in_tests(&self) {} }\n"),
+    ]);
+    let names: Vec<_> = receiver_methods(&files).into_iter().collect();
+    assert_eq!(names, ["also", "shown"]);
+}
+
+#[test]
+fn a_function_or_impl_inside_a_block_has_a_scope_of_its_own() {
+    let b = "pub struct T;\nimpl T { pub fn go(&self) {} }\npub fn make() -> T { T }\npub fn name() {}\n";
+    // The nested `fn` types its parameter, so `t.go()` is `T`'s; its parameter `name`
+    // does not hide the imported `name()` after it, and the outer `t` keeps its type.
+    let nested = "use crate::b::{name, make, T};\npub fn f() {\n    let t = make();\n    fn inner(t: &T, name: u8) { t.go(); let _ = name; }\n    t.go();\n    name();\n}\n";
+    // `make()` 1, `T` in `inner`'s signature 1, `t.go()` twice, `name()` 1.
+    assert_eq!(pair_uses(nested, b), 5);
+    let method = "use crate::b::{name, T};\npub fn f() {\n    struct W(T);\n    impl W { fn run(&self) { self.0.go(); } }\n    name();\n}\n";
+    assert_eq!(pair_uses(method, b), 3);
+}
+
+#[test]
+fn a_nested_function_is_counted_for_its_length() {
+    let inner = function_of(151).replace("long", "inner");
+    let files = sources(&[("lib.rs", &format!("pub fn outer() {{\n{inner}}}\n"))]);
+    let report = guard(
+        &files,
+        &table_text(&[("lib", 1)], &[], &[]),
+        &Foreign::default(),
+    );
+    assert_eq!(report.found.counts["functions_over_150"], 2);
+}
+
+#[test]
+fn a_macro_rules_body_a_type_qualified_path_and_a_block_use_are_read() {
+    let b = "pub struct T;\nimpl T { pub fn make() -> T { T } pub const N: u8 = 1; }\npub fn top() {}\npub enum E { V }\n";
+    let rules = "macro_rules! up { () => { crate::b::top() }; }\n";
+    assert_eq!(pair_uses(rules, b), 1);
+    let qualified = "pub fn f() { let _ = <crate::b::T>::make(); let _ = <crate::b::T as Default>::default; }\n";
+    // The type is named twice, and `make` is `T`'s method.
+    assert_eq!(pair_uses(qualified, b), 3);
+    let chained = "pub fn f() {\n    use crate::b;\n    use b::top;\n    top();\n}\n";
+    assert_eq!(pair_uses(chained, b), 1);
+    let test_use =
+        "pub fn f() {\n    #[cfg(test)]\n    use crate::b::top;\n    fn top() {}\n    top();\n}\n";
+    assert_eq!(pair_uses(test_use, b), 0);
+}
+
+#[test]
+fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
+    let cases = [
+        ("surprise = 1\n", "unknown section `surprise`"),
+        ("[layers]\n\"a\" = 18\n", "`layers.a`"),
+        ("[layers]\n\"a\" = 0\n", "`layers.a`"),
+        (
+            "[exceptions.\"a\"]\n\"b\" = 0\n",
+            "`exceptions.a.b` has no uses",
+        ),
+        ("[exceptions.\"a\"]\n", "`exceptions.a` has no row"),
+        ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
+        ("doors = [\"a\", \"a\"]\n", "`doors` names `a` twice"),
+    ];
+    for (text, wanted) in cases {
+        let error = Table::parse(text).expect_err(text);
+        assert!(error.contains(wanted), "{text:?}: {error}");
+    }
 }

@@ -597,6 +597,8 @@ impl<'a> Crate<'a> {
         if let Some(ident) = &m.ident {
             let id = self.add_def(module, Kind::Macro, &ident.to_string(), None);
             self.modules[module].items.insert(ident.to_string(), id);
+            // The rules are read as tokens where the macro is defined.
+            self.macros.push(MacroItem { module, item: m });
             return;
         }
         let name = m

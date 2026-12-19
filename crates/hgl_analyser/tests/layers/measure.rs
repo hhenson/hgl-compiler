@@ -57,6 +57,7 @@ pub(crate) fn measure(
         .defs
         .iter()
         .filter_map(|d| d.lines.map(|(first, last)| last - first + 1))
+        .chain(facts.nested_lengths.iter().copied())
         .collect();
     counts.insert(
         "functions_over_150",

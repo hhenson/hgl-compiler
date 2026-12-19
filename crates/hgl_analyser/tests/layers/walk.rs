@@ -265,6 +265,8 @@ pub(crate) struct Facts {
     pub(crate) writers: BTreeMap<DefId, BTreeSet<usize>>,
     /// Method calls on a value of unknown type that several units could define: not counted.
     pub(crate) left_out: u64,
+    /// The length, in lines, of each function written inside another's body.
+    pub(crate) nested_lengths: Vec<usize>,
 }
 
 /// The walk's walker: one per function, type or constant.
@@ -284,19 +286,7 @@ impl<'a> Crate<'a> {
     pub(crate) fn walk(&self) -> Facts {
         let mut facts = Facts::default();
         for b in &self.bodies {
-            let mut w = Walker::new(self, &mut facts, b.module, b.self_ty);
-            for input in &b.sig.inputs {
-                if let syn::FnArg::Typed(pt) = input {
-                    w.visit_type(&pt.ty);
-                    let t = self.ty_of(b.module, b.self_ty, &[], &pt.ty);
-                    w.bind_pat(&pt.pat, t);
-                }
-            }
-            w.visit_generics(&b.sig.generics);
-            if let syn::ReturnType::Type(_, t) = &b.sig.output {
-                w.visit_type(t);
-            }
-            w.visit_block(b.block);
+            Walker::new(self, &mut facts, b.module, b.self_ty).walk_fn(b.sig, b.block);
         }
         for t in &self.type_items {
             let mut w = Walker::new(self, &mut facts, t.module, Some(t.def));
@@ -317,26 +307,7 @@ impl<'a> Crate<'a> {
                 _ => None,
             };
             let mut w = Walker::new(self, &mut facts, im.module, owner);
-            w.visit_type(&im.item.self_ty);
-            w.visit_generics(&im.item.generics);
-            if let Some((path, _)) = &im.item.trait_ {
-                w.visit_path(path);
-            }
-            // What an `impl` holds besides its methods, whose bodies are walked above.
-            for item in &im.item.items {
-                match item {
-                    syn::ImplItem::Const(c) if !is_test_only(&c.attrs) => {
-                        w.visit_type(&c.ty);
-                        w.infer(&c.expr, false);
-                    }
-                    syn::ImplItem::Type(t) if !is_test_only(&t.attrs) => {
-                        w.visit_generics(&t.generics);
-                        w.visit_type(&t.ty);
-                    }
-                    syn::ImplItem::Macro(m) if !is_test_only(&m.attrs) => w.visit_macro(&m.mac),
-                    _ => {}
-                }
-            }
+            w.impl_outside_methods(im.item);
         }
         for m in &self.macros {
             Walker::new(self, &mut facts, m.module, None).visit_macro(&m.item.mac);
@@ -517,6 +488,11 @@ impl<'c, 'a> Walker<'c, 'a> {
                 _ => Ty::Unknown,
             },
             Expr::Path(p) if p.qself.is_none() => self.infer_path(p),
+            Expr::Path(p) => {
+                let q = p.qself.as_ref().expect("a qualified path");
+                self.qualified(q, &p.path);
+                Ty::Unknown
+            }
             Expr::Field(f) => self.infer_field(f, write),
             Expr::MethodCall(m) => {
                 let name = m.method.to_string();
@@ -737,7 +713,10 @@ impl<'c, 'a> Walker<'c, 'a> {
                     return Ty::Wrap("Option".into(), vec![inner]);
                 }
             }
-            Expr::Path(p) => self.visit_expr_path(p),
+            Expr::Path(p) => {
+                let q = p.qself.as_ref().expect("a qualified path");
+                ret = self.qualified(q, &p.path);
+            }
             other => {
                 self.infer(other, false);
             }
@@ -746,6 +725,87 @@ impl<'c, 'a> Walker<'c, 'a> {
             self.infer(a, false);
         }
         ret
+    }
+
+    /// Walks a function: its parameters, typed, its generics, its return type and its
+    /// body, in a scope of its own.
+    fn walk_fn(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        let outer = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(pt) = input {
+                self.visit_type(&pt.ty);
+                let t = self
+                    .cx
+                    .ty_of(self.module, self.self_ty, &self.overlays, &pt.ty);
+                self.bind_pat(&pt.pat, t);
+            }
+        }
+        self.visit_generics(&sig.generics);
+        if let syn::ReturnType::Type(_, t) = &sig.output {
+            self.visit_type(t);
+        }
+        self.visit_block(block);
+        self.scopes = outer;
+    }
+
+    /// What an `impl` names besides its methods' bodies: the type, the trait, generics,
+    /// associated constants and types, and macros.
+    fn impl_outside_methods(&mut self, im: &syn::ItemImpl) {
+        self.visit_type(&im.self_ty);
+        self.visit_generics(&im.generics);
+        if let Some((path, _)) = &im.trait_ {
+            self.visit_path(path);
+        }
+        for item in &im.items {
+            match item {
+                syn::ImplItem::Const(c) if !is_test_only(&c.attrs) => {
+                    self.visit_type(&c.ty);
+                    self.infer(&c.expr, false);
+                }
+                syn::ImplItem::Type(t) if !is_test_only(&t.attrs) => {
+                    self.visit_generics(&t.generics);
+                    self.visit_type(&t.ty);
+                }
+                syn::ImplItem::Macro(m) if !is_test_only(&m.attrs) => self.visit_macro(&m.mac),
+                _ => {}
+            }
+        }
+    }
+
+    /// Records the length of a function written inside another's body.
+    fn note_nested(&mut self, sig: &syn::Signature, block: &syn::Block) {
+        let lines = block.brace_token.span.close().end().line - sig.fn_token.span.start().line + 1;
+        self.facts.nested_lengths.push(lines);
+    }
+
+    /// A path with a written type, `<Ty>::item` or `<Ty as Trait>::item`: a use of the
+    /// trait's path, and of the method or constant the type's impl defines.
+    fn qualified(&mut self, q: &syn::QSelf, path: &syn::Path) -> Ty {
+        self.visit_type(&q.ty);
+        let segs = segments(path);
+        let (trait_part, item) = segs.split_at(q.position.min(segs.len()));
+        if !trait_part.is_empty() {
+            self.record_path(trait_part);
+        }
+        for seg in &path.segments {
+            self.visit_path_arguments(&seg.arguments);
+        }
+        let Some(name) = item.first() else {
+            return Ty::Unknown;
+        };
+        let ty = self
+            .cx
+            .ty_of(self.module, self.self_ty, &self.overlays, &q.ty);
+        match &ty {
+            Ty::Def(d) => match self.cx.methods.get(&(*d, name.clone())) {
+                Some(&m) => {
+                    self.used(m);
+                    self.cx.defs[m].ret.clone()
+                }
+                None => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
     }
 
     /// What a trait names outside its default bodies (walked with the functions):
@@ -917,12 +977,49 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
         self.bind_pat(&l.pat, ty);
     }
 
+    /// A function written inside a block sees the module and the block's `use`, not the
+    /// block's locals, and its parameters are its own.
+    fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+        if is_test_only(&f.attrs) {
+            return;
+        }
+        self.note_nested(&f.sig, &f.block);
+        self.walk_fn(&f.sig, &f.block);
+    }
+
+    /// An `impl` written inside a block: its methods are of the type it is for.
+    fn visit_item_impl(&mut self, im: &'ast syn::ItemImpl) {
+        if is_test_only(&im.attrs) {
+            return;
+        }
+        let outer = self.self_ty;
+        self.self_ty = match self
+            .cx
+            .ty_of(self.module, None, &self.overlays, &im.self_ty)
+        {
+            Ty::Def(d) => Some(d),
+            _ => None,
+        };
+        self.impl_outside_methods(im);
+        for item in &im.items {
+            if let syn::ImplItem::Fn(f) = item
+                && !is_test_only(&f.attrs)
+            {
+                self.note_nested(&f.sig, &f.block);
+                self.walk_fn(&f.sig, &f.block);
+            }
+        }
+        self.self_ty = outer;
+    }
+
     fn visit_block(&mut self, b: &'ast syn::Block) {
         self.scopes.push(HashMap::new());
         let mut overlay = Scope::default();
         let mut has_use = false;
         for s in &b.stmts {
-            if let syn::Stmt::Item(syn::Item::Use(u)) = s {
+            if let syn::Stmt::Item(syn::Item::Use(u)) = s
+                && !is_test_only(&u.attrs)
+            {
                 let mut names = Vec::new();
                 super::model::use_tree(&u.tree, &mut Vec::new(), &mut names, &mut overlay.globs);
                 overlay.imports.extend(names);

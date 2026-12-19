@@ -29,18 +29,26 @@ pub(crate) struct Table {
     pub(crate) exceptions: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
+/// A list of strings, none twice.
 fn strings(v: &toml::Value, what: &str) -> Result<Vec<String>, String> {
     let array = v.as_array().ok_or(format!("`{what}` is not a list"))?;
-    array
+    let list: Vec<String> = array
         .iter()
         .map(|s| {
             s.as_str()
                 .map(str::to_string)
                 .ok_or(format!("`{what}` holds a non-string"))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    for (i, name) in list.iter().enumerate() {
+        if list[..i].contains(name) {
+            return Err(format!("`{what}` names `{name}` twice"));
+        }
+    }
+    Ok(list)
 }
 
+/// A table of counts.
 fn numbers(v: &toml::Value, what: &str) -> Result<BTreeMap<String, u64>, String> {
     let table = v.as_table().ok_or(format!("`{what}` is not a table"))?;
     table
@@ -54,31 +62,34 @@ fn numbers(v: &toml::Value, what: &str) -> Result<BTreeMap<String, u64>, String>
 }
 
 impl Table {
-    /// Reads the table's text.
+    /// Reads the table's text. A key it does not know, a layer outside 1 to
+    /// [`LAYERS`], a name listed twice, a row with no uses and a `from` with no row
+    /// are errors, each naming the key.
     pub(crate) fn parse(text: &str) -> Result<Table, String> {
         let root: toml::Table = text.parse().map_err(|e| format!("layers.toml: {e}"))?;
         let mut table = Table::default();
         for (key, value) in &root {
-            match key.as_str() {
-                "families" => table.families = strings(value, key)?,
-                "doors" => table.doors = strings(value, key)?,
-                "counts" => table.counts = numbers(value, key)?,
-                "layers" => {
-                    for (unit, n) in numbers(value, key)? {
-                        let n = u32::try_from(n)
-                            .map_err(|_| format!("`layers.{unit}` is not a layer"))?;
-                        table.layers.insert(unit, n);
+            let parsed = match key.as_str() {
+                "families" => strings(value, key).map(|v| table.families = v),
+                "doors" => strings(value, key).map(|v| table.doors = v),
+                "counts" => numbers(value, key).map(|v| table.counts = v),
+                "layers" => numbers(value, key).and_then(|layers| {
+                    for (unit, n) in layers {
+                        match u32::try_from(n) {
+                            Ok(n) if (1..=LAYERS).contains(&n) => table.layers.insert(unit, n),
+                            _ => {
+                                return Err(format!(
+                                    "`layers.{unit}` is {n}: a layer is 1 to {LAYERS}"
+                                ));
+                            }
+                        };
                     }
-                }
-                "exceptions" => {
-                    let rows = value.as_table().ok_or("`exceptions` is not a table")?;
-                    for (from, to) in rows {
-                        let name = format!("exceptions.{from}");
-                        table.exceptions.insert(from.clone(), numbers(to, &name)?);
-                    }
-                }
-                other => return Err(format!("layers.toml: unknown section `{other}`")),
-            }
+                    Ok(())
+                }),
+                "exceptions" => exceptions(value).map(|v| table.exceptions = v),
+                other => Err(format!("unknown section `{other}`")),
+            };
+            parsed.map_err(|e| format!("layers.toml: {e}"))?;
         }
         Ok(table)
     }
@@ -90,6 +101,24 @@ impl Table {
                 .map(move |(to, n)| (from.as_str(), to.as_str(), *n))
         })
     }
+}
+
+/// The rows: each `from` holds at least one `to`, each with at least one use.
+fn exceptions(value: &toml::Value) -> Result<BTreeMap<String, BTreeMap<String, u64>>, String> {
+    let rows = value.as_table().ok_or("`exceptions` is not a table")?;
+    let mut out = BTreeMap::new();
+    for (from, tos) in rows {
+        let name = format!("exceptions.{from}");
+        let tos = numbers(tos, &name)?;
+        if tos.is_empty() {
+            return Err(format!("`{name}` has no row: remove it"));
+        }
+        if let Some((to, _)) = tos.iter().find(|(_, n)| **n == 0) {
+            return Err(format!("`{name}.{to}` has no uses: remove the row"));
+        }
+        out.insert(from.clone(), tos);
+    }
+    Ok(out)
 }
 
 /// What the walk found, in the table's own terms.

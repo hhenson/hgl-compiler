@@ -54,7 +54,7 @@ fn section<'t>(root: &'t toml::Table, key: &str) -> Result<Option<&'t toml::Tabl
     }
 }
 
-/// A list of strings, `key`; absent is empty.
+/// A list of strings, `key`, none twice; absent is empty.
 fn names(root: &toml::Table, key: &str) -> Result<BTreeSet<String>> {
     let Some(value) = root.get(key) else {
         return Ok(BTreeSet::new());
@@ -62,19 +62,34 @@ fn names(root: &toml::Table, key: &str) -> Result<BTreeSet<String>> {
     let list = value
         .as_array()
         .ok_or_else(|| format!("`{key}` is not a list"))?;
-    list.iter()
-        .map(|item| {
-            item.as_str()
-                .map(str::to_string)
-                .ok_or_else(|| format!("`{key}` holds a value that is not a string").into())
-        })
-        .collect()
+    let mut out = BTreeSet::new();
+    for item in list {
+        let name = item
+            .as_str()
+            .ok_or_else(|| format!("`{key}` holds a value that is not a string"))?;
+        if !out.insert(name.to_string()) {
+            return Err(format!("`{key}` names `{name}` twice").into());
+        }
+    }
+    Ok(out)
 }
 
+/// The sections of a table, and the lists. A key outside them is an error: a misspelt
+/// section would otherwise read as empty and let the totals fall unseen.
+const KEYS: &[&str] = &["families", "doors", "counts", "layers", "exceptions"];
+
+/// The layers a table has: the analyser's `LAYERS`.
+const LAYERS: i64 = 17;
+
 impl Summary {
-    /// Reads a table's text.
+    /// Reads a table's text. An unknown key, a layer outside 1 to 17, a name listed
+    /// twice, a row with no uses, a `from` with no row and a total that overflows are
+    /// errors, each naming the key.
     pub(crate) fn parse(text: &str) -> Result<Summary> {
         let root: toml::Table = text.parse()?;
+        if let Some(key) = root.keys().find(|k| !KEYS.contains(&k.as_str())) {
+            return Err(format!("unknown section `{key}`").into());
+        }
         let mut summary = Summary {
             doors: names(&root, "doors")?,
             families: names(&root, "families")?,
@@ -82,6 +97,9 @@ impl Summary {
         };
         for (unit, layer) in section(&root, "layers")?.into_iter().flatten() {
             let layer = integer(layer, &format!("layers.{unit}"))?;
+            if !(1..=LAYERS).contains(&layer) {
+                return Err(format!("`layers.{unit}` is {layer}: a layer is 1 to {LAYERS}").into());
+            }
             summary.layers.insert(unit.clone(), layer);
         }
         for (name, n) in section(&root, "counts")?.into_iter().flatten() {
@@ -92,9 +110,19 @@ impl Summary {
             let row = row
                 .as_table()
                 .ok_or_else(|| format!("exceptions.{from} is not a table"))?;
+            if row.is_empty() {
+                return Err(format!("`exceptions.{from}` has no row: remove it").into());
+            }
             for (to, n) in row {
+                let what = format!("exceptions.{from}.{to}");
+                let n = u64::try_from(integer(n, &what)?)?;
+                if n == 0 {
+                    return Err(format!("`{what}` has no uses: remove the row").into());
+                }
                 summary.rows += 1;
-                summary.uses += u64::try_from(integer(n, &format!("exceptions.{from}.{to}"))?)?;
+                summary.uses = summary.uses.checked_add(n).ok_or_else(|| {
+                    format!("`{what}`: the uses add up to more than a count holds")
+                })?;
             }
         }
         Ok(summary)
@@ -341,6 +369,30 @@ mod tests {
             "families = [1]\n",
         ] {
             assert!(Summary::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
+        let cases = [
+            ("exception = 1\n", "unknown section `exception`"),
+            ("[layers]\n\"a\" = 18\n", "`layers.a`"),
+            ("[layers]\n\"a\" = 0\n", "`layers.a`"),
+            (
+                "[exceptions.\"a\"]\n\"b\" = 0\n",
+                "`exceptions.a.b` has no uses",
+            ),
+            ("[exceptions.\"a\"]\n", "`exceptions.a` has no row"),
+            ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
+            ("doors = [\"a\", \"a\"]\n", "`doors` names `a` twice"),
+            (
+                "[exceptions.\"a\"]\n\"b\" = 9223372036854775807\n\"c\" = 9223372036854775807\n\"d\" = 9223372036854775807\n",
+                "add up to more than a count holds",
+            ),
+        ];
+        for (text, wanted) in cases {
+            let error = Summary::parse(text).expect_err(text).to_string();
+            assert!(error.contains(wanted), "{text:?}: {error}");
         }
     }
 
