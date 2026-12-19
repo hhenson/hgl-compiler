@@ -1,0 +1,295 @@
+//! CI gate that lets the analyser's layer table only fall (hgl-compiler#1957, stage 0
+//! of #1951).
+//!
+//! `crates/hgl_analyser/layers.toml` records each analyser unit's layer, each
+//! dependency against the order with its number of uses, and some counts. The
+//! analyser's own `layers` test holds the table to the source exactly. This command
+//! holds a change to the base's table: the number of rows, the number of uses and
+//! each held count may not rise. It compares totals, not rows: moving a thing down
+//! turns its own upward uses into rows of its new file, so a rule of "no new row"
+//! would refuse the clean-up itself. It prints each unit whose layer changed, for the
+//! reviewer.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use crate::Result;
+
+/// Counts the table records without holding them down: the largest cycle may
+/// rise when a split adds a unit.
+const RECORDED: &[&str] = &["largest_cycle"];
+
+/// What the comparison reads from one table.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Summary {
+    /// Each unit's layer.
+    layers: BTreeMap<String, i64>,
+    /// The number of rows of the exceptions.
+    rows: u64,
+    /// The uses the rows add up to.
+    uses: u64,
+    counts: BTreeMap<String, u64>,
+}
+
+/// An integer of `table[key]`, or an error naming `what`.
+fn integer(value: &toml::Value, what: &str) -> Result<i64> {
+    value
+        .as_integer()
+        .ok_or_else(|| format!("{what} is not an integer").into())
+}
+
+impl Summary {
+    /// Reads a table's text.
+    pub(crate) fn parse(text: &str) -> Result<Summary> {
+        let root: toml::Table = text.parse()?;
+        let mut summary = Summary::default();
+        if let Some(layers) = root.get("layers").and_then(toml::Value::as_table) {
+            for (unit, layer) in layers {
+                summary
+                    .layers
+                    .insert(unit.clone(), integer(layer, &format!("layers.{unit}"))?);
+            }
+        }
+        if let Some(counts) = root.get("counts").and_then(toml::Value::as_table) {
+            for (name, n) in counts {
+                let n = u64::try_from(integer(n, &format!("counts.{name}"))?)?;
+                summary.counts.insert(name.clone(), n);
+            }
+        }
+        if let Some(exceptions) = root.get("exceptions").and_then(toml::Value::as_table) {
+            for (from, row) in exceptions {
+                let row = row
+                    .as_table()
+                    .ok_or_else(|| format!("exceptions.{from} is not a table"))?;
+                for (to, n) in row {
+                    summary.rows += 1;
+                    summary.uses += u64::try_from(integer(n, &format!("exceptions.{from}.{to}"))?)?;
+                }
+            }
+        }
+        Ok(summary)
+    }
+}
+
+/// The result of comparing a table with the base's.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Comparison {
+    /// What rose: each is a reason to refuse the change.
+    pub(crate) rises: Vec<String>,
+    /// What the reviewer is told: the totals, and each unit that moved layer.
+    pub(crate) report: Vec<String>,
+}
+
+/// One line for a total: `name: base -> head`.
+fn line(name: &str, base: u64, head: u64) -> String {
+    format!("{name}: {base} -> {head}")
+}
+
+impl Comparison {
+    /// Reports a total, and refuses it if it rose.
+    fn total(&mut self, name: &str, base: u64, head: u64) {
+        self.report.push(line(name, base, head));
+        if head > base {
+            self.rises
+                .push(format!("{name} rose from {base} to {head}"));
+        }
+    }
+}
+
+/// Compares `head` with `base`. A total that rises, or a held count the head no
+/// longer has, is refused; one that falls or stays is accepted.
+pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
+    let mut out = Comparison::default();
+    out.total("rows", base.rows, head.rows);
+    out.total("uses", base.uses, head.uses);
+    for (name, &was) in &base.counts {
+        let held = !RECORDED.contains(&name.as_str());
+        match head.counts.get(name) {
+            Some(&now) if held => out.total(name, was, now),
+            Some(&now) => out
+                .report
+                .push(format!("{} (recorded)", line(name, was, now))),
+            None if held => out
+                .rises
+                .push(format!("count `{name}` was removed from the table")),
+            None => {}
+        }
+    }
+    for (unit, &layer) in &head.layers {
+        match base.layers.get(unit) {
+            Some(&was) if was != layer => {
+                out.report.push(format!("{unit}: layer {was} -> {layer}"))
+            }
+            Some(_) => {}
+            None => out.report.push(format!("{unit}: new, layer {layer}")),
+        }
+    }
+    for unit in base.layers.keys().filter(|u| !head.layers.contains_key(*u)) {
+        out.report.push(format!("{unit}: removed"));
+    }
+    out
+}
+
+/// Compares the table at `table` with the one at `base`, prints the result, and says
+/// whether the change is allowed.
+pub(crate) fn check(table: &Path, base: &Path) -> Result<bool> {
+    let read = |path: &Path| -> Result<Summary> {
+        let text =
+            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Summary::parse(&text).map_err(|error| format!("{}: {error}", path.display()).into())
+    };
+    let result = compare(&read(base)?, &read(table)?);
+    for line in &result.report {
+        println!("{line}");
+    }
+    for rise in &result.rises {
+        eprintln!("analyser layers: {rise}");
+    }
+    if !result.rises.is_empty() {
+        eprintln!(
+            "analyser layers: the totals of {} may only fall; lower a dependency instead \
+             (docs/architecture/analyser-layers.md)",
+            table.display()
+        );
+    }
+    Ok(result.rises.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table with layers `(unit, layer)`, rows `(from, to, uses)` and counts.
+    fn table(
+        layers: &[(&str, i64)],
+        rows: &[(&str, &str, i64)],
+        counts: &[(&str, i64)],
+    ) -> Summary {
+        let mut text = String::from("[counts]\n");
+        for (name, n) in counts {
+            text.push_str(&format!("{name} = {n}\n"));
+        }
+        text.push_str("[layers]\n");
+        for (unit, layer) in layers {
+            text.push_str(&format!("\"{unit}\" = {layer}\n"));
+        }
+        let mut rows = rows.to_vec();
+        rows.sort();
+        let mut last = "";
+        for (from, to, n) in &rows {
+            if from != &last {
+                text.push_str(&format!("[exceptions.\"{from}\"]\n"));
+                last = from;
+            }
+            text.push_str(&format!("\"{to}\" = {n}\n"));
+        }
+        Summary::parse(&text).expect("a table")
+    }
+
+    const LAYERS: &[(&str, i64)] = &[("a", 1), ("b", 2), ("c", 3)];
+
+    #[test]
+    fn totals_are_the_rows_and_the_uses() {
+        let t = table(LAYERS, &[("a", "b", 3), ("a", "c", 4), ("b", "c", 1)], &[]);
+        assert_eq!((t.rows, t.uses), (3, 8));
+    }
+
+    #[test]
+    fn an_unchanged_table_is_accepted() {
+        let t = table(LAYERS, &[("a", "b", 3)], &[("functions_over_150", 5)]);
+        assert!(compare(&t, &t).rises.is_empty());
+    }
+
+    #[test]
+    fn a_higher_total_of_rows_is_refused() {
+        let base = table(LAYERS, &[("a", "b", 3)], &[]);
+        let head = table(LAYERS, &[("a", "b", 2), ("a", "c", 1)], &[]);
+        assert_eq!(compare(&base, &head).rises, ["rows rose from 1 to 2"]);
+    }
+
+    #[test]
+    fn a_higher_total_of_uses_is_refused() {
+        let base = table(LAYERS, &[("a", "b", 3)], &[]);
+        let head = table(LAYERS, &[("a", "b", 4)], &[]);
+        assert_eq!(compare(&base, &head).rises, ["uses rose from 3 to 4"]);
+    }
+
+    #[test]
+    fn a_higher_held_count_is_refused() {
+        let base = table(LAYERS, &[], &[("functions_over_400", 8)]);
+        let head = table(LAYERS, &[], &[("functions_over_400", 9)]);
+        assert_eq!(
+            compare(&base, &head).rises,
+            ["functions_over_400 rose from 8 to 9"]
+        );
+    }
+
+    #[test]
+    fn a_held_count_that_goes_missing_is_refused() {
+        let base = table(LAYERS, &[], &[("flow_writers", 16)]);
+        let head = table(LAYERS, &[], &[]);
+        assert_eq!(
+            compare(&base, &head).rises,
+            ["count `flow_writers` was removed from the table"]
+        );
+    }
+
+    #[test]
+    fn lower_totals_and_counts_are_accepted() {
+        let base = table(
+            LAYERS,
+            &[("a", "b", 3), ("a", "c", 4)],
+            &[("flow_writers", 16)],
+        );
+        let head = table(LAYERS, &[("a", "b", 2)], &[("flow_writers", 15)]);
+        assert!(compare(&base, &head).rises.is_empty());
+    }
+
+    #[test]
+    fn a_new_row_is_accepted_when_the_totals_fall() {
+        // Moving a thing down turns its own upward uses into rows of its new file.
+        let base = table(LAYERS, &[("a", "b", 5), ("a", "c", 5)], &[]);
+        let head = table(LAYERS, &[("b", "c", 2), ("a", "c", 2)], &[]);
+        assert!(compare(&base, &head).rises.is_empty());
+    }
+
+    #[test]
+    fn the_largest_cycle_is_recorded_and_not_held() {
+        let base = table(LAYERS, &[], &[("largest_cycle", 100)]);
+        let head = table(LAYERS, &[], &[("largest_cycle", 101)]);
+        let result = compare(&base, &head);
+        assert!(result.rises.is_empty());
+        assert!(
+            result
+                .report
+                .contains(&"largest_cycle: 100 -> 101 (recorded)".to_string())
+        );
+    }
+
+    #[test]
+    fn each_unit_that_changed_layer_is_reported() {
+        let base = table(&[("a", 1), ("b", 2), ("gone", 3)], &[], &[]);
+        let head = table(&[("a", 1), ("b", 1), ("new", 4)], &[], &[]);
+        let report = compare(&base, &head).report;
+        assert!(report.contains(&"b: layer 2 -> 1".to_string()));
+        assert!(report.contains(&"new: new, layer 4".to_string()));
+        assert!(report.contains(&"gone: removed".to_string()));
+        assert!(!report.iter().any(|l| l.starts_with("a:")));
+    }
+
+    #[test]
+    fn a_table_that_is_not_one_is_an_error() {
+        assert!(Summary::parse("[counts]\nflow_writers = \"many\"\n").is_err());
+        assert!(Summary::parse("[counts\n").is_err());
+    }
+
+    #[test]
+    fn the_checked_in_table_reads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_analyser/layers.toml");
+        let summary =
+            Summary::parse(&fs::read_to_string(path).expect("layers.toml")).expect("a table");
+        assert!(summary.rows > 0 && summary.uses >= summary.rows);
+        assert!(summary.counts.contains_key("functions_over_150"));
+    }
+}

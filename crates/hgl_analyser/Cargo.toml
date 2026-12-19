@@ -23,6 +23,8 @@ stacker.workspace = true
 [dev-dependencies]
 proc-macro2.workspace = true
 syn.workspace = true
+# Reads `layers.toml`, the table the layers test checks (#1957).
+toml.workspace = true
 
 [lints]
 workspace = true
@@ -46,3 +48,7 @@ path = "tests/analyser/analyser_graphs.rs"
 [[test]]
 name = "analyser_values"
 path = "tests/analyser/analyser_values.rs"
+
+[[test]]
+name = "layers"
+path = "tests/layers.rs"

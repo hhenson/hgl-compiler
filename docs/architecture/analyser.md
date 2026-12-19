@@ -28,6 +28,8 @@ It is built in passes:
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. It reads the typed program, so it runs last | UNIT-13 | done: see "Constants" below |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
+Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).
+
 `hgl check` says what it checked: modules, declarations, imports, names,
 written types and the bodies of value functions, nodes, sources, graphs
 and tests; it runs no test.

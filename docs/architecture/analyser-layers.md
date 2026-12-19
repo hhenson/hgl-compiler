@@ -1,0 +1,107 @@
+# Analyser layers
+
+The analyser's modules sit in layers, and facts flow down: a unit uses its own
+layer and the ones below it. Dependencies that run the other way are listed,
+each with its number of uses, and the list may only shrink (#1951, stage 0:
+#1957). This page says what the layers are and how to lower an entry. The
+passes themselves are in [Analyser](analyser.md).
+
+## The table
+
+`crates/hgl_analyser/layers.toml` holds, in order:
+
+- `families`: files that hold their private children. A *unit* is a file under
+  `crates/hgl_analyser/src`, or a family root with the files below it, so a
+  large file split into children stays one unit. `values.rs` and `body.rs` are
+  units alone.
+- `doors`: units allowed to call upward. Empty today.
+- `[counts]`: the numbers held, below.
+- `[layers]`: every unit and its layer, 1 to 17.
+- `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
+  its uses: `[exceptions."from"]`, then `"to" = uses`.
+
+`cargo test -p hgl_analyser --test layers` fails where a file no `mod` reaches
+has no unit, a unit has no layer, a dependency against the order has no row, or
+a row or a count is not exactly what the source gives. A fall must be written
+down, as `WRITTEN_FORMS` is. Test code is not read.
+
+`hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
+with the base's, in CI and in the gate's build: the number of rows, the number
+of uses and each held count may not rise. It prints each unit whose layer
+changed. It compares totals, not rows: moving a thing down turns its own upward
+uses into rows of its new file, so a rule of "no new row" would refuse the
+clean-up itself.
+
+## The layers
+
+| # | Layer | Owns |
+| --- | --- | --- |
+| 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
+| 2 | Body tree | What was written and where: terms, origins, sites, owners. No meaning |
+| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables. Data and questions about data |
+| 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice |
+| 5 | Constants | The value of a compile-time constant; an operator's laws |
+| 6 | Declarations | Each written type, signature and field; generic kinds; graph or node |
+| 7 | Typing: state | The state of one read: locals and what is proved of them, modes, results and their undo journal, solver and selection state |
+| 8 | Typing: type relations | Whether a value fits a place, result forms, deltas, sizes, connections |
+| 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs |
+| 10 | Typing: calls | A call: by name, by operator, by symbol; functions given |
+| 11 | Typing: expressions | The type of an expression, members, anonymous functions |
+| 12 | Typing: statements and flow | Statements, control, a node's body, tests |
+| 13 | Typing: driver | Runs typing over every declaration |
+| 14 | Instances | A generic declaration for the types of one call; const inputs |
+| 15 | Whole-program checks | Constant and time cycles |
+| 16 | Output | What the stages after the analyser read |
+| 17 | Entry | The order of the passes |
+
+Layers 7 to 12 rest on call direction, not on a written design; the stage that
+reaches each confirms it. Layer 17 is empty until the pass order leaves `lib.rs`.
+
+## Doors
+
+Three recursions are in the language and cannot be removed: reading an operand
+again for each candidate (R1), settling a value left open in a graph (R2), and
+reading a generic declaration again for each instance (R3). Each may have one
+door: a file in the lower layer whose functions only forward upward. List it
+under `doors`; its calls upward need no row and are not counted. At most three
+are allowed. A stage that makes a door adds it.
+
+## What the guard sees
+
+A unit depends on another where its code names something the other defines:
+
+- a path (`use`, `crate::`, `super::`, `Self::`), followed through any re-export
+  to the defining file;
+- a method called on `self`, or on a value of declared type (a parameter, a
+  field, a return), charged to the file whose `impl` defines it;
+- a method called on a value of unknown type, charged only when every method of
+  that name in the crate is defined in one unit, and the name is not one of the
+  standard library's or of a crate beside this one. The rest are left out.
+
+An `impl` block counts for the file it is in, not the type's. A use inside the
+same unit is not a dependency. Macro bodies are read as expressions where they
+parse, else as tokens; what a macro expands to is not read.
+
+## Counts
+
+| Count | Meaning |
+| --- | --- |
+| `functions_over_150`, `functions_over_400` | Functions longer than 150 and 400 lines, from `fn` to the closing brace |
+| `flow_writers`, `modes_writers`, `results_writers` | Units that assign a field of `Flow`, `Modes`, `Results` (or change it with `push`, `insert`, …) |
+| `program_writers` | The same for `Program` |
+| `largest_cycle` | The most units that reach one another. Recorded, not held down: a split adds a unit |
+
+## Lowering a row
+
+1. Move the thing, or its caller, so the user is not below it: a type to the
+   layer of its lowest user, a helper down, a caller whose users are all above
+   it up, a re-entry through its door.
+2. Run `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`
+   and write the `[counts]` and `[exceptions]` it prints. Add a unit to
+   `[layers]`; a file that makes a new unit needs its layer.
+3. The totals of rows, uses and each held count fall, or the change is refused.
+   A row may be added where what moved leaves a new dependency; say so in the
+   pull request.
+4. A layer change of a unit is for the reviewer: the command prints it.
+
+The table's path needs the owner's review.
