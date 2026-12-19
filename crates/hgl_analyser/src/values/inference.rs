@@ -16,7 +16,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
-use super::shared_packs::SharedPack;
+use super::shared_packs::{Reflections, SharedPack};
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -1771,14 +1771,22 @@ impl<'a> Typer<'a> {
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
         let mut from_values = Vec::new();
-        for parameter in uncaptured {
-            if let Some(bound) = self.settle_reflections(list, &shared, parameter, slots) {
-                shared_packs.push(bound);
-            } else if slots.iter().any(|slot| slot.type_pack == Some(parameter)) {
-                from_values.push(parameter);
+        let mut open = Vec::new();
+        for &parameter in &uncaptured {
+            match self.settle_reflections(list, &shared, parameter, slots) {
+                Reflections::Bound(pack, held) => shared_packs.push((pack, held)),
+                Reflections::Open(prefixes) => {
+                    open.extend(prefixes);
+                    if slots.iter().any(|slot| slot.type_pack == Some(parameter)) {
+                        from_values.push(parameter);
+                    }
+                }
             }
         }
         drop(shared);
+        // GEN-17: only accepted prefixes can give the values a place.
+        type_packs.retain(|pack| !uncaptured.contains(&pack.parameter));
+        type_packs.extend(open);
         for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
             // declared order binds it whole, and the others are held to it.
@@ -2171,8 +2179,8 @@ impl<'a> Typer<'a> {
         // argument fitting above. Leave the final pack to the values
         // collected by the caller, including the types beyond that prefix.
         type_packs.retain(|pack| !from_values.contains(&pack.parameter));
-        // GEN-2, GEN-17: the reflections are in declaration order within
-        // each generic. On disagreement keep the first for recovery.
+        // GEN-2, GEN-17: without values the first accepted callback
+        // supplies the forwarded pack in declaration order.
         type_packs.dedup_by_key(|pack| pack.parameter);
         Inferred {
             arguments,
