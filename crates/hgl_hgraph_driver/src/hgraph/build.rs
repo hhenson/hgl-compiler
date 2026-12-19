@@ -116,7 +116,7 @@ impl Interrupt {
         &self,
         command: &mut Command,
         line: impl FnMut(&str) -> String,
-    ) -> io::Result<std::process::Output> {
+    ) -> io::Result<Streamed> {
         self.0
             .compare_exchange(PREPARING, WAITING, Ordering::SeqCst, Ordering::SeqCst)
             .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, INTERRUPTED_BUILD))?;
@@ -144,39 +144,50 @@ impl Interrupt {
     }
 }
 
+/// What a child run by [`Interrupt::output_lines`] printed, and what of
+/// its output could not be read.
+pub(super) struct Streamed {
+    /// Its status and all of its output that was read.
+    pub(super) output: std::process::Output,
+    /// Why a stream could not be read to its end, one entry for each
+    /// stream that could not. The child's status does not say this.
+    pub(super) unread: Vec<String>,
+}
+
 /// Runs `command` to its end with its standard output and error piped,
 /// giving each line of its standard output to `line` as it comes.
-fn streamed(
-    command: &mut Command,
-    mut line: impl FnMut(&str) -> String,
-) -> io::Result<std::process::Output> {
+fn streamed(command: &mut Command, mut line: impl FnMut(&str) -> String) -> io::Result<Streamed> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     let mut stderr = child.stderr.take().expect("piped above");
     // Standard error is read on a thread of its own, so that neither
-    // pipe fills while the other is read.
-    // What could not be read is said at the end of standard error, with
-    // all that was read before it.
-    let unread = |printed: &mut Vec<u8>, stream: &str, error: io::Error| {
-        printed.extend_from_slice(
-            format!("\nhgl: the build's {stream} could not be read: {error}\n").as_bytes(),
-        );
-    };
+    // pipe fills while the other is read. `read_to_end` keeps what it
+    // read before an error.
     let errors = std::thread::spawn(move || {
         let mut printed = Vec::new();
-        if let Err(error) = stderr.read_to_end(&mut printed) {
-            unread(&mut printed, "standard error", error);
-        }
-        printed
+        let failed = stderr.read_to_end(&mut printed).err();
+        (printed, failed)
     });
     let mut stdout = Vec::new();
     let mut reader = io::BufReader::new(child.stdout.take().expect("piped above"));
     let mut read = Vec::new();
     let mut failed = None;
     loop {
-        match reader.read_until(b'\n', &mut read) {
+        let result = reader.read_until(b'\n', &mut read);
+        // What was read before an error is kept, as a line of its own.
+        if !read.is_empty() {
+            let text = String::from_utf8_lossy(&read);
+            let (text, end) = match text.strip_suffix('\n') {
+                Some(text) => (text, "\n"),
+                None => (&*text, ""),
+            };
+            stdout.extend_from_slice(line(text).as_bytes());
+            stdout.extend_from_slice(end.as_bytes());
+            read.clear();
+        }
+        match result {
             Ok(0) => break,
             Ok(_) => {}
             Err(error) => {
@@ -184,28 +195,31 @@ fn streamed(
                 break;
             }
         }
-        let text = String::from_utf8_lossy(&read);
-        let (text, end) = match text.strip_suffix('\n') {
-            Some(text) => (text, "\n"),
-            None => (&*text, ""),
-        };
-        stdout.extend_from_slice(line(text).as_bytes());
-        stdout.extend_from_slice(end.as_bytes());
-        read.clear();
     }
     // The pipe is closed before the wait, so that a child still writing
     // to it is not left blocked; the child is reaped and the reader
     // joined whatever happened.
     drop(reader);
     let status = child.wait();
-    let mut stderr = errors.join().unwrap_or_default();
-    if let Some(error) = failed {
-        unread(&mut stderr, "standard output", error);
-    }
-    Ok(std::process::Output {
-        status: status?,
-        stdout,
-        stderr,
+    let (stderr, stderr_failed) = errors
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let unread = [
+        ("standard output", failed),
+        ("standard error", stderr_failed),
+    ]
+    .into_iter()
+    .filter_map(|(stream, error)| {
+        error.map(|error| format!("the build's {stream} could not be read: {error}"))
+    })
+    .collect();
+    Ok(Streamed {
+        output: std::process::Output {
+            status: status?,
+            stdout,
+            stderr,
+        },
+        unread,
     })
 }
 
@@ -544,19 +558,35 @@ impl Workspace {
                 .output_lines(command.env(progress::STATUS, progress::FORMAT), |line| {
                     steps.line(line)
                 }),
-            None => interrupt.output(&mut command),
+            None => interrupt.output(&mut command).map(|output| Streamed {
+                output,
+                unread: Vec::new(),
+            }),
         };
         match steps {
             Some(steps) => steps.finish(),
             None => hgl_driver::progress::end(),
         }
-        let finished = finished
+        let Streamed {
+            output: finished,
+            unread,
+        } = finished
             .map_err(|error| format!("`{}` could not be started: {error}", ninja.display()))?;
-        if finished.status.success() {
+        if finished.status.success() && unread.is_empty() {
             return Ok(());
         }
         let printed = String::from_utf8_lossy(&finished.stdout).into_owned()
             + &String::from_utf8_lossy(&finished.stderr);
+        // A build whose output could not all be read is not known to
+        // have built, whatever its status: it is reported, with what was
+        // read, and not stamped.
+        if !unread.is_empty() {
+            return Err(format!(
+                "the build of its executable could not be followed: {}\n{}",
+                unread.join("; "),
+                last_lines(&printed, 20)
+            ));
+        }
         // What failed first and what the compiler said of it, without
         // the command `ninja` prints on the line after.
         let failure = match printed.find("FAILED:") {

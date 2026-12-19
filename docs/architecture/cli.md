@@ -101,9 +101,12 @@ The summary, once, last:
 | `elapsed` | seconds from the first phase to the end |
 
 A phase may run twice: `run --arg` reads and checks the program again
-with the replacement. A link that ends while units still compile is
-counted when linking begins, and its time is in the compile phase's. A
-failed compile is not counted among the units compiled. Where Ninja's
+with the replacement. Linking begins as the last compile ends. A link
+that ends while units still compile is counted when linking begins, and
+its time is in the compile phase's. A compile counts toward `done` when
+it ends, failed or not; only one that succeeded counts among the units
+compiled. Where a compile has failed, linking begins with the first link
+Ninja still runs, if any. Where Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
 

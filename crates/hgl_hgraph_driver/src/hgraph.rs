@@ -536,10 +536,15 @@ fn launch_all(
                         };
                         let (outcomes, result_file) =
                             launch_one(workspace, launch, taken, libraries);
+                        // Only the cases that ran are counted, whether or
+                        // not the launch started or ran to its end.
+                        let ran = outcomes
+                            .iter()
+                            .filter(|(_, outcome)| !matches!(outcome, CaseOutcome::NotRun(_)))
+                            .count();
+                        progress::advance_by(Phase::Testing, ran);
                         batch.outcomes.extend(outcomes);
-                        // A launch that never started ran no case.
                         if let Some(result_file) = result_file {
-                            progress::advance_by(Phase::Testing, launch.tests.len());
                             batch.written.push(result_file);
                         }
                     }

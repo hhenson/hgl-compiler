@@ -555,8 +555,10 @@ the build is, holding the workspace lock. A caller's own
 `NINJA_STATUS` is kept, and the build is then one uncounted phase. The
 build's Ninja then runs with `NINJA_STATUS` set to `[hgl %f/%t %r] `,
 and its standard output is read as it is printed: each status line ends
-a step and advances the compile or link phase, unless `FAILED:` follows
-it. Each line is kept as
+a step and advances the compile or link phase at once. A compile counts
+as compiled unless `FAILED:` follows its status line. A stream that
+cannot be read to its end fails the build, with what was read. Each line
+is kept as
 Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
 

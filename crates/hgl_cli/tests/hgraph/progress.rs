@@ -47,7 +47,9 @@ fn a_build_shows_its_phases_off_a_terminal() {
     let kept = argument(&root.join("build"));
     let build = ["build", &file, "--tests", "--out", &kept];
     let plain = [(PROGRESS, "plain")];
-    let built = hgl_in(&build, &plain, &[]);
+    // A status form of the caller's own turns the counts off.
+    let unset = [STATUS];
+    let built = hgl_in(&build, &plain, &unset);
     let stderr = text(&built.stderr);
     assert_eq!(built.status.code(), Some(0), "{stderr}");
     let lines = phases(&stderr);
@@ -61,7 +63,7 @@ fn a_build_shows_its_phases_off_a_terminal() {
         done,
     ] = lines.as_slice()
     else {
-        panic!("seven phase lines and the summary: {stderr}");
+        panic!("six phase lines and the summary: {stderr}");
     };
     assert_eq!(reading, "hgl: reading: 1 file, 1 module");
     assert_eq!(checking, "hgl: checking");
@@ -78,7 +80,7 @@ fn a_build_shows_its_phases_off_a_terminal() {
         &format!("hgl: done: 1 file, 1 module, 0 diagnostics, {units} units compiled, 0 reused")
     );
 
-    let again = hgl_in(&build, &plain, &[]);
+    let again = hgl_in(&build, &plain, &unset);
     let stderr = text(&again.stderr);
     assert_eq!(
         text(&again.stdout),
@@ -96,7 +98,7 @@ fn a_build_shows_its_phases_off_a_terminal() {
     let tested = hgl_in(
         &["test", &file, "--target", "hgraph", "--keep", &kept],
         &plain,
-        &[],
+        &unset,
     );
     let stderr = text(&tested.stderr);
     let lines = phases(&stderr);
@@ -109,13 +111,46 @@ fn a_build_shows_its_phases_off_a_terminal() {
             "test", &file, "--target", "hgraph", "--keep", &kept, "--quiet",
         ],
         &plain,
-        &[],
+        &unset,
     );
     assert_eq!(text(&quiet.stdout), text(&tested.stdout));
     assert!(
         !text(&quiet.stderr).contains("hgl: "),
         "{}",
         text(&quiet.stderr)
+    );
+}
+
+/// The variable that gives Ninja the form of its status line.
+const STATUS: &str = "NINJA_STATUS";
+
+/// Where the caller gives Ninja a status form of its own, the build keeps
+/// it: compiling and linking are then one phase that counts nothing, and
+/// the summary counts no units.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_status_form_of_the_callers_own_is_kept_and_counts_nothing() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("progress-status");
+    let file = write(&root, "src/calc.hgl", CALC);
+    let kept = argument(&root.join("build"));
+    let built = hgl_in(
+        &["build", &file, "--tests", "--out", &kept],
+        &[(PROGRESS, "plain"), (STATUS, "[%f/%t] ")],
+        &[],
+    );
+    let stderr = text(&built.stderr);
+    assert_eq!(built.status.code(), Some(0), "{stderr}");
+    let lines = phases(&stderr);
+    let [_, _, _, _, compiling, done] = lines.as_slice() else {
+        panic!("five phase lines and the summary: {stderr}");
+    };
+    assert_eq!(compiling, "hgl: compiling", "{stderr}");
+    assert_eq!(
+        done, "hgl: done: 1 file, 1 module, 0 diagnostics",
+        "{stderr}"
     );
 }
 
