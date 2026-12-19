@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Checks scripts/release-tap.sh offline, against the tap's formulas as they
-# were for 0.2.13 (scripts/tests/tap): its formula text steps, then its
-# `open` and `bottle` steps with a stand-in for `gh`, which answers from
-# canned data and records what is sent. Run from the repository's root. Real
-# GitHub responses are not covered.
+# Checks the release workflow's tap jobs and scripts/release-tap.sh offline.
+# Formula checks use the tap's 0.2.13 formulas (scripts/tests/tap).
+# For `open` and `bottle`, a stand-in for `gh` answers from canned data and
+# records what is sent. Run from the repository's root.
 set -euo pipefail
 
 fixtures=$PWD/scripts/tests/tap
@@ -31,6 +30,23 @@ rejects() { # DESCRIPTION COMMAND...: the command fails, in a subshell, with a m
   grep -q '^::error::' "$scratch/err" || { echo "FAILED (no message): $what" >&2; exit 1; }
   ok "$what"
 }
+
+# On a reuse hit, publish succeeds with the bundle and verify jobs skipped.
+# Both jobs need a status function to avoid Actions' implicit success() (#1939).
+tap_gate() {
+  awk -v job="$1:" '
+    /^  [^ ]/ { selected = ($1 == job) }
+    selected && /^    (needs|if): / { print }
+  ' .github/workflows/release.yml
+}
+check 'reuse: successful publication reaches the tap' diff -u - <(tap_gate tap) <<'YAML'
+    needs: [reuse-build, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+YAML
+check 'reuse: an open tap pull request reaches the bottle' diff -u - <(tap_gate tap-bottle) <<'YAML'
+    needs: [reuse-build, publish, tap]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.tap.result == 'success' && needs.tap.outputs.state == 'open' }}
+YAML
 
 # A digest that depends on the archive's name alone.
 fake_digest() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }

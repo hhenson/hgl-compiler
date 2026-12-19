@@ -529,10 +529,11 @@ jobs:
   # moved to the published archives. It is left open for the operator to
   # review and merge; nothing here merges it. It needs the `TAP_APP_ID`
   # variable and the `TAP_APP_PRIVATE_KEY` secret of the App installed on the
-  # tap alone.
+  # tap alone. Both tap jobs use !cancelled() because reuse skips the
+  # bundle and verify jobs, which would fail an implicit success() (#1939).
   tap:
     needs: [reuse-build, publish]
-    if: needs.publish.result == 'success'
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -565,8 +566,8 @@ jobs:
   # Runs **Homebrew bottle** against the head of that pull request, with
   # publishing, and adds its stanza to the pull request.
   tap-bottle:
-    needs: [reuse-build, tap]
-    if: needs.tap.outputs.state == 'open'
+    needs: [reuse-build, publish, tap]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.tap.result == 'success' && needs.tap.outputs.state == 'open' }}
     runs-on: ubuntu-latest
     # The bottle run is limited to 25 minutes, its publish job to 10.
     timeout-minutes: 60
