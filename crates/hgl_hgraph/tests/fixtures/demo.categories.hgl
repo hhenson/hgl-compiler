@@ -12,7 +12,7 @@ struct Label {
 operator shown<T>(value: T) -> str
 impl const fn shown<T>(value: T) -> str requires T in struct => "a struct"
 impl const fn shown(value: Point) -> str => "a point"
-impl const fn shown<...Ts>(value: tuple<Ts>) -> str => "a tuple"
+impl const fn shown<...Ts>(value: tuple<...Ts>) -> str => "a tuple"
 
 test selection {
     assert shown(Label(text: "a")) == "a struct"
@@ -73,11 +73,11 @@ test abstract_and_concrete_categories {
 
 # GEN-10: ordinary specialization and an independently typed callback
 # retain the whole tuple sequence, with no extra tuple nesting.
-const fn echo<...Ts>(value: tuple<Ts>) -> tuple<Ts> => value
-const fn forward<...Us>(value: tuple<Us>) -> tuple<Us> => echo(value)
-const fn suffix<...Us>(value: tuple<Us, str>) -> tuple<Us, str> => echo(value)
-const fn prefix<...Us>(value: tuple<i64, Us>) -> tuple<i64, Us> => echo(value)
-const fn repeated<...Us>(value: tuple<Us, Us>) -> tuple<Us, Us> => echo(value)
+const fn echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => value
+const fn forward<...Us>(value: tuple<...Us>) -> tuple<...Us> => echo(value)
+const fn suffix<...Us>(value: tuple<...Us, str>) -> tuple<...Us, str> => echo(value)
+const fn prefix<...Us>(value: tuple<i64, ...Us>) -> tuple<i64, ...Us> => echo(value)
+const fn repeated<...Us>(value: tuple<...Us, ...Us>) -> tuple<...Us, ...Us> => echo(value)
 const fn apply(f: const fn(tuple<i64, str>) -> tuple<i64, str>, value: tuple<i64, str>) -> tuple<i64, str> => f(value)
 test specialized_tuples {
     let direct: tuple<i64, str> = echo((1, "a"))
@@ -104,18 +104,18 @@ test category_instances {
 }
 
 # GEN-3 and GEN-10: a forwarded tuple proves its each-category bound.
-const fn structures<...Ts>(value: tuple<Ts>) -> bool
+const fn structures<...Ts>(value: tuple<...Ts>) -> bool
     requires each T in types(Ts) { T in struct } => true
-const fn bounded<...Us>(value: tuple<Us>) -> bool
+const fn bounded<...Us>(value: tuple<...Us>) -> bool
     requires each U in types(Us) { U in struct } => structures(value)
-const fn empty_tail<...Us{0}>(value: tuple<Label, Us>) -> bool => structures(value)
+const fn empty_tail<...Us{0}>(value: tuple<Label, ...Us>) -> bool => structures(value)
 test tuple_category_requirements {
     assert bounded((Label(text: "a"), Point(x: 1.0, y: 2.0)))
     assert empty_tail((Label(text: "a"),))
 }
 
 # GEN-10 and FN-1: the same pack types specialize a temporal function.
-fn temporal_echo<...Ts>(value: tuple<Ts>) -> tuple<Ts> {
+fn temporal_echo<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> {
     when all_valid(value) { return value }
 }
 test temporal_tuple {
@@ -125,7 +125,7 @@ test temporal_tuple {
 # GEN-3, GEN-7, GEN-10: rejected forms are checked independently (TST-12).
 const fn only_struct<T>(value: T) -> bool requires T in struct => true
 const fn only_enum<T>(value: T) -> bool requires T in enum => true
-const fn pair<...Ts{2}>(value: tuple<Ts>) -> tuple<Ts> => value
+const fn pair<...Ts{2}>(value: tuple<...Ts>) -> tuple<...Ts> => value
 
 # expect-error(operator, "operator.no_candidate")
 const fn rejected_i64() -> str => shown(1)
@@ -138,7 +138,7 @@ const fn rejected_enum() -> bool => only_enum(Label(text: "a"))
 # expect-error(constraint, "requires.unmet")
 const fn missing_category_bound<T>(value: T) -> bool => only_struct(value)
 # expect-error(constraint, "requires.unmet")
-const fn missing_pack_bound<...Us>(value: tuple<Us>) -> bool => structures(value)
+const fn missing_pack_bound<...Us>(value: tuple<...Us>) -> bool => structures(value)
 # expect-error(type, "pack.cardinality")
 const fn rejected_pack_count() -> tuple<i64> => pair((1,))
 # expect-error(type, "type.not_a_type")
@@ -157,7 +157,7 @@ const fn rejected_enum_struct(value: Tag) -> bool => any_struct(value)
 const fn rejected_concrete_parent<T>(value: T) -> str requires T in struct => forwarded_parent(value)
 
 # GEN-10: independent enclosing packs both survive tuple forwarding.
-const fn combine<...As, ...Bs>(left: tuple<As>, right: tuple<Bs>, joined: tuple<As, Bs>) -> tuple<As, Bs> => echo(joined)
+const fn combine<...As, ...Bs>(left: tuple<...As>, right: tuple<...Bs>, joined: tuple<...As, ...Bs>) -> tuple<...As, ...Bs> => echo(joined)
 test multiple_tuple_sources {
     let joined: tuple<i64, str, bool, f64> = combine((1, "a"), (true, 2.0), (3, "b", false, 4.0))
     assert joined[0] == 3
@@ -167,17 +167,17 @@ test multiple_tuple_sources {
 }
 
 # EXPR-8, GEN-10: a written bound supplies an existential witness.
-const fn some_struct<...Ts>(value: tuple<Ts>) -> bool
+const fn some_struct<...Ts>(value: tuple<...Ts>) -> bool
     requires any T in types(Ts) { T in struct } => true
-const fn nonempty_structs<...Us{1:*}>(value: tuple<Us>) -> bool
+const fn nonempty_structs<...Us{1:*}>(value: tuple<...Us>) -> bool
     requires each U in types(Us) { U in struct } => some_struct(value)
 test nonempty_tuple_witness {
     assert nonempty_structs((Label(text: "a"),))
 }
-const fn some_tail_struct<...Ts>(value: tuple<i64, Ts>) -> bool
+const fn some_tail_struct<...Ts>(value: tuple<i64, ...Ts>) -> bool
     requires any T in types(Ts) { T in struct } => true
 # expect-error(constraint, "requires.unmet")
-const fn missing_tail_witness<...Us>(value: tuple<i64, Us>) -> bool requires each U in types(Us) { U in struct } => some_tail_struct(value)
+const fn missing_tail_witness<...Us>(value: tuple<i64, ...Us>) -> bool requires each U in types(Us) { U in struct } => some_tail_struct(value)
 
 # GEN-7: ordinary pack forwarding is checked in its instance.
 const fn some_value_struct<...Ts>(args: ...Ts) -> bool
@@ -191,12 +191,12 @@ test forwarded_value_witness {
 const fn rejected_empty_value_forwarding() -> bool => forwarded_value_structs()
 
 # EXPR-7, GEN-7, GEN-10: indices name members, not a whole pack.
-const fn second_exists<...Ts{2}>(value: tuple<Ts>) -> bool {
+const fn second_exists<...Ts{2}>(value: tuple<...Ts>) -> bool {
     let selected = value[1]
     return true
 }
-const fn fixed_tail<T, ...Ts{1}>(value: tuple<Ts, T>) -> T => value[1]
-const fn fixed_first<T, ...Ts>(value: tuple<T, Ts>) -> T => value[0]
+const fn fixed_tail<T, ...Ts{1}>(value: tuple<...Ts, T>) -> T => value[1]
+const fn fixed_first<T, ...Ts>(value: tuple<T, ...Ts>) -> T => value[0]
 test tuple_index_members {
     assert second_exists((1, "a"))
     assert fixed_tail((1, "a")) == "a"
@@ -205,7 +205,7 @@ test tuple_index_members {
 
 # GEN-5: the concrete bool wins over an unconstrained tuple-pack member.
 operator partial<T>(value: T) -> str
-impl const fn partial<...Ts>(value: tuple<Ts>) -> str => "pack"
+impl const fn partial<...Ts>(value: tuple<...Ts>) -> str => "pack"
 impl const fn partial<T>(value: tuple<T, bool>) -> str => "bool"
 test partial_tuple_ranking {
     assert partial(("a", true)) == "bool"
@@ -213,10 +213,10 @@ test partial_tuple_ranking {
 }
 
 # GEN-3: later evidence resolves earlier tuple partitions to a fixed point.
-const fn later<...As, ...Bs>(joined: tuple<As, Bs>, left: tuple<As>) -> tuple<As, Bs> => joined
-const fn earlier<...As, ...Bs>(left: tuple<As>, joined: tuple<As, Bs>) -> tuple<As, Bs> => joined
+const fn later<...As, ...Bs>(joined: tuple<...As, ...Bs>, left: tuple<...As>) -> tuple<...As, ...Bs> => joined
+const fn earlier<...As, ...Bs>(left: tuple<...As>, joined: tuple<...As, ...Bs>) -> tuple<...As, ...Bs> => joined
 operator split<J, L>(joined: J, left: L) -> bool
-impl const fn split<...As, ...Bs>(joined: tuple<As, Bs>, left: tuple<As>) -> bool => true
+impl const fn split<...As, ...Bs>(joined: tuple<...As, ...Bs>, left: tuple<...As>) -> bool => true
 test tuple_partition_order {
     let joined: tuple<i64, str, bool> = later((1, "a", true), (1,))
     let reversed: tuple<i64, str, bool> = earlier((1,), (2, "b", false))
@@ -226,9 +226,9 @@ test tuple_partition_order {
 }
 
 # GEN-10: tuple operands and forwarded cardinalities use the captured sequence.
-const fn exact_tuple<...Ts>(value: tuple<Ts>) -> bool requires tuple<Ts> == tuple<i64, str> => true
-const fn nonempty<...Ts{1:*}>(value: tuple<Ts>) -> bool => true
-const fn forwarded_nonempty<...Us{1:*}>(value: tuple<Us>) -> bool => nonempty(value)
+const fn exact_tuple<...Ts>(value: tuple<...Ts>) -> bool requires tuple<...Ts> == tuple<i64, str> => true
+const fn nonempty<...Ts{1:*}>(value: tuple<...Ts>) -> bool => true
+const fn forwarded_nonempty<...Us{1:*}>(value: tuple<...Us>) -> bool => nonempty(value)
 test tuple_requirement_operands {
     assert exact_tuple((1, "a"))
 }
@@ -254,17 +254,17 @@ test explicit_callback_packs {
 
 # Returned wrong constructions reject where their bodies are declared.
 # expect-error(type, "tuple.index")
-const fn wrong_tail<T, ...Ts>(value: tuple<Ts, T>) -> T => value[1]
+const fn wrong_tail<T, ...Ts>(value: tuple<...Ts, T>) -> T => value[1]
 # expect-error(type, "tuple.index")
-const fn wrong_whole_pack<...Ts>(value: tuple<Ts>) -> tuple<Ts> => (value[0],)
+const fn wrong_whole_pack<...Ts>(value: tuple<...Ts>) -> tuple<...Ts> => (value[0],)
 # expect-error(type, "tuple.index")
-const fn out_of_pack<...Ts{2}>(value: tuple<Ts>) -> bool { let selected = value[2]
+const fn out_of_pack<...Ts{2}>(value: tuple<...Ts>) -> bool { let selected = value[2]
     return true }
 # expect-error(type, "type.not_a_type")
 const fn nullable_pack<...Ts>(value: tuple<Ts?>) -> bool => true
-const fn nonempty_tail<...Ts{1:*}>(value: tuple<i64, Ts>) -> bool => true
+const fn nonempty_tail<...Ts{1:*}>(value: tuple<i64, ...Ts>) -> bool => true
 # expect-error(type, "pack.cardinality")
-const fn absent_tail<...Us>(value: tuple<i64, Us>) -> bool => nonempty_tail(value)
+const fn absent_tail<...Us>(value: tuple<i64, ...Us>) -> bool => nonempty_tail(value)
 # expect-error(constraint, "requires.unmet")
 const fn wrong_tuple_operand() -> bool => exact_tuple((1, 2))
 # expect-error(type, "type.mismatch")
@@ -278,15 +278,15 @@ const fn wrong_named_callback() -> bool => check_named_single(echo<f64>, value: 
 
 # EXPR-8, GEN-7, GEN-10: every guaranteed tuple member carries universal
 # category facts; a written bound guarantees the member.
-const fn first_structure<...Us{1:*}>(value: tuple<Us>) -> bool
+const fn first_structure<...Us{1:*}>(value: tuple<...Us>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[0])
-const fn second_structure<...Us{2:*}>(value: tuple<Us>) -> bool
+const fn second_structure<...Us{2:*}>(value: tuple<...Us>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[1])
-const fn forwarded_structure<...Us{1:*}>(value: tuple<Us>) -> bool
+const fn forwarded_structure<...Us{1:*}>(value: tuple<...Us>) -> bool
     requires each U in types(Us) { U in struct } => first_structure(value)
-const fn listed_structure<...Us{1:*}>(values: list<tuple<Us>>) -> bool
+const fn listed_structure<...Us{1:*}>(values: list<tuple<...Us>>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(values[0][0])
-const fn nested_structure<...Us{1:*}>(value: tuple<tuple<Us>, i64>) -> bool
+const fn nested_structure<...Us{1:*}>(value: tuple<tuple<...Us>, i64>) -> bool
     requires each U in types(Us) { U in struct } => only_struct(value[0][0])
 test guaranteed_member_categories {
     assert first_structure((Label(text: "a"),))
@@ -297,19 +297,19 @@ test guaranteed_member_categories {
 }
 
 # GEN-3: revisit tuple equations in these four input containers only.
-const fn list_partition<...As, ...Bs>(joined: list<tuple<As, Bs>>, left: tuple<As>) -> bool => true
-const fn list_partition_reversed<...As, ...Bs>(left: tuple<As>, joined: list<tuple<As, Bs>>) -> bool => true
-const fn dict_partition<...As, ...Bs>(joined: dict<str, tuple<As, Bs>>, left: tuple<As>) -> bool => true
-const fn optional_partition<...As, ...Bs>(joined: tuple<As, Bs>?, left: tuple<As>?) -> bool => true
-const fn nested_partition<...As, ...Bs>(joined: tuple<tuple<As, Bs>>, left: tuple<As>) -> bool => true
+const fn list_partition<...As, ...Bs>(joined: list<tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
+const fn list_partition_reversed<...As, ...Bs>(left: tuple<...As>, joined: list<tuple<...As, ...Bs>>) -> bool => true
+const fn dict_partition<...As, ...Bs>(joined: dict<str, tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
+const fn optional_partition<...As, ...Bs>(joined: tuple<...As, ...Bs>?, left: tuple<...As>?) -> bool => true
+const fn nested_partition<...As, ...Bs>(joined: tuple<tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
 operator list_partition_op<J, L>(joined: J, left: L) -> bool
-impl const fn list_partition_op<...As, ...Bs>(joined: list<tuple<As, Bs>>, left: tuple<As>) -> bool => true
+impl const fn list_partition_op<...As, ...Bs>(joined: list<tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
 operator dict_partition_op<J, L>(joined: J, left: L) -> bool
-impl const fn dict_partition_op<...As, ...Bs>(joined: dict<str, tuple<As, Bs>>, left: tuple<As>) -> bool => true
+impl const fn dict_partition_op<...As, ...Bs>(joined: dict<str, tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
 operator optional_partition_op<J, L>(joined: J, left: L) -> bool
-impl const fn optional_partition_op<...As, ...Bs>(joined: tuple<As, Bs>?, left: tuple<As>?) -> bool => true
+impl const fn optional_partition_op<...As, ...Bs>(joined: tuple<...As, ...Bs>?, left: tuple<...As>?) -> bool => true
 operator nested_partition_op<J, L>(joined: J, left: L) -> bool
-impl const fn nested_partition_op<...As, ...Bs>(joined: tuple<tuple<As, Bs>>, left: tuple<As>) -> bool => true
+impl const fn nested_partition_op<...As, ...Bs>(joined: tuple<tuple<...As, ...Bs>>, left: tuple<...As>) -> bool => true
 test nested_partition_evidence {
     let listed: list<tuple<i64, str>> = [(1, "a")]
     let keyed: dict<str, tuple<i64, str>> = ["k": (2, "b")]
@@ -329,16 +329,16 @@ test nested_partition_evidence {
 # These facts are not supplied, and these keys are not guaranteed: a
 # written bound supplies the member, the missing fact still rejects.
 # expect-error(constraint, "requires.unmet")
-const fn no_member_category<...Us{1:*}>(value: tuple<Us>) -> bool => only_struct(value[0])
+const fn no_member_category<...Us{1:*}>(value: tuple<...Us>) -> bool => only_struct(value[0])
 # expect-error(constraint, "requires.unmet")
-const fn a_membership_is_not_a_category<...Us{1:*}>(value: tuple<Us>) -> bool requires each U in types(Us) { U in {i64, str} } => only_struct(value[0])
+const fn a_membership_is_not_a_category<...Us{1:*}>(value: tuple<...Us>) -> bool requires each U in types(Us) { U in {i64, str} } => only_struct(value[0])
 # expect-error(constraint, "requires.unmet")
-const fn an_existential_is_not_universal<...Us{1:*}>(value: tuple<Us>) -> bool requires any U in types(Us) { U in struct } => only_struct(value[0])
+const fn an_existential_is_not_universal<...Us{1:*}>(value: tuple<...Us>) -> bool requires any U in types(Us) { U in struct } => only_struct(value[0])
 # expect-error(type, "tuple.index")
-const fn no_second_member<...Us>(value: tuple<Us>) -> bool { let selected = value[1]
+const fn no_second_member<...Us>(value: tuple<...Us>) -> bool { let selected = value[1]
     return true }
 # expect-error(type, "tuple.index")
-const fn a_fixed_prefix_proves_no_member<...Us>(value: tuple<i64, Us>) -> bool { let selected = value[1]
+const fn a_fixed_prefix_proves_no_member<...Us>(value: tuple<i64, ...Us>) -> bool { let selected = value[1]
     return true }
 # expect-error(type, "type.mismatch")
 const fn wrong_nested_partition() -> bool => list_partition([("a", true)], (1,))
@@ -346,21 +346,21 @@ const fn wrong_nested_partition() -> bool => list_partition([("a", true)], (1,))
 # GEN-5: fixed tuples outrank admitting packs, including a packed
 # suffix, a nested tuple and a nullable tuple.
 operator arity<T>(value: T) -> str
-impl const fn arity<...Ts>(value: tuple<Ts>) -> str => "pack"
+impl const fn arity<...Ts>(value: tuple<...Ts>) -> str => "pack"
 impl const fn arity<A, B>(value: tuple<A, B>) -> str => "pair"
 fn ranked_tuple(value: tuple<i64, str>) -> str => arity(value)
 
 operator prefixed_arity<T>(value: T) -> str
-impl const fn prefixed_arity<A, ...Ts>(value: tuple<A, Ts>) -> str => "pack"
+impl const fn prefixed_arity<A, ...Ts>(value: tuple<A, ...Ts>) -> str => "pack"
 impl const fn prefixed_arity<A>(value: tuple<A>) -> str => "single"
 impl const fn prefixed_arity<A, B>(value: tuple<A, B>) -> str => "pair"
 
 operator nested_arity<T>(value: T) -> str
-impl const fn nested_arity<...Ts>(value: tuple<bool, tuple<Ts>>) -> str => "pack"
+impl const fn nested_arity<...Ts>(value: tuple<bool, tuple<...Ts>>) -> str => "pack"
 impl const fn nested_arity<A, B>(value: tuple<bool, tuple<A, B>>) -> str => "pair"
 
 operator nullable_arity<T>(value: T) -> str
-impl const fn nullable_arity<...Ts>(value: tuple<Ts>?) -> str => "pack"
+impl const fn nullable_arity<...Ts>(value: tuple<...Ts>?) -> str => "pack"
 impl const fn nullable_arity<A, B>(value: tuple<A, B>?) -> str => "pair"
 
 operator fixed_arity<T>(value: T) -> str
@@ -382,12 +382,12 @@ test fixed_tuple_specificity {
 }
 
 # GEN-3: evidence retention never guesses a split between two unknown packs.
-const fn unconstrained_partition<...As, ...Bs>(joined: list<tuple<As, Bs>>) -> bool => true
+const fn unconstrained_partition<...As, ...Bs>(joined: list<tuple<...As, ...Bs>>) -> bool => true
 # expect-error(type, "generic.unresolved")
 const fn no_partition_evidence() -> bool => unconstrained_partition([(1, "a")])
 
 # GEN-6 and GEN-10: the candidate's homogeneous pack expands the result.
-operator homogeneous_pair<...Ts>(values: ...Ts) -> tuple<Ts>
+operator homogeneous_pair<...Ts>(values: ...Ts) -> tuple<...Ts>
 impl const fn homogeneous_pair(values: ...i64{2}) -> tuple<i64, i64> => (1, 2)
 
 test homogeneous_candidate_supplies_the_tuple_result {
@@ -401,11 +401,11 @@ impl const fn describe_member(value: i64) -> str => "integer"
 impl const fn describe_member(value: str) -> str => "string"
 
 operator describe_tuple<T>(value: T) -> str
-impl const fn describe_tuple<...Ts{2:*}>(value: tuple<Ts>) -> str
+impl const fn describe_tuple<...Ts{2:*}>(value: tuple<...Ts>) -> str
     requires each T in types(Ts) { describe_member(T) -> str } =>
     join{separator: ", "}(...{for key in arg_keys(Ts): describe_member(value[key])})
 
-const fn describe_keyed_tuple<...Ts{2:*}>(value: tuple<Ts>) -> str
+const fn describe_keyed_tuple<...Ts{2:*}>(value: tuple<...Ts>) -> str
     requires each key in arg_keys(Ts) { describe_member(Ts[key]) -> str } =>
     join{separator: ", "}(...{for key in arg_keys(Ts): describe_member(value[key])})
 
@@ -418,7 +418,7 @@ test quantified_named_tuple_requirements {
 # A named requirement checks whether the operator can be called.
 operator callable_member<T>(value: T) -> bool
 impl const fn callable_member(value: i64) -> bool => false
-const fn has_callable_member<...Ts>(value: tuple<Ts>) -> bool
+const fn has_callable_member<...Ts>(value: tuple<...Ts>) -> bool
     requires any T in types(Ts) { callable_member(T) -> bool } => true
 
 test existential_tuple_callability {

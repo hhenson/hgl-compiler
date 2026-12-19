@@ -83,6 +83,7 @@ pub fn canonical(program: &Program, ty: &Type) -> Option<String> {
         // GEN-3: resolved before it can reach a transpiler; a surviving
         // wrapper is not whole as the module is written.
         | Type::StripNull(_)
+        | Type::Expansion { .. }
         | Type::Unknown => {
             return None;
         }

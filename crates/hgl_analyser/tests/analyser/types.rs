@@ -444,7 +444,7 @@ fn a_generic_parameter_is_named_where_its_kind_fits() {
         "struct Row<...Ts> { width: i64 }\n",
         "struct Grid<const N: i64, const M: i64> { cells: list<f64, N> }\n",
         "fn types<T>(value: T, items: list<T>) -> T {}\n",
-        "fn packs<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<Ts> {}\n",
+        "fn packs<...Ts>(rest: ...Ts, named: ...{Ts}) -> Row<...Ts> {}\n",
         "fn values<const N: i64, const M: i64>(grid: Grid<N, M>, flat: list<f64, N * M>) {}\n",
         // UNIT-10: a name nothing binds is reported, and its type is
         // not known.
@@ -543,17 +543,17 @@ fn a_forwarded_pack_counts_for_what_it_may_hold() {
     let checked = module(concat!(
         "struct Row<...Ts{2}> { width: i64 }\n",
         "struct Box<T> { value: T }\n",
-        "fn exact<...Us{2}>(row: Row<Us>) {}\n",
-        "fn with_one<T, ...Us{1}>(row: Row<T, Us>) {}\n",
-        "fn single<...Us{1}>(boxed: Box<Us>) {}\n",
+        "fn exact<...Us{2}>(row: Row<...Us>) {}\n",
+        "fn with_one<T, ...Us{1}>(row: Row<T, ...Us>) {}\n",
+        "fn single<...Us{1}>(boxed: Box<...Us>) {}\n",
         // Any number may be two.
-        "fn open<...Us>(row: Row<Us>) {}\n",
-        "fn at_least<...Us{1:*}>(row: Row<Us>) {}\n",
+        "fn open<...Us>(row: Row<...Us>) {}\n",
+        "fn at_least<...Us{1:*}>(row: Row<...Us>) {}\n",
         // No length these may have is two, or one.
-        "fn short<...Us{0:1}>(row: Row<Us>) {}\n",
-        "fn long<...Us{3:*}>(row: Row<Us>) {}\n",
-        "fn over<T, ...Us{2}>(row: Row<T, Us>) {}\n",
-        "fn pair<...Us{2:3}>(boxed: Box<Us>) {}\n",
+        "fn short<...Us{0:1}>(row: Row<...Us>) {}\n",
+        "fn long<...Us{3:*}>(row: Row<...Us>) {}\n",
+        "fn over<T, ...Us{2}>(row: Row<T, ...Us>) {}\n",
+        "fn pair<...Us{2:3}>(boxed: Box<...Us>) {}\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -583,24 +583,32 @@ fn a_forwarded_pack_counts_for_what_it_may_hold() {
 /// GEN-10: a cardinality is any integer literal. Forwarded packs whose
 /// lengths sum past what a `u64` holds are counted without wrapping
 /// round: the fewest stays more than any type takes, and the most is no
-/// limit.
+/// limit. GEN-10d, condition 4: three expansions of one pack give three
+/// of each of its types, which is never the two `Row` takes.
 #[test]
 fn forwarded_packs_too_long_to_sum_are_still_counted() {
     let checked = module(concat!(
         "struct Row<...Ts{2}> { width: i64 }\n",
         "struct Any<...Ts> { width: i64 }\n",
         // Three times this is 2^64 + 2.
-        "fn exact<...Us{6148914691236517206}>(row: Row<Us, Us, Us>) {}\n",
-        "fn at_most<...Us{0:6148914691236517206}>(row: Row<Us, Us, Us>, rest: Any<Us, Us, Us>) {}\n",
-        "fn open<...Us{6148914691236517206}>(rest: Any<Us, Us, Us>) {}\n",
+        "fn exact<...Us{6148914691236517206}>(row: Row<...Us, ...Us, ...Us>) {}\n",
+        "fn at_most<...Us{0:6148914691236517206}>(row: Row<...Us, ...Us, ...Us>, rest: Any<...Us, ...Us, ...Us>) {}\n",
+        "fn open<...Us{6148914691236517206}>(rest: Any<...Us, ...Us, ...Us>) {}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:43 type/generic.argument_count GEN-2"]
+        [
+            "m.hgl:4:43 type/generic.argument_count GEN-2",
+            "m.hgl:5:47 type/generic.argument_count GEN-2"
+        ]
     );
     assert_eq!(
         checked.findings[0].message,
         "`Row` takes 2 arguments, and more than can be counted are given"
+    );
+    assert_eq!(
+        checked.findings[1].message,
+        "`Row` takes 2 arguments, and 3 for each type of one pack are given"
     );
 }
 
@@ -1619,7 +1627,7 @@ fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
         "    return 1\n",
         "}\n",
         "const fn hold_pack<...Ts>(x: ...Ts) -> i64 {\n",
-        "    let s: set<tuple<Ts>> = []\n",
+        "    let s: set<tuple<...Ts>> = []\n",
         "    return 1\n",
         "}\n",
         "instantiate body_app<f64>\n",

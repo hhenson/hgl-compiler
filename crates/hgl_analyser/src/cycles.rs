@@ -1038,7 +1038,10 @@ mod tests {
     /// field loop keep one reading for each field at each level. Each
     /// reading is walked once for each pass of the callback summary and
     /// once for the cycle graph, not once for each path to it, which
-    /// would be `FIELDS ^ (DEPTH - 1)`.
+    /// would be `FIELDS ^ (DEPTH - 1)`. A call with no written result is
+    /// not closed into a callee (FN-7), so the kept body is what the
+    /// checks read; the counts are above zero so that a closed call, which
+    /// they never visit, cannot pass them (#1923).
     #[test]
     fn nested_direct_readings_in_a_field_loop_are_walked_once() {
         const FIELDS: usize = 8;
@@ -1048,7 +1051,7 @@ mod tests {
             .collect();
         let mut condition = "f(seed())".to_owned();
         for level in 0..DEPTH {
-            condition = format!("(fn(v{level}: i64) -> bool => {condition})(field)");
+            condition = format!("(fn(v{level}: i64) => {condition})(field)");
         }
         let text = format!(
             "module m\nerrors {{ \"order.lot\" }}\nstruct Row {{\n{fields}}}\n\
@@ -1085,6 +1088,7 @@ mod tests {
         let summary = callbacks.direct_walks.get();
         // One declaration with a callable parameter, read until nothing
         // changes: a pass that finds the invocation and one that confirms.
+        assert!(summary > 0, "no kept body was walked");
         assert!(summary <= 2 * readings, "{summary} walks of {readings}");
         let mut packs = PackBodies::default();
         let mut parts = Vec::new();
@@ -1092,6 +1096,7 @@ mod tests {
             parts_of(&program, index, &callbacks, &mut packs, &mut parts);
         }
         let graph = callbacks.direct_walks.get() - summary;
+        assert!(graph > 0, "no kept body was walked");
         assert!(graph <= readings, "{graph} walks of {readings}");
     }
 }

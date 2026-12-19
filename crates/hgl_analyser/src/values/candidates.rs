@@ -2195,7 +2195,17 @@ impl<'a> Typer<'a> {
             self.results.reports.map(|_| at),
         );
         // OPS-2: core's structural `==` has an equality for each part.
-        self.check_structural((module, declaration), &generics, &requirements, at);
+        // Not while an enclosing call's candidates are ranked: the
+        // selected reading checks it, a kept lambda's replay included
+        // (GEN-5, FN-17).
+        if !self.modes.defer_parts {
+            self.check_structural(
+                (module, declaration),
+                (&generics, &type_packs),
+                &requirements,
+                at,
+            );
+        }
         let mut kind = ExprKind::Call {
             callee: Callee::Candidate {
                 operator: (operator.module, operator.declaration),
@@ -2516,7 +2526,7 @@ impl<'a> Typer<'a> {
                 return written(node);
             };
             let read = program.written_of(node.owner, node.used)?;
-            let ty = placed(packs.project_operand(&read.ty, &map).ok()?, &own);
+            let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
         let typer = RefCell::new(self);

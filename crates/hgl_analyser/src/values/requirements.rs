@@ -6,6 +6,8 @@
 mod categories;
 mod fields;
 mod finite;
+mod line_reports;
+mod rejections;
 mod solving;
 mod type_pass;
 pub(super) use solving::{strip_null, strip_null_where_resolved};
@@ -13,6 +15,7 @@ pub(super) use solving::{strip_null, strip_null_where_resolved};
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
+pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -689,6 +692,19 @@ impl<'a> Typer<'a> {
         if unmet_reported(self.results.diagnostics, at) {
             if held == Some(false) {
                 self.record_rejected(at, callee, generics, &[]);
+            } else if held.is_none() {
+                // GEN-7, CTRL-12: another reading of the site reported;
+                // this one is decided all the same, its report left out
+                // as a repeat (ERR-9), so that a part check of it finds it
+                // rejected where it is.
+                let own: Vec<Location> = self.env.generic_locations();
+                let function = self.env.program.modules[callee.0].declarations[callee.1].kind
+                    != DeclarationKind::Struct;
+                if function && (passes_on(generics, &own) || reflects(generics, &own)) {
+                    let before = self.results.diagnostics.len();
+                    self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+                    self.results.diagnostics.truncate(before);
+                }
             }
             return true;
         }
@@ -756,14 +772,10 @@ impl<'a> Typer<'a> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) -> bool {
-        if type_packs.iter().any(|pack| {
-            pack.forwarded_from.is_some_and(|source| {
-                !pack
-                    .types
-                    .iter()
-                    .any(|ty| matches!(ty, Type::Parameter { at, .. } if *at == source))
-            })
-        }) {
+        if type_packs
+            .iter()
+            .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
+        {
             // GEN-10 tuple captures keep a marker and must prove the
             // callee's requirements under the body's own constraints.
             // GEN-17: a function parameter's reflected shape is supplied
@@ -842,30 +854,6 @@ impl<'a> Typer<'a> {
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
         self.results.diagnostics.emit(report);
-    }
-
-    /// Records that the call or application of `callee` at `at`, given
-    /// `generics` and `type_packs`, is rejected (GEN-3), whether or not
-    /// it is reported: a second application written at a location where
-    /// a `requires.unmet` is reported already is rejected too, though its
-    /// report is left out as a repeat (ERR-9).
-    fn record_rejected(
-        &self,
-        at: Location,
-        callee: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
-    ) {
-        let rejected = crate::program::RejectedInstance {
-            at,
-            callee,
-            generics: generics.to_vec(),
-            type_packs: pack_types(type_packs),
-        };
-        let mut recorded = self.env.program.rejected_instances.borrow_mut();
-        if !recorded.contains(&rejected) {
-            recorded.push(rejected);
-        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -1216,6 +1204,10 @@ impl<'a> Typer<'a> {
             };
             let declared_in = &program.modules[callee.0];
             let declared = &declared_in.declarations[callee.1];
+            // GEN-3, ERR-9: this reading's call is rejected, as one whose
+            // `requires` does not hold is, so a part check of it, kept to
+            // be replayed, finds it so (CTRL-12).
+            self.record_rejected(at, callee, generics, type_packs);
             self.results.diagnostics.emit(
                 error(
                     Category::Constraint,
@@ -3170,6 +3162,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
             | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),
             Type::Dict { key, value } => {
                 inside(key);
@@ -3639,19 +3632,10 @@ pub(super) fn instances_hold(
                 crate::type_values::instance_parameter_names(program, made.callee, &made.generics);
             if !name_reports.is_empty() {
                 let paths = chain.paths(program, &root_calls);
-                for mut report in name_reports {
+                for report in name_reports {
                     // TYPE-18 requires the declared name as primary, even
                     // when GEN-13 determines its kind at a making call.
-                    for call in paths.iter().flatten() {
-                        let label = format!("this call makes the instance `{}`", call.instance);
-                        if !report
-                            .related
-                            .iter()
-                            .any(|related| related.location == call.at && related.message == label)
-                        {
-                            report = report.with_related(call.at, label);
-                        }
-                    }
+                    let report = line_reports::with_making_calls(report, &paths);
                     if !diagnostics.as_slice().contains(&report) {
                         diagnostics.emit(report);
                     }
@@ -3782,18 +3766,7 @@ pub(super) fn instances_hold(
                     }) {
                         continue;
                     }
-                    let mut report = report.clone();
-                    for call in paths.iter().flatten() {
-                        let label = format!("this call makes the instance `{}`", call.instance);
-                        if !report
-                            .related
-                            .iter()
-                            .any(|related| related.location == call.at && related.message == label)
-                        {
-                            report = report.with_related(call.at, label);
-                        }
-                    }
-                    diagnostics.emit(report);
+                    diagnostics.emit(line_reports::with_making_calls(report.clone(), &paths));
                 }
                 continue;
             }
@@ -3817,6 +3790,15 @@ pub(super) fn instances_hold(
                 } else if recheck_graph || recheck_indices {
                     made_after_inference(program, declared_body, instance, &mut instance_calls);
                 }
+            }
+            if recheck_graph || recheck_endpoints {
+                body_reports = line_reports::tell_line_reports(
+                    unit,
+                    made.callee.1,
+                    body_reports,
+                    &|| chain.paths(program, &root_calls),
+                    diagnostics,
+                );
             }
             if (recheck_indices || recheck_values || recheck_tests || recheck_resultless)
                 && !recheck_graph
@@ -4645,17 +4627,8 @@ pub(super) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
-        return false;
-    }
-    let type_packs = pack_types(type_packs);
-    program.rejected_instances.borrow().iter().any(|rejected| {
-        rejected.at.file == at.file
-            && rejected.at.span.start == at.span.start
-            && rejected.callee == callee
-            && rejected.generics == generics
-            && rejected.type_packs == type_packs
-    })
+    unmet_reported(diagnostics, at)
+        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic
@@ -6159,8 +6132,14 @@ fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
             size,
         }),
         Type::Set(inner) => Some(Type::Set(part(*inner)?)),
+        Type::Expansion { pack, pattern } => Some(Type::Expansion {
+            pack,
+            pattern: part(*pattern)?,
+        }),
         Type::Endpoint(inner) => Some(Type::Endpoint(part(*inner)?)),
-        Type::Atomic(inner) => Some(Type::Atomic(part(*inner)?)),
+        // TYPE-9: formed again with what its payload now is, so that
+        // `atomic<strip_null(bool?)>` is a `bool`, as `atomic<bool>` is.
+        Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
         Type::Delta(inner) => Some(Type::Delta(part(*inner)?)),
         Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
@@ -6394,7 +6373,7 @@ fn requires_holds(
             .find(|pack| pack.parameter == parameter)
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let keyed_read = |node: &SourceUse, keys: &[ConstraintKey<'_>], operand: bool| {
+    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
@@ -6410,7 +6389,7 @@ fn requires_holds(
         };
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
-        match pack_types.project_as(&read.ty, &map, operand) {
+        match pack_types.project(&read.ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
             Ok(ty) => strip_null(ty).and_then(projected),
@@ -6422,7 +6401,6 @@ fn requires_holds(
             }
         }
     };
-    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| keyed_read(node, keys, false);
     let written = |node: &SourceUse| keyed_type(node, &[]);
     // GEN-10: `field_types(Row)` names a type where the declaration is
     // written: a struct, an enum or a native type, over which neither
@@ -6473,7 +6451,7 @@ fn requires_holds(
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         let written = |operand: &SourceUse| {
-            let ty = placed(keyed_read(operand, keys, true)?, &own);
+            let ty = placed(keyed_type(operand, keys)?, &own);
             (whole(&ty) && !names_parameter(&ty)).then_some(ty)
         };
         let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry).collect();
@@ -6648,7 +6626,8 @@ fn struct_applications(ty: &Type, found: &mut Vec<((usize, usize), Vec<Argument>
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
-        | Type::StripNull(inner) => struct_applications(inner, found),
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {
             struct_applications(key, found);
             struct_applications(value, found);
@@ -7170,13 +7149,16 @@ fn each_holds(
     for (position, ty) in pack.types.iter().enumerate() {
         // GEN-10: a zero-length forwarded pack contributes no element
         // to an each/any view, even while its tuple marker is symbolic.
-        let source = match ty {
-            Type::Parameter { at, .. }
-                if pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at) =>
-            {
-                Some(*at)
-            }
-            _ => None,
+        let forwarded =
+            |at: &Location| pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at);
+        // GEN-30: a pattern written for a source pack, `...Pair<Us, i64>`,
+        // stands for one element at each of the source's types. That
+        // element is the pattern with `Us` one type, and the source's
+        // bounds say how many there are (GEN-7, GEN-10a).
+        let (source, ty) = match ty {
+            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
+            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
+            _ => (None, ty),
         };
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {

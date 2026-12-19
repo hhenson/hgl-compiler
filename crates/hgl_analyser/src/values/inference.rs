@@ -8,6 +8,7 @@ use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
 
 use super::arguments::{Assigned, Slot, Takes};
+use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{publications, trace_input_type, trace_pack_type};
@@ -724,10 +725,19 @@ impl<'a> Typer<'a> {
             .or_else(|| {
                 first_pack.filter(|&index| {
                     signature.parameters.iter().any(|parameter| {
+                        // GEN-30 (proposed): `...Ts`, or a pattern of
+                        // the pack, among a tuple's elements or a
+                        // struct's arguments.
                         parameter.ty.any_part(
-                            &|part| {
-                                matches!(part, Type::Tuple(elements) if elements.iter()
-                    .any(|ty| bare_parameter(ty, generics) == Some(index)))
+                            &|part| match part {
+                                Type::Tuple(elements) => elements
+                                    .iter()
+                                    .any(|ty| expanded_pack(ty, generics) == Some(index)),
+                                Type::Named { arguments, .. } => arguments.iter().any(|argument| {
+                                    matches!(argument, Argument::Type(ty)
+                                        if expanded_pack(ty, generics) == Some(index))
+                                }),
+                                _ => false,
                             },
                             &|_| false,
                         )
@@ -780,7 +790,22 @@ impl<'a> Typer<'a> {
                     }
                 })
                 .collect();
-            pack = Some(hir::TypePackArgument::positional(index, types));
+            let mut written = hir::TypePackArgument::positional(index, types);
+            // GEN-29a (proposed): a pack of the caller's among the written
+            // types is a marker its types take the place of (GEN-10).
+            let enclosing = &self.env.signature.generics;
+            for ty in &written.types {
+                if let Type::Parameter { at, .. } = ty
+                    && enclosing.iter().any(|generic| {
+                        generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+                    })
+                    && !written.tuple_sources.contains(at)
+                {
+                    written.tuple_sources.push(*at);
+                }
+            }
+            written.forwarded_from = written.tuple_sources.first().copied();
+            pack = Some(written);
         }
         Some(ExplicitGenerics {
             sources,
@@ -1750,7 +1775,7 @@ impl<'a> Typer<'a> {
                 .filter_map(|parameter| self.settle_reflections(list, &shared, parameter)),
         );
         drop(shared);
-        for (pack, bound_reported) in shared_packs {
+        for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
             // declared order binds it whole, and the others are held to it.
             if !bound_reported {
@@ -1760,9 +1785,12 @@ impl<'a> Typer<'a> {
                     &pack,
                 );
             }
-            if pack.forwarded_from.is_none()
-                && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
-            {
+            if written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter) {
+                // A pack that holds the caller's holds as many as that one
+                // may (GEN-29a, GEN-32); another, as many as it captured.
+                let forwarded = pack.forwarded_from.is_some().then(|| {
+                    tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
+                });
                 for (slot, input) in slots.iter().enumerate() {
                     if input.type_pack == Some(pack.parameter) {
                         // FN-8, GEN-10: the count is held where the call
@@ -1772,13 +1800,45 @@ impl<'a> Typer<'a> {
                             .filter(|entry| entry.slot == Some(slot))
                             .map(|entry| entry.value.at())
                             .collect();
-                        let length = pack.types.len() as u64;
-                        self.check_pack_count(
-                            list,
-                            &generics[pack.parameter].name,
-                            (length, Some(length)),
-                            &given,
-                        );
+                        let length = match forwarded {
+                            Some(caller) => {
+                                self.check_written_out_count(
+                                    list,
+                                    &generics[pack.parameter].name,
+                                    caller,
+                                    &given,
+                                );
+                                caller.1.filter(|most| *most == caller.0)
+                            }
+                            None => {
+                                let length = pack.types.len() as u64;
+                                self.check_pack_count(
+                                    list,
+                                    &generics[pack.parameter].name,
+                                    (length, Some(length)),
+                                    &given,
+                                );
+                                Some(length)
+                            }
+                        };
+                        // GEN-32 (proposed), condition 3: a named pack of
+                        // the declaration gives the types the expansion
+                        // decided their keys, whether it is matched
+                        // before the expansion or after it.
+                        if input.pack == Some(Pack::Named) && Some(given.len() as u64) == length {
+                            pack.keys = assigned
+                                .iter()
+                                .filter(|entry| entry.slot == Some(slot))
+                                .enumerate()
+                                .map(|(position, entry)| {
+                                    entry
+                                        .name_text()
+                                        .map_or(hir::PackKey::Position(position), |name| {
+                                            hir::PackKey::Name(name.to_string())
+                                        })
+                                })
+                                .collect();
+                        }
                     }
                 }
             }
@@ -1844,6 +1904,42 @@ impl<'a> Typer<'a> {
                 let traced = matches!(pattern, Type::Trace { .. });
                 let reflected_trace = matches!(pattern, Type::Trace { cell, .. }
                     if cell.any_part(&|ty| matches!(ty, Type::PackMember { .. }), &|_| false));
+                let written_types = written_pack
+                    .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
+                    .map(|(_, types)| types);
+                let bound_types = slots[index].type_pack.and_then(|generic| {
+                    type_packs
+                        .iter()
+                        .find(|bound| bound.parameter == generic)
+                        .map(|bound| bound.types.as_slice())
+                });
+                // GEN-29a (proposed), condition 2, and GEN-32: where the
+                // types expand a pack of the caller's, the argument has the
+                // type at its place among them: `Us[1]` for the second
+                // under `...Us{2}`. One whose place a pack of unknown
+                // length may move is not known; the count is held at the
+                // call (`pack.cardinality`).
+                let enclosing = &self.env.signature.generics;
+                let program = self.env.program;
+                let at_place = |types: &[Type]| {
+                    let position = pack.as_ref()?.0;
+                    if forwards_caller_pack(types, enclosing) {
+                        Some(
+                            i64::try_from(position)
+                                .ok()
+                                .and_then(|position| {
+                                    super::members::tuple_element(program, types, position)
+                                })
+                                .unwrap_or(Type::Unknown),
+                        )
+                    } else {
+                        types.get(position).cloned()
+                    }
+                };
+                let written_type = written_types
+                    .and_then(at_place)
+                    .or_else(|| bound_types.and_then(at_place));
+                let written_type = written_type.as_ref();
                 let mut resolved_type = |ty| {
                     let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
                         self.pack_member_fault(node.at(), &missing);
@@ -1851,17 +1947,6 @@ impl<'a> Typer<'a> {
                     });
                     placed(self.env.program.resolve_instance_type(ty), &own)
                 };
-                let written_type = written_pack
-                    .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
-                    .and_then(|(_, types)| types.get(pack.as_ref()?.0))
-                    .or_else(|| {
-                        let generic = slots[index].type_pack?;
-                        type_packs
-                            .iter()
-                            .find(|bound| bound.parameter == generic)?
-                            .types
-                            .get(pack.as_ref()?.0)
-                    });
                 let ty = match (written_type, pattern) {
                     (Some(ty), Type::Endpoint(_)) => Type::Endpoint(Box::new(ty.clone())),
                     (None, Type::Endpoint(_)) if slots[index].type_pack.is_some() => {
@@ -2423,16 +2508,15 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
 /// GEN-10: a pack in a tuple captures a sequence, while an ordinary
 /// type parameter captures one element. A repeated pack keeps one length
 /// and one binding; unresolved distinct packs do not guess a partition.
+/// GEN-31 (proposed): an expansion of a pattern captures as a pack does,
+/// each type it captures matched with the pattern.
 fn infer_tuple(
     patterns: &[Type],
     actuals: &[Type],
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
-    let pack = |ty: &Type| {
-        bare_parameter(ty, generics)
-            .filter(|&index| matches!(generics[index].kind, GenericKind::Pack { .. }))
-    };
+    let pack = |ty: &Type| expanded_pack(ty, generics);
     let mut unknown = Vec::new();
     let mut fixed = 0usize;
     for pattern in patterns {
@@ -2467,8 +2551,40 @@ fn infer_tuple(
             let Some(types) = actuals.get(position..position + length) else {
                 return;
             };
-            if found[index].is_none() {
-                found[index] = Some(Argument::Type(Type::Tuple(types.to_vec())));
+            // GEN-31 (proposed), condition 2: a pattern is matched with
+            // each type though its pack is already bound, for the other
+            // generics it names: the `U` of `...Pair<Ts, U>`.
+            // An actual that is itself an expansion of another pack,
+            // `...list<Us>`, is matched by its pattern, and gives the
+            // pack that expansion's types: `...Us` (GEN-31).
+            let captured = match pattern {
+                Type::Expansion { pattern, .. } => types
+                    .iter()
+                    .map(|actual| match actual {
+                        Type::Expansion {
+                            pack: passed,
+                            pattern: one,
+                        } => infer_each(pattern, one, (index, length), generics, found).map(
+                            |element| {
+                                if matches!(&element, Type::Parameter { at, .. } if at == passed) {
+                                    element
+                                } else {
+                                    Type::Expansion {
+                                        pack: *passed,
+                                        pattern: Box::new(element),
+                                    }
+                                }
+                            },
+                        ),
+                        _ => infer_each(pattern, actual, (index, length), generics, found),
+                    })
+                    .collect::<Option<Vec<_>>>(),
+                _ => Some(types.to_vec()),
+            };
+            if found[index].is_none()
+                && let Some(captured) = captured
+            {
+                found[index] = Some(Argument::Type(Type::Tuple(captured)));
             }
             position += length;
         } else {
@@ -2481,19 +2597,81 @@ fn infer_tuple(
     }
 }
 
+/// The types of a struct's generic arguments, where each is a type.
+fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
+    arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The position among `generics` of the type pack an element of a tuple
+/// or of a struct's arguments expands: `...Ts`, held as the pack's
+/// parameter, or a pattern's, `...list<Ts>` (GEN-10, GEN-30).
+fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    let index = match ty {
+        Type::Expansion { pack, .. } => generics.iter().position(|generic| generic.at == *pack),
+        _ => bare_parameter(ty, generics),
+    }?;
+    matches!(generics[index].kind, GenericKind::Pack { .. }).then_some(index)
+}
+
+/// GEN-31 (proposed): the type of the pack at `pack` that one element,
+/// `actual`, gives when it is matched with an expansion's `pattern`, in
+/// which the pack is one type. What the match says of other generics is
+/// kept in `found`. `None` where the element does not say it. `length`
+/// is how many types the pack has.
+fn infer_each(
+    pattern: &Type,
+    actual: &Type,
+    (pack, length): (usize, usize),
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) -> Option<Type> {
+    // GEN-30, condition 2: an expansion of the pack written inside its
+    // pattern, `...Ts` in `tuple<Ts, ...Ts>`, is every type of the pack.
+    // It takes `length` places and binds nothing here: the call's check
+    // of the argument holds it to the types found. A pattern past the
+    // type-size bound for `length` types finds nothing (GEN-10).
+    let pattern = crate::declared::with_inner_expansions(
+        pattern,
+        generics[pack].at,
+        &vec![Type::Unknown; length],
+    )?;
+    let mut each = generics.to_vec();
+    each[pack].kind = GenericKind::Type;
+    let mut local = found.to_vec();
+    local[pack] = None;
+    infer(&pattern, actual, &each, &mut local);
+    let element = match local[pack].take() {
+        Some(Argument::Type(ty)) => Some(ty),
+        _ => None,
+    };
+    for (slot, value) in found.iter_mut().zip(local) {
+        if slot.is_none() {
+            *slot = value;
+        }
+    }
+    element
+}
+
 /// GEN-3 and GEN-10: retain tuple-pack equations in these input
 /// containers, including a named type's generic arguments, such as the
 /// `tuple<...Us, ...Vs>` of `Boxed<tuple<...Us, ...Vs>>`. This discovers
 /// evidence; infer still performs every binding.
 pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bool {
     match ty {
-        Type::Named { arguments, .. } => arguments.iter().any(
-            |argument| matches!(argument, Argument::Type(ty) if has_tuple_equation(ty, generics)),
-        ),
+        // GEN-31 (proposed): a struct's arguments that expand a pack are
+        // an equation as a tuple's elements are.
+        Type::Named { arguments, .. } => arguments.iter().any(|argument| {
+            matches!(argument, Argument::Type(ty)
+                if expanded_pack(ty, generics).is_some() || has_tuple_equation(ty, generics))
+        }),
         Type::Tuple(elements) => elements.iter().any(|element| {
-            bare_parameter(element, generics)
-                .is_some_and(|index| matches!(generics[index].kind, GenericKind::Pack { .. }))
-                || has_tuple_equation(element, generics)
+            expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
         }),
         Type::List { element, .. } | Type::Nullable(element) => {
             has_tuple_equation(element, generics)
@@ -2536,8 +2714,9 @@ pub(super) fn tuple_pack_cardinality(
     pack.types
         .iter()
         .fold((0u64, Some(0u64)), |(low, high), ty| {
+            // GEN-30: `...list<Us>` stands for as many types as `...Us`.
             let bounds = match ty {
-                Type::Parameter { at, .. } => enclosing
+                Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => enclosing
                     .iter()
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
@@ -2588,7 +2767,7 @@ pub(super) fn tuple_pack_bindings(
         {
             let mut sources = Vec::new();
             for ty in types.iter() {
-                if let Type::Parameter { at, .. } = ty
+                if let Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } = ty
                     && enclosing.iter().any(|generic| {
                         generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
                     })
@@ -2667,16 +2846,51 @@ pub(super) fn infer(
                 ..
             },
         ) if (module, declaration) == (actual_module, actual_declaration) => {
-            for pair in arguments.iter().zip(actual_arguments) {
-                match pair {
-                    (Argument::Type(pattern), Argument::Type(actual)) => {
-                        infer(pattern, actual, generics, found);
-                    }
-                    (Argument::Constant(pattern), Argument::Constant(actual)) => {
-                        infer_constant(pattern, actual, generics, found);
-                    }
-                    _ => {}
+            let mut each = |pattern: &Argument, actual: &Argument| match (pattern, actual) {
+                (Argument::Type(pattern), Argument::Type(actual)) => {
+                    infer(pattern, actual, generics, found);
                 }
+                (Argument::Constant(pattern), Argument::Constant(actual)) => {
+                    infer_constant(pattern, actual, generics, found);
+                }
+                _ => {}
+            };
+            // GEN-31 (proposed): a struct's arguments that expand a pack
+            // are matched as a tuple's elements are. Those before the
+            // first expansion and after the last, a value among them, are
+            // matched one for one from the front and from the back.
+            let expands = |argument: &Argument| matches!(argument, Argument::Type(ty) if expanded_pack(ty, generics).is_some());
+            if let (Some(first), Some(last)) = (
+                arguments.iter().position(expands),
+                arguments.iter().rposition(expands),
+            ) {
+                let after = arguments.len() - last - 1;
+                let Some(middle) = actual_arguments
+                    .len()
+                    .checked_sub(after)
+                    .filter(|end| *end >= first)
+                else {
+                    return;
+                };
+                for (pattern, actual) in arguments[..first].iter().zip(actual_arguments) {
+                    each(pattern, actual);
+                }
+                for (pattern, actual) in arguments[last + 1..]
+                    .iter()
+                    .zip(&actual_arguments[middle..])
+                {
+                    each(pattern, actual);
+                }
+                if let (Some(patterns), Some(actuals)) = (
+                    types_of(&arguments[first..=last]),
+                    types_of(&actual_arguments[first..middle]),
+                ) {
+                    infer_tuple(&patterns, &actuals, generics, found);
+                }
+                return;
+            }
+            for (pattern, actual) in arguments.iter().zip(actual_arguments) {
+                each(pattern, actual);
             }
         }
         (Type::Tuple(patterns), Type::Tuple(actuals)) => {

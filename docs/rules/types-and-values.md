@@ -200,6 +200,12 @@ transpiler: partial
   and `hgl test --target hgraph` exits 2 with the test not run at the
   constructor, "a value made of connections". Direct graph construction is
   #1225, and the tuple of a constant and a connection in it #1327.
+- Holds a struct's field of a nullable bundled struct, `working: Order?`, in
+  its nominal bundle as hgraph's `Optional` of the struct's schema. Such a
+  struct is an atomic struct's whole value, `atomic<Book>` (#1894), a
+  struct connection whose field is a `TS<Optional<Order>>` child, an eval's
+  trace, a dictionary's atomic entry, and a window's and a fixed list's
+  element, and takes partial deltas, the nullable field's among them.
 - Left: Reports abstract temporal structs, structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with no position (#1173) or an atomic one, a tuple as a
@@ -208,9 +214,13 @@ transpiler: partial
   fields with composite entries and keyed fields with non-scalar keys), structural
   set and dictionary children of structs and tuples, list parts that are
   sets, dictionaries or atomic structs, nullable
-  aggregate connections outside a bundled struct whose fields (at any depth) are
-  scalars, enums, optional scalars or enums, nested structs or atomic structs
-  (TYPE-14, #965, #1234), non-scalar temporal keys, dictionary values outside
+  aggregate connections other than a bundled struct whose fields (at any depth)
+  are scalars, enums, optional scalars or enums, nested structs or atomic
+  structs, and a nonempty tuple whose positions (at any depth) are scalars other
+  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums,
+  such bundled structs, or tuples of these (TYPE-14, #965, #1234, #1777); a
+  nullable tuple with a collection or an atomic position is reported, and so is
+  a delta published to one, non-scalar temporal keys, dictionary values outside
   scalars, sets, dictionaries, windows, atomic structs and tuples of supported
   keyed forms, and a trace of a dictionary of atomic structs (TST-5, #1429). The family dispatch
   reports unsupported schemas, reads, writes, deltas, constants and traces.
@@ -357,12 +367,32 @@ transpiler: partial
   null, applies partial field deltas and refines in a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Writes a nullable tuple whose positions (at any depth) are scalars other
+  than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
+  other than those three,
+  bundled structs a nullable struct may hold, or tuples of these as one
+  endpoint, `TS<Optional<std::tuple<...>>>`, that replays, records, tests
+  against null in a graph, compares two whole by each position's selected
+  `==` with the test candidates in view (OPS-2), and refines in a graph and a
+  hook, and replays a recording kept in a `let`. It is published whole or
+  null: a delta a declaration or a user's generic instance publishes, or
+  writes as a trace cell, to it or to a value that holds one at any depth (a
+  tuple position, a list element, a dictionary value, a struct field), is
+  reported; core's `replay` yields a test's cells, each whole or null, and
+  the library publishes a delta that gives
+  every position as the whole value, one that gives none as no tick, and
+  fails on one that gives some (TYPE-16, #1777).
 - Left: a nullable of a struct with an optional struct field (deferred in
-  `bundle_field` and `nullable_struct_field`) or a list field (at any depth,
+  `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field), a refined read of one in a graph, and a
   connection of a struct given where its `S?` is expected (hgraph widens only a
-  `TS` source) are declined. Lifting T to `T?` is for a scalar and an enum. See
-  TYPE-3 for generic applications that would nest nullability.
+  `TS` source) are declined, as is a connection of a tuple given where its
+  `T?` is expected. A nullable of an empty tuple or of one with a collection
+  or an atomic position, a delta published to one or to a value that holds
+  one, or written as a trace cell, even one that leaves the nullable tuple
+  unchanged, and its `timezone`, `zoned_time` and `any` positions, optional
+  or not, are declined. Lifting T to `T?` is for a scalar and an
+  enum. See TYPE-3 for generic applications that would nest nullability.
 
 ## TYPE-15
 
@@ -380,13 +410,15 @@ transpiler: partial
 
 - Keeps null distinct from invalidity and silence in nullable scalar and enum
   connections. A supported bundle's absent optional field reads as null.
-- A graph's comparison of a nullable scalar connection with null publishes a
-  Boolean on each input publication, including a published null.
+- A graph's comparison of a nullable scalar or tuple connection with null
+  publishes a Boolean on each input publication, including a published null
+  (#1777).
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
-- Keeps a published null of a nullable struct, `Quote?`, apart from silence: it
-  replays and records a present value, a null, and a present value again.
+- Keeps a published null of a nullable struct, `Quote?`, or of a nullable
+  tuple apart from silence: it replays and records a present value, a null,
+  and a present value again (#1777).
 - Left: a nullable of a struct with an optional struct field or a list field
   (at any depth, including behind an atomic field), a graph's null test of a
   `Quote?` connection and its comparison of two are declined (#965, #1234). A

@@ -140,13 +140,8 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     ),
     (
         "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.pack_expansion",
-        "GEN-10: a pack in a generic struct result (#1334)",
-    ),
-    (
-        "hgl_spec/spec/language/generics-and-operators.md",
-        "examples.pack_patterns",
-        "GEN-30 to GEN-32: pack patterns, inference and keys (#1349–#1351)",
+        "examples.selection_specificity",
+        "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
     ),
     (
         "hgl_spec/spec/language/tests-and-eval.md",

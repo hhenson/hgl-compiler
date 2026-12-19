@@ -229,6 +229,7 @@ impl<'a> Typer<'a> {
                     ty: placed(ty, &own),
                     pack: None,
                     pack_bounds: (0, None),
+                    written_out: None,
                     type_pack: None,
                     listed: false,
                 }
@@ -265,6 +266,7 @@ impl<'a> Typer<'a> {
                     arguments,
                     mut found,
                     defaulted,
+                    type_packs,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
                 // GEN-13: a default the construction takes is of its
@@ -278,9 +280,26 @@ impl<'a> Typer<'a> {
                     (&[], &defaulted),
                     &mut found,
                 );
+                // GEN-31 (proposed), GEN-2: a pack a field binds gives
+                // the struct its types, in the pack's place among its
+                // arguments: `Columns(cells: ([1], ["a"]))` is
+                // `Columns<i64, str>`, and `Columns(cells: ())` takes none.
                 let found: Vec<Argument> = found
                     .into_iter()
-                    .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
+                    .enumerate()
+                    .flat_map(|(index, found)| {
+                        match type_packs.iter().find(|pack| pack.parameter == index) {
+                            Some(pack)
+                                if matches!(
+                                    read.generics[index].kind,
+                                    GenericKind::Pack { .. }
+                                ) =>
+                            {
+                                pack.types.iter().cloned().map(Argument::Type).collect()
+                            }
+                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                        }
+                    })
                     .collect();
                 (arguments, found)
             }
@@ -656,17 +675,10 @@ impl<'a> Typer<'a> {
                 let borrowed =
                     slot.is_some_and(|index| matches!(slots[index].ty, Type::Endpoint(_)));
                 let entry = if borrowed {
-                    self.borrow_forwarded_entry(entry, input)
+                    self.borrow_forwarded_entry(entry, input.as_ref())
                 } else {
-                    if let Some(input) = input {
-                        // FN-19: an ordinary slot reads its matched payload.
-                        self.pack_input_read(
-                            input,
-                            Some(key.clone()),
-                            value.view(),
-                            super::children::read_whole_all_valid(&entry.ty),
-                        );
-                        self.signal_read(input, entry.at, Some((&entry.ty, value.text())));
+                    if let Some(input) = &input {
+                        self.read_forwarded_entry(input, &key, &entry, &value);
                     }
                     entry
                 };
@@ -714,6 +726,16 @@ impl<'a> Typer<'a> {
             }
         }
         for index in [positional_pack, named_pack].into_iter().flatten() {
+            if let Some(caller) = slots[index].written_out
+                && !computed
+            {
+                self.check_written_out_count(
+                    list,
+                    slots[index].name,
+                    caller,
+                    &pack_locations[index],
+                );
+            }
             let (minimum, maximum) = slots[index].pack_bounds;
             self.check_pack_count(
                 list,
@@ -760,24 +782,61 @@ impl<'a> Typer<'a> {
         {
             given[maximum as usize]
         } else if count < minimum {
-            list.list_site()
-                .and_then(|site| {
-                    list.store
-                        .origin(site)
-                        .tokens
-                        .iter()
-                        .find_map(|(role, token)| {
-                            (*role == crate::body::TokenRole::Close).then_some(token)
-                        })
-                })
-                .map_or_else(
-                    || list.list_at(),
-                    |token| Location::new(self.env.file, token.span),
-                )
+            self.closing_at(list)
         } else {
             return;
         };
         self.check_pack_count_at(at, name, (minimum, maximum), count);
+    }
+
+    /// The closing parenthesis of a call's argument list `list`.
+    fn closing_at(&self, list: &SourceUse) -> Location {
+        list.list_site()
+            .and_then(|site| {
+                list.store
+                    .origin(site)
+                    .tokens
+                    .iter()
+                    .find_map(|(role, token)| {
+                        (*role == crate::body::TokenRole::Close).then_some(token)
+                    })
+            })
+            .map_or_else(
+                || list.list_at(),
+                |token| Location::new(self.env.file, token.span),
+            )
+    }
+
+    /// GEN-29a (proposed), condition 3: arguments written out for a
+    /// callee's pack whose written types expand a pack of the caller's
+    /// are as many as it holds for every pack the caller may be given,
+    /// from `least` to `greatest`. One beyond the least rejects at that
+    /// argument, and fewer than the greatest at the closing parenthesis.
+    pub(super) fn check_written_out_count(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        (least, greatest): (u64, Option<u64>),
+        given: &[Location],
+    ) {
+        let count = given.len() as u64;
+        let at = if count > least {
+            given[least as usize]
+        } else if greatest.is_none_or(|greatest| count < greatest) {
+            self.closing_at(list)
+        } else {
+            return;
+        };
+        let greatest = greatest.map_or_else(|| "any number".to_string(), |most| most.to_string());
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::PACK_CARDINALITY,
+            at,
+            format!(
+                "the pack `{name}` may hold from {least} to {greatest} types, and {count} written out are not as many for every one of those"
+            ),
+            "GEN-29",
+        ));
     }
 
     /// Check a pack whose argument count became known in an instance (GEN-10).
@@ -1099,6 +1158,10 @@ pub(super) struct Slot<'a> {
     pub(super) pack: Option<Pack>,
     /// How many arguments the pack takes (GEN-10).
     pub(super) pack_bounds: (u64, Option<u64>),
+    /// Where the types a call writes for the pack expand a pack of the
+    /// caller's, the least and the greatest that pack may hold: the
+    /// arguments written out are as many for each (GEN-29a).
+    pub(super) written_out: Option<(u64, Option<u64>)>,
     /// The generic parameter of a heterogeneous pack, when it has one.
     pub(super) type_pack: Option<usize>,
     /// True for a parameter of a `const fn`: a trace given to it is the

@@ -594,7 +594,7 @@ fn a_type_that_grows_at_every_parent_is_not_built() {
 fn a_parents_pack_is_not_one_argument() {
     let checked = module(concat!(
         "struct Row<...Us> { width: i64 }\n",
-        "abstract struct Base<T, ...Ts> {\n    first: T\n    rest: Row<Ts>\n}\n",
+        "abstract struct Base<T, ...Ts> {\n    first: T\n    rest: Row<...Ts>\n}\n",
         "struct Child : Base<i64, str, f64> {\n    first: i64\n    rest: Row<str, f64>\n}\n",
         "struct Wrong : Base<i64, str> { first: str }\n",
     ));
@@ -615,7 +615,7 @@ fn what_is_not_worked_out_is_no_conflict() {
         "abstract struct Floats { item: Box<1.0> }\n",
         "struct Same : Floats { item: Box<1.00> }\n",
         "abstract struct Pair<A, B> {\n    first: A\n    second: B\n}\n",
-        "struct Forwarded<...Ts{0}> : Pair<Ts, i64, str> {\n    first: i64\n    second: str\n}\n",
+        "struct Forwarded<...Ts{0}> : Pair<...Ts, i64, str> {\n    first: i64\n    second: str\n}\n",
         "struct Plain : Pair<i64, str> { first: str }\n",
     ));
     assert_eq!(
@@ -997,12 +997,12 @@ fn a_descendant_is_held_by_the_application_it_inherits_from() {
         // GEN-10: a pack passed on stands for the arguments between
         // those before it and those after, as many as it admits.
         "struct Row<...Ts> { width: i64 }\n",
-        "struct Packed<...Us> : Base<Row<Us, i64>> { packed: Base<Row<str, f64, i64>> }\n",
-        "struct Ended<...Us> : Base<Row<Us, i64>> { other: Base<Row<str, f64>> }\n",
-        "struct Counted<...Us{2}> : Base<Row<Us>> { other: Base<Row<str>> }\n",
+        "struct Packed<...Us> : Base<Row<...Us, i64>> { packed: Base<Row<str, f64, i64>> }\n",
+        "struct Ended<...Us> : Base<Row<...Us, i64>> { other: Base<Row<str, f64>> }\n",
+        "struct Counted<...Us{2}> : Base<Row<...Us>> { other: Base<Row<str>> }\n",
         "abstract struct Wide<...Ts> { width: i64 }\n",
-        "struct Two<...Us{2}> : Wide<Us> { two: Wide<i64, str> }\n",
-        "struct Triple<...Us{2}> : Wide<Us> { other: Wide<i64, str, f64> }\n",
+        "struct Two<...Us{2}> : Wide<...Us> { two: Wide<i64, str> }\n",
+        "struct Triple<...Us{2}> : Wide<...Us> { other: Wide<i64, str, f64> }\n",
         // EXPR-1: parentheses select grouping, and a literal is the
         // same inside them.
         "struct Flag<const B: bool> { width: i64 }\n",
@@ -1032,8 +1032,8 @@ fn a_descendant_is_held_by_the_application_it_inherits_from() {
             "m.hgl:21:47 type/field.recursive TYPE-6",
             "m.hgl:23:35 type/field.recursive TYPE-6",
             "m.hgl:26:35 type/field.recursive TYPE-6",
-            "m.hgl:29:45 type/field.recursive TYPE-6",
-            "m.hgl:33:35 type/field.recursive TYPE-6",
+            "m.hgl:29:48 type/field.recursive TYPE-6",
+            "m.hgl:33:38 type/field.recursive TYPE-6",
             "m.hgl:36:37 type/field.recursive TYPE-6",
             "m.hgl:38:36 type/field.recursive TYPE-6",
             "m.hgl:40:32 type/field.recursive TYPE-6",
@@ -1081,12 +1081,12 @@ fn a_pack_is_placed_among_arguments_partly_known() {
         "abstract struct Base<T> { value: T }\n",
         "abstract struct Middle<A, B, C, D> : Base<list<C>> { rest: tuple<A, B, D> }\n",
         // The two types of `Us` are `A` and `B`, so `C` is `str`.
-        "struct Child<...Us{2}> : Middle<Us, str, i64> { next: Base<list<str>> }\n",
-        "struct Other<...Us{2}> : Middle<Us, i64, str> { next: Base<list<str>> }\n",
+        "struct Child<...Us{2}> : Middle<...Us, str, i64> { next: Base<list<str>> }\n",
+        "struct Other<...Us{2}> : Middle<...Us, i64, str> { next: Base<list<str>> }\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:4:49 type/field.recursive TYPE-6"]
+        ["m.hgl:4:52 type/field.recursive TYPE-6"]
     );
 }
 
