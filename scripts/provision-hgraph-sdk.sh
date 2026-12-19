@@ -285,7 +285,7 @@ main() {
     # A checkout's .git is a directory, or a file naming the Git directory
     # elsewhere (a linked worktree, a clone with --separate-git-dir): either
     # way its HEAD and tag are checked (hgl-compiler#1800).
-    if [[ -e $source/.git ]]; then
+    if [[ -e $source/.git || -L $source/.git ]]; then
         commit=$(git -C "$source" rev-parse --verify --quiet 'HEAD^{commit}') ||
             fail "$source has a .git, and Git reads no HEAD commit from it"
         tagged=$(git -C "$source" rev-parse "refs/tags/$tag^{commit}") || fail "$source has no tag $tag"

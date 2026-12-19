@@ -565,6 +565,16 @@ fn a_checkout_with_a_git_file_is_checked_as_a_checkout() {
     assert!(said.contains("Git reads no HEAD commit"), "{said}");
     assert!(!said.contains(" ran"), "{said}");
 
+    // A `.git` that is a dangling link is refused the same way, not taken for
+    // an archive.
+    let dangling = archive(root.path(), "dangling", "the tag's node\n");
+    std::os::unix::fs::symlink(root.path().join("no-such-git"), dangling.join(".git")).unwrap();
+    let output = run("sdk-dangling", &dangling, &[("HGL_HGRAPH_COMMIT", &commit)]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("Git reads no HEAD commit"), "{said}");
+    assert!(!said.contains(" ran"), "{said}");
+
     // A Git-free archive of the tag's files is built with its commit given,
     // and refused without it.
     let staged = root.path().join("staged");
@@ -638,13 +648,29 @@ fn words(bytes: &[u8]) -> String {
         .join(" ")
 }
 
+/// Whether `cmake` runs on `PATH`: the configure test needs it, and skips
+/// without it.
+fn cmake_runs() -> bool {
+    Command::new("cmake")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 /// CMake's `if` takes a path ending in `-NOTFOUND` as false, so the runtime
-/// tests its SDK and dependency prefixes as strings. A prefix of that
-/// suffix that exists is checked as any other: here, with no stamp, it is
-/// refused at the stamp, not as unnamed. A prefix not named at all is still
-/// refused as unnamed (hgl-compiler#1804).
+/// tests its SDK and dependency prefixes as strings. A prefix of that suffix
+/// that exists is not refused as unnamed: it goes on to a later check, the
+/// stamp or the compiler the runtime needs (GCC 15, Apple clang 21), which
+/// this test accepts whichever host runs it. A prefix not named at all, empty
+/// SDK or empty dependency prefix, is still refused as unnamed
+/// (hgl-compiler#1804). Without CMake on `PATH` the test returns early, and
+/// says so on standard error.
 #[test]
 fn a_prefix_ending_in_notfound_is_checked_as_any_other() {
+    if !cmake_runs() {
+        eprintln!("skipped: no cmake on PATH; the runtime's prefix checks did not run");
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let sdk = root.join("sdk-NOTFOUND");
@@ -660,15 +686,25 @@ fn a_prefix_ending_in_notfound_is_checked_as_any_other() {
         let output = configure_runtime(root, name, sdk, deps);
         let said = words(&output.stderr);
         assert!(!output.status.success(), "{name}: {said}");
-        assert!(said.contains("holds no hgl-sdk.txt"), "{name}: {said}");
         assert!(!said.contains("must name"), "{name}: {said}");
+        assert!(
+            said.contains("holds no hgl-sdk.txt")
+                || said.contains("needs GCC 15 or later")
+                || said.contains("needs Apple clang 21 or later"),
+            "{name}: {said}"
+        );
     }
 
-    let output = configure_runtime(root, "unnamed", &plain, Path::new(""));
-    let said = words(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(
-        said.contains("must name the hgraph SDK and its dependencies"),
-        "{said}"
-    );
+    for (name, sdk, deps) in [
+        ("unnamed-sdk", Path::new(""), plain.as_path()),
+        ("unnamed-deps", plain.as_path(), Path::new("")),
+    ] {
+        let output = configure_runtime(root, name, sdk, deps);
+        let said = words(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(
+            said.contains("must name the hgraph SDK and its dependencies"),
+            "{name}: {said}"
+        );
+    }
 }

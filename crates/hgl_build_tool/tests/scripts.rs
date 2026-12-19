@@ -3,6 +3,10 @@
 //! unpacks either (hgl-compiler#1819). The function is taken from that script
 //! as written, so the test runs the code the release check runs.
 
+// The helper runs under Bash and a digest tool, which Windows need not provide
+// (#1914), so the whole file is Unix-only, as hgraph_commit.rs is.
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
