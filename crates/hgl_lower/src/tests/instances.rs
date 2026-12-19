@@ -437,8 +437,8 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "operator list_result<T, R>(value: T) -> R\n",
             "impl const fn list_result<U>(value: U) -> list<U> => []\n",
             // Omitted zero-minimum trailing pack stays open; written pack materializes.
-            "const fn omitted_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
-            "const fn written_pack<T, ...Ts>(value: tuple<Ts>) -> i64 => 0\n",
+            "const fn omitted_pack<T, ...Ts>(value: tuple<...Ts>) -> i64 => 0\n",
+            "const fn written_pack<T, ...Ts>(value: tuple<...Ts>) -> i64 => 0\n",
             // Inherited-parent struct parameter widening (GEN-5, TYPE-3) in parameter
             // direction only (not reversed in result direction), and `any` candidate result.
             "abstract struct Base { x: i64 }\n",

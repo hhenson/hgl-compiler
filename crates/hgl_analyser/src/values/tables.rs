@@ -292,6 +292,7 @@ pub(super) fn project_instance(
                 CallArguments {
                     at: call.at,
                     arguments,
+                    declined: call.declined.clone(),
                 },
             )
         })
@@ -391,6 +392,7 @@ pub(super) fn project_operand<R>(
                         .iter()
                         .map(|(at, argument)| (*at, crate::instance::placed(argument, map)))
                         .collect(),
+                    declined: call.declined.clone(),
                 },
             )
         })
