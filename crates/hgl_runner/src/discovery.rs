@@ -25,8 +25,9 @@
 //! scope so taken holds what each of its modules imports. Another
 //! module's tests and documentation examples (SDOC-9) are its own (TST-1)
 //! and are left out, but for those that use the store or give a
-//! candidate: an option is one kind in every candidate (GEN-6). The cases
-//! are checked on several threads.
+//! candidate: an option is one kind in every candidate (GEN-6). A file's
+//! examples stay or go together, as the analyser reads them as one. The
+//! cases are checked on several threads.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -238,10 +239,12 @@ impl Discovery {
                 // the store stays: its keys are the program's (TIME-8).
                 // So does one with a candidate: an option has one kind in
                 // a module's candidates and its tests' (GEN-6). An example
-                // is a test (SDOC-9), and is kept or left out as one.
+                // is a test (SDOC-9). The analyser reads a file's examples
+                // as one tree, so they are kept or left out together.
                 if other_module {
-                    file.examples
-                        .retain(|example| meets_other_modules(&example.test));
+                    if !examples_meet_other_modules(parsed) {
+                        file.examples.clear();
+                    }
                     file.omit.extend(
                         parsed
                             .root
@@ -447,10 +450,7 @@ impl Discovery {
         files.iter().zip(&self.scopes).any(|(parsed, of)| {
             !scope.takes(of)
                 || (scope.other_module(of)
-                    && (parsed
-                        .examples
-                        .iter()
-                        .any(|example| !meets_other_modules(&example.test))
+                    && ((!parsed.examples.is_empty() && !examples_meet_other_modules(parsed))
                         || parsed.root.descendants().any(|node| {
                             ast::TestDecl::cast(node.clone()).is_some()
                                 && !parsed.omit.contains(&node.span())
@@ -720,6 +720,16 @@ fn meets_other_modules(test: &hgl_parser::SyntaxNode) -> bool {
         || test
             .descendants()
             .any(|node| candidate_name(&node).is_some())
+}
+
+/// Whether another module's case meets one of `parsed`'s documentation
+/// examples, as [`meets_other_modules`] says of a test (SDOC-9), and so
+/// meets them all: they are one tree to the analyser.
+fn examples_meet_other_modules(parsed: &ParsedFile) -> bool {
+    parsed
+        .examples
+        .iter()
+        .any(|example| meets_other_modules(&example.test))
 }
 
 /// Whether `text` may use the global store (TIME-8, CAP-6): it names

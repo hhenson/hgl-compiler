@@ -74,7 +74,8 @@ case is checked with its own group, core and the global groups; a case
 of core or of a global group, with the whole program. Tests and
 documentation examples of the other modules are left out, as they are
 private to their module (TST-1). A test or example that may use the
-store or gives a candidate stays (TIME-8, GEN-6). The links
+store or gives a candidate stays (TIME-8, GEN-6); a file's examples are
+one tree to the analyser, and stay together when one of them does. The links
 are read from the syntax, and more is taken than is needed. The surviving
 source of each scope is analysed once, in the tests' view; a scope that is
 the whole program reuses the surviving source's analysis. Its cases are

@@ -655,7 +655,9 @@ fn a_case_meets_another_modules_test_candidate() {
 }
 
 /// GEN-6, SDOC-9: a documentation example is a test, so one that gives a
-/// candidate is kept beside another module's case, as such a test is.
+/// candidate is kept beside another module's case, as such a test is. The
+/// file's examples are read as one tree and kept together, the plain ones
+/// with the other.
 #[test]
 fn a_case_meets_another_modules_example_candidate() {
     let (status, stdout, stderr) = check_files(
@@ -665,6 +667,10 @@ fn a_case_meets_another_modules_example_candidate() {
                 "a.hgl",
                 concat!(
                     "module demo.a\n\n",
+                    "/** One.\n\nExamples:\n    ```hgl\n    assert one() == 1\n    ```\n*/\n",
+                    "export const fn one() -> i64 => 1\n\n",
+                    "/** Two.\n\nExamples:\n    ```hgl\n    assert two() == 2\n    ```\n*/\n",
+                    "export const fn two() -> i64 => 2\n\n",
                     "/** Tastes a value.\n\nExamples:\n    ```hgl\n",
                     "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
                     "    assert true\n    ```\n*/\n",
