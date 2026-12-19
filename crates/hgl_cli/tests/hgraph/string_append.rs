@@ -66,9 +66,76 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
     assert!(written.contains("text_hgl = ::hglrt::add__str_str(text_hgl, ::hgraph::Str{\"+\"});"));
 }
 
+/// The only `for` loop of an emitted C++ function: its header (up to the
+/// first `)`), its body between the matching braces, and
+/// the function's text outside the loop. The bodies read here hold no
+/// brace inside a string literal, so counting braces finds the loop's end.
+#[cfg(feature = "nightly")]
+fn only_loop(function: &str) -> (&str, &str, String) {
+    assert_eq!(function.matches("for (").count(), 1, "{function}");
+    let at = function.find("for (").unwrap();
+    let header_end = at + function[at..].find(')').unwrap();
+    let open = header_end + function[header_end..].find('{').unwrap();
+    let mut depth = 0;
+    let close = function[open..]
+        .char_indices()
+        .find_map(|(offset, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(open + offset)
+        })
+        .unwrap_or_else(|| panic!("{function}"));
+    let header = &function[at..header_end];
+    let outside = format!("{}{}", &function[..at], &function[close + 1..]);
+    (header, &function[open + 1..close], outside)
+}
+
+/// Whether `statement` passes `variable` to an instance of Core's
+/// `collection_text_member`, whose mangled namespace is
+/// `collection_text_member_...` or, for a nullable member,
+/// `collection_1text_1member_...`.
+#[cfg(feature = "nightly")]
+fn converts_member(statement: &str, variable: &str) -> bool {
+    statement
+        .match_indices(&format!("({variable})"))
+        .any(|(at, _)| {
+            let call = statement[..at].rsplit(' ').next().unwrap_or("");
+            let (namespace, _) = call.rsplit_once("::of_").unwrap_or(("", ""));
+            let segment = namespace.rsplit("::").next().unwrap_or("");
+            segment.starts_with("collection_text_member_")
+                || segment.starts_with("collection_1text_1member_")
+        })
+}
+
+/// The checks of `core_collection_conversions_append_in_place` tell a
+/// gather that appends an empty string per member from one that appends
+/// the member's conversion, and a join whose appends follow its loop from
+/// one whose appends are inside it.
+#[cfg(feature = "nightly")]
+#[test]
+fn the_append_checks_reject_an_empty_part_and_an_append_after_the_loop() {
+    let gathered = "for (const auto& item_hgl : value_hgl) {\n\
+        parts.emplace_back(::a::collection_text_member_T_hgl_d1_::of_i64_hgl(item_hgl));\n}";
+    let (_, body, _) = only_loop(gathered);
+    assert!(converts_member(body, "item_hgl"));
+    let empty = "for (const auto& item_hgl : value_hgl) {\n\
+        parts.emplace_back(::hgraph::Str{\"\"});\n}";
+    let (_, body, _) = only_loop(empty);
+    assert!(!converts_member(body, "item_hgl"));
+    let after = "for (const ::hgraph::Str& piece_hgl : pack_hgl)\n{\n    prefix_hgl = separator_hgl;\n}\n\
+        text_hgl.append(prefix_hgl);\ntext_hgl.append(piece_hgl);\n";
+    let (_, body, outside) = only_loop(after);
+    assert!(!body.contains("text_hgl.append(piece_hgl);"));
+    assert!(outside.contains(".append("));
+}
+
 /// FMT-5: each ordinary Core collection conversion gathers its parts in
-/// one traversal and joins them, with no text of its own that grows in the
-/// traversal, and the join appends each piece to one buffer in place.
+/// one traversal that appends, in place, each member's own conversion,
+/// with no text of its own; the join appends each piece to one buffer in
+/// place, inside its loop.
 #[cfg(feature = "nightly")]
 #[test]
 fn core_collection_conversions_append_in_place() {
@@ -113,17 +180,36 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
         let (candidate, _) = candidate
             .split_once("\n}  // namespace")
             .unwrap_or_else(|| panic!("{candidate}"));
-        assert_eq!(candidate.matches("for (").count(), 1, "{candidate}");
         assert!(!candidate.contains("text_hgl"), "{candidate}");
+        let (header, body, outside) = only_loop(candidate);
+        // The gather traversal's one in-place append, of a list
+        // comprehension or of `append(parts, ...)`.
+        let appends: Vec<&str> = body
+            .lines()
+            .filter(|line| {
+                line.contains(".emplace_back(")
+                    || line.contains("fn_append<::hgraph::Str>(parts_hgl, ")
+            })
+            .collect();
+        assert_eq!(appends.len(), 1, "{body}");
+        assert!(!outside.contains(".emplace_back("), "{candidate}");
+        assert!(!outside.contains("fn_append<"), "{candidate}");
+        // Each loop variable, a dictionary's key and value both, is
+        // converted by the member conversion in that append.
+        let (declaration, _) = header.split_once(" : ").unwrap();
+        let declaration = declaration.replace("[[maybe_unused]] ", "");
+        let variables: Vec<&str> = match declaration.split_once('[') {
+            Some((_, names)) => names.trim_end_matches(']').split(", ").collect(),
+            None => vec![declaration.rsplit(['&', ' ']).next().unwrap()],
+        };
+        assert!(!variables.is_empty(), "{header}");
+        for variable in variables {
+            assert!(converts_member(appends[0], variable), "{variable}: {body}");
+        }
         assert!(
-            candidate.contains(".emplace_back(")
-                || candidate.contains("fn_append<::hgraph::Str>(parts_hgl, "),
-            "{candidate}"
-        );
-        assert!(
-            candidate.contains(join)
-                || candidate.contains("collection_text_set_parts_hgl(parts_hgl)")
-                || candidate.contains("collection_text_dict_parts_hgl(parts_hgl)"),
+            outside.contains(join)
+                || outside.contains("collection_text_set_parts_hgl(parts_hgl)")
+                || outside.contains("collection_text_dict_parts_hgl(parts_hgl)"),
             "{candidate}"
         );
         conversions += 1;
@@ -143,8 +229,10 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
         .split_once("// join{separator: str = ...}(pieces: ...list<str>)")
         .unwrap_or_else(|| panic!("{core}"));
     let (joined, _) = joined.split_once("return text_hgl;").unwrap();
-    assert!(joined.contains("text_hgl.append(prefix_hgl);"), "{joined}");
-    assert!(joined.contains("text_hgl.append(piece_hgl);"), "{joined}");
+    let (_, body, outside) = only_loop(joined);
+    assert!(body.contains("text_hgl.append(prefix_hgl);"), "{body}");
+    assert!(body.contains("text_hgl.append(piece_hgl);"), "{body}");
+    assert!(!outside.contains(".append("), "{joined}");
     assert!(!joined.contains("add__str_str"), "{joined}");
 }
 
