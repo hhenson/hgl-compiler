@@ -219,6 +219,38 @@ ${CMAKE_MATCH_1}|${CMAKE_MATCH_2}]\n")
     note_targets(before)
     find_package(hglrt CONFIG QUIET ${HGLRT_ARGUMENTS})
     note_targets(defined)
+    # Not compared with before: the consumer's own search for Threads may
+    # cache it, and that stays done.
+    string(APPEND said "cached Threads_DIR [$CACHE{Threads_DIR}]\n")
+    file(GLOB threads_redirects RELATIVE "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}"
+        "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/threads-config*.cmake")
+    string(APPEND said "after Threads [${Threads_DIR}|${Threads_CONFIG}|${Threads_CONSIDERED_CONFIGS}|\
+${Threads_CONSIDERED_VERSIONS}|${Threads_VERSION}|${Threads_VERSION_COUNT}] redirects [${threads_redirects}]\n")
+    # Which of these are bound to a variable, apart from a cache entry of
+    # the name: the entry is changed for a moment to see which is read.
+    set(normals "")
+    foreach(variable Threads_DIR Threads_CONFIG Threads_VERSION Threads_VERSION_COUNT
+            Threads_CONSIDERED_VERSIONS)
+        set(read "${${variable}}")
+        set(bound FALSE)
+        if(NOT DEFINED ${variable})
+        elseif(NOT DEFINED CACHE{${variable}})
+            set(bound TRUE)
+        else()
+            set(entry "$CACHE{${variable}}")
+            set_property(CACHE ${variable} PROPERTY VALUE "${entry}-probe")
+            if(NOT "${${variable}}" STREQUAL "${entry}-probe")
+                set(bound TRUE)
+            endif()
+            set_property(CACHE ${variable} PROPERTY VALUE "${entry}")
+        endif()
+        if(bound)
+            string(APPEND normals " ${variable}=${read}")
+        else()
+            string(APPEND normals " ${variable}")
+        endif()
+    endforeach()
+    string(APPEND said "normals [${normals} ]\n")
     if(hglrt_FOUND)
         string(APPEND said "found
 ")
@@ -938,6 +970,89 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     assert!(said.contains("found\n"), "Threads required again: {said}");
 
+    // A redirect sees the consumer's module path, Threads being asked once
+    // all the same. hglrt's redirect for Threads is gone after it, and the
+    // consumer's Threads_DIR and Threads_ variables are as they were, under
+    // CMP0126 NEW and unset (#1838).
+    let sentinel = format!(
+        "set(CMAKE_MODULE_PATH sentinel)\nset(Threads_DIR normal)\n\
+         set(Threads_CONSIDERED_VERSIONS kept)\n{}",
+        redirected(
+            "fmt",
+            "if(\"${CMAKE_MODULE_PATH}\" STREQUAL \"sentinel\")\n@\nendif()"
+        )
+    );
+    for given in [vec![], vec!["-DCONSUMER_MINIMUM=3.20".to_string()]] {
+        let said = optional_with(false, &given, Some(&sentinel));
+        for part in [
+            "found\n",
+            "cached Threads_DIR []\n",
+            "after Threads [normal|||kept||] redirects []\n",
+        ] {
+            assert!(
+                said.contains(part),
+                "fmt redirect on the consumer's module path, {given:?}: no `{part}` in {said}"
+            );
+        }
+    }
+    // A config file of the consumer's that answers its search answers each
+    // search: no redirect of hglrt's is put ahead of it.
+    let config_threads = root.join("config-threads");
+    let config_ran = root.join("config-threads.txt");
+    let _ = std::fs::remove_file(&config_ran);
+    std::fs::create_dir(&config_threads).unwrap();
+    std::fs::write(
+        config_threads.join("ThreadsConfig.cmake"),
+        format!(
+            "file(APPEND \"{}\" \"ran\\n\")\n\
+             if(NOT TARGET Threads::Threads)\nadd_library(Threads::Threads INTERFACE IMPORTED)\nendif()\n",
+            config_ran.display()
+        ),
+    )
+    .unwrap();
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)\n\
+             set(Threads_DIR \"{}\" CACHE PATH \"\")\n",
+            config_threads.display()
+        )),
+    );
+    let config = config_threads.join("ThreadsConfig.cmake");
+    assert!(
+        said.contains("found\n")
+            && said.contains(&format!("|{}|", config.display()))
+            && said.contains("redirects []\n"),
+        "Threads from the consumer's config file: {said}"
+    );
+    let ran = std::fs::read_to_string(&config_ran).unwrap();
+    assert!(
+        ran.lines().count() > 1,
+        "the consumer's config file answered {} search(es): {said}",
+        ran.lines().count()
+    );
+    // With a module of the consumer's on that path, a redirect that asks
+    // for Threads again is answered as the consumer was, once.
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "list(PREPEND CMAKE_MODULE_PATH \"{0}\")\n{1}",
+            once_threads.display(),
+            redirected(
+                "fmt",
+                &format!(
+                    "if(\"${{CMAKE_MODULE_PATH}}\" STREQUAL \"{}\")\n@\nendif()\n\
+                     find_package(Threads REQUIRED)",
+                    once_threads.display()
+                )
+            )
+        )),
+    );
+    assert!(
+        said.contains("found\n"),
+        "fmt redirect asking for Threads, on the consumer's module: {said}"
+    );
+
     // The recorded simdjson, saying it is another once it is loaded.
     stopped(
         "simdjson redirect saying 99.0.0",
@@ -1092,6 +1207,80 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/linked.txt" CONTENT "${linked}")
     );
     let said = optional_after(false, Some(&threads_redirect(gives_threads)));
     assert!(said.contains("found\n"), "Threads redirect: {said}");
+
+    // Threads_CONFIG is the consumer's search's where that search set or
+    // unset it, and the consumer's own where it did neither: a variable and
+    // a cache entry of the name are told apart (#1838). A config search that
+    // does not answer unsets it, ahead of a module or alone.
+    let stale_config = "set(Threads_CONFIG stale)\n";
+    for (what, script, found) in [
+        (
+            "config search before a module",
+            format!("set(CMAKE_FIND_PACKAGE_PREFER_CONFIG TRUE)\n{stale_config}"),
+            true,
+        ),
+        (
+            "Threads redirect finding none",
+            format!(
+                "{stale_config}{}",
+                threads_redirect("set(Threads_FOUND FALSE)\n")
+            ),
+            false,
+        ),
+    ] {
+        let said = optional_after(false, Some(&script));
+        assert!(
+            said.contains("found\n") == found && said.contains(" Threads_CONFIG "),
+            "Threads_CONFIG after a {what}: {said}"
+        );
+    }
+    // A cache entry that names a config file does not say that one
+    // answered: the module answers, once, and the entry is read after.
+    let said = optional_after(
+        false,
+        Some(&format!(
+            "set(Threads_CONFIG /stale/ThreadsConfig.cmake CACHE FILEPATH \"\")\n\
+             list(PREPEND CMAKE_MODULE_PATH \"{}\")\n",
+            once_threads.display()
+        )),
+    );
+    assert!(
+        said.contains("found\n")
+            && said.contains("|/stale/ThreadsConfig.cmake|")
+            && said.contains(" Threads_CONFIG "),
+        "a cached Threads_CONFIG, the consumer's module answering: {said}"
+    );
+    // A variable beside an empty entry stays.
+    let said = optional_after(
+        false,
+        Some("set(Threads_CONFIG \"\" CACHE FILEPATH \"\")\nset(Threads_CONFIG kept)\n"),
+    );
+    assert!(
+        said.contains("found\n") && said.contains(" Threads_CONFIG=kept "),
+        "Threads_CONFIG beside an empty cache entry: {said}"
+    );
+    // A variable alike to its cache entry, which the import may unbind, is
+    // bound again, and a cache entry alone is left alone, under CMP0126 NEW
+    // and unset.
+    let alike_and_alone = "set(Threads_DIR same CACHE PATH \"\")\nset(Threads_DIR same)\n\
+                           set(Threads_VERSION 1.0 CACHE STRING \"\")\nset(Threads_VERSION 1.0)\n\
+                           set(Threads_VERSION_COUNT 3 CACHE STRING \"\")\n\
+                           set(Threads_CONSIDERED_VERSIONS listed CACHE STRING \"\")\n";
+    for given in [vec![], vec!["-DCONSUMER_MINIMUM=3.20".to_string()]] {
+        let said = optional_with(false, &given, Some(alike_and_alone));
+        for part in [
+            "found\n",
+            "cached Threads_DIR [same]\n",
+            "normals [ Threads_DIR=same Threads_CONFIG Threads_VERSION=1.0 Threads_VERSION_COUNT \
+             Threads_CONSIDERED_VERSIONS ]\n",
+        ] {
+            assert!(
+                said.contains(part),
+                "Threads_ variables alike to and apart from their cache entries, {given:?}: \
+                 no `{part}` in {said}"
+            );
+        }
+    }
 
     // A name may be bound to a variable and a cache entry at once, to the
     // same value or not. What a redirect then reads, also after it has
