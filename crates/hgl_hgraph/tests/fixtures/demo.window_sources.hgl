@@ -1,0 +1,18 @@
+module demo.window_sources
+
+# A source whose result is a window of a struct (TIME-7: "A result of
+# `rolling_window<V, Max, Min>` takes a V, which arrives"; TYPE-11), and an
+# eval of it. Each yield is one arrival, a `Quote`, not an
+# `atomic_trace<Quote>`. Its goldens are under
+# `tests/goldens/demo.window_sources`.
+struct Quote { bid: f64
+ ask: f64 }
+
+fn quotes() -> rolling_window<Quote, 3> {
+    yield 1s: Quote(bid: 1.0, ask: 2.0)
+    yield 2s: Quote(bid: 2.0, ask: 3.0)
+}
+
+test window_of_structs {
+    assert eval quotes() == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 3.0)]
+}

@@ -441,9 +441,14 @@ impl Emitter<'_> {
         // TST-6: a dense trace; TST-7: a timed one, each cell with its key.
         if cells.iter().all(|cell| cell.time.is_none()) {
             let mut written_cells = Vec::new();
-            for Cell { value: cell, .. } in cells {
+            for Cell {
+                value: cell,
+                publication,
+                ..
+            } in cells
+            {
                 written_cells.push(match cell {
-                    Some(cell) => self.trace_cell(scope, ty, cell),
+                    Some(cell) => self.trace_cell(scope, ty, cell, *publication),
                     None => "::std::nullopt".to_string(),
                 });
             }
@@ -458,7 +463,7 @@ impl Emitter<'_> {
                 return self.missing(value.at, "this timed trace");
             };
             let key = self.expression(scope, time);
-            let published = self.trace_cell(scope, ty, published);
+            let published = self.trace_cell(scope, ty, published, cell.publication);
             entries.push(format!("{{{library}::TraceKey{{{key}}}, {published}}}"));
         }
         format!("{library}::Timed<{written}>{{{{{}}}}}", entries.join(", "))
