@@ -159,9 +159,9 @@ the job the way the design needs is dropped.
 
 | Crate | Used by | For |
 | --- | --- | --- |
-| `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text |
+| `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
-| `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, API documentation, native build records and release metadata as JSON |
+| `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, progress events, API documentation, native build records and release metadata as JSON |
 | `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | runner case rows and the release's path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |

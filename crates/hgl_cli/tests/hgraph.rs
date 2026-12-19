@@ -64,6 +64,8 @@ mod nullable_struct_fields;
 mod parent_order;
 #[path = "hgraph/part_equality.rs"]
 mod part_equality;
+#[path = "hgraph/progress.rs"]
+mod progress;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
@@ -91,9 +93,9 @@ mod window_values;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 
-use common::{argument, scratch, text, write};
+use common::{argument, hgl_in, scratch, text, write};
 
 /// A module with a value function and two tests: one that the target
 /// writes whole, needing no native of the runtime library's, and one it
@@ -325,17 +327,6 @@ const ENDLESS: &str = concat!(
     "\n",
     "run counted(every: 20ms)\n",
 );
-
-/// Runs `hgl` with `arguments`, with `set` in its environment and each
-/// of `unset` taken out of it.
-fn hgl_in(arguments: &[&str], set: &[(&str, &str)], unset: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
-    command.args(arguments).envs(set.iter().copied());
-    for name in unset {
-        command.env_remove(name);
-    }
-    command.output().expect("the hgl binary runs")
-}
 
 /// With no SDK named, `hgl test --target hgraph` says so plainly for each
 /// test it could run, and still lists one it does not write with what

@@ -5,6 +5,7 @@
 pub mod case_outcome;
 pub mod checked;
 pub mod program;
+pub mod progress;
 pub mod replace;
 pub mod report;
 pub mod source;
