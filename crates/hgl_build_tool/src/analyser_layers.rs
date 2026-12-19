@@ -10,7 +10,7 @@
 //! would refuse the clean-up itself. It prints each unit whose layer changed, for the
 //! reviewer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -30,6 +30,10 @@ pub(crate) struct Summary {
     /// The uses the rows add up to.
     uses: u64,
     counts: BTreeMap<String, u64>,
+    /// Units allowed to call upward, whose calls need no row.
+    doors: BTreeSet<String>,
+    /// Files that hold their private children, so make one unit.
+    families: BTreeSet<String>,
 }
 
 /// An integer of `table[key]`, or an error naming `what`.
@@ -39,33 +43,58 @@ fn integer(value: &toml::Value, what: &str) -> Result<i64> {
         .ok_or_else(|| format!("{what} is not an integer").into())
 }
 
+/// The section `key` as a table; absent is empty, and anything but a table is an error.
+fn section<'t>(root: &'t toml::Table, key: &str) -> Result<Option<&'t toml::Table>> {
+    match root.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_table()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` is not a table").into()),
+    }
+}
+
+/// A list of strings, `key`; absent is empty.
+fn names(root: &toml::Table, key: &str) -> Result<BTreeSet<String>> {
+    let Some(value) = root.get(key) else {
+        return Ok(BTreeSet::new());
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("`{key}` is not a list"))?;
+    list.iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| format!("`{key}` holds a value that is not a string").into())
+        })
+        .collect()
+}
+
 impl Summary {
     /// Reads a table's text.
     pub(crate) fn parse(text: &str) -> Result<Summary> {
         let root: toml::Table = text.parse()?;
-        let mut summary = Summary::default();
-        if let Some(layers) = root.get("layers").and_then(toml::Value::as_table) {
-            for (unit, layer) in layers {
-                summary
-                    .layers
-                    .insert(unit.clone(), integer(layer, &format!("layers.{unit}"))?);
-            }
+        let mut summary = Summary {
+            doors: names(&root, "doors")?,
+            families: names(&root, "families")?,
+            ..Summary::default()
+        };
+        for (unit, layer) in section(&root, "layers")?.into_iter().flatten() {
+            let layer = integer(layer, &format!("layers.{unit}"))?;
+            summary.layers.insert(unit.clone(), layer);
         }
-        if let Some(counts) = root.get("counts").and_then(toml::Value::as_table) {
-            for (name, n) in counts {
-                let n = u64::try_from(integer(n, &format!("counts.{name}"))?)?;
-                summary.counts.insert(name.clone(), n);
-            }
+        for (name, n) in section(&root, "counts")?.into_iter().flatten() {
+            let n = u64::try_from(integer(n, &format!("counts.{name}"))?)?;
+            summary.counts.insert(name.clone(), n);
         }
-        if let Some(exceptions) = root.get("exceptions").and_then(toml::Value::as_table) {
-            for (from, row) in exceptions {
-                let row = row
-                    .as_table()
-                    .ok_or_else(|| format!("exceptions.{from} is not a table"))?;
-                for (to, n) in row {
-                    summary.rows += 1;
-                    summary.uses += u64::try_from(integer(n, &format!("exceptions.{from}.{to}"))?)?;
-                }
+        for (from, row) in section(&root, "exceptions")?.into_iter().flatten() {
+            let row = row
+                .as_table()
+                .ok_or_else(|| format!("exceptions.{from} is not a table"))?;
+            for (to, n) in row {
+                summary.rows += 1;
+                summary.uses += u64::try_from(integer(n, &format!("exceptions.{from}.{to}"))?)?;
             }
         }
         Ok(summary)
@@ -87,6 +116,16 @@ fn line(name: &str, base: u64, head: u64) -> String {
 }
 
 impl Comparison {
+    /// Reports each name added to or removed from a list of the table.
+    fn changed(&mut self, what: &str, base: &BTreeSet<String>, head: &BTreeSet<String>) {
+        for name in head.difference(base) {
+            self.report.push(format!("{what} added: {name}"));
+        }
+        for name in base.difference(head) {
+            self.report.push(format!("{what} removed: {name}"));
+        }
+    }
+
     /// Reports a total, and refuses it if it rose.
     fn total(&mut self, name: &str, base: u64, head: u64) {
         self.report.push(line(name, base, head));
@@ -128,6 +167,9 @@ pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     for unit in base.layers.keys().filter(|u| !head.layers.contains_key(*u)) {
         out.report.push(format!("{unit}: removed"));
     }
+    // A door's upward calls need no row, so adding one drops rows unseen: say so.
+    out.changed("door", &base.doors, &head.doors);
+    out.changed("family", &base.families, &head.families);
     out
 }
 
@@ -276,6 +318,30 @@ mod tests {
         assert!(report.contains(&"new: new, layer 4".to_string()));
         assert!(report.contains(&"gone: removed".to_string()));
         assert!(!report.iter().any(|l| l.starts_with("a:")));
+    }
+
+    #[test]
+    fn a_door_or_a_family_added_or_removed_is_reported() {
+        let base = Summary::parse("doors = [\"a\"]\nfamilies = [\"x\"]\n").unwrap();
+        let head = Summary::parse("doors = [\"b\"]\nfamilies = [\"x\", \"y\"]\n").unwrap();
+        let report = compare(&base, &head).report;
+        for line in ["door added: b", "door removed: a", "family added: y"] {
+            assert!(report.contains(&line.to_string()), "{report:?}");
+        }
+        assert!(!report.iter().any(|l| l.contains("family removed")));
+    }
+
+    #[test]
+    fn a_section_that_is_not_a_table_is_an_error_not_an_empty_one() {
+        for text in [
+            "exceptions = 3\n",
+            "counts = [1]\n",
+            "layers = \"all\"\n",
+            "doors = \"a\"\n",
+            "families = [1]\n",
+        ] {
+            assert!(Summary::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

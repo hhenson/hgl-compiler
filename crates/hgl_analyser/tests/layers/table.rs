@@ -99,6 +99,8 @@ pub(crate) struct Found {
     pub(crate) exceptions: BTreeMap<(String, String), u64>,
     /// The counts measured, by name.
     pub(crate) counts: BTreeMap<&'static str, u64>,
+    /// Problems the measuring found.
+    pub(crate) problems: Vec<String>,
 }
 
 /// The dependencies against the order: a unit using a unit in a higher layer, except
@@ -106,6 +108,7 @@ pub(crate) struct Found {
 pub(crate) fn found(krate: &Crate, facts: &Facts, table: &Table, measured: &Measured) -> Found {
     let mut out = Found {
         counts: measured.counts.clone(),
+        problems: measured.problems.clone(),
         ..Found::default()
     };
     for (&(from, to), &n) in &facts.uses {
@@ -122,7 +125,7 @@ pub(crate) fn found(krate: &Crate, facts: &Facts, table: &Table, measured: &Meas
 
 /// Every way the table and the source disagree, each saying what to write.
 pub(crate) fn check(krate: &Crate, table: &Table, found: &Found) -> Vec<String> {
-    let mut problems = Vec::new();
+    let mut problems = found.problems.clone();
     for file in &krate.orphans {
         problems.push(format!(
             "{file}: no unit: no `mod` declaration reaches the file"

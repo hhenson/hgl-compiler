@@ -55,6 +55,8 @@ struct Report {
 struct Foreign {
     crates: BTreeSet<String>,
     methods: BTreeSet<String>,
+    /// The shared states whose writers are counted: count, type, unit.
+    states: &'static [(&'static str, &'static str, &'static str)],
 }
 
 /// Parses every file; the paths are under `src`, with `/`.
@@ -80,7 +82,7 @@ fn guard(files: &BTreeMap<String, String>, table_text: &str, foreign: &Foreign) 
     krate.register_impls();
     krate.resolve_signatures();
     let facts = krate.walk();
-    let measured = measure::measure(&krate, &facts);
+    let measured = measure::measure(&krate, &facts, foreign.states);
     let found = table::found(&krate, &facts, &table, &measured);
     let problems = table::check(&krate, &table, &found);
     let uses = facts
@@ -139,7 +141,10 @@ fn foreign() -> Foreign {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("Cargo.toml");
     let cargo: toml::Table = text.parse().expect("Cargo.toml is TOML");
-    let mut foreign = Foreign::default();
+    let mut foreign = Foreign {
+        states: measure::STATES,
+        ..Foreign::default()
+    };
     for name in cargo["dependencies"]
         .as_table()
         .expect("[dependencies]")
@@ -559,11 +564,19 @@ fn a_method_of_another_crate_is_not_matched_by_name() {
     assert_eq!(guard(&files, &table, &Foreign::default()).uses.len(), 1);
 }
 
+/// A tracked state `Flow` in `values/read_flow`, as the real table tracks it.
+fn flow_state() -> Foreign {
+    Foreign {
+        states: &[("flow_writers", "Flow", "values/read_flow")],
+        ..Foreign::default()
+    }
+}
+
 #[test]
 fn a_field_assigned_or_changed_by_a_method_is_a_write() {
     // The count is of the units that write a field of `Flow`, defined in `values/read_flow`.
     let files = sources(&[
-        ("lib.rs", "mod values;\nmod a;\nmod b;\n"),
+        ("lib.rs", "mod values;\nmod a;\nmod b;\nmod c;\n"),
         ("values.rs", "pub mod read_flow;\n"),
         (
             "values/read_flow.rs",
@@ -588,13 +601,90 @@ fn a_field_assigned_or_changed_by_a_method_is_a_write() {
         ("values/read_flow", 1),
         ("a", 2),
         ("b", 2),
+        ("c", 2),
     ];
-    let report = guard(
-        &files,
-        &table_text(&layers, &[], &[("flow_writers", 2)]),
-        &Foreign::default(),
-    );
+    let table = table_text(&layers, &[], &[("flow_writers", 2)]);
+    let report = guard(&files, &table, &flow_state());
+    assert_eq!(report.problems, Vec::<String>::new());
     assert_eq!(report.found.counts["flow_writers"], 2);
+}
+
+#[test]
+fn a_tracked_state_that_is_gone_is_a_problem_not_a_fall_to_zero() {
+    let files = sources(&[("lib.rs", "pub struct Other;\n")]);
+    let found = guard(&files, &table_text(&[("lib", 1)], &[], &[]), &flow_state()).problems;
+    assert!(
+        has(&found, "`Flow` is not a struct of unit `values/read_flow`"),
+        "{found:?}"
+    );
+}
+
+/// The uses between `a` and `b` of `lib.rs` plus two files, `b` the one that defines.
+fn pair_uses(a: &str, b: &str) -> u64 {
+    let found = uses(&[("lib.rs", "mod a;\nmod b;\n"), ("a.rs", a), ("b.rs", b)]);
+    use_count(&found, "a", "b")
+}
+
+#[test]
+fn a_name_an_if_let_binds_does_not_outlive_it() {
+    let thing = "pub fn name() {}\npub fn some() -> Option<u8> { None }\n";
+    // `name` in the `else` and after is the imported function, not the binding.
+    let leaky = "use crate::b::{name, some};\npub fn f() {\n    if let Some(name) = some() { let _ = name; } else { name(); }\n    name();\n}\n";
+    assert_eq!(pair_uses(leaky, thing), 3);
+    let looping = "use crate::b::{name, some};\npub fn f() {\n    while let Some(name) = some() { let _ = name; }\n    name();\n}\n";
+    assert_eq!(pair_uses(looping, thing), 2);
+}
+
+#[test]
+fn what_an_impl_and_a_trait_name_outside_their_methods_is_read() {
+    let b = "pub struct T;\npub struct G<X>(X);\npub trait Tr {}\n";
+    let assoc = "pub struct S;\nimpl std::ops::Deref for S { type Target = crate::b::T; fn deref(&self) -> &crate::b::T { loop {} } }\nimpl S { pub const C: Option<crate::b::T> = None; }\n";
+    // The associated type, the method's return type, and the constant's type.
+    assert_eq!(pair_uses(assoc, b), 3);
+    let header = "pub trait U: crate::b::Tr { type A: crate::b::Tr; const K: Option<crate::b::T>; fn needs(&self, _: crate::b::T); }\n";
+    assert_eq!(pair_uses(header, b), 4);
+}
+
+#[test]
+fn a_struct_literals_generic_arguments_and_a_module_level_macro_are_read() {
+    let b = "pub struct G<X>(pub X);\npub struct T;\n";
+    let literal = "pub fn f() { let _ = crate::b::G::<crate::b::T> (crate::b::T); }\npub struct H { pub x: u8 }\npub fn g() { let _ = H { x: 1 }; let _ = <crate::b::T>::default; }\n";
+    assert!(pair_uses(literal, b) >= 4);
+    let brace = "pub struct Wrap<X> { pub x: X }\npub fn h() -> Wrap<crate::b::T> { Wrap::<crate::b::T> { x: crate::b::T } }\n";
+    // `Wrap::<T> { .. }` names `T` in the literal's path, as well as in the return type.
+    assert_eq!(pair_uses(brace, b), 3);
+    let makes = "thread_local! { static CACHE: Option<crate::b::T> = None; }\n";
+    assert_eq!(pair_uses(makes, b), 1);
+}
+
+#[test]
+fn an_inherent_method_hides_a_trait_method_of_the_same_name() {
+    let files = [
+        ("lib.rs", "mod a;\nmod b;\nmod c;\npub struct T;\n"),
+        ("a.rs", "use crate::T;\npub fn f(t: &T) { t.go(); }\n"),
+        (
+            "b.rs",
+            "use crate::T;\npub trait Go { fn go(&self); }\nimpl Go for T { fn go(&self) {} }\n",
+        ),
+        ("c.rs", "use crate::T;\nimpl T { pub fn go(&self) {} }\n"),
+    ];
+    let found = uses(&files);
+    assert_eq!(use_count(&found, "a", "c"), 1);
+    assert_eq!(use_count(&found, "a", "b"), 0);
+}
+
+#[test]
+fn only_a_cfg_that_needs_test_leaves_code_out() {
+    let files = sources(&[
+        (
+            "lib.rs",
+            "mod b;\n#[cfg(any(test, debug_assertions))]\npub fn kept() { crate::b::g(); }\n#[cfg(all(unix, test))]\npub fn left() { crate::b::g(); }\n#[cfg(not(test))]\npub fn also_kept() { crate::b::g(); }\n#[cfg(feature = \"testing\")]\npub fn gated() { crate::b::g(); }\n",
+        ),
+        ("b.rs", "pub fn g() {}\n"),
+    ]);
+    let layers = [("lib", 1), ("b", 1)];
+    let report = guard(&files, &table_text(&layers, &[], &[]), &Foreign::default());
+    assert_eq!(report.uses[&("lib".to_string(), "b".to_string())], 3);
 }
 
 #[test]

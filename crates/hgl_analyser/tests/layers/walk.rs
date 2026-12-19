@@ -299,7 +299,11 @@ impl<'a> Crate<'a> {
             w.visit_block(b.block);
         }
         for t in &self.type_items {
-            Walker::new(self, &mut facts, t.module, Some(t.def)).visit_item(t.item);
+            let mut w = Walker::new(self, &mut facts, t.module, Some(t.def));
+            match t.item {
+                syn::Item::Trait(tr) => w.trait_header(tr),
+                item => w.visit_item(item),
+            }
         }
         for c in &self.consts {
             let mut w = Walker::new(self, &mut facts, c.module, None);
@@ -318,6 +322,24 @@ impl<'a> Crate<'a> {
             if let Some((path, _)) = &im.item.trait_ {
                 w.visit_path(path);
             }
+            // What an `impl` holds besides its methods, whose bodies are walked above.
+            for item in &im.item.items {
+                match item {
+                    syn::ImplItem::Const(c) if !is_test_only(&c.attrs) => {
+                        w.visit_type(&c.ty);
+                        w.infer(&c.expr, false);
+                    }
+                    syn::ImplItem::Type(t) if !is_test_only(&t.attrs) => {
+                        w.visit_generics(&t.generics);
+                        w.visit_type(&t.ty);
+                    }
+                    syn::ImplItem::Macro(m) if !is_test_only(&m.attrs) => w.visit_macro(&m.mac),
+                    _ => {}
+                }
+            }
+        }
+        for m in &self.macros {
+            Walker::new(self, &mut facts, m.module, None).visit_macro(&m.item.mac);
         }
         facts
     }
@@ -509,6 +531,12 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
             Expr::Call(c) => self.infer_call(c),
             Expr::Struct(s) => {
+                if let Some(q) = &s.qself {
+                    self.visit_type(&q.ty);
+                }
+                for seg in &s.path.segments {
+                    self.visit_path_arguments(&seg.arguments);
+                }
                 let res = self.record_path(&segments(&s.path));
                 for f in &s.fields {
                     self.infer(&f.expr, false);
@@ -568,6 +596,24 @@ impl<'c, 'a> Walker<'c, 'a> {
                     }
                     _ => Ty::Unknown,
                 }
+            }
+            Expr::If(i) => {
+                // A name `if let` binds is in scope for the condition and the taken branch.
+                self.scopes.push(HashMap::new());
+                self.infer(&i.cond, false);
+                self.visit_block(&i.then_branch);
+                self.scopes.pop();
+                if let Some((_, other)) = &i.else_branch {
+                    self.infer(other, false);
+                }
+                Ty::Unknown
+            }
+            Expr::While(w) => {
+                self.scopes.push(HashMap::new());
+                self.infer(&w.cond, false);
+                self.visit_block(&w.body);
+                self.scopes.pop();
+                Ty::Unknown
             }
             Expr::Let(l) => {
                 let t = self.infer(&l.expr, false);
@@ -700,6 +746,31 @@ impl<'c, 'a> Walker<'c, 'a> {
             self.infer(a, false);
         }
         ret
+    }
+
+    /// What a trait names outside its default bodies (walked with the functions):
+    /// generics, supertraits, signatures that have no body, associated types and constants.
+    fn trait_header(&mut self, tr: &syn::ItemTrait) {
+        self.visit_generics(&tr.generics);
+        for bound in &tr.supertraits {
+            self.visit_type_param_bound(bound);
+        }
+        for item in &tr.items {
+            match item {
+                syn::TraitItem::Fn(f) if !is_test_only(&f.attrs) && f.default.is_none() => {
+                    self.visit_signature(&f.sig);
+                }
+                syn::TraitItem::Type(t) if !is_test_only(&t.attrs) => self.visit_trait_item_type(t),
+                syn::TraitItem::Const(c) if !is_test_only(&c.attrs) => {
+                    self.visit_type(&c.ty);
+                    if let Some((_, value)) = &c.default {
+                        self.infer(value, false);
+                    }
+                }
+                syn::TraitItem::Macro(m) if !is_test_only(&m.attrs) => self.visit_macro(&m.mac),
+                _ => {}
+            }
+        }
     }
 
     /// The names a macro's arguments use, when the arguments are not expressions.

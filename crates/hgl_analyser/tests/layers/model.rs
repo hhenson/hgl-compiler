@@ -12,7 +12,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use syn::{Attribute, Block, Expr, Item, Signature, Type};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Block, Expr, Item, Signature, Token, Type};
 
 /// The index of a module in [`Crate::modules`].
 pub(crate) type ModId = usize;
@@ -69,8 +70,6 @@ pub(crate) struct Module {
     pub(crate) items: HashMap<String, DefId>,
     pub(crate) children: HashMap<String, ModId>,
     pub(crate) scope: Scope,
-    /// The paths this module re-exports with `pub use`.
-    pub(crate) reexports: Vec<Vec<String>>,
 }
 
 /// One definition: an item, a method or an associated constant.
@@ -117,6 +116,12 @@ pub(crate) struct ImplItem<'a> {
     pub(crate) item: &'a syn::ItemImpl,
 }
 
+/// A macro invoked where an item may stand, whose arguments are read.
+pub(crate) struct MacroItem<'a> {
+    pub(crate) module: ModId,
+    pub(crate) item: &'a syn::ItemMacro,
+}
+
 /// The analyser crate as the guard reads it.
 #[derive(Default)]
 pub(crate) struct Crate<'a> {
@@ -136,6 +141,7 @@ pub(crate) struct Crate<'a> {
     pub(crate) type_items: Vec<TypeItem<'a>>,
     pub(crate) consts: Vec<ConstItem<'a>>,
     pub(crate) impls: Vec<ImplItem<'a>>,
+    pub(crate) macros: Vec<MacroItem<'a>>,
     /// Files no `mod` declaration reaches.
     pub(crate) orphans: Vec<String>,
     /// Names of crates a path may start with.
@@ -149,24 +155,34 @@ pub(crate) struct Crate<'a> {
     reached: HashSet<String>,
 }
 
-/// Whether `attrs` hold a `#[cfg(test)]`, `#[cfg(all(test, ..))]` or `#[test]`.
+/// Whether `attrs` hold a `#[test]`, or a `#[cfg(..)]` that holds only when testing:
+/// `test`, or `all(..)` with `test` among its parts. `any(test, ..)` and `not(test)` do
+/// not: the item is built outside tests too.
 pub(crate) fn is_test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|a| {
         let path = a.path();
         if path.is_ident("test") {
             return true;
         }
-        if !path.is_ident("cfg") {
-            return false;
-        }
-        match &a.meta {
-            syn::Meta::List(list) => {
-                let text = list.tokens.to_string();
-                text.contains("test") && !text.contains("not")
+        path.is_ident("cfg")
+            && match &a.meta {
+                syn::Meta::List(list) => list
+                    .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+                    .is_ok_and(|args| args.iter().any(cfg_needs_test)),
+                _ => false,
             }
-            _ => false,
-        }
     })
+}
+
+/// Whether a `cfg` predicate is true only when testing.
+fn cfg_needs_test(predicate: &syn::Meta) -> bool {
+    match predicate {
+        syn::Meta::Path(p) => p.is_ident("test"),
+        syn::Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<syn::Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|parts| parts.iter().any(cfg_needs_test)),
+        _ => false,
+    }
 }
 
 /// The `Item`'s attributes, where it has them.
@@ -294,7 +310,6 @@ impl<'a> Crate<'a> {
             items: HashMap::new(),
             children: HashMap::new(),
             scope: Scope::default(),
-            reexports: Vec::new(),
         });
         if let (Some(p), Some(name)) = (parent, name) {
             self.modules[p].children.insert(name.to_string(), id);
@@ -449,20 +464,11 @@ impl<'a> Crate<'a> {
                 let mut names = Vec::new();
                 let mut globs = Vec::new();
                 use_tree(&u.tree, &mut Vec::new(), &mut names, &mut globs);
-                let public = !matches!(u.vis, syn::Visibility::Inherited);
                 let m = &mut self.modules[module];
                 for (name, path) in names {
-                    if public {
-                        m.reexports.push(path.clone());
-                    }
                     m.scope.imports.insert(name, path);
                 }
-                for g in globs {
-                    if public {
-                        m.reexports.push(g.clone());
-                    }
-                    m.scope.globs.push(g);
-                }
+                m.scope.globs.extend(globs);
             }
             Item::Fn(f) => {
                 let id = self.add_fn(
@@ -567,12 +573,17 @@ impl<'a> Crate<'a> {
                     if let Some(b) = &f.default {
                         self.bodies.push(Body {
                             module,
-                            self_ty: None,
+                            self_ty: Some(id),
                             sig: &f.sig,
                             block: b,
                         });
                     }
                 }
+                self.type_items.push(TypeItem {
+                    module,
+                    def: id,
+                    item,
+                });
             }
             Item::Impl(i) => self.impls.push(ImplItem { module, item: i }),
             Item::Macro(m) => self.collect_macro(module, m),
@@ -595,6 +606,9 @@ impl<'a> Crate<'a> {
             .last()
             .map(|s| s.ident.to_string())
             .unwrap_or_default();
+        if !GENERATED_TYPES.iter().any(|(mac, _)| *mac == name) {
+            self.macros.push(MacroItem { module, item: m });
+        }
         if let Some((_, ty)) = GENERATED_TYPES.iter().find(|(mac, _)| *mac == name) {
             let id = self.add_def(module, Kind::Enum, ty, None);
             self.modules[module].items.insert((*ty).to_string(), id);

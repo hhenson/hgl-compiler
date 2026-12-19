@@ -262,7 +262,12 @@ impl<'a> Crate<'a> {
                             block: &f.block,
                         });
                         if let Some(t) = owner {
-                            self.methods.entry((t, name.clone())).or_insert(id);
+                            if in_trait {
+                                self.methods.entry((t, name.clone())).or_insert(id);
+                            } else {
+                                // An inherent method hides a trait's of the same name.
+                                self.methods.insert((t, name.clone()), id);
+                            }
                             if f.sig.receiver().is_some() && !in_trait {
                                 self.by_name.entry(name).or_default().push(id);
                             }
@@ -272,6 +277,7 @@ impl<'a> Crate<'a> {
                         if let Some(t) = owner {
                             let id =
                                 self.add_def(im.module, Kind::Const, &c.ident.to_string(), Some(t));
+                            self.defs[id].ret_syn = Some(&c.ty);
                             self.methods.entry((t, c.ident.to_string())).or_insert(id);
                         }
                     }

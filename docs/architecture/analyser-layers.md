@@ -28,7 +28,8 @@ down, as `WRITTEN_FORMS` is. Test code is not read.
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
 of uses and each held count may not rise. It prints each unit whose layer
-changed. It compares totals, not rows: moving a thing down turns its own upward
+changed, and each door or family added or removed (a door's calls need no row,
+so adding one drops its rows). It compares totals, not rows: moving a thing down turns its own upward
 uses into rows of its new file, so a rule of "no new row" would refuse the
 clean-up itself.
 
