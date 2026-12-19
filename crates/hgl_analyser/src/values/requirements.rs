@@ -7,6 +7,7 @@ mod categories;
 mod fields;
 mod finite;
 mod line_reports;
+mod rejections;
 mod solving;
 mod type_pass;
 pub(super) use solving::{strip_null, strip_null_where_resolved};
@@ -14,6 +15,7 @@ pub(super) use solving::{strip_null, strip_null_where_resolved};
 pub(crate) use categories::Categories;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
+pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -690,6 +692,19 @@ impl<'a> Typer<'a> {
         if unmet_reported(self.results.diagnostics, at) {
             if held == Some(false) {
                 self.record_rejected(at, callee, generics, &[]);
+            } else if held.is_none() {
+                // GEN-7, CTRL-12: another reading of the site reported;
+                // this one is decided all the same, its report left out
+                // as a repeat (ERR-9), so that a part check of it finds it
+                // rejected where it is.
+                let own: Vec<Location> = self.env.generic_locations();
+                let function = self.env.program.modules[callee.0].declarations[callee.1].kind
+                    != DeclarationKind::Struct;
+                if function && (passes_on(generics, &own) || reflects(generics, &own)) {
+                    let before = self.results.diagnostics.len();
+                    self.check_stated_requirements(at, callee, (generics, &[]), &condition);
+                    self.results.diagnostics.truncate(before);
+                }
             }
             return true;
         }
@@ -839,30 +854,6 @@ impl<'a> Typer<'a> {
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
         self.results.diagnostics.emit(report);
-    }
-
-    /// Records that the call or application of `callee` at `at`, given
-    /// `generics` and `type_packs`, is rejected (GEN-3), whether or not
-    /// it is reported: a second application written at a location where
-    /// a `requires.unmet` is reported already is rejected too, though its
-    /// report is left out as a repeat (ERR-9).
-    fn record_rejected(
-        &self,
-        at: Location,
-        callee: (usize, usize),
-        generics: &[Argument],
-        type_packs: &[hir::TypePackArgument],
-    ) {
-        let rejected = crate::program::RejectedInstance {
-            at,
-            callee,
-            generics: generics.to_vec(),
-            type_packs: pack_types(type_packs),
-        };
-        let mut recorded = self.env.program.rejected_instances.borrow_mut();
-        if !recorded.contains(&rejected) {
-            recorded.push(rejected);
-        }
     }
 
     /// GEN-10, ERR-9: an existential known to be false rejects the call
@@ -1213,6 +1204,10 @@ impl<'a> Typer<'a> {
             };
             let declared_in = &program.modules[callee.0];
             let declared = &declared_in.declarations[callee.1];
+            // GEN-3, ERR-9: this reading's call is rejected, as one whose
+            // `requires` does not hold is, so a part check of it, kept to
+            // be replayed, finds it so (CTRL-12).
+            self.record_rejected(at, callee, generics, type_packs);
             self.results.diagnostics.emit(
                 error(
                     Category::Constraint,
@@ -4632,17 +4627,8 @@ pub(super) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
-        return false;
-    }
-    let type_packs = pack_types(type_packs);
-    program.rejected_instances.borrow().iter().any(|rejected| {
-        rejected.at.file == at.file
-            && rejected.at.span.start == at.span.start
-            && rejected.callee == callee
-            && rejected.generics == generics
-            && rejected.type_packs == type_packs
-    })
+    unmet_reported(diagnostics, at)
+        && rejections::recorded_rejection(program, (callee, at), (generics, type_packs), None)
 }
 
 /// The types of each pack in `type_packs`, by the pack's generic

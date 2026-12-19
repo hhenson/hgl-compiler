@@ -526,10 +526,19 @@ impl<'a> Typer<'a> {
             let branches = (&then, otherwise.as_ref());
             return self.instance_branches(ExprKind::Unread, branches, expected, value_use, node);
         } else {
+            // TYPE-18, CTRL-16: a pass's guard holding a `type(...)` query is
+            // checked in the pass's lexical scope before it is folded: the
+            // constant reader can answer the query without reading its
+            // operand's calls, whose checks, as a bare `eq_` callback's
+            // parts, the guard still makes (OPS-2, FN-17, #1788). The
+            // operand is typed, not evaluated.
+            if !self.flow.field_passes.is_empty() && holds_type_query(&condition) {
+                checked_condition = Some(self.condition(&condition));
+            }
             self.active_field_condition(&condition)
                 .or_else(|| self.active_pack_condition(&condition))
                 .or_else(|| {
-                    if self.flow.field_passes.is_empty() {
+                    if self.flow.field_passes.is_empty() || checked_condition.is_some() {
                         return None;
                     }
                     // TYPE-18: check the guard in this pass's lexical scope
@@ -2357,4 +2366,11 @@ pub(super) fn label(program: &Program, value: &ConstantValue, ty: &Type) -> Opti
         }
         _ => return None,
     })
+}
+
+/// True where `node` holds a `type(...)` query (TYPE-18).
+fn holds_type_query(node: &SourceUse) -> bool {
+    let mut queries = Vec::new();
+    super::type_queries::outermost_type_queries(node, &mut queries);
+    !queries.is_empty()
 }
