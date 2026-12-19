@@ -32,7 +32,7 @@
 //! reports each form it does not write.
 
 use hgl_analyser::Type;
-use hgl_analyser::hir::{Expr, ExprKind, Publication, Stmt, Value};
+use hgl_analyser::hir::{Expr, Publication, Stmt};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
@@ -372,9 +372,7 @@ impl Emitter<'_> {
         // TYPE-16: a nullable tuple, alone or inside another value, takes a
         // whole value or a null alone (`nullables::tuple_delta`); a null
         // cell is the null it publishes.
-        if !matches!(value.kind, ExprKind::Literal(Value::Null))
-            && super::nullables::tuple_delta(self.program, ty, &value.ty)
-        {
+        if super::nullables::published_tuple_delta(self.program, ty, publication) {
             return self.missing_reason(
                 value.at,
                 reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),

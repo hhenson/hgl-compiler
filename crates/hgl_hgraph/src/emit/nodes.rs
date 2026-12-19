@@ -88,8 +88,8 @@ pub(super) struct Context {
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
-    /// The delta type when a source can yield both it and a whole value.
-    pub(super) mixed_source_delta: Option<Type>,
+    /// True when a source can yield both a delta and a whole value.
+    pub(super) mixed_source_delta: bool,
     /// The nodes of a graph's lifted calls written so far, each a struct
     /// written in the graph's own (`graphs`).
     pub(super) lifted: Vec<String>,
@@ -126,7 +126,7 @@ impl Context {
             result_forms: None,
             replay: false,
             input_reads: Vec::new(),
-            mixed_source_delta: None,
+            mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
             timer: None,

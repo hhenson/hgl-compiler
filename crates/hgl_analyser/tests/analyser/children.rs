@@ -738,20 +738,32 @@ fn a_widened_key_names_the_child_its_value_does() {
 
 /// TST-5, TIME-7, TYPE-16: the analyser records whether each cell of a
 /// trace and each `yield` of a source is the whole value or a delta, so
-/// that a target does not compare types to find out. A `_` cell and a
-/// value of the cell's own type are whole; `delta<Quote>(...)` is a
-/// delta.
+/// that a target does not compare types to find out. A `_` cell, a null
+/// and a value of the result's own type are whole; `delta<Quote>(...)` is
+/// a delta, and where the result is `Quote?` it is the delta of the
+/// payload (TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
+/// expected"), and `delta<Quote?>()` the nullable's own.
 #[test]
 fn a_cell_and_a_yield_record_whole_or_delta() {
+    use Publication::{Delta, PayloadDelta, Whole};
     use hgl_analyser::hir::{ExprKind, Node, Publication, Stmt, walk_statement_nodes};
     let checked = module(concat!(
         "struct Quote { bid: f64\n ask: f64 }\n",
         "fn relayed(quote: Quote) -> Quote {\n",
         "    when all_valid(quote) { return quote }\n",
         "}\n",
+        "fn maybe(quote: Quote?) -> Quote? {\n",
+        "    when { return quote }\n",
+        "}\n",
         "fn quotes() -> Quote {\n",
         "    yield 1s: Quote(bid: 1.0, ask: 2.0)\n",
         "    yield 1s: delta<Quote>(ask: 3.0)\n",
+        "}\n",
+        "fn maybes() -> Quote? {\n",
+        "    yield 1s: Quote(bid: 1.0, ask: 2.0)\n",
+        "    yield 1s: null\n",
+        "    yield 1s: delta<Quote>(ask: 3.0)\n",
+        "    yield 1s: delta<Quote?>()\n",
         "}\n",
         "test cells {\n",
         "    assert eval relayed(quote: [\n",
@@ -759,7 +771,14 @@ fn a_cell_and_a_yield_record_whole_or_delta() {
         "        _,\n",
         "        delta<Quote>(ask: 3.0),\n",
         "    ]) == [Quote(bid: 1.0, ask: 2.0), _, Quote(bid: 1.0, ask: 3.0)]\n",
+        "    assert eval maybe(quote: [\n",
+        "        Quote(bid: 1.0, ask: 2.0),\n",
+        "        null,\n",
+        "        delta<Quote>(ask: 3.0),\n",
+        "        delta<Quote?>(),\n",
+        "    ]) == [Quote(bid: 1.0, ask: 2.0), null, Quote(bid: 1.0, ask: 3.0), null]\n",
         "}\n",
+        "",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
     let mut cells = Vec::new();
@@ -774,28 +793,34 @@ fn a_cell_and_a_yield_record_whole_or_delta() {
         if let Node::Expression(expression) = node
             && let ExprKind::Trace(found) = &expression.kind
         {
-            cells.extend(found.iter().map(|cell| cell.publication));
+            cells.push(
+                found
+                    .iter()
+                    .map(|cell| cell.publication)
+                    .collect::<Vec<_>>(),
+            );
         }
     });
-    // The argument's three cells, then the compared trace's.
+    // Each trace, the arguments' then the compared one's.
     assert_eq!(
         cells,
         [
-            Publication::Whole,
-            Publication::Whole,
-            Publication::Delta,
-            Publication::Whole,
-            Publication::Whole,
-            Publication::Whole,
+            vec![Whole, Whole, Delta],
+            vec![Whole, Whole, Whole],
+            vec![Whole, Whole, PayloadDelta, Delta],
+            vec![Whole, Whole, Whole, Whole],
         ]
     );
-    let yields: Vec<Publication> = common::body(&checked, "quotes")
-        .statements
-        .iter()
-        .filter_map(|statement| match statement {
-            Stmt::Yield { publication, .. } => Some(*publication),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(yields, [Publication::Whole, Publication::Delta]);
+    let yields = |name: &str| -> Vec<Publication> {
+        common::body(&checked, name)
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::Yield { publication, .. } => Some(*publication),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(yields("quotes"), [Whole, Delta]);
+    assert_eq!(yields("maybes"), [Whole, Whole, PayloadDelta, Delta]);
 }

@@ -308,6 +308,36 @@ pub(super) fn refuses_tuple_delta(
     refused
 }
 
+/// True where `result` holds a nullable tuple and a value of it is
+/// published as a delta (`publication`, [`tuple_delta`] without the type
+/// comparison): the analyser has decided which it is.
+pub(super) fn published_tuple_delta(
+    program: &Program,
+    result: &Type,
+    publication: Publication,
+) -> bool {
+    publication.is_delta() && holds_nullable_tuple(program, result, &mut Vec::new())
+}
+
+/// [`refuses_tuple_delta`], where the value's `publication` says whether it
+/// is a delta.
+pub(super) fn refuses_published_delta(
+    emitter: &mut Emitter,
+    result: &Type,
+    publication: Publication,
+    at: Location,
+) -> bool {
+    let replay = emitter
+        .temporal
+        .as_ref()
+        .is_some_and(|context| context.replay);
+    let refused = !replay && published_tuple_delta(emitter.program, result, publication);
+    if refused {
+        emitter.refuse(at, reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[result]));
+    }
+    refused
+}
+
 /// True where `ty` is a nullable of a struct.
 pub(super) fn nullable_struct(ty: &Type) -> bool {
     matches!(

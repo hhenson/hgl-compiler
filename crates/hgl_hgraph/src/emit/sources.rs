@@ -83,7 +83,12 @@ impl Family for Sources {
                     .as_ref()
                     .and_then(|context| context.result.clone());
                 if let Some(result) = &result
-                    && super::nullables::refuses_tuple_delta(emitter, result, &value.ty, value.at)
+                    && super::nullables::refuses_published_delta(
+                        emitter,
+                        result,
+                        *publication,
+                        value.at,
+                    )
                 {
                     return true;
                 }
@@ -91,8 +96,8 @@ impl Family for Sources {
                 let alternative = emitter
                     .temporal
                     .as_ref()
-                    .and_then(|context| context.mixed_source_delta.as_ref())
-                    .map(|_| usize::from(publication.is_delta()));
+                    .is_some_and(|context| context.mixed_source_delta)
+                    .then_some(usize::from(publication.is_delta()));
                 let mut value_text = emitter.expression(scope, value);
                 // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
                 // expected": a payload's own delta is the nullable's that
@@ -175,6 +180,12 @@ impl Emitter<'_> {
             _ if matches!(result, Type::Atomic(inner) if !matches!(**inner, Type::Nullable(_))) => {
                 &delta
             }
+            // TIME-7: "A result of `rolling_window<V, Max, Min>` takes a V,
+            // which arrives": the delta of a window is its arrival, which
+            // the analyser records as whole.
+            _ if matches!(result, Type::RollingWindow { value, .. } if !matches!(**value, Type::Nullable(_))) => {
+                &delta
+            }
             _ => result,
         };
         let mixed = delta != *result && changed && whole;
@@ -228,7 +239,7 @@ impl Emitter<'_> {
             && declaration.name == "replay";
         let forms = ResultForms::of(self, result);
         context.result_forms = forms.clone();
-        context.mixed_source_delta = mixed.then_some(delta);
+        context.mixed_source_delta = mixed;
         let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut statements = hooked.prologue.clone();
         self.in_context(&mut context, |emitter| {

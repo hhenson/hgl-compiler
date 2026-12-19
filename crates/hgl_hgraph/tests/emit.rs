@@ -1575,6 +1575,44 @@ fn an_activity_query_in_stop_is_written() {
     );
 }
 
+/// TIME-7, TYPE-11: a source whose result is a window of a struct yields
+/// each arrival as the struct (`Yielded<Quote>`) and pushes it to the
+/// window, and an eval of it compares the same arrivals. The yield's
+/// publication is recorded whole, and a window's arrival is its delta
+/// (`sources`), so the payload is not an `atomic_trace`.
+#[test]
+fn a_source_of_a_struct_window_yields_each_arrival() {
+    let emitted = emit_with(
+        &[(
+            "demo.window_sources.hgl",
+            include_str!("fixtures/demo.window_sources.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.window_sources", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-window_sources.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains(
+            "using yielded_type_ = ::hglrt::Yielded<::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl>;"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hglrt::window_push(out_, value_)"),
+        "{unit}"
+    );
+}
+
 /// The windows' family (TYPE-11; core's END-9): a window of a tick count
 /// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
 /// value, its delta and `removed_value` are read through the runtime
