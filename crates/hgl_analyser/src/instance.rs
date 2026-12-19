@@ -41,8 +41,8 @@ use hgl_diagnostics::{Diagnostics, Location};
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
-    ExprKind, Node, PackInput, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
-    walk_statements, walk_statements_mut,
+    ExprKind, Node, NodeMut, PackInput, Stmt, TypePackArgument, Value, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut, walk_statements, walk_statements_mut,
 };
 use crate::program::{LocalKind, Phase, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Parameter, Scalar, Signature, Type};
@@ -507,6 +507,21 @@ impl Program {
             );
         } else {
             crate::values::record(self, &mut body, graph);
+        }
+        // TIME-7, TYPE-16: a `yield` of a body kept from the generic
+        // reading has the publication that reading gave it, from types
+        // that were then `T`: `delta<atomic<T>>` is a delta there and the
+        // whole at `T = Quote`. Decided again with the instance's types.
+        // A reread read each yield with them already.
+        if !reread_body && let Some(result) = &taken.result {
+            walk_statement_nodes_mut(&mut body.statements, &mut |node| {
+                if let NodeMut::Statement(Stmt::Yield {
+                    value, publication, ..
+                }) = node
+                {
+                    *publication = crate::values::republished(result, &value.ty);
+                }
+            });
         }
         // CTRL-6: labels a generic pass could not judge (a generic value
         // parameter, CTRL-12) come to the value the call gives them once

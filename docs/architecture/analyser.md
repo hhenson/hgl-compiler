@@ -638,6 +638,13 @@ form. Every value in it is one of two things (FN-3, EXPR-3, EXPR-4):
 Each expression's is recorded on it (`hir::Expr::category`), and whether a
 call is lifted on the call.
 
+Whether a published value is the whole result or its delta is recorded on
+each cell of a trace (`hir::Cell::publication`) and on each `yield`
+(`Stmt::Yield::publication`): TST-5, TIME-7 and TYPE-16. A transpiler
+writes what it says and does not compare types. A generic source's
+instance decides each `yield` again with its types, where its body is not
+read again (`values::republished`).
+
 What an `inject` binds is recorded on the local's kind
 (`LocalKind::Inject(Injectable)`: `out`, the timer, or another
 capability, TIME-8), so lowering and a transpiler read it there and not

@@ -5586,3 +5586,48 @@ fn a_recovered_selecting_call_reads_as_written() {
         ["m.hgl:5:60 operator/operator.no_candidate OPS-1"]
     );
 }
+
+/// TIME-7, TYPE-16, GEN-5: a source's `yield` is a delta or the whole as
+/// the instance's types say, not as the generic reading said where they
+/// were `T`: `delta<atomic<T>>` is a delta there, and at `T = Quote` it is
+/// the `Quote` that arrives; `delta<T>` of a `T?` result is the nullable's
+/// own delta at `T = Quote?`, and no delta at `T = i64`, where it is the
+/// `i64`.
+#[test]
+fn an_instance_of_a_generic_source_decides_each_yield_again() {
+    use Publication::{Delta, Whole};
+    use hgl_analyser::hir::{Publication, Stmt};
+    let checked = module(concat!(
+        "struct Quote { bid: f64\n ask: f64 }\n",
+        "fn win<T>(const first: T, const second: delta<atomic<T>>) -> rolling_window<T, 3> {\n",
+        "    yield 1s: first\n",
+        "    yield 2s: second\n",
+        "}\n",
+        "fn mix<T>(const whole: T, const change: delta<T>) -> T? {\n",
+        "    yield 1s: whole\n",
+        "    yield 2s: change\n",
+        "}\n",
+        "fn one<T>(const change: delta<T>) -> T? {\n",
+        "    yield 1s: change\n",
+        "}\n",
+        "fn quotes() -> rolling_window<Quote, 3> => win(Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 3.0))\n",
+        "fn numbers() -> i64? => mix(1, 2)\n",
+        "fn empty() -> tuple<>? => one<tuple<>>(())\n",
+        "fn maybe() -> Quote? => one<Quote?>(delta<Quote?>())\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let yields = |caller: &str| -> Vec<Publication> {
+        instance_called_by(&checked, body(&checked, caller))
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::Yield { publication, .. } => Some(*publication),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(yields("quotes"), [Whole, Whole]);
+    assert_eq!(yields("numbers"), [Whole, Whole]);
+    assert_eq!(yields("empty"), [Whole]);
+    assert_eq!(yields("maybe"), [Delta]);
+}

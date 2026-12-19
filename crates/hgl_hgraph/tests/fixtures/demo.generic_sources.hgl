@@ -1,0 +1,25 @@
+module demo.generic_sources
+
+# A generic source's yields are published as its instance's types say, not
+# as the generic reading said (TIME-7, TYPE-16, GEN-5). At `T = Quote`,
+# `delta<atomic<T>>` is the `Quote` that arrives, and at `T = i64`,
+# `delta<T>` of a `T?` result is the `i64`: each is one whole value, not
+# a delta of a mixed payload. Its goldens are under
+# `tests/goldens/demo.generic_sources`.
+struct Quote { bid: f64
+ ask: f64 }
+
+fn win<T>(const first: T, const second: delta<atomic<T>>) -> rolling_window<T, 3> {
+    yield 1s: first
+    yield 2s: second
+}
+
+fn mix<T>(const whole: T, const change: delta<T>) -> T? {
+    yield 1s: whole
+    yield 2s: change
+}
+
+test generic_sources {
+    assert eval win(first: Quote(bid: 1.0, ask: 2.0), second: Quote(bid: 2.0, ask: 3.0)) == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 2.0, ask: 3.0)]
+    assert eval mix(whole: 1, change: 2) == [1, 2]
+}
