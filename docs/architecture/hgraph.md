@@ -851,7 +851,13 @@ has one boundary, the first import (#1805):
    theirs from another package; or it has disabled a search that is needed.
 2. Threads is found by the consumer's own search. Without it, hglrt is not
    found and nothing has been imported, but what that search did, with its
-   redirects and hooks, is the consumer's own and stays done.
+   redirects and hooks, is the consumer's own and stays done. A module is
+   asked once: where one answered, the packages' later searches for Threads
+   are answered by a package redirect of hglrt's, so the consumer's
+   redirects and provider see its own module path (#1838). After the import
+   the redirect is removed and `Threads_DIR` and the `Threads_` variables
+   are as they were, unless something wrote over the redirect. A redirect
+   or config file of the consumer's that answered answers each time.
 3. Then the packages are imported once, in the consumer's project, with its
    package redirects, hooks and dependency provider as they are, lazy
    `FetchContent` included. Each import is held to the recorded version,

@@ -70,6 +70,81 @@ ${_hglrt_deps}, but ${why}\n  remedy:   ${remedy}")
     endif()
 endmacro()
 
+# Keeps the cache entry `<package>_DIR`, which `find_package` writes for
+# whatever answers it, a redirect's too, with its properties, or that there
+# is none; `_hglrt_cached_<package>` is its value.
+macro(_hglrt_keep_entry package)
+    unset(_hglrt_cached_${package})
+    if(DEFINED CACHE{${package}_DIR})
+        foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
+            get_property(_hglrt_kept_${_hglrt_property}_${package}
+                CACHE ${package}_DIR PROPERTY ${_hglrt_property})
+            get_property(_hglrt_had_${_hglrt_property}_${package}
+                CACHE ${package}_DIR PROPERTY ${_hglrt_property} SET)
+        endforeach()
+        set(_hglrt_cached_${package} "${_hglrt_kept_VALUE_${package}}")
+    endif()
+endmacro()
+
+# Gives back the entry `_hglrt_keep_entry` kept, or removes the one there is.
+macro(_hglrt_give_back_entry package)
+    if(DEFINED _hglrt_cached_${package})
+        # Made anew: a property can be given to an entry and not taken from
+        # it, so one it did not have would otherwise stay, empty.
+        unset(${package}_DIR CACHE)
+        set(${package}_DIR "" CACHE STRING "")
+        foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
+            if(_hglrt_had_${_hglrt_property}_${package})
+                set_property(CACHE ${package}_DIR PROPERTY ${_hglrt_property}
+                    "${_hglrt_kept_${_hglrt_property}_${package}}")
+            endif()
+        endforeach()
+    else()
+        unset(${package}_DIR CACHE)
+    endif()
+endmacro()
+
+# Sets `out` to whether a variable `variable` of its own is bound, apart from
+# a cache entry of the name, which `if(DEFINED)` and `${}` read where there is
+# none. Where the two are alike, the entry is changed for a moment, which
+# leaves a variable as it is, to see which is read.
+macro(_hglrt_bound variable out)
+    set(${out} FALSE)
+    if(NOT DEFINED ${variable})
+    elseif(NOT DEFINED CACHE{${variable}})
+        set(${out} TRUE)
+    elseif(NOT "${${variable}}" STREQUAL "$CACHE{${variable}}")
+        set(${out} TRUE)
+    else()
+        set(_hglrt_entry "$CACHE{${variable}}")
+        set_property(CACHE ${variable} PROPERTY VALUE "${_hglrt_entry}-hglrt-probe")
+        if("${${variable}}" STREQUAL "${_hglrt_entry}")
+            set(${out} TRUE)
+        endif()
+        set_property(CACHE ${variable} PROPERTY VALUE "${_hglrt_entry}")
+    endif()
+endmacro()
+
+# Keeps the variable `variable`, apart from a cache entry of the name: that
+# there is one and its value, or that there is none.
+macro(_hglrt_keep_variable variable)
+    _hglrt_bound(${variable} _hglrt_bound_${variable})
+    unset(_hglrt_had_${variable})
+    if(_hglrt_bound_${variable})
+        set(_hglrt_had_${variable} "${${variable}}")
+    endif()
+endmacro()
+
+# Gives back the variable `_hglrt_keep_variable` kept, or unsets the one
+# there is, so that a cache entry of the name is read again.
+macro(_hglrt_give_back_variable variable)
+    if(_hglrt_bound_${variable})
+        set(${variable} "${_hglrt_had_${variable}}")
+    else()
+        unset(${variable})
+    endif()
+endmacro()
+
 set(_hglrt_rebuild "restore what hglrt was built against, or build hglrt again against the SDK and dependencies to \
 use and give its package as hglrt_DIR.")
 
@@ -162,55 +237,111 @@ endforeach()
 # 2. Threads, by the consumer's own search. A module is asked once: it need
 # not answer a second time as it did the first, so later searches that would
 # take a module are answered for it. A redirect or a config file that answers
-# ahead of a module answers each time.
+# ahead of a module answers each time. `find_package` sets Threads_CONFIG
+# where a config file answers, and unsets it where a config search does not
+# answer, so it is a value of hglrt's for the search, given back where the
+# search does neither.
+#
+# Where a module answered, the later searches are answered by a package
+# redirect of hglrt's, as FetchContent answers for a package it provides, so
+# the consumer's module path is the same for its redirects and dependency
+# provider during the import as before it (hgl-compiler#1838). Where the
+# consumer has a redirect for Threads, that answers instead. CMake before
+# 3.24 has no redirects, nor any redirect or provider to see the module path,
+# so there a module of hglrt's is put ahead on it while the packages are
+# imported.
+_hglrt_keep_variable(Threads_CONFIG)
+set(Threads_CONFIG "_hglrt-NOTFOUND")
 _hglrt_restore_captures()
 find_package(Threads QUIET)
+set(_hglrt_threads_by_config FALSE)
+_hglrt_bound(Threads_CONFIG _hglrt_threads_config_bound)
+if(NOT _hglrt_threads_config_bound)
+    # Unset by a config search that did not answer: that stays.
+elseif("${Threads_CONFIG}" STREQUAL "_hglrt-NOTFOUND")
+    _hglrt_give_back_variable(Threads_CONFIG)
+else()
+    set(_hglrt_threads_by_config TRUE)
+endif()
 set(_hglrt_wrong "")
 if(NOT Threads_FOUND OR NOT TARGET Threads::Threads)
     _hglrt_mismatch(_hglrt_wrong "Threads, which hgraph's package asks for, is not found here"
         "find_package(Threads) to define Threads::Threads" "Threads_FOUND is [${Threads_FOUND}]")
 endif()
 _hglrt_refuse_if("${_hglrt_wrong}" "make find_package(Threads) succeed in this project.")
-set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
-file(WRITE "${_hglrt_modules}/FindThreads.cmake" "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
+set(_hglrt_threads_found "# Found already, by hglrtConfig.cmake.\nset(Threads_FOUND TRUE)\n")
+set(_hglrt_threads_redirect "")
+set(_hglrt_modules "")
+if(_hglrt_threads_by_config)
+    # The consumer's config file answers each time.
+elseif("${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}" STREQUAL "")
+    set(_hglrt_modules "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hglrt-modules")
+    file(WRITE "${_hglrt_modules}/FindThreads.cmake" "${_hglrt_threads_found}")
+elseif(NOT EXISTS "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/threads-config.cmake"
+        AND NOT EXISTS "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/ThreadsConfig.cmake")
+    set(_hglrt_threads_redirect "${CMAKE_FIND_PACKAGE_REDIRECTS_DIR}/threads-config")
+    # A config file that answers sets these, and Threads_DIR, cached and as
+    # it is read: they are given back as they were once the import is done.
+    set(_hglrt_threads_variables Threads_CONFIG Threads_CONSIDERED_CONFIGS
+        Threads_CONSIDERED_VERSIONS Threads_VERSION Threads_VERSION_COUNT Threads_VERSION_MAJOR
+        Threads_VERSION_MINOR Threads_VERSION_PATCH Threads_VERSION_TWEAK)
+    foreach(_hglrt_variable IN LISTS _hglrt_threads_variables ITEMS Threads_DIR)
+        _hglrt_keep_variable(${_hglrt_variable})
+    endforeach()
+    _hglrt_keep_entry(Threads)
+    # Any version, exactly too, as a module that does not check one accepts.
+    set(_hglrt_threads_version "# Any, by hglrtConfig.cmake.\nset(PACKAGE_VERSION_COMPATIBLE TRUE)\n\
+set(PACKAGE_VERSION_EXACT TRUE)\n")
+    file(WRITE "${_hglrt_threads_redirect}.cmake" "${_hglrt_threads_found}")
+    file(WRITE "${_hglrt_threads_redirect}-version.cmake" "${_hglrt_threads_version}")
+endif()
 
 # 3. The boundary: the packages are imported. `find_package` caches the
 # directory of whatever answers it, a redirect's too, so the cached package
 # directories are kept as they were and given back where the configure stops.
 foreach(_hglrt_package IN LISTS _hglrt_packages)
-    set(_hglrt_entry ${_hglrt_package}_DIR)
-    unset(_hglrt_cached_${_hglrt_package})
-    if(DEFINED CACHE{${_hglrt_entry}})
-        foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
-            get_property(_hglrt_kept_${_hglrt_property}_${_hglrt_package}
-                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property})
-            get_property(_hglrt_had_${_hglrt_property}_${_hglrt_package}
-                CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property} SET)
-        endforeach()
-        set(_hglrt_cached_${_hglrt_package} "${_hglrt_kept_VALUE_${_hglrt_package}}")
-    endif()
+    _hglrt_keep_entry(${_hglrt_package})
     set(${_hglrt_package}_DIR "${_hglrt_prefix_${_hglrt_package}}/lib/cmake/${_hglrt_package}")
 endforeach()
-list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
+if(NOT "${_hglrt_modules}" STREQUAL "")
+    list(PREPEND CMAKE_MODULE_PATH "${_hglrt_modules}")
+endif()
 _hglrt_take(_hglrt_wrong)
-list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
+if(NOT "${_hglrt_modules}" STREQUAL "")
+    list(REMOVE_ITEM CMAKE_MODULE_PATH "${_hglrt_modules}")
+endif()
+if(NOT "${_hglrt_threads_redirect}" STREQUAL "")
+    # A file of the redirect is removed unless something has written over it
+    # since. Where something has, the Threads searches it answered are its
+    # own, and what they gave stays.
+    set(_hglrt_threads_ours TRUE)
+    foreach(_hglrt_file "" -version)
+        set(_hglrt_written "")
+        set(_hglrt_file "${_hglrt_threads_redirect}${_hglrt_file}.cmake")
+        if(EXISTS "${_hglrt_file}")
+            file(READ "${_hglrt_file}" _hglrt_written)
+        endif()
+        if("${_hglrt_written}" STREQUAL "${_hglrt_threads_found}"
+                OR "${_hglrt_written}" STREQUAL "${_hglrt_threads_version}")
+            file(REMOVE "${_hglrt_file}")
+        else()
+            set(_hglrt_threads_ours FALSE)
+        endif()
+    endforeach()
+    if(_hglrt_threads_ours)
+        # Under CMP0126 OLD, giving the cache entry back drops a variable of
+        # the same name; the loop after it gives that back. A policy set here
+        # would not reach the macro, which runs under the policies it was
+        # defined with.
+        _hglrt_give_back_entry(Threads)
+        foreach(_hglrt_variable IN LISTS _hglrt_threads_variables ITEMS Threads_DIR)
+            _hglrt_give_back_variable(${_hglrt_variable})
+        endforeach()
+    endif()
+endif()
 if(NOT "${_hglrt_wrong}" STREQUAL "")
     foreach(_hglrt_package IN LISTS _hglrt_packages)
-        set(_hglrt_entry ${_hglrt_package}_DIR)
-        if(DEFINED _hglrt_cached_${_hglrt_package})
-            # Made anew: a property can be given to an entry and not taken
-            # from it, so one it did not have would otherwise stay, empty.
-            unset(${_hglrt_entry} CACHE)
-            set(${_hglrt_entry} "" CACHE STRING "")
-            foreach(_hglrt_property VALUE TYPE HELPSTRING ADVANCED STRINGS)
-                if(_hglrt_had_${_hglrt_property}_${_hglrt_package})
-                    set_property(CACHE ${_hglrt_entry} PROPERTY ${_hglrt_property}
-                        "${_hglrt_kept_${_hglrt_property}_${_hglrt_package}}")
-                endif()
-            endforeach()
-        else()
-            unset(${_hglrt_entry} CACHE)
-        endif()
+        _hglrt_give_back_entry(${_hglrt_package})
     endforeach()
     message(FATAL_ERROR "hglrt stopped the configure. It had begun to import the hgraph SDK in ${_hglrt_sdk} and the \
 dependencies in ${_hglrt_deps}, which cannot be undone, so it cannot be declined, QUIET or not: ${_hglrt_wrong}\n  \
