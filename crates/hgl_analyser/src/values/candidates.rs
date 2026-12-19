@@ -42,8 +42,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::dependent_packs::{
-    InferredInputs, InputMatch, OperatorPacks, PackTypes, dependent_slot, operator_packs,
-    reflected_bounds, reflects, specialize_named_pack,
+    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflected_bounds,
+    reflects, specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
@@ -876,7 +876,13 @@ impl<'a> Typer<'a> {
                     };
                     callbacks = std::mem::take(&mut resolved.callbacks);
                     inferred_inputs = resolved.inferred.take();
-                    if !hold_reflected_packs(signature, given, &slots, resolved, &mut type_packs) {
+                    if !hold_reflected_packs(
+                        signature,
+                        given,
+                        &slots,
+                        (resolved.packs, resolved.reflectors),
+                        &mut type_packs,
+                    ) {
                         continue;
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
@@ -3205,7 +3211,20 @@ impl<'a> Typer<'a> {
         if own.is_empty() {
             return Settled::Elsewhere;
         }
-        let generic_operands = given.iter().any(|given| mentions(given.ty(), &own));
+        // GEN-17: a function type that reflects a pack of this declaration
+        // names it, as a generic input does.
+        let reflects_own = |ty: &Type| {
+            ty.any_part(
+                &|part| {
+                    matches!(part, Type::Function(function)
+                        if function.named_pack.as_ref().is_some_and(|pack| own.contains(&pack.at)))
+                },
+                &|_| false,
+            )
+        };
+        let generic_operands = given
+            .iter()
+            .any(|given| mentions(given.ty(), &own) || reflects_own(given.ty()));
         if !generic_operands
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !given.iter().any(|given| {
@@ -5362,11 +5381,11 @@ fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a T
 /// and takes no settled pack's place; once another settles the width, it
 /// is held to the bounds its function type states. False where the
 /// candidate is no candidate for the call.
-fn hold_reflected_packs(
+pub(super) fn hold_reflected_packs(
     signature: &Signature,
     given: &[Given],
     slots: &[Option<usize>],
-    resolved: OperatorPacks,
+    (packs, reflectors): (Vec<hir::TypePackArgument>, Vec<Option<usize>>),
     type_packs: &mut Vec<hir::TypePackArgument>,
 ) -> bool {
     let generics = &signature.generics;
@@ -5379,11 +5398,8 @@ fn hold_reflected_packs(
         .filter(|pack| pack.forwarded_from.is_none() && pack.reflected.is_none())
         .map(|pack| (pack.parameter, pack.types.len() as u64))
         .collect();
-    let reflectors = resolved
-        .reflectors
-        .into_iter()
-        .chain(std::iter::repeat(None));
-    for (pack, reflector) in resolved.packs.into_iter().zip(reflectors) {
+    let reflectors = reflectors.into_iter().chain(std::iter::repeat(None));
+    for (pack, reflector) in packs.into_iter().zip(reflectors) {
         let Some(callback) = reflector else {
             type_packs.retain(|current| current.parameter != pack.parameter);
             type_packs.push(pack);
@@ -5785,7 +5801,13 @@ fn candidate_bindings(
             &slots,
         )
         .ok()?;
-        if !hold_reflected_packs(signature, given, &slots, reflected, &mut type_packs) {
+        if !hold_reflected_packs(
+            signature,
+            given,
+            &slots,
+            (reflected.packs, reflected.reflectors),
+            &mut type_packs,
+        ) {
             return None;
         }
         type_packs.sort_by_key(|pack| pack.parameter);

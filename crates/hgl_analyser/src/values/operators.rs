@@ -1250,6 +1250,21 @@ impl<'a> Typer<'a> {
         ) {
             return Err(Vec::new());
         }
+        // GEN-2, GEN-17: the callbacks that reflect one pack are held to
+        // one another; the first to settle it stands, and a callback that
+        // forwards a pack of its own settles nothing. Where they disagree
+        // the candidates report it.
+        let mut held = Vec::new();
+        if super::candidates::hold_reflected_packs(
+            public,
+            given,
+            &slots,
+            (resolved.packs.clone(), resolved.reflectors.clone()),
+            &mut held,
+        ) {
+            held.sort_by_key(|pack| pack.parameter);
+            resolved.packs = held;
+        }
         let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);
         // GEN-10: an `any` on the operator declaration binds an

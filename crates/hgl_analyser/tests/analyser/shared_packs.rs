@@ -1114,13 +1114,9 @@ fn a_forwarding_callback_is_held_to_its_bounds_by_the_values_that_settle_the_wid
 #[test]
 fn callbacks_that_only_forward_leave_the_pack_to_the_enclosing_one() {
     // GEN-17 (#1910 r7): `sample(g, g)` settles nothing, so `Ps` is `Us`,
-    // not an empty pack: the result is `tuple<...Us>`, and a `requires`
-    // over the pack waits for the caller's own.
+    // not an empty pack: the result is `tuple<...Us>`.
     accepts(
         "module m\noperator sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nnative impl const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> tuple<...Us> => sample(g, g)\n",
-    );
-    accepts(
-        "module m\noperator sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool\n    requires \"a\" in arg_keys(Ps) => true\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool\n    requires \"a\" in arg_keys(Us) => sample(g, g)\n",
     );
 }
 
@@ -1145,17 +1141,48 @@ fn a_requires_over_a_forwarded_pack_still_tests_its_other_guards() {
         &program("sample(true, g, g)"),
         "operator/operator.no_candidate",
     );
-    accepts(&program("sample(1, g, g)"));
-    // Two candidates that differ by an option are not ambiguous.
-    let candidate = |mode: i64| {
+    // Candidates that differ by an option: `mode == 1` fails whatever the
+    // pack is, so the other one is the only candidate, not a tie.
+    let candidate = |mode: i64, guard: &str| {
         format!(
-            "impl const fn sample<const mode: i64 = 0, ...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires mode == {mode} && \"a\" in arg_keys(Ps) => true\n"
+            "impl const fn sample<const mode: i64 = 0, ...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires mode == {mode}{guard} => true\n"
         )
     };
     let source = format!(
         "module m\noperator sample<const mode: i64 = 0, ...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n{}{}export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => sample(g, g, mode: 2)\n",
-        candidate(1),
-        candidate(2)
+        candidate(1, " && \"a\" in arg_keys(Ps)"),
+        candidate(2, "")
     );
     accepts(&source);
+}
+
+#[test]
+fn an_operator_call_over_a_forwarded_pack_is_selected_at_the_instance() {
+    // GEN-3, GEN-7, GEN-17 (#1910 Carbon final): `sample(1, g, g)` is held
+    // to what the body states, not dropped as unread: the candidate's
+    // `"a" in arg_keys(Ps)` reads the caller's pack, which `probe` does not
+    // settle, so the call is no candidate, whatever `probe` returns.
+    let program = |result: &str| {
+        format!(
+            "module m\noperator sample<T, ...Ps>(x: T, f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample<T, ...Ps>(x: T, f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires \"a\" in arg_keys(Ps) => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> {result} => sample(1, g, g)\n"
+        )
+    };
+    rejects(&program("bool"), "operator/operator.no_candidate");
+    rejects(&program("str"), "operator/operator.no_candidate");
+}
+
+#[test]
+fn a_public_requires_is_tested_on_the_pack_the_first_callback_settles() {
+    // GEN-3, GEN-4, GEN-17 (#1910 Carbon final): `g` forwards its own pack
+    // and settles nothing, in either order; the `requires` on the operator
+    // reads `first`'s or `second`'s pack, whichever is given.
+    let program = |call: &str| {
+        format!(
+            "module m\nconst fn first(a: i64, b: i64) -> bool => true\nconst fn second(x: i64, y: i64) -> bool => true\noperator sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires \"a\" in arg_keys(Ps)\nimpl const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => {call}\n"
+        )
+    };
+    accepts(&program("sample(first, g)"));
+    accepts(&program("sample(g, first)"));
+    let checked = common::check(&[("m.hgl", &program("sample(second, g)"))]);
+    assert!(checked.rejected, "{}", checked.report);
 }
