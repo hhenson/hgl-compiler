@@ -876,16 +876,23 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         files: parsed,
         diagnostics: front_end,
         ..
-    } = match parse_program(&arguments.roots, arguments.limits.limits(), false) {
+    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
     };
-    // TST-13: rejection owners are not written (#1940).
+    // TST-13: rejection owners are not written (#1940), and each case is
+    // checked with the documentation examples, which are not written
+    // either (SDOC-9).
     let CheckedProgram {
         program,
         diagnostics,
         ..
-    } = checked::check(&sources, &parsed, &front_end, Analysis::Tests);
+    } = checked::check(
+        &sources,
+        &parsed,
+        &front_end,
+        Analysis::TestsWithoutExamples,
+    );
     if diagnostics.has_errors() {
         println!("nothing written: the program is rejected");
         return report(&sources, diagnostics);

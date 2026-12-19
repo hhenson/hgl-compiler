@@ -79,7 +79,10 @@ pub fn prepare_program(
         files: mut parsed,
         diagnostics: mut front_end,
         ..
-    } = parse_sources(inputs, limits, None, documentation_examples)?;
+    } = parse_sources(inputs, limits, None, true)?;
+    // SDOC-9: the examples are read whatever is built, as a rejection
+    // case is checked with them (TST-13); a production build analyses
+    // its program without them.
     let analysis = if documentation_examples {
         Analysis::Tests
     } else {
@@ -98,6 +101,11 @@ pub fn prepare_program(
             println!("not run: the program is rejected");
         }
         return Err(report(&sources, diagnostics));
+    }
+    if !documentation_examples {
+        for file in &mut parsed {
+            file.examples.clear();
+        }
     }
     let chosen = if running
         || replacements.application.is_some()

@@ -383,8 +383,8 @@ fn check_files(test: &str, files: &[(&str, &str)]) -> (Option<i32>, String, Stri
     )
 }
 
-/// TIME-8: a key of the global store keeps one type in the whole
-/// program, so a case is checked beside every module that uses the
+/// TIME-12: a key of the global store keeps one type in the whole
+/// program, and a case is checked beside every module that uses the
 /// store, imported or not (TST-13).
 #[test]
 fn a_store_key_case_meets_another_modules_key() {
@@ -459,9 +459,9 @@ fn a_case_meets_other_modules_candidates_of_a_core_operator() {
     );
 }
 
-/// A module with a candidate of a core operator meets every case, and so
-/// do the modules it imports: an unrelated module's case is checked with
-/// both (UNIT-2, GEN-4b, TST-13).
+/// A case is checked beside the whole program: a module with a
+/// candidate of a core operator, and the modules it imports, are with an
+/// unrelated module's case (UNIT-2, GEN-4b, TST-13).
 #[test]
 fn a_case_meets_what_a_core_operator_candidate_imports() {
     let (status, stdout, stderr) = check_files(
@@ -496,9 +496,10 @@ fn a_case_meets_what_a_core_operator_candidate_imports() {
     );
 }
 
-/// Modules connected by `use` to one with a candidate of a core operator
-/// meet every case, either way round. Here `demo.a` and `demo.b` meet
-/// through `demo.types`, which `demo.g` imports (UNIT-2, GEN-4b, TST-13).
+/// A case is checked beside the whole program: `demo.a`'s candidate
+/// meets `demo.b`'s call, both of `demo.types`' operator, which `demo.g`,
+/// with a candidate of a core operator, imports too (UNIT-2, GEN-4b,
+/// TST-13).
 #[test]
 fn modules_joined_through_a_global_module_meet() {
     let (status, stdout, stderr) = check_files(
@@ -543,9 +544,9 @@ fn modules_joined_through_a_global_module_meet() {
     );
 }
 
-/// A module every case meets brings the modules that import it: here
-/// `demo.a` gives the candidate that `demo.g`'s own candidate of a core
-/// operator calls, and `demo.c`'s case is checked with both (GEN-4b).
+/// A case is checked beside the whole program: here `demo.a` gives the
+/// candidate that `demo.g`'s own candidate of a core operator calls, and
+/// `demo.c`'s case is checked with both (GEN-4b, TST-13).
 #[test]
 fn a_case_meets_the_candidates_a_global_module_calls() {
     let (status, stdout, stderr) = check_files(
@@ -617,8 +618,8 @@ fn a_case_meets_another_modules_native_candidate_of_a_core_operator() {
 }
 
 /// GEN-6, TST-1: a module's candidate and a candidate in another
-/// module's test share an option, so the test with a candidate is kept
-/// beside the case of the importing module (TST-13).
+/// module's test share an option, and the case of the importing module is
+/// checked beside that test (TST-13).
 #[test]
 fn a_case_meets_another_modules_test_candidate() {
     let (status, stdout, stderr) = check_files(
@@ -654,37 +655,199 @@ fn a_case_meets_another_modules_test_candidate() {
     );
 }
 
-/// GEN-6, SDOC-9: a documentation example is a test, so one that gives a
-/// candidate is kept beside another module's case, as such a test is. The
-/// file's examples are read as one tree and kept together, the plain ones
-/// with the other.
+/// A module whose documentation example gives a candidate of its
+/// operator, with plain examples beside it (SDOC-9, GEN-6).
+const EXAMPLE_CANDIDATE: &str = concat!(
+    "module demo.a\n\n",
+    "/** One.\n\nExamples:\n    ```hgl\n    assert one() == 1\n    ```\n*/\n",
+    "export const fn one() -> i64 => 1\n\n",
+    "/** Two.\n\nExamples:\n    ```hgl\n    assert two() == 2\n    ```\n*/\n",
+    "export const fn two() -> i64 => 2\n\n",
+    "/** Tastes a value.\n\nExamples:\n    ```hgl\n",
+    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+    "    assert true\n    ```\n*/\n",
+    "export operator taste<T>(value: T) -> i64\n",
+    "impl const fn taste<T>(value: T) -> i64 => 0\n",
+);
+
+/// A case whose candidate shares an option with the example's
+/// candidate, and gives it another kind (GEN-6).
+const EXAMPLE_CANDIDATE_CASE: &str = concat!(
+    "module demo.b\n\n",
+    "use demo.a::{taste}\n\n",
+    "# expect-error(operator, \"impl.option_kind\")\n",
+    "impl const fn taste{mode: i64 = 4}(value: str) -> i64 => mode\n",
+);
+
+/// GEN-6, SDOC-9: a documentation example is a test, and another
+/// module's case is checked beside one that gives a candidate, plain
+/// examples with it.
 #[test]
 fn a_case_meets_another_modules_example_candidate() {
     let (status, stdout, stderr) = check_files(
         "example_candidate_across_modules",
         &[
+            ("a.hgl", EXAMPLE_CANDIDATE),
+            ("b.hgl", EXAMPLE_CANDIDATE_CASE),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// UNIT-2, UNIT-11: core may import a module, and every case meets core,
+/// so it meets what core imports too (TST-13).
+#[test]
+fn a_case_meets_what_core_imports() {
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    assert!(
+        core.is_dir(),
+        "no core sources; run `git submodule update --init`"
+    );
+    let root = scratch("core_imports");
+    let extra = write(
+        &root,
+        "extra.hgl",
+        concat!(
+            "module core part extra\n\n",
+            "use demo.dep::{unique_helper}\n\n",
+            "const fn extra_one() -> i64 => unique_helper()\n",
+        ),
+    );
+    let dep = write(
+        &root,
+        "dep.hgl",
+        "module demo.dep\n\nexport const fn unique_helper() -> i64 => 1\n",
+    );
+    let c = write(
+        &root,
+        "c.hgl",
+        concat!(
+            "module demo.c\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => true\n",
+        ),
+    );
+    let output = hgl(&["check", &argument(&core), &extra, &dep, &c]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// GEN-4b, TST-13: a case is checked beside another module's tests. Its
+/// candidate makes the call in `demo.a`'s test ambiguous, and so the case
+/// fails, though its own annotation is met.
+#[test]
+fn a_case_meets_another_modules_test_that_calls_its_candidate() {
+    let (status, stdout, stderr) = check_files(
+        "test_calls_candidate",
+        &[
             (
                 "a.hgl",
                 concat!(
                     "module demo.a\n\n",
-                    "/** One.\n\nExamples:\n    ```hgl\n    assert one() == 1\n    ```\n*/\n",
-                    "export const fn one() -> i64 => 1\n\n",
-                    "/** Two.\n\nExamples:\n    ```hgl\n    assert two() == 2\n    ```\n*/\n",
-                    "export const fn two() -> i64 => 2\n\n",
-                    "/** Tastes a value.\n\nExamples:\n    ```hgl\n",
-                    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
-                    "    assert true\n    ```\n*/\n",
-                    "export operator taste<T>(value: T) -> i64\n",
-                    "impl const fn taste<T>(value: T) -> i64 => 0\n",
+                    "impl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n\n",
+                    "test reads {\n",
+                    "    assert (1 + \"x\") == 1\n",
+                    "}\n",
                 ),
             ),
             (
                 "b.hgl",
                 concat!(
                     "module demo.b\n\n",
-                    "use demo.a::{taste}\n\n",
-                    "# expect-error(operator, \"impl.option_kind\")\n",
-                    "impl const fn taste{mode: i64 = 4}(value: str) -> i64 => mode\n",
+                    "# expect-error(type, \"type.mismatch\")\n",
+                    "impl const fn add_(lhs: i64, rhs: str) -> i64 => \"text\"\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(1), "{stdout}{stderr}");
+    assert!(stderr.contains("operator.ambiguous"), "{stderr}");
+    assert!(
+        stderr.contains("reported by the rejection case"),
+        "{stderr}"
+    );
+}
+
+/// TIME-12, CAP-6: a generic writer of the store binds its key's type in
+/// each instance, and another module's test may be the only one. A case
+/// that writes the key with another type is checked beside it.
+#[test]
+fn a_case_meets_another_modules_test_that_instantiates_a_store_use() {
+    let (status, stdout, stderr) = check_files(
+        "test_instantiates_store",
+        &[
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "fn save<V>(const key: str, const value: V) {\n",
+                    "    inject global_state\n",
+                    "    put(global_state, key, value)\n",
+                    "}\n\n",
+                    "test calls { eval save(key: \"demo.k\", value: 7) }\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "fn stored_as_text(reading: i64) -> i64 {\n",
+                    "    inject global_state\n",
+                    "    when {\n",
+                    "        # expect-error(injectable, \"store.key_type\")\n",
+                    "        put(global_state, \"demo.k\", \"text\")\n",
+                    "        return reading\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// TIME-12, CAP-6: a module may take the store as a parameter, and
+/// never name `global_state`. A case is checked beside such a module's
+/// use of the key.
+#[test]
+fn a_case_meets_a_store_use_through_a_parameter() {
+    let (status, stdout, stderr) = check_files(
+        "store_through_parameter",
+        &[
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "const fn save(s: GlobalState) {\n",
+                    "    put(s, \"demo.k\", 7)\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "const fn clash(s: GlobalState) {\n",
+                    "    # expect-error(injectable, \"store.key_type\")\n",
+                    "    put(s, \"demo.k\", \"text\")\n",
+                    "}\n",
                 ),
             ),
         ],
@@ -783,5 +946,92 @@ fn a_production_build_is_not_rejected_by_its_tests_view() {
         text(&built.stderr).contains("no-such-sdk"),
         "{}",
         text(&built.stderr)
+    );
+}
+
+/// TST-1, TST-13: a production build checks its cases though its tests'
+/// view is rejected, each by its own errors: an unmet annotation of a
+/// module beside it rejects the build.
+#[test]
+fn a_production_build_checks_its_cases_beside_a_rejected_tests_view() {
+    let root = scratch("tests_view_rejected_unmet");
+    write(&root, "tasting.hgl", TESTS_REJECTED);
+    write(
+        &root,
+        "other.hgl",
+        concat!(
+            "module demo.other\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn correct() -> i64 => 42\n",
+        ),
+    );
+    let missing = argument(&root.join("no-such-sdk"));
+    let built = hgl_with(
+        &["build", &argument(&root), "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    let stderr = text(&built.stderr);
+    assert_eq!(built.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("error[type/annotation.unmet]"), "{stderr}");
+    assert!(!stderr.contains("impl.option_kind"), "{stderr}");
+}
+
+/// SDOC-9, TST-13: a production build and `hgl emit` check each case with
+/// the documentation examples, which neither builds nor writes: the
+/// example's candidate meets the case's annotation.
+#[test]
+fn build_and_emit_check_cases_with_the_examples() {
+    let root = scratch("examples_for_production");
+    write(&root, "a.hgl", EXAMPLE_CANDIDATE);
+    write(&root, "b.hgl", EXAMPLE_CANDIDATE_CASE);
+    let missing = argument(&root.join("no-such-sdk"));
+    let built = hgl_with(
+        &["build", &argument(&root), "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    assert_eq!(built.status.code(), Some(2), "{}", text(&built.stderr));
+    assert!(
+        text(&built.stderr).contains("no-such-sdk"),
+        "{}",
+        text(&built.stderr)
+    );
+    let emitted = root.join("emitted");
+    let output = hgl(&["emit", &argument(&root), "--out", &argument(&emitted)]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+}
+
+/// `hgl check --json` keeps one source order, expected entries among the
+/// others: a met annotation before an unmet one comes first.
+#[test]
+fn json_keeps_expected_entries_in_source_order() {
+    let root = scratch("json_order");
+    write(
+        &root,
+        "cases.hgl",
+        concat!(
+            "module demo.order\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn mixed() -> i64 => \"text\"\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn correct() -> i64 => 42\n",
+        ),
+    );
+    let (status, report) = json(&root);
+    assert_eq!(status, Some(1), "{report}");
+    let codes: Vec<(&str, bool)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["code"].as_str().unwrap(),
+                entry["expected"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [("type.mismatch", true), ("annotation.unmet", false)],
+        "{report}"
     );
 }

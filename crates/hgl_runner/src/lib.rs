@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
-pub use checked::{Analysis, Checked, UNCHECKED, check_program, surviving_program};
+pub use checked::{Analysis, Checked, check_program, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
 
@@ -433,21 +433,9 @@ fn prepare_cases(
             )
         })
         .collect();
-    let outcomes = match discovery.check_cases(sources, files, &chosen, Some(&checks)) {
-        Ok(outcomes) => outcomes,
-        // TST-14: the surviving source a case is checked beside is
-        // rejected. No case is checked, and nothing is run.
-        Err(rejected) => {
-            for error in rejected.as_slice() {
-                report.surviving.emit(error.clone());
-            }
-            report.surviving.sort_by_location();
-            return PreparedRun {
-                report,
-                program: None,
-            };
-        }
-    };
+    // The surviving source is not rejected here, so `surviving` has no
+    // error for a case to be judged by.
+    let outcomes = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
     for (owner, outcome, expected) in outcomes {
         report.cases.push(Case {
             identity: discovery.identity(sources, owner),

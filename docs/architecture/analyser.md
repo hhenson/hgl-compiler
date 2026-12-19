@@ -42,9 +42,10 @@ has `location` and `message`. Each entry also has `expected` and `case`:
 an error a rejection case's `# expect-error` annotation met is `expected:
 true`, with `case` the identity of that case (`module.path::name` for a
 test, `file:line words` otherwise; TST-13, TST-15), and rejects nothing;
-any other entry is `expected: false` and `case: null`. The expected
-entries follow the others, in source order. The IDE plugin reads both
-fields (hgl_jetbrains_plugin#256): their names are stable. File names follow the input paths, relative to
+any other entry is `expected: false` and `case: null`. Expected entries
+are in the one source order with the others; at one place the others come
+first. Both fields are for the IDE plugin (hgl_jetbrains_plugin#256), which
+does not read them yet: their names are stable. File names follow the input paths, relative to
 the working directory when supplied that way. Bundled core uses its compiler
 display names. A clean report has an empty array. Warnings and expected errors exit 0,
 source errors exit 1, and invocation or I/O failures exit 2 with a message on stderr.

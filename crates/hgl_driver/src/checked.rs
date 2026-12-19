@@ -43,8 +43,6 @@ pub struct CheckedProgram {
     pub passed: usize,
     /// How many rejection cases were checked and failed.
     pub failed: usize,
-    /// How many rejection cases were not checked.
-    pub unchecked: usize,
 }
 
 /// Checks the program `files` make, as [`hgl_runner::check_program`]
@@ -72,7 +70,7 @@ pub fn check(
         );
     }
     let mut expected = Vec::new();
-    let (mut passed, mut failed, mut unchecked) = (0, 0, 0);
+    let (mut passed, mut failed) = (0, 0);
     for case in checked.cases {
         expected.extend(case.expected.into_iter().map(|diagnostic| Expected {
             diagnostic,
@@ -87,13 +85,8 @@ pub fn check(
                 passed += 1;
                 continue;
             }
-            // A production build or run whose tests' view rejects the
-            // surviving source checks no case, and is not rejected by it
-            // (`hgl_runner::UNCHECKED`).
-            Outcome::NotRun(_) | Outcome::FailedRun(_) => {
-                unchecked += 1;
-                continue;
-            }
+            // A rejection case is checked, and never run.
+            Outcome::NotRun(_) | Outcome::FailedRun(_) => continue,
         };
         failed += 1;
         for expectation in missing {
@@ -137,6 +130,5 @@ pub fn check(
         expected,
         passed,
         failed,
-        unchecked,
     }
 }

@@ -65,24 +65,13 @@ Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
 case that does not match fails alone.
 
-Each case is checked beside its surviving module (TST-13). Modules linked
-by a `use`, either way round, form a group (UNIT-2, GEN-4b). A group with
-a module that gives a core operator a candidate (`impl` or `native impl`)
-is global: it is with every case, as core is (UNIT-11, GEN-6, NATIVE-1).
-The other groups that use the global store are one group (TIME-8). A
-case is checked with its own group, core and the global groups; a case
-of core or of a global group, with the whole program. Tests and
-documentation examples of the other modules are left out, as they are
-private to their module (TST-1). A test or example that may use the
-store or gives a candidate stays (TIME-8, GEN-6); a file's examples are
-one tree to the analyser, and stay together when one of them does. The links
-are read from the syntax, and more is taken than is needed. The surviving
-source of each scope is analysed once, in the tests' view; a scope that is
-the whole program reuses the surviving source's analysis. Its cases are
-checked on up to eight threads. Where that analysis is rejected, no case
-is checked: `test` runs nothing, `check` reports the errors, and a
-production `build` or `run`, which reads no test, is not rejected by them
-(TST-1, TST-14).
+Each case is checked beside its surviving module (TST-13): the whole
+surviving source, every module, test and documentation example of it. What
+a case meets is the program's to say: imports, candidates of operators,
+store keys and the tests that use them (UNIT-2, GEN-4b, GEN-6, TIME-12).
+The whole surviving source is analysed once, in the tests' view, and its
+cases are checked against that analysis on up to eight threads, or on the
+calling thread where the system starts none.
 
 `hgl check`, `doc`, `emit`, `build` and `run` read a program the same
 way, through `hgl_runner::check_program` and the same selection (owner
@@ -93,8 +82,14 @@ counts it (`rejection cases: N passed, M failed; K errors expected`) and
 `check --json` lists it with `expected: true`. An annotation no error
 met (`annotation.unmet`), an error in an owner no annotation expects,
 and invalid metadata (`annotation.invalid`) are errors. A production
-`build` or `run` analyses the surviving source without its tests, and
-checks the cases in the tests' view. The instrumentation commands
+`build` or `run` analyses the surviving source in the production view: it
+checks test bodies, and leaves out what only tests see, their candidates
+(GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
+its tests and without its documentation examples. Either checks its cases
+in the tests' view, examples among them (SDOC-9). Where that view rejects
+the surviving source and the command's own view does not, the command is
+not rejected by it: each case is still checked, and judged by its own
+errors, not by the surviving source's. The instrumentation commands
 `dump-typed-bodies` and `dump-body-tree` read annotations as comments.
 
 The runner knows no target. It hands the selected tests, each named

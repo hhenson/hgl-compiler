@@ -18,9 +18,10 @@ use serde_json::{Value, json};
 
 /// Writes the report on `diagnostics` and `expected` to `writer`:
 /// `{"version": 1, "diagnostics": [...]}`, an entry for each diagnostic
-/// in the order it is given (the caller sorts them by place), and then
-/// one for each expected error, in source order. A program with nothing
-/// to report has an empty array. A failure to write, which a buffered
+/// and each expected error, in source order: by file, and by where in it
+/// each begins. The caller sorts `diagnostics` so; at one place the
+/// diagnostics come first, in their order. A program with nothing to
+/// report has an empty array. A failure to write, which a buffered
 /// `writer` may hold back until it is flushed, is returned.
 pub(super) fn write(
     mut writer: impl Write,
@@ -28,16 +29,22 @@ pub(super) fn write(
     diagnostics: &Diagnostics,
     expected: &[Expected],
 ) -> std::io::Result<()> {
-    let entries: Vec<Value> = diagnostics
+    let mut entries: Vec<(Location, Value)> = diagnostics
         .as_slice()
         .iter()
-        .map(|diagnostic| entry(sources, diagnostic, None))
-        .chain(
-            expected
-                .iter()
-                .map(|expected| entry(sources, &expected.diagnostic, Some(&expected.case))),
-        )
+        .map(|diagnostic| (diagnostic.primary, entry(sources, diagnostic, None)))
+        .chain(expected.iter().map(|expected| {
+            let diagnostic = &expected.diagnostic;
+            (
+                diagnostic.primary,
+                entry(sources, diagnostic, Some(&expected.case)),
+            )
+        }))
         .collect();
+    // A stable sort, on the key `Diagnostics::sort_by_location` sorts by:
+    // each run keeps its order, and the two are merged.
+    entries.sort_by_key(|(at, _)| (at.file, at.span.start));
+    let entries: Vec<Value> = entries.into_iter().map(|(_, entry)| entry).collect();
     // `json!` builds a JSON value from text written as JSON, each value
     // in it a Rust expression.
     serde_json::to_writer(
@@ -53,7 +60,7 @@ pub(super) fn write(
 /// `null` for none; its notes; and the other places it names. An error
 /// an annotation met is `expected`, with the identity of its rejection
 /// `case` (TST-13, TST-15); any other entry has `expected` false and
-/// `case` `null`. The plugin reads both (hgl_jetbrains_plugin#256).
+/// `case` `null`. Both are for the IDE plugin (hgl_jetbrains_plugin#256).
 fn entry(sources: &SourceMap, diagnostic: &Diagnostic, case: Option<&str>) -> Value {
     let severity = match diagnostic.severity {
         Severity::Error => "error",

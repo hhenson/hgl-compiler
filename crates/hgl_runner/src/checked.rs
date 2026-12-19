@@ -18,19 +18,21 @@ use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
 use crate::discovery::Discovery;
-use crate::{Case, CaseKind, Outcome, Problem};
+use crate::{Case, CaseKind, Problem};
 
-/// Why a production command checked no rejection case: the surviving
-/// source is rejected in the tests' view, which it does not read.
-pub const UNCHECKED: &str =
-    "not checked: the surviving source is rejected with its tests; `hgl check` reports why";
-
-/// How the surviving source is analysed for a command.
+/// How the surviving source is analysed for a command. Its rejection
+/// cases are checked in the tests' view, documentation examples among
+/// them, whatever the command reads (TST-13, SDOC-9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Analysis {
-    /// With its tests, as `hgl check` reads it.
+    /// With its tests and documentation examples, as `hgl check` reads
+    /// it.
     Tests,
-    /// For a production build or run (TST-1, TST-2).
+    /// With its tests and without its documentation examples, as `hgl
+    /// emit` writes it.
+    TestsWithoutExamples,
+    /// For a production build or run (TST-1, TST-2), without its
+    /// documentation examples.
     Production,
 }
 
@@ -45,9 +47,7 @@ pub struct Checked {
     pub problems: Vec<Problem>,
     /// Each rejection case, in source order, with its outcome and the
     /// errors its annotations met. None is listed where `problems` or an
-    /// error of the surviving source would stop a run (TST-14). For a
-    /// production analysis whose surviving source only the tests' view
-    /// rejects, each is listed [`Outcome::NotRun`] with [`UNCHECKED`].
+    /// error of the surviving source would stop a run (TST-14).
     pub cases: Vec<Case>,
 }
 
@@ -63,11 +63,17 @@ impl Checked {
 /// source analysed as `analysis` says, and then every rejection case,
 /// integration tests' among them (TST-13).
 ///
-/// `files` are the program's parsed files, with nothing left out, and
-/// `front_end` holds what the lexer and parser reported for them. A
-/// program with no annotation is analysed once, as it would be with
-/// annotations read as comments. Each case is checked in the tests'
-/// view, whatever `analysis` is: a case may be a test's (TST-13).
+/// `files` are the program's parsed files, with nothing left out and
+/// their documentation examples read, and `front_end` holds what the
+/// lexer and parser reported for them. A program with no annotation is
+/// analysed once, as it would be with annotations read as comments.
+///
+/// Each case is checked in the tests' view of the whole surviving
+/// source, whatever `analysis` is: a case may be a test's (TST-13). That
+/// view may reject what the command reads: a production build reads no
+/// test candidate (TST-1), and `hgl emit` no example. The command is not
+/// rejected by it; each case is still checked, and judged by its own
+/// errors, not by those the surviving source has in that view.
 pub fn check_program(
     sources: &SourceMap,
     files: &[ParsedFile],
@@ -77,42 +83,37 @@ pub fn check_program(
     let discovery = Discovery::of(sources, files, front_end);
     let surviving_files = discovery.without(files, None);
     let mut surviving = discovery.surviving_front_end.clone();
-    // The tests' view of the whole surviving source serves the cases
-    // too, where they need the whole of it.
-    let (program, whole) = match analysis {
+    // The tests' view of the whole surviving source is the program
+    // `hgl check` reads, and serves the cases too.
+    let (program, checks) = match analysis {
         Analysis::Tests => {
             let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
             (program, Some(checks))
         }
-        Analysis::Production => (analyse_production(&surviving_files, &mut surviving), None),
+        Analysis::TestsWithoutExamples => (
+            analyse(&without_examples(&surviving_files), &mut surviving),
+            None,
+        ),
+        Analysis::Production => (
+            analyse_production(&without_examples(&surviving_files), &mut surviving),
+            None,
+        ),
     };
     let problems = discovery.problems.clone();
     let mut cases = Vec::new();
     // TST-14: invalid metadata or a surviving error stops the cases.
-    if problems.is_empty() && !surviving.has_errors() {
-        let outcomes =
-            match discovery.check_cases(sources, files, &discovery.owning, whole.as_ref()) {
-                Ok(outcomes) => outcomes,
-                Err(rejected) => match analysis {
-                    // The surviving source, in the view the command reads,
-                    // is rejected: no case is checked (TST-14).
-                    Analysis::Tests => {
-                        for error in rejected.as_slice() {
-                            surviving.emit(error.clone());
-                        }
-                        Vec::new()
-                    }
-                    // Only the tests' view rejects the surviving source: a
-                    // production build or run is not rejected by what its
-                    // tests do (TST-1, TST-2). Its cases cannot be checked;
-                    // `hgl check` and `hgl test` say why.
-                    Analysis::Production => discovery
-                        .owning
-                        .iter()
-                        .map(|&owner| (owner, Outcome::NotRun(UNCHECKED.to_string()), Vec::new()))
-                        .collect(),
-                },
-            };
+    if problems.is_empty() && !surviving.has_errors() && !discovery.owning.is_empty() {
+        // Declared here so that `checks` may borrow it.
+        let analysed;
+        let mut baseline = Diagnostics::new();
+        let checks = match &checks {
+            Some(checks) => checks,
+            None => {
+                analysed = analyse_for_rejections(&surviving_files, &mut baseline).1;
+                &analysed
+            }
+        };
+        let outcomes = discovery.check_cases(sources, files, &discovery.owning, checks, &baseline);
         for (owner, outcome, expected) in outcomes {
             cases.push(Case {
                 identity: discovery.identity(sources, owner),
@@ -150,6 +151,22 @@ pub fn surviving_program(
     }
     match analysis {
         Analysis::Tests => analyse(&surviving_files, diagnostics),
-        Analysis::Production => analyse_production(&surviving_files, diagnostics),
+        Analysis::TestsWithoutExamples => analyse(&without_examples(&surviving_files), diagnostics),
+        Analysis::Production => {
+            analyse_production(&without_examples(&surviving_files), diagnostics)
+        }
     }
+}
+
+/// `files` with no documentation example: what a command that reads none
+/// analyses (SDOC-9).
+fn without_examples(files: &[ParsedFile]) -> Vec<ParsedFile> {
+    files
+        .iter()
+        .cloned()
+        .map(|mut file| {
+            file.examples.clear();
+            file
+        })
+        .collect()
 }
