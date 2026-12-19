@@ -256,6 +256,10 @@ fn a_public_requirement_reads_one_nullable_operand_and_keeps_another_whole() {
 /// for `fallback(Y)`; a `list<str?>` place decides `A`, so `X` is read.
 /// A later `b: Parent` widens the `Child` that `a` decides, so `A ==
 /// Parent` does not rule out reading `a: Child?`; with `b: Child` it does.
+/// So does a candidate's own `b: Parent`, or a `Y` that `c: Parent`
+/// widens. Two public generics on one candidate generic are each told
+/// with it: `B == Child` holds once `X` is read, and `B == Child?` with
+/// `A == Parent` holds at no reading.
 /// A bare `-> A` in a `str?` place does not bind `A`, so `a: X` decides
 /// it there and `A == str?` keeps it whole, as on main (#1834).
 #[test]
@@ -287,6 +291,38 @@ fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
              operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
              impl const fn describe<X, Y>(a: X, b: Y) -> i64 requires fallback(X) => 31\n\
              const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
+            false,
+        ),
+        (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A>(a: A, b: A) -> i64 requires A == Parent\n\
+             impl const fn describe<X>(a: X, b: Parent) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(b: Child, a: Child?) -> i64? => describe(a, b)\n",
+            true,
+        ),
+        (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A, B>(a: A, b: A, c: B) -> i64 requires A == Parent\n\
+             impl const fn describe<X, Y>(a: X, b: Y, c: Y) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(b: Child, c: Parent, a: Child?) -> i64? => describe(a, b, c)\n",
+            true,
+        ),
+        (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child\n\
+             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
+            true,
+        ),
+        (
+            "abstract struct Parent {\n    n: i64\n}\n\
+             struct Child: Parent {\n    b: bool\n}\n\
+             operator describe<A, B>(a: A, b: B, c: A) -> i64 requires A == Parent && B == Child?\n\
+             impl const fn describe<X, Y>(a: X, b: X, c: Y) -> i64 requires fallback(X) => 31\n\
+             const fn use_it(c: Parent, a: Child?, b: Child?) -> i64? => describe(a, b, c)\n",
             false,
         ),
         (

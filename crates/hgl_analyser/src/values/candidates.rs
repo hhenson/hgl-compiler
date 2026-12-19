@@ -702,6 +702,25 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let clause = candidate.requirement(self.env.program);
+            // GEN-5 A6: the operator's `requires` is a condition of the
+            // candidate too. A public parameter it reads is decided by the
+            // candidate's parameter in that slot, so the generic parameters
+            // that one names may need another form (#1834).
+            let public_uses: Vec<Location> = operator_declaration
+                .requirement(program)
+                .iter()
+                .flat_map(|condition| condition.generic_reads(program))
+                .collect();
+            let publicly_read: Vec<&Type> = public
+                .parameters
+                .iter()
+                .zip(public.candidate_parameters(signature))
+                .filter(|(parameter, _)| mentions(&parameter.ty, &public_uses))
+                .filter_map(|(_, slot)| Some(&signature.parameters.get(slot?)?.ty))
+                .collect();
+            let publicly_decided: Vec<bool> = (signature.generics.iter())
+                .map(|generic| publicly_read.iter().any(|ty| mentions(ty, &[generic.at])))
+                .collect();
             let payload_parameters = if matches!(
                 forms,
                 ArgumentForms::ConstrainedPayload | ArgumentForms::Payload
@@ -714,28 +733,13 @@ impl<'a> Typer<'a> {
                     .iter()
                     .flat_map(|condition| condition.generic_reads(program))
                     .collect();
-                // GEN-5 A6: the operator's `requires` is a condition of the
-                // candidate too. A public parameter it reads is decided by
-                // the candidate's parameter in that slot, so the generic
-                // parameters that one names may need another form.
-                let public_uses: Vec<Location> = operator_declaration
-                    .requirement(program)
-                    .iter()
-                    .flat_map(|condition| condition.generic_reads(program))
-                    .collect();
-                let publicly_read: Vec<&Type> = public
-                    .parameters
-                    .iter()
-                    .zip(public.candidate_parameters(signature))
-                    .filter(|(parameter, _)| mentions(&parameter.ty, &public_uses))
-                    .filter_map(|(_, slot)| Some(&signature.parameters.get(slot?)?.ty))
-                    .collect();
                 signature
                     .generics
                     .iter()
-                    .map(|generic| {
+                    .zip(&publicly_decided)
+                    .map(|(generic, &publicly)| {
                         uses.contains(&generic.at)
-                            || publicly_read.iter().any(|ty| mentions(ty, &[generic.at]))
+                            || publicly
                             || signature
                                 .parameters
                                 .iter()
@@ -748,77 +752,13 @@ impl<'a> Typer<'a> {
                 Vec::new()
             };
             let condition = clause;
-            // GEN-5 A6: the operator's `requires` can rule out a form of a
-            // bare candidate parameter that a bare public parameter's slot
-            // takes. Each such candidate parameter, by where it is
-            // declared, with the public parameter it stands for. GEN-2: the
-            // call binds a public generic from its place first, then from
-            // the first public parameter that names it, so the candidate
-            // parameter stands for it only where that parameter is the
-            // first and the place does not bind it (#1834).
-            let public_condition = operator_declaration.requirement(program);
-            let mut by_place = vec![None; public.generics.len()];
-            from_place(public, wanted.place, &mut by_place);
-            let slots: Vec<Option<usize>> = public.candidate_parameters(signature).collect();
-            // The type of the argument a candidate parameter slot takes, and
-            // the forms it can be read as (ERR-12, ERR-15).
-            let argument = |slot: usize| {
-                (given.iter().zip(&bound))
-                    .find(|(_, place)| place.parameter() == Some(slot))
-                    .map(|(given, _)| given.ty())
-            };
-            let readings = |ty: &Type| {
-                let mut forms = vec![ty.clone()];
-                match ty {
-                    Type::Nullable(value) => forms.push(value.as_ref().clone()),
-                    Type::Result { value, .. } => {
-                        forms.push(value.as_ref().clone());
-                        if let Type::Nullable(required) = value.as_ref() {
-                            forms.push(required.as_ref().clone());
-                        }
-                    }
-                    _ => {}
-                }
-                forms
-            };
-            let mut public_names: Vec<(Location, (Location, &str))> = Vec::new();
-            // GEN-2: a later bare public parameter that names the generic
-            // widens a struct the first decides to the abstract struct it
-            // gives. Each such widening, by the candidate parameter and the
-            // form it widens, with what it widens to.
-            let mut widened: Vec<(Location, Type, Type)> = Vec::new();
-            for (named, _) in (public.generics.iter().zip(&by_place)).filter(|(_, p)| p.is_none()) {
-                let mut naming = (public.parameters.iter().zip(&slots))
-                    .filter(|(parameter, _)| mentions(&parameter.ty, &[named.at]));
-                let Some((parameter, Some(slot))) = naming.next() else {
-                    continue;
-                };
-                let bare = |ty: &Type| matches!(ty, Type::Parameter { at, .. } if *at == named.at);
-                let Some(Type::Parameter { at, .. }) =
-                    signature.parameters.get(*slot).map(|p| &p.ty)
-                else {
-                    continue;
-                };
-                if !bare(&parameter.ty) {
-                    continue;
-                }
-                public_names.push((*at, (named.at, named.name.as_str())));
-                let first = argument(*slot).map(readings).unwrap_or_default();
-                for (_, later) in naming.filter(|(parameter, _)| bare(&parameter.ty)) {
-                    let later = later.and_then(argument).map(readings).unwrap_or_default();
-                    for (from, to) in first
-                        .iter()
-                        .flat_map(|from| later.iter().map(move |to| (from, to)))
-                    {
-                        if self.widens(from, to) {
-                            widened.push((*at, from.clone(), to.clone()));
-                        }
-                    }
-                }
-            }
             // The parameters whose read a tie refused: a reading that keeps
-            // one whole is tried too.
-            let mut kept_whole = vec![false; signature.generics.len()];
+            // one whole is tried too. GEN-5 A6, GEN-2: so is one that keeps
+            // whole a parameter the operator's `requires` reads. What that
+            // requirement makes of each form is told by the trial, with the
+            // operator's generics as the call binds them, from its place,
+            // each argument and any widening by a later one (#1834).
+            let mut kept_whole = publicly_decided;
             // Whether `condition` does not hold with the generic parameter
             // declared at `at`, and written `name`, of type `ty`.
             let rejects = |condition: &SourceUse, (at, name): (Location, &str), ty: &Type| {
@@ -845,20 +785,8 @@ impl<'a> Typer<'a> {
                 holds(condition, &partial) == Some(false)
             };
             let rejects_form = |generic: &GenericParameter, ty: &Type| {
-                let own = (condition.as_ref())
-                    .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty));
-                // A form is ruled out only where each type a later
-                // parameter can widen it to is ruled out too.
-                own || public_condition.as_ref().is_some_and(|condition| {
-                    (public_names.iter())
-                        .filter(|(at, _)| *at == generic.at)
-                        .any(|&(_, named)| {
-                            rejects(condition, named, ty)
-                                && (widened.iter())
-                                    .filter(|(at, from, _)| *at == generic.at && from == ty)
-                                    .all(|(_, _, to)| rejects(condition, named, to))
-                        })
-                })
+                (condition.as_ref())
+                    .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty))
             };
             // Each queued alternative chooses one more result read. Try
             // lower bounds in order and stop once they exceed an admitted
