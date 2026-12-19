@@ -249,12 +249,15 @@ pub fn diagnostics(count: usize) {
     });
 }
 
-/// Counts a build's units: `compiled` compiled, `reused` up to date.
-pub fn units(compiled: usize, reused: usize) {
+/// Counts a build's units: `compiled` compiled, `reused` up to date,
+/// where the build knew how many were.
+pub fn units(compiled: usize, reused: Option<usize>) {
     with(|state| {
         let summary = &mut state.summary;
         *summary.compiled.get_or_insert(0) += compiled;
-        *summary.reused.get_or_insert(0) += reused;
+        if let Some(reused) = reused {
+            *summary.reused.get_or_insert(0) += reused;
+        }
     });
 }
 
@@ -344,6 +347,8 @@ impl State {
         };
         open.status.step = Step::End;
         open.status.elapsed = open.started.elapsed();
+        // Nothing is in progress in a phase that has ended.
+        open.status.running = None;
         self.sink.update(&open.status);
         let phases = &mut self.summary.phases;
         match phases
@@ -446,6 +451,27 @@ mod tests {
             .map(|(phase, _)| *phase)
             .collect();
         assert_eq!(phases, [Phase::Reading, Phase::Checking]);
+    }
+
+    #[test]
+    fn nothing_is_running_in_a_phase_that_has_ended() {
+        let kept = Kept::default();
+        let mut state = State::new(Box::new(kept.clone()));
+        state.begin(Phase::Compiling, Some(1));
+        state.advance(Phase::Compiling, |status| {
+            status.done = 1;
+            status.running = Some(1);
+        });
+        state.end();
+        let running: Vec<_> = kept
+            .0
+            .lock()
+            .unwrap()
+            .0
+            .iter()
+            .map(|status| status.running)
+            .collect();
+        assert_eq!(running, [None, Some(1), None]);
     }
 
     #[test]

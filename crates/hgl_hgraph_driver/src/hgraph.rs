@@ -537,8 +537,9 @@ fn launch_all(
                         let (outcomes, result_file) =
                             launch_one(workspace, launch, taken, libraries);
                         batch.outcomes.extend(outcomes);
-                        progress::advance_by(Phase::Testing, launch.tests.len());
+                        // A launch that never started ran no case.
                         if let Some(result_file) = result_file {
+                            progress::advance_by(Phase::Testing, launch.tests.len());
                             batch.written.push(result_file);
                         }
                     }

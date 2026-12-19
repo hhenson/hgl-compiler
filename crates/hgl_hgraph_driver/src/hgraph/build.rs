@@ -157,15 +157,33 @@ fn streamed(
     let mut stderr = child.stderr.take().expect("piped above");
     // Standard error is read on a thread of its own, so that neither
     // pipe fills while the other is read.
+    // What could not be read is said at the end of standard error, with
+    // all that was read before it.
+    let unread = |printed: &mut Vec<u8>, stream: &str, error: io::Error| {
+        printed.extend_from_slice(
+            format!("\nhgl: the build's {stream} could not be read: {error}\n").as_bytes(),
+        );
+    };
     let errors = std::thread::spawn(move || {
         let mut printed = Vec::new();
-        let _ = stderr.read_to_end(&mut printed);
+        if let Err(error) = stderr.read_to_end(&mut printed) {
+            unread(&mut printed, "standard error", error);
+        }
         printed
     });
     let mut stdout = Vec::new();
     let mut reader = io::BufReader::new(child.stdout.take().expect("piped above"));
     let mut read = Vec::new();
-    while reader.read_until(b'\n', &mut read)? > 0 {
+    let mut failed = None;
+    loop {
+        match reader.read_until(b'\n', &mut read) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error) => {
+                failed = Some(error);
+                break;
+            }
+        }
         let text = String::from_utf8_lossy(&read);
         let (text, end) = match text.strip_suffix('\n') {
             Some(text) => (text, "\n"),
@@ -175,10 +193,17 @@ fn streamed(
         stdout.extend_from_slice(end.as_bytes());
         read.clear();
     }
-    let status = child.wait()?;
-    let stderr = errors.join().unwrap_or_default();
+    // The pipe is closed before the wait, so that a child still writing
+    // to it is not left blocked; the child is reaped and the reader
+    // joined whatever happened.
+    drop(reader);
+    let status = child.wait();
+    let mut stderr = errors.join().unwrap_or_default();
+    if let Some(error) = failed {
+        unread(&mut stderr, "standard output", error);
+    }
     Ok(std::process::Output {
-        status,
+        status: status?,
         stdout,
         stderr,
     })
@@ -500,9 +525,20 @@ impl Workspace {
             command.arg("-j").arg(jobs);
         }
         command.args(targets);
-        // Ninja is read as it runs only where progress is reported.
-        let mut steps = hgl_driver::progress::active()
-            .then(|| progress::Steps::planned(ninja, &self.directory, targets, objects));
+        // Ninja is read as it runs only where progress is reported, and
+        // where the caller set no status form of its own.
+        let mut steps = None;
+        let counted = hgl_driver::progress::active();
+        if counted && std::env::var_os(progress::STATUS).is_none() {
+            // The dry run is launched and waited for as the build is: it
+            // holds the lock, and a first stop lets it end.
+            let mut dry = native_command(ninja, &self._lock)?;
+            let planned = interrupt.output(progress::dry_run(&mut dry, &self.directory, targets));
+            interrupt.check()?;
+            steps = Some(progress::Steps::planned(&planned, objects));
+        } else if counted {
+            hgl_driver::progress::begin(Phase::Compiling);
+        }
         let finished = match &mut steps {
             Some(steps) => interrupt
                 .output_lines(command.env(progress::STATUS, progress::FORMAT), |line| {
@@ -510,8 +546,9 @@ impl Workspace {
                 }),
             None => interrupt.output(&mut command),
         };
-        if let Some(steps) = steps {
-            steps.finish();
+        match steps {
+            Some(steps) => steps.finish(),
+            None => hgl_driver::progress::end(),
         }
         let finished = finished
             .map_err(|error| format!("`{}` could not be started: {error}", ninja.display()))?;

@@ -61,12 +61,16 @@ hgl: done: 1 file, 1 module, 0 diagnostics, 2 units compiled, 0 reused; reading 
 
 ### Progress events
 
-In the `json` form each line of standard error that starts with `{` is
-one event. Standard output holds only the command's own document, such
-as `check --json`'s diagnostics, so the two never mix; a message such as
-`hgl: cannot read ...` is still a text line on standard error, and does
-not start with `{`. The field names are stable. A field added keeps
-`version` at 1; one removed or changed raises it.
+In the `json` form each event is one line of standard error. Standard
+output holds only the command's own document, such as `check --json`'s
+diagnostics, so the document and the events never mix. Standard error is
+shared, though: `hgl:` messages, a compiler's errors over several lines,
+and what a running application logs (`run --progress json`) are on it
+too, and any of those lines may start with `{`. A reader takes a line as
+an event only where it parses as one JSON object whose `version` is `1`
+and whose `event` is `"phase"` or `"summary"`, with the fields below;
+it passes every other line on as text. The field names are stable. A
+field added keeps `version` at 1; one removed or changed raises it.
 
 A phase event, at each step of a phase:
 
@@ -96,7 +100,11 @@ The summary, once, last:
 | `elapsed` | seconds from the first phase to the end |
 
 A phase may run twice: `run --arg` reads and checks the program again
-with the replacement.
+with the replacement. A link that ends while units still compile is
+counted when linking begins, and its time is in the compile phase's. A
+failed compile is not counted among the units compiled. Where Ninja's
+dry run fails, the totals are unknown: the build is one `compiling`
+phase with no `total`, and `reused` is `null`.
 
 ## Running an application
 

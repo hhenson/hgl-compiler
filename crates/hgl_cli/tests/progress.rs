@@ -246,3 +246,36 @@ fn the_option_chooses_the_form_over_the_variable() {
     let off = hgl_with(&["check", "--progress", "off", &file], &[AUTO]);
     assert_eq!(text(&off.stderr), "");
 }
+
+/// A module whose errors its annotations expect (TST-13): `check --json`
+/// writes each of them, flagged, and none rejects it.
+const EXPECTED: &str = concat!(
+    "module demo.cases\n",
+    "\n",
+    "# expect-error(parse, \"string.unknown_escape\")\n",
+    "const fn bad_escape() -> str => \"a\\q\"\n",
+    "\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "const fn mixed() -> i64 => \"text\"\n",
+);
+
+/// The summary counts every entry of the diagnostics document, the
+/// expected errors among them.
+#[test]
+fn the_json_summary_counts_the_expected_errors_the_document_holds() {
+    let root = scratch("json_expected");
+    let file = write(&root, "cases.hgl", EXPECTED);
+    let output = hgl_with(&["check", "--json", &file], &[AUTO]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = document["diagnostics"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{document}");
+    assert!(
+        entries.iter().all(|entry| entry["expected"] == true),
+        "{document}"
+    );
+    let stderr = text(&output.stderr);
+    let summary: serde_json::Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+    assert_eq!(summary["event"], "summary", "{stderr}");
+    assert_eq!(summary["diagnostics"], 2, "{stderr}");
+}

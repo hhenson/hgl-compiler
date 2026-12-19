@@ -118,3 +118,107 @@ fn a_build_shows_its_phases_off_a_terminal() {
         text(&quiet.stderr)
     );
 }
+
+/// `text` with each debug session directory's random name written
+/// `session-*`: `hgl run --debug-build` makes a fresh one each time.
+fn sessionless(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("session-") {
+        out.push_str(&rest[..at + "session-".len()]);
+        rest = &rest[at + "session-".len()..];
+        let name = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(rest.len());
+        out.push('*');
+        rest = &rest[name..];
+    }
+    out + rest
+}
+
+/// The events on `stderr` of a command whose own output is JSON: each
+/// line is an event or an `hgl:` message, and the last event is the
+/// summary, which is returned.
+fn summary_of(stderr: &str) -> serde_json::Value {
+    let mut summary = None;
+    for line in stderr.lines() {
+        if line.starts_with("hgl: ") {
+            continue;
+        }
+        let event: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|_| panic!("not an event: {line}\n{stderr}"));
+        assert_eq!(event["version"], 1, "{line}");
+        if event["event"] == "summary" {
+            summary = Some(event);
+        }
+    }
+    summary.unwrap_or_else(|| panic!("no summary: {stderr}"))
+}
+
+/// Where the command writes JSON to standard output, progress in its
+/// default form is JSON events on standard error, and the document is
+/// the one a `--quiet` run writes in the same cache state: a build's
+/// description, a test debug plan, and a run's debug launch, whose
+/// session directory is new each time.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn json_documents_are_those_of_a_quiet_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("progress-json");
+    let file = write(&root, "src/calc.hgl", CALC);
+    let auto = [(PROGRESS, "auto")];
+    let unset = ["LD_LIBRARY_PATH"];
+    // Each first run builds; the two after it reuse that build.
+    let reused = |arguments: &[&str]| {
+        let quiet: Vec<&str> = arguments.iter().copied().chain(["--quiet"]).collect();
+        let built = hgl_in(&quiet, &auto, &unset);
+        assert!(built.status.success(), "{}", text(&built.stderr));
+        let shown = hgl_in(arguments, &auto, &unset);
+        let again = hgl_in(&quiet, &auto, &unset);
+        assert!(shown.status.success(), "{}", text(&shown.stderr));
+        assert_eq!(text(&shown.stdout), text(&again.stdout));
+        // A quiet run writes no event.
+        assert!(
+            !text(&again.stderr)
+                .lines()
+                .any(|line| line.starts_with('{')),
+            "{}",
+            text(&again.stderr)
+        );
+        summary_of(&text(&shown.stderr))
+    };
+
+    let out = argument(&root.join("build"));
+    let summary = reused(&["build", &file, "--format", "json", "--out", &out]);
+    assert_eq!(summary["buildReused"], true, "{summary}");
+
+    let plans = argument(&root.join("plans"));
+    let test = ["test", &file, "--target", "hgraph", "--debug-build", &plans];
+    let summary = reused(&test);
+    assert_eq!(summary["buildReused"], true, "{summary}");
+
+    let application = scratch("progress-json-run");
+    write(&application, "ticks.hgl", super::TICKS);
+    write(&application, "backtest.hgl", super::BACKTEST);
+    let sessions = argument(&application.join("sessions"));
+    let run = ["run", &argument(&application), "--debug-build", &sessions];
+    let quiet = hgl_in(&[&run[..], &["--quiet"]].concat(), &auto, &unset);
+    let shown = hgl_in(&run, &auto, &unset);
+    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    assert_eq!(
+        sessionless(&text(&shown.stdout)),
+        sessionless(&text(&quiet.stdout))
+    );
+    let summary = summary_of(&text(&shown.stderr));
+    assert_eq!(summary["files"], 2, "{summary}");
+}
+
+#[test]
+fn a_session_directory_is_written_the_same_each_time() {
+    assert_eq!(
+        sessionless(r#"{"executable":"/d/session-Ab12_x/run/app","x":"session-Q9"}"#),
+        r#"{"executable":"/d/session-*/run/app","x":"session-*"}"#
+    );
+}

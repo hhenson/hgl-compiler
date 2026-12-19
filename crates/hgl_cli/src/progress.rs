@@ -179,6 +179,12 @@ fn line(status: &Status) -> String {
     }
 }
 
+/// The line that says a phase has begun, for one that is not drawn in
+/// place: `hgl: running...`.
+fn started(status: &Status) -> String {
+    format!("hgl: {}...\n", label(status.phase))
+}
+
 /// The summary's line: what was read, reported and built, then the time
 /// of each phase and of the whole.
 fn summary_line(summary: &Summary) -> String {
@@ -229,7 +235,7 @@ impl Sink for Live {
                 say(&format!("\r\x1b[2K{}\n", line(status)));
                 self.drawn = None;
             }
-            Step::Begin if !in_place => say(&format!("{}\n", line(status))),
+            Step::Begin if !in_place => say(&started(status)),
             Step::Advance if !in_place => {}
             // A phase shorter than this is not drawn in place: an error
             // printed as a command starts stays on a line of its own.
@@ -259,8 +265,10 @@ struct Plain {
 impl Sink for Plain {
     fn update(&mut self, status: &Status) {
         match status.step {
+            // A running application prints to the same stream, and may
+            // run without end: its start has a line, and no tick does.
+            Step::Begin if status.phase == Phase::Running => say(&started(status)),
             Step::Begin => self.printed = Some(Instant::now()),
-            // A running application prints to the same stream.
             Step::Advance if status.phase == Phase::Running => {}
             Step::Advance => {
                 if self

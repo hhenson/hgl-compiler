@@ -215,6 +215,7 @@ fn prepare(
                 .toolchain
                 .prepared(&session.cache, &session.toolchain_key)
         {
+            hgl_driver::progress::build_reused();
             interrupt.finish().map_err(build_error)?;
             return selected
                 .describe(session, &description)

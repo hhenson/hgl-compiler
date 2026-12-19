@@ -740,7 +740,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     hgl_driver::progress::end();
     if arguments.json {
         diagnostics.sort_by_location();
-        hgl_driver::progress::diagnostics(diagnostics.len());
+        // The document holds the expected errors too, each flagged.
+        hgl_driver::progress::diagnostics(diagnostics.len() + expected.len());
         if let Err(error) =
             check_json::write(std::io::stdout().lock(), &sources, &diagnostics, &expected)
         {
