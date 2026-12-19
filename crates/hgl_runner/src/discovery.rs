@@ -8,17 +8,23 @@
 //! left out, and [`Discovery::check_cases`] checks each owner put back.
 //!
 //! TST-13 checks an owner "alongside the surviving module": its own
-//! module and those it can meet. A module meets another through a `use`,
-//! either way round (UNIT-2; a candidate of an imported operator stands
-//! in the module that imports it, GEN-4b). Every module meets core
-//! (UNIT-11), and so every module that gives a core operator a candidate
-//! (GEN-4b, GEN-6, NATIVE-1) and every module that one imports. Modules
-//! that use the global store meet one another: a key keeps one type in
-//! the whole program (TIME-8). So a case is checked with the modules
-//! connected to its own by those links, core, and the modules every case
-//! meets; a case of core or of such a module, with the whole program.
-//! Another module's tests and examples are its own (TST-1) and are left
-//! out, but for those that use the store, and tests that give a
+//! module and those it can meet. The modules form groups:
+//!
+//! - A `use` links the module that writes it and the module it names,
+//!   either way round (UNIT-2; a candidate of an imported operator
+//!   stands in the module that imports it, GEN-4b). Linked modules are
+//!   one group.
+//! - Every module meets core (UNIT-11), and so every group with a module
+//!   that gives a core operator a candidate, `impl` or `native impl`
+//!   (GEN-4b, GEN-6, NATIVE-1). Such a group is global.
+//! - The other groups that use the global store are one group: a key
+//!   keeps one type in the whole program (TIME-8).
+//!
+//! A case is checked with its own group, core and the global groups; a
+//! case of core or of a global group, with the whole program. Every
+//! scope so taken holds what each of its modules imports. Another
+//! module's tests and documentation examples (SDOC-9) are its own (TST-1)
+//! and are left out, but for those that use the store or give a
 //! candidate: an option is one kind in every candidate (GEN-6). The cases
 //! are checked on several threads.
 
@@ -196,7 +202,7 @@ impl Discovery {
             .zip(&self.shared_sources)
             .zip(&self.scopes)
             .filter(|(_, of)| scope.takes(of))
-            .map(|((parsed, source), of)| (parsed, source, scope.other_module(of).then_some(of)))
+            .map(|((parsed, source), of)| (parsed, source, scope.other_module(of)))
             .filter_map(|(parsed, source, other_module)| {
                 // TST-18: a file that owns a case is left out of the
                 // surviving source completely, and included only when its
@@ -231,18 +237,18 @@ impl Discovery {
                 // source's analysis has checked them. A test that uses
                 // the store stays: its keys are the program's (TIME-8).
                 // So does one with a candidate: an option has one kind in
-                // a module's candidates and its tests' (GEN-6).
-                if let Some(of) = other_module {
-                    if !of.store {
-                        file.examples.clear();
-                    }
+                // a module's candidates and its tests' (GEN-6). An example
+                // is a test (SDOC-9), and is kept or left out as one.
+                if other_module {
+                    file.examples
+                        .retain(|example| meets_other_modules(&example.test));
                     file.omit.extend(
                         parsed
                             .root
                             .descendants()
-                            .filter_map(ast::TestDecl::cast)
+                            .filter(|node| ast::TestDecl::cast(node.clone()).is_some())
                             .filter(|test| !meets_other_modules(test))
-                            .map(|test| test.syntax().span()),
+                            .map(|test| test.span()),
                     );
                 }
                 Some(file)
@@ -418,9 +424,8 @@ impl Discovery {
     }
 
     /// What `owner`'s case is checked beside (TST-13): its module's group
-    /// and its module's tests; for a case of a module every case meets
-    /// (core, one with a candidate of a core operator or imported by one)
-    /// or of a file whose module line could not be read, every module.
+    /// and its module's tests; for a case of core, of a global group, or
+    /// of a file whose module line could not be read, every module.
     fn scope_of(&self, files: &[ParsedFile], owner: usize) -> Scope<'_> {
         let file = self.candidates[owner].file;
         let Some(of) = files
@@ -442,11 +447,14 @@ impl Discovery {
         files.iter().zip(&self.scopes).any(|(parsed, of)| {
             !scope.takes(of)
                 || (scope.other_module(of)
-                    && ((!of.store && !parsed.examples.is_empty())
+                    && (parsed
+                        .examples
+                        .iter()
+                        .any(|example| !meets_other_modules(&example.test))
                         || parsed.root.descendants().any(|node| {
-                            ast::TestDecl::cast(node.clone()).is_some_and(|test| {
-                                !parsed.omit.contains(&node.span()) && !meets_other_modules(&test)
-                            })
+                            ast::TestDecl::cast(node.clone()).is_some()
+                                && !parsed.omit.contains(&node.span())
+                                && !meets_other_modules(&node)
                         })))
         })
     }
@@ -537,21 +545,21 @@ struct FileScope {
     /// line could not be read as one.
     module: Option<String>,
     /// The group of connected modules its module is in; `None` for a
-    /// file every case is checked with: core's, one of a module with a
-    /// candidate of a core operator or imported by one, and one with no
-    /// module read.
+    /// file every case is checked with: core's, one of a global group,
+    /// and one with no module read.
     group: Option<usize>,
-    /// Whether its text may use the global store (TIME-8).
-    store: bool,
 }
 
 /// For each file, by its position: its module, and the group of modules
-/// connected to it (TST-13). A `use` joins the module that writes it and
-/// each module whose path is the imported path or begins it; the modules
-/// that use the store are joined; core, a module that gives a core
-/// operator a candidate, each module such a module imports, and a file
-/// with no module or application line read are in no group, as every
-/// case meets them.
+/// a case of it is checked with (TST-13).
+///
+/// Two modules are linked when one writes a `use` of the other: of its
+/// path, or of a path it begins (UNIT-2, GEN-4b). A link holds either way
+/// round, and the linked modules form groups. A group with a module that
+/// gives a core operator a candidate meets every case, as core does
+/// (UNIT-11, GEN-6): its files are in no group. Of the other groups,
+/// those that use the store are one group (TIME-8). Core and a file with
+/// no module or application line read are in no group too.
 fn scopes(files: &[ParsedFile]) -> Vec<FileScope> {
     let path_of = |parsed: &ParsedFile| {
         let source = ast::SourceFile::cast(parsed.root.clone())?;
@@ -578,32 +586,17 @@ fn scopes(files: &[ParsedFile]) -> Vec<FileScope> {
         .filter_map(|operator| operator.name())
         .map(|name| name.text().to_string())
         .collect();
-    let store: Vec<bool> = files
-        .iter()
-        .map(|parsed| uses_store(&parsed.root.text().to_string()))
-        .collect();
-    let mut global: HashSet<&str> = HashSet::new();
-    let mut stores: HashSet<&str> = HashSet::new();
-    for ((parsed, module), store) in files.iter().zip(&modules).zip(&store) {
-        let Some(module) = module.as_deref() else {
-            continue;
-        };
-        // GEN-4b, NATIVE-1: an `impl` function and a `native impl` one
-        // are each a candidate.
-        let candidate = parsed
-            .root
-            .descendants()
-            .any(|node| candidate_name(&node).is_some_and(|name| core_operators.contains(&name)));
-        if candidate {
-            global.insert(module);
-        }
-        if *store {
-            stores.insert(module);
-        }
+    // Each file of a module other than core: its module's path, every
+    // `use` it or one of its examples writes, an owner's among them,
+    // whether it gives a core operator a candidate, and whether it may
+    // use the store.
+    struct Read<'a> {
+        path: &'a str,
+        imports: Vec<String>,
+        candidate: bool,
+        store: bool,
     }
-    // Each module file other than core's, with every `use` it writes, an
-    // owner's among them.
-    let read: Vec<Option<(&str, Vec<String>)>> = files
+    let read: Vec<Option<Read<'_>>> = files
         .iter()
         .zip(&modules)
         .map(|(parsed, path)| {
@@ -611,49 +604,28 @@ fn scopes(files: &[ParsedFile]) -> Vec<FileScope> {
             if parsed.compiler_supplied || is_core(Some(path)) {
                 return None;
             }
-            let imports = parsed
-                .root
-                .descendants()
-                .filter_map(ast::UseDecl::cast)
-                .filter_map(|import| import.path())
-                .map(|path| path.dotted())
-                .collect();
-            Some((path, imports))
+            let trees = std::iter::once(&parsed.root)
+                .chain(parsed.examples.iter().map(|example| &example.test));
+            let nodes: Vec<hgl_parser::SyntaxNode> =
+                trees.flat_map(|tree| tree.descendants()).collect();
+            Some(Read {
+                path,
+                imports: nodes
+                    .iter()
+                    .filter_map(|node| ast::UseDecl::cast(node.clone()))
+                    .filter_map(|import| import.path())
+                    .map(|path| path.dotted())
+                    .collect(),
+                // GEN-4b, NATIVE-1: an `impl` function and a `native
+                // impl` one are each a candidate.
+                candidate: nodes.iter().any(|node| {
+                    candidate_name(node).is_some_and(|name| core_operators.contains(&name))
+                }),
+                store: uses_store(&parsed.root.text().to_string()),
+            })
         })
         .collect();
-    // Whether `import` names `module`: is its path, or begins with it.
-    let names = |import: &str, module: &str| {
-        import == module
-            || import
-                .strip_prefix(module)
-                .is_some_and(|rest| rest.starts_with('.'))
-    };
-    // A module every case meets brings what it imports (UNIT-2): each
-    // module a global module imports is global too, until none is added.
-    loop {
-        let imported: Vec<&str> = read
-            .iter()
-            .flatten()
-            .filter(|(path, _)| global.contains(path))
-            .flat_map(|(_, imports)| imports)
-            .flat_map(|import| {
-                read.iter()
-                    .flatten()
-                    .map(|(module, _)| *module)
-                    .filter(|module| names(import, module))
-            })
-            .filter(|module| !global.contains(module))
-            .collect();
-        if imported.is_empty() {
-            break;
-        }
-        global.extend(imported);
-    }
-    let read: Vec<Option<(&str, Vec<String>)>> = read
-        .into_iter()
-        .map(|read| read.filter(|(path, _)| !global.contains(path)))
-        .collect();
-    let mut paths: Vec<&str> = read.iter().flatten().map(|(path, _)| *path).collect();
+    let mut paths: Vec<&str> = read.iter().flatten().map(|read| read.path).collect();
     paths.sort_unstable();
     paths.dedup();
     // Union-find over the module paths: `parent[i]` leads to the
@@ -671,41 +643,58 @@ fn scopes(files: &[ParsedFile]) -> Vec<FileScope> {
         parent[a] = b;
     }
     let position = |path: &str| paths.binary_search(&path).ok();
-    for (path, imports) in read.iter().flatten() {
-        let from = position(path).expect("every module path is listed");
-        for import in imports {
+    for read in read.iter().flatten() {
+        let from = position(read.path).expect("every module path is listed");
+        for import in &read.imports {
             for (to, module) in paths.iter().enumerate() {
-                if names(import, module) {
+                let named = import == module
+                    || import
+                        .strip_prefix(module)
+                        .is_some_and(|rest| rest.starts_with('.'));
+                if named {
                     join(&mut parent, from, to);
                 }
             }
         }
     }
-    // TIME-8: a store key keeps one type in the whole program.
-    let stored: Vec<usize> = paths
+    // The groups every case meets: those with a candidate of a core
+    // operator.
+    let global_roots: HashSet<usize> = read
         .iter()
-        .enumerate()
-        .filter(|(_, path)| stores.contains(**path))
-        .map(|(at, _)| at)
+        .flatten()
+        .filter(|read| read.candidate)
+        .filter_map(|read| position(read.path))
+        .map(|at| root(&mut parent, at))
         .collect();
+    let global: Vec<bool> = (0..paths.len())
+        .map(|at| global_roots.contains(&root(&mut parent, at)))
+        .collect();
+    // TIME-8: a store key keeps one type in the whole program. A global
+    // group is with every case already.
+    let mut stored: Vec<usize> = read
+        .iter()
+        .flatten()
+        .filter(|read| read.store)
+        .filter_map(|read| position(read.path))
+        .filter(|&at| !global[at])
+        .collect();
+    stored.sort_unstable();
+    stored.dedup();
     for pair in stored.windows(2) {
         join(&mut parent, pair[0], pair[1]);
     }
-    let groups: Vec<Option<usize>> = read
-        .iter()
-        .map(|read| {
-            let (path, _) = read.as_ref()?;
-            Some(root(&mut parent, position(path)?))
-        })
-        .collect();
-    modules
-        .into_iter()
-        .zip(groups)
-        .zip(store)
-        .map(|((module, group), store)| FileScope {
-            module,
-            group,
-            store,
+    read.iter()
+        .zip(&modules)
+        .map(|(read, module)| {
+            let group = read
+                .as_ref()
+                .and_then(|read| position(read.path))
+                .filter(|&at| !global[at])
+                .map(|at| root(&mut parent, at));
+            FileScope {
+                module: module.clone(),
+                group,
+            }
         })
         .collect()
 }
@@ -726,10 +715,9 @@ fn candidate_name(node: &hgl_parser::SyntaxNode) -> Option<String> {
 /// Whether another module's case meets `test` (TST-1, TST-13): it may use
 /// the store, whose keys are the program's (TIME-8), or gives a candidate,
 /// whose options are one kind in every candidate of its operator (GEN-6).
-fn meets_other_modules(test: &ast::TestDecl) -> bool {
-    uses_store(&test.syntax().text().to_string())
+fn meets_other_modules(test: &hgl_parser::SyntaxNode) -> bool {
+    uses_store(&test.text().to_string())
         || test
-            .syntax()
             .descendants()
             .any(|node| candidate_name(&node).is_some())
 }

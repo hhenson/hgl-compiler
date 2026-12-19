@@ -496,6 +496,94 @@ fn a_case_meets_what_a_core_operator_candidate_imports() {
     );
 }
 
+/// Modules connected by `use` to one with a candidate of a core operator
+/// meet every case, either way round. Here `demo.a` and `demo.b` meet
+/// through `demo.types`, which `demo.g` imports (UNIT-2, GEN-4b, TST-13).
+#[test]
+fn modules_joined_through_a_global_module_meet() {
+    let (status, stdout, stderr) = check_files(
+        "joined_through_global",
+        &[
+            (
+                "types.hgl",
+                "module demo.types\n\nexport operator taste<T>(value: T) -> i64\n",
+            ),
+            (
+                "g.hgl",
+                concat!(
+                    "module demo.g\n\n",
+                    "use demo.types::{taste}\n\n",
+                    "impl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n",
+                ),
+            ),
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "use demo.types::{taste}\n\n",
+                    "impl const fn taste(value: str) -> i64 => 1\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "use demo.types::{taste}\n\n",
+                    "impl const fn taste(value: str) -> i64 => 2\n\n",
+                    "# expect-error(operator, \"operator.ambiguous\")\n",
+                    "const fn uses() -> i64 => taste(\"x\")\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// A module every case meets brings the modules that import it: here
+/// `demo.a` gives the candidate that `demo.g`'s own candidate of a core
+/// operator calls, and `demo.c`'s case is checked with both (GEN-4b).
+#[test]
+fn a_case_meets_the_candidates_a_global_module_calls() {
+    let (status, stdout, stderr) = check_files(
+        "global_calls_importer",
+        &[
+            (
+                "g.hgl",
+                concat!(
+                    "module demo.g\n\n",
+                    "export operator helper(x: str) -> i64\n\n",
+                    "impl const fn add_(lhs: i64, rhs: str) -> i64 => helper(rhs)\n",
+                ),
+            ),
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "use demo.g::{helper}\n\n",
+                    "impl const fn helper(x: str) -> i64 => 1\n",
+                ),
+            ),
+            (
+                "c.hgl",
+                concat!(
+                    "module demo.c\n\n",
+                    "# expect-error(type, \"type.mismatch\")\n",
+                    "const fn wrong() -> i64 => true\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
 /// A `native impl` candidate of a core operator is a candidate as an
 /// `impl` one is, and meets every case (NATIVE-1, GEN-6, TST-13).
 #[test]
@@ -546,6 +634,42 @@ fn a_case_meets_another_modules_test_candidate() {
                     "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
                     "    assert true\n",
                     "}\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "use demo.a::{taste}\n\n",
+                    "# expect-error(operator, \"impl.option_kind\")\n",
+                    "impl const fn taste{mode: i64 = 4}(value: str) -> i64 => mode\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// GEN-6, SDOC-9: a documentation example is a test, so one that gives a
+/// candidate is kept beside another module's case, as such a test is.
+#[test]
+fn a_case_meets_another_modules_example_candidate() {
+    let (status, stdout, stderr) = check_files(
+        "example_candidate_across_modules",
+        &[
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "/** Tastes a value.\n\nExamples:\n    ```hgl\n",
+                    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+                    "    assert true\n    ```\n*/\n",
+                    "export operator taste<T>(value: T) -> i64\n",
+                    "impl const fn taste<T>(value: T) -> i64 => 0\n",
                 ),
             ),
             (

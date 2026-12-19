@@ -65,16 +65,16 @@ Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
 case that does not match fails alone.
 
-Each case is checked beside its surviving module (TST-13): its own
-module, every module connected to it by a `use` either way round (UNIT-2,
-GEN-4b), and, when it uses the global store, every module that does
-(TIME-8). Core, every module that gives a core operator a candidate
-(`impl` or `native impl`), and every module such a module imports are with
-every case (UNIT-11, GEN-4b, GEN-6, NATIVE-1). A case of core or of such a
-module is checked beside the whole program. Tests and documentation
-examples of the other modules are left out, as they are private to their
-module (TST-1), but a test or file that may use the store stays, and so
-does a test that gives a candidate (GEN-6). The links
+Each case is checked beside its surviving module (TST-13). Modules linked
+by a `use`, either way round, form a group (UNIT-2, GEN-4b). A group with
+a module that gives a core operator a candidate (`impl` or `native impl`)
+is global: it is with every case, as core is (UNIT-11, GEN-6, NATIVE-1).
+The other groups that use the global store are one group (TIME-8). A
+case is checked with its own group, core and the global groups; a case
+of core or of a global group, with the whole program. Tests and
+documentation examples of the other modules are left out, as they are
+private to their module (TST-1). A test or example that may use the
+store or gives a candidate stays (TIME-8, GEN-6). The links
 are read from the syntax, and more is taken than is needed. The surviving
 source of each scope is analysed once, in the tests' view; a scope that is
 the whole program reuses the surviving source's analysis. Its cases are
