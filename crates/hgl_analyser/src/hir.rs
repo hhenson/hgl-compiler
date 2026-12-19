@@ -1697,6 +1697,9 @@ pub struct ReflectedInputs {
     /// Each fixed input's original key and type. An unapplied template
     /// can leave a name unknown until the static function is supplied.
     pub prefix: Vec<(Option<PackKey>, Type)>,
+    /// The name of the pack the function given forwards, when it forwards
+    /// one: what follows the types of this reflection (GEN-17).
+    pub forwarded: Option<String>,
 }
 
 impl TypePackArgument {

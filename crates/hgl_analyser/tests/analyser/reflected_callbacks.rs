@@ -553,3 +553,36 @@ const fn relay()->str=>take(gather)
         checked.report
     );
 }
+
+/// GEN-3, FN-17 (#1782): a callback's `requires` is tested once its own
+/// bindings settle, though the receiver's result `R` is still open:
+/// `bounded` takes `U` as `str` from the arguments and gives `bool`.
+#[test]
+fn an_open_reflected_result_still_tests_the_callbacks_requires() {
+    let read = |receiver: &str, argument: &str| {
+        module(&format!(
+            "const fn bounded<U>(a: U, b: U) -> bool requires U == i64 => true\n{receiver}export const fn selected(x: {argument}) -> bool => open_reflect(bounded, x, x)\n"
+        ))
+    };
+    let requires = "requires each k in arg_keys(As) { As[k] in {Ps[k]} }";
+    let header =
+        "open_reflect<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> bool";
+    let function = format!("const fn {header}\n    {requires} => true\n");
+    let operator =
+        format!("operator {header}\nimpl const fn {header}\n    {requires} => f(...args)\n");
+    for receiver in [&function, &operator] {
+        let rejected = read(receiver, "str");
+        assert_eq!(
+            rejected
+                .findings
+                .iter()
+                .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+                .collect::<Vec<_>>(),
+            [("constraint/requires.unmet", "bounded")],
+            "{}",
+            rejected.report,
+        );
+        let accepted = read(receiver, "i64");
+        assert!(!accepted.rejected, "{}", accepted.report);
+    }
+}
