@@ -66,8 +66,9 @@ fn emits_a_string_append_without_concatenating_the_prefix() {
     assert!(written.contains("text_hgl = ::hglrt::add__str_str(text_hgl, ::hgraph::Str{\"+\"});"));
 }
 
-/// FMT-5: repeated appends in each ordinary Core collection conversion
-/// must reuse the output buffer throughout its traversal.
+/// FMT-5: each ordinary Core collection conversion gathers its parts in
+/// one traversal and joins them, with no text of its own that grows in the
+/// traversal, and the join appends each piece to one buffer in place.
 #[cfg(feature = "nightly")]
 #[test]
 fn core_collection_conversions_append_in_place() {
@@ -99,31 +100,52 @@ const fn render(a: list<i64>, b: list<i64, 2>, c: list<i64?>, d: list<i64?, 2>,
     let written =
         fs::read_to_string(out.join("modules/mod-core.part-collection_text.cpp")).unwrap();
 
+    let join = "join_1str_1list_1str_1_1hgl";
+
+    // Fixed lists convert as lists, so seven arguments select five
+    // instances: two lists, a set and two dictionaries.
     let mut conversions = 0;
     for candidate in written.split("// convert<").skip(1) {
         let signature = candidate.lines().next().unwrap();
         if !signature.contains("module core part collection_text") {
             continue;
         }
-        let (_, traversal) = candidate.split_once("for (").unwrap();
-        let (body, _) = traversal
-            .split_once("\n    }")
+        let (candidate, _) = candidate
+            .split_once("\n}  // namespace")
             .unwrap_or_else(|| panic!("{candidate}"));
+        assert_eq!(candidate.matches("for (").count(), 1, "{candidate}");
+        assert!(!candidate.contains("text_hgl"), "{candidate}");
         assert!(
-            body.contains("text_hgl.append(separator_hgl);"),
+            candidate.contains(".emplace_back(")
+                || candidate.contains("fn_append<::hgraph::Str>(parts_hgl, "),
             "{candidate}"
         );
-        assert!(body.contains("text_hgl.append(::hgl::"), "{candidate}");
-        let expected_appends = if signature.contains("dict<") { 4 } else { 2 };
-        assert_eq!(
-            body.matches("text_hgl.append(").count(),
-            expected_appends,
+        assert!(
+            candidate.contains(join)
+                || candidate.contains("collection_text_set_parts_hgl(parts_hgl)")
+                || candidate.contains("collection_text_dict_parts_hgl(parts_hgl)"),
             "{candidate}"
         );
-        assert!(!body.contains("add__str_str"), "{candidate}");
         conversions += 1;
     }
-    assert_eq!(conversions, 7);
+    assert_eq!(conversions, 5);
+
+    for parts in ["collection_text_set_parts(", "collection_text_dict_parts("] {
+        let (_, helper) = written
+            .split_once(&format!("// {parts}"))
+            .unwrap_or_else(|| panic!("{written}"));
+        let (helper, _) = helper.split_once("\n}\n").unwrap();
+        assert!(helper.contains(join), "{helper}");
+    }
+
+    let core = fs::read_to_string(out.join("modules/mod-core.cpp")).unwrap();
+    let (_, joined) = core
+        .split_once("// join{separator: str = ...}(pieces: ...list<str>)")
+        .unwrap_or_else(|| panic!("{core}"));
+    let (joined, _) = joined.split_once("return text_hgl;").unwrap();
+    assert!(joined.contains("text_hgl.append(prefix_hgl);"), "{joined}");
+    assert!(joined.contains("text_hgl.append(piece_hgl);"), "{joined}");
+    assert!(!joined.contains("add__str_str"), "{joined}");
 }
 
 /// TYPE-1 and EXPR-3: in-place append preserves the result, including
