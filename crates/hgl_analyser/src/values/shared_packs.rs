@@ -1217,7 +1217,7 @@ pub(super) fn reflected_tuple_input(
     slots: &[Option<usize>],
     index: usize,
     found: &mut [Option<Argument>],
-    takes_place: impl FnOnce(&Given, &Type, &[Type]) -> bool,
+    takes_place: impl FnOnce(&Given, &Type) -> bool,
 ) {
     let requested = found[index].take();
     let Some((slot, argument)) = operator_tuple(signature, slots, index) else {
@@ -1238,7 +1238,7 @@ pub(super) fn reflected_tuple_input(
     if let Some(Argument::Type(Type::Tuple(types))) = &requested
         && let Some(Argument::Type(Type::Tuple(actual))) = &found[index]
         && types.len() == actual.len()
-        && takes_place(input, &signature.parameters[slot].ty, types)
+        && takes_place(input, &signature.parameters[slot].ty)
     {
         found[index] = requested;
     }

@@ -2037,6 +2037,26 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> tuple<f6
 }
 
 #[test]
+fn a_tuple_literal_uses_all_the_requested_packs() {
+    // EXPR-5, GEN-5, GEN-17: the leading pack supplies the bool place
+    // whether or not a second callback reflects it. The 1 takes f64.
+    for (parameter, argument) in [("", ""), (", h: const fn(...{As}) -> bool", ", flag")] {
+        let signature = format!(
+            "both<...As, ...Ps>(given: tuple<...As, ...Ps>, f: const fn(...{{Ps}}) -> bool{parameter}) -> tuple<tuple<...As>, tuple<...Ps>>"
+        );
+        let program = |value| {
+            format!("module m
+const fn flag(b: bool) -> bool => b
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> tuple<tuple<bool>, tuple<f64, i64>> => both((true, {value}, 2), g{argument})\n")
+        };
+        accepts(&program("1"));
+        expect(&program("\"bad\""), &[("type/type.mismatch", "g")]);
+    }
+}
+
+#[test]
 fn a_temporal_candidate_takes_a_connection_at_a_forwarded_signal_input() {
     // TYPE-12, GEN-17, FN-1: a signal place admits an i64 connection.
     let signature = "many<...Ps>(f: fn(...{Ps}) -> bool, values: ...Ps) -> bool";

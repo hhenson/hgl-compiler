@@ -1257,6 +1257,7 @@ impl<'a> Typer<'a> {
         // a call whose callbacks or values disagree has no candidate, even
         // where a candidate takes its own types.
         let mut found: Vec<_> = operator_generics.iter().cloned().map(Some).collect();
+        let mut requested = None;
         for index in 0..public.generics.len() {
             if resolved.packs.iter().any(|pack| pack.parameter == index) {
                 super::shared_packs::reflected_tuple_input(
@@ -1265,24 +1266,28 @@ impl<'a> Typer<'a> {
                     &slots,
                     index,
                     &mut found,
-                    |input, pattern, types| {
+                    |input, pattern| {
                         if !input.by_place {
                             return false;
                         }
-                        // EXPR-5: try the entire input, including any fixed
-                        // elements around the pack, in the requested place.
-                        let map: Vec<_> = public
-                            .generics
-                            .iter()
-                            .zip(operator_generics)
-                            .filter(|(generic, _)| {
-                                !matches!(generic.kind, GenericKind::Pack { .. })
-                            })
-                            .map(|(generic, argument)| (generic.at, argument))
-                            .collect();
-                        let pack = hir::TypePackArgument::positional(index, types.to_vec());
-                        PackTypes::new(&public.generics, &[pack])
-                            .project(pattern, &map)
+                        // EXPR-5, GEN-5: try the whole tuple with all the
+                        // requested packs, before input inference changes
+                        // any sibling binding in `found`.
+                        let (map, packs) = requested.get_or_insert_with(|| {
+                            let map: Vec<_> = public
+                                .generics
+                                .iter()
+                                .zip(operator_generics)
+                                .filter(|(generic, _)| {
+                                    !matches!(generic.kind, GenericKind::Pack { .. })
+                                })
+                                .map(|(generic, argument)| (generic.at, argument))
+                                .collect();
+                            let (_, packs) = self.public_packs(public, operator_generics.to_vec());
+                            (map, packs)
+                        });
+                        PackTypes::new(&public.generics, packs)
+                            .project(pattern, map)
                             .is_ok_and(|place| self.fits_argument_place(input, &place, true))
                     },
                 );

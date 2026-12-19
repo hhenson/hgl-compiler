@@ -5601,7 +5601,7 @@ fn candidate_bindings(
                     &slots,
                     slot,
                     &mut found,
-                    |input, _, _| input.by_place,
+                    |input, _| input.by_place,
                 );
             }
             reflected_slots.push(slot);
