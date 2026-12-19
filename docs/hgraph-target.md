@@ -40,9 +40,29 @@ one executable for each test module or application
 | Part | Where | What it owns |
 | --- | --- | --- |
 | `hgl_lower` | `crates/hgl_lower` | What a target decides from the language's rules alone: the copy rule, instance collection and canonical names, what blocks a piece, eval wiring, the child-graph analyses, HGL type facts. The analyser records what it works out on the analysed program: whether each expression is a connection (`hir::Expr::category`), which calls are lifted (the call's `lifted`), what is a source (`Module::is_source`) |
-| `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications. No semantic decision that `hgl_lower` or the analyser can make |
+| `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
 | `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+
+The emitter still makes about 5,500 lines of decisions that follow from
+the language's rules alone, which a second target would make again
+(#1942, the review's third evidence comment; estimates, at main
+`d4335e9f`). By part, with the largest of each:
+
+| Part | Decision lines | The largest decisions |
+| --- | --- | --- |
+| Nodes | about 2,000 | What a node is: state, start, stop and handlers, active and valid inputs, handler guards and order, where `expect` lines run; timers and wakes; `ref` results; write counts; a window's arrival; a fallible node's results; the store keys a configuration fixes (`emit/nodes.rs`, `scheduling.rs`, `references.rs`, `keyed.rs`, `windows.rs`, `store.rs`) |
+| Value code | about 1,600 | A call's argument order, `var` write-back and defaults; statements and expressions held first; `switch` shape; null tests; `==` by parts; a format call's plan (`calls.rs`, `statements.rs`, `expressions.rs`, `equality.rs`, `formatting.rs`) |
+| Types | about 700 | A type's delta, a struct that holds itself, ancestors, a field's default (`composites.rs`, `composites/`) |
+| Tests and applications | about 450 | An eval's and an application's run: replay, the call, record, defaults, bounds (`tests.rs`, `apps.rs`, `lifecycle.rs`) |
+| Graph wiring | about 450 | The walk of a graph's body, until the Graph IR's step 5: definite bindings, the legacy loop, an `if` over connections (`control.rs`) |
+| Assembly | about 250 | Not itemised by the review |
+
+#1942's plan moves them into lowering a stage at a time, each changing
+no output: `Lowered`, one value the target takes (#1948, with its
+printed form, #1949); the Graph IR's step 5 (#1657); a run plan for
+evals and applications (#1950). The node description and the
+value-code plans wait: the owner deferred them on #1942 (2026-12-19).
 
 ## What is written
 

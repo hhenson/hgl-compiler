@@ -34,15 +34,12 @@ use super::nodes::{Context, Kind};
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
-use hgl_analyser::RUN_CONFIG;
+use hgl_analyser::{Injectable, LocalKind};
 
 /// The name of the function an application's run statement is written
 /// as, in its module's namespace. No HGL name gives it
 /// (`names::identifier`).
 pub(crate) const APPLICATION: &str = "application_";
-
-/// The name of the capability `inject global_state` binds (TIME-8).
-const STORE: &str = "global_state";
 
 /// The name of the store an application's function sets (UNIT-14), of a
 /// form no HGL name gives.
@@ -99,7 +96,7 @@ impl Emitter<'_> {
             for statement in &store.statements {
                 match statement {
                     Stmt::Inject { local, config, at }
-                        if store.locals[*local].name == RUN_CONFIG =>
+                        if store.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
                     {
                         let name = setting.local(*local);
                         let value = self.run_config_value(&mut setting, config);
@@ -361,12 +358,12 @@ impl Family for Apps {
         let Stmt::Inject { local, config, .. } = statement else {
             return false;
         };
-        let name = &scope.body.locals[*local].name;
+        let kind = scope.body.locals[*local].kind;
         // TST-17: "An integration test may inject `run_config`, before its
         // other statements: what runs the test supplies the configuration
         // of its runs, and the braces give defaults". `hgl test` supplies
         // nothing, so the configuration is the defaults.
-        if name == RUN_CONFIG && scope.testing {
+        if kind == LocalKind::Inject(Injectable::RunConfig) && scope.testing {
             let indent = INDENT.repeat(depth);
             let value = emitter.run_config_value(scope, config);
             for before in std::mem::take(&mut scope.before) {
@@ -381,7 +378,8 @@ impl Family for Apps {
             ));
             return true;
         }
-        if name != STORE || emitter.kind() != Some(Kind::Graph) {
+        if kind != LocalKind::Inject(Injectable::GlobalState) || emitter.kind() != Some(Kind::Graph)
+        {
             return false;
         }
         text.push_str(&format!(

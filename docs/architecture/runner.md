@@ -95,11 +95,15 @@ not rejected by it: each case is still checked, and judged by its own
 errors, not by the surviving source's. The instrumentation commands
 `dump-typed-bodies` and `dump-body-tree` read annotations as comments.
 
-The runner knows no target. It hands the selected tests, each named
-`module.path::name`, and the surviving source's analysed program to an
-`Executor`, which says what became of each. `hgl test --target hgraph`
-gives it one made of the hgraph target and its build driver; without
-`--target` it is given none, and every test is `not run`.
+The runner knows no target. `hgl_runner::run` hands the selected tests,
+each named `module.path::name`, and the surviving source's analysed
+program to an `Executor`, which says what became of each. No production
+code implements `Executor`; one test does (`crates/hgl_runner/tests/rules.rs`).
+Without `--target`, `hgl test` calls `run` with none, and every test is
+`not run`. `hgl test --target hgraph` does not call `run`: the hgraph
+build driver calls `hgl_runner::prepare_all` for the checked cases and
+the surviving program, then writes, builds, launches and reports the
+tests itself (`crates/hgl_hgraph_driver/src/hgraph.rs`).
 
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`

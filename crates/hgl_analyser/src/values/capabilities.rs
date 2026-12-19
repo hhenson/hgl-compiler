@@ -31,7 +31,7 @@ impl<'a> Typer<'a> {
         if let Some(capability) = self.flow.aliases.get(&local) {
             return Some(*capability);
         }
-        let own = (self.flow.locals[local].kind == LocalKind::Inject
+        let own = (matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
             && Some(local) != self.flow.out)
             || self
                 .env
@@ -68,7 +68,7 @@ impl<'a> Typer<'a> {
             // A capture of the enclosing anonymous function has already
             // been checked. The resolver reports injected names (FN-14).
             if self.is_capture(local)
-                || self.flow.locals[local].kind == LocalKind::Inject
+                || matches!(self.flow.locals[local].kind, LocalKind::Inject(_))
                 || !self.is_capability(local)
             {
                 continue;
