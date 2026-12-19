@@ -471,6 +471,7 @@ results_writers = 13
 
 [exceptions."values/nullable_ties"]
 "values" = 13
+"values/candidate_contracts" = 1
 
 [exceptions."values/operands"]
 "values" = 6
