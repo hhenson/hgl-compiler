@@ -121,7 +121,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let owner = self.env.declaration.typing_owner();
         let written = |root| program.operand_use(owner, root).retain();
-        let (condition, condition_at) = match condition.map(written) {
+        let (condition, condition_text) = match condition.map(written) {
             Some(condition) => {
                 let reported = self.results.diagnostics.len();
                 let selected = self.results.selections_recorded();
@@ -143,8 +143,9 @@ impl Typer<'_> {
                     );
                 }
                 // EXPR-1: the typed condition's place drops a grouping
-                // written around it; the line keeps the written one.
-                (value, condition.at())
+                // written around it; the line keeps the written one, as
+                // its spelling (SDOC-9: a runnable example's margins go).
+                (value, condition.text().to_owned())
             }
             None => {
                 let at = self.env.declaration.at;
@@ -154,7 +155,8 @@ impl Typer<'_> {
                     at,
                     category: ValueCategory::Unsettled,
                 };
-                (unread, at)
+                // The line wrote no condition: its text is empty.
+                (unread, String::new())
             }
         };
         let (code, at) = match code.map(written) {
@@ -180,8 +182,7 @@ impl Typer<'_> {
         self.failure_of_error(at);
         Expectation {
             condition,
-            // EXPR-1: the text of the place the line keeps, grouping and all.
-            written: program.slice(condition_at).unwrap_or_default().to_owned(),
+            written: condition_text,
             code,
             at,
         }

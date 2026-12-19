@@ -1359,3 +1359,98 @@ fn an_instance_places_its_lines_with_its_pack_entries() {
     keys.sort();
     assert_eq!(keys, ["Name(\"a\")", "Name(\"b\")"]);
 }
+
+/// Analyses `text` as a file with its runnable examples (SDOC-9), read
+/// by `common::clean_file`, with core.
+fn analyse_clean(text: &str) -> (hgl_analyser::Program, hgl_diagnostics::Diagnostics) {
+    let mut files = vec![common::clean_file("m.hgl", text).expect("the file parses cleanly")];
+    for (name, core) in hgl_analyser::CORE_FILES {
+        files.push(common::clean_file(name, core).expect("core parses cleanly"));
+    }
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let program = hgl_analyser::analyse(&files, &mut diagnostics);
+    (program, diagnostics)
+}
+
+/// The written text of each line of declaration `name` in module `m`.
+fn written_of(program: &hgl_analyser::Program, name: &str) -> Vec<String> {
+    let module = program
+        .modules
+        .iter()
+        .find(|module| module.path == "m")
+        .expect("the module");
+    let position = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == name)
+        .expect(name);
+    module.expectations[position]
+        .lines
+        .iter()
+        .map(|line| line.written.clone())
+        .collect()
+}
+
+/// SDOC-9, FN-20, EXPR-1: a line in a runnable example keeps its condition
+/// as the parser reads it. The comment's `>` margin is spaces in that
+/// spelling, and the grouping written around the condition is kept.
+#[test]
+fn an_example_line_keeps_its_condition_as_the_parser_reads_it() {
+    let text = concat!(
+        "module m\nerrors { \"order.lot\" }\n",
+        "/**\nExamples:\n",
+        "    > ~~~hgl\n",
+        "    > const fn checked(x: i64) -> i64\n",
+        "    >     expect (x\n",
+        "    >         > 0) raises \"order.lot\"\n",
+        "    > => x\n",
+        "    > assert checked(1) == 1\n",
+        "    > ~~~\n*/\n",
+        "export const fn helper() -> i64 => 1\n",
+    );
+    let (program, diagnostics) = analyse_clean(text);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(written_of(&program, "checked"), ["(x\n              > 0)"]);
+}
+
+/// SDOC-9, FN-20: a multi-byte character before a line's condition does not
+/// move the text it keeps. The condition is read from the spelling the
+/// parser saw, not from the file's bytes.
+#[test]
+fn an_example_line_keeps_multibyte_text_in_its_condition() {
+    let text = concat!(
+        "module m\nerrors { \"order.lot\" }\n",
+        "/**\nExamples:\n",
+        "    > ~~~hgl\n",
+        "    > const fn checked(s: str) -> i64\n",
+        "    >     expect s != \"é\" &&\n",
+        "    >         s != \"ü\" raises \"order.lot\"\n",
+        "    > => 1\n",
+        "    > assert checked(\"a\") == 1\n",
+        "    > ~~~\n*/\n",
+        "export const fn helper() -> i64 => 1\n",
+    );
+    let (program, diagnostics) = analyse_clean(text);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        written_of(&program, "checked"),
+        ["s != \"é\" &&\n              s != \"ü\""]
+    );
+}
+
+/// FN-20: a line that wrote no condition keeps no text (its `written` is
+/// empty), not the declaration's name. The file is broken, so the lexer
+/// and parser report it.
+#[test]
+fn a_line_with_no_condition_keeps_no_text() {
+    let checked = common::check_broken(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn g(x: i64) -> i64\n",
+            "    expect raises \"order.lot\"\n",
+            "=> x\n",
+        )),
+    )]);
+    assert!(checked.front_end_errors > 0, "{}", checked.report);
+    assert_eq!(written_of(&checked.program, "g"), [""]);
+}
