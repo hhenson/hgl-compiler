@@ -1,0 +1,410 @@
+//! The compile and link phases of a build, read from Ninja as it runs
+//! (hgl-compiler#1941).
+//!
+//! Ninja prints a status line as each step of the build finishes, in the
+//! form its `NINJA_STATUS` variable gives. The build sets that form to
+//! [`FORMAT`], which this module reads back: the steps finished, the
+//! steps in the build, the steps running, then the step's description,
+//! `compile ...` or `link ...` as `build.ninja` names them. A dry run
+//! first, which builds nothing, says how many steps of each kind the
+//! build will run, so that each phase has its total from the start.
+//!
+//! A step's status line is when it ended, and so moves the phases on at
+//! once: linking begins as the last compile ends, not when the next line
+//! comes, which for a single link is only once it has linked. Whether a
+//! compile succeeded is known a line later, as Ninja prints `FAILED:`
+//! after a failed step's status line, and only that is counted as a unit
+//! compiled.
+//!
+//! Only a command that reports progress reads Ninja this way, and only
+//! where the caller has not set `NINJA_STATUS`: a form of the caller's
+//! own is kept, and the build is then one phase that counts nothing. A
+//! line is given back to the build's own output as Ninja's default form
+//! would have printed it, so what a failed build says does not change.
+
+use std::io;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use hgl_driver::progress::{self, Phase};
+
+/// The variable that gives Ninja the form of its status line.
+pub(super) const STATUS: &str = "NINJA_STATUS";
+
+/// The status line's form: finished, total and running steps.
+pub(super) const FORMAT: &str = "[hgl %f/%t %r] ";
+
+/// The kind of a build step, from its description in `build.ninja`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Compile,
+    Link,
+}
+
+/// One status line read back.
+#[derive(PartialEq, Eq, Debug)]
+struct Line<'a> {
+    finished: usize,
+    total: usize,
+    running: usize,
+    description: &'a str,
+}
+
+impl<'a> Line<'a> {
+    /// Reads a line Ninja printed in [`FORMAT`]; `None` for any other.
+    fn read(line: &'a str) -> Option<Self> {
+        let rest = line.strip_prefix("[hgl ")?;
+        let (counts, description) = rest.split_once("] ")?;
+        let (finished, rest) = counts.split_once('/')?;
+        let (total, running) = rest.split_once(' ')?;
+        Some(Self {
+            finished: finished.parse().ok()?,
+            total: total.parse().ok()?,
+            running: running.parse().ok()?,
+            description,
+        })
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        if self.description.starts_with("compile ") {
+            Some(Kind::Compile)
+        } else if self.description.starts_with("link ") {
+            Some(Kind::Link)
+        } else {
+            None
+        }
+    }
+}
+
+/// The compile and link steps a dry run found the build has to run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Planned {
+    compiles: usize,
+    links: usize,
+}
+
+/// The build's steps of each kind, and how many of each have finished.
+pub(super) struct Steps {
+    /// What the dry run found, or `None` where it failed: the totals are
+    /// then unknown, which is not the same as none.
+    planned: Option<Planned>,
+    /// Compiles that have ended, failed or not: the phase's count.
+    ended: usize,
+    /// Compiles known to have succeeded: the units compiled.
+    compiled: usize,
+    failed: usize,
+    /// Links that have ended.
+    linked: usize,
+    /// Whether the linking phase has begun.
+    linking: bool,
+    objects: usize,
+    /// Whether the compile whose status line was read last is still to
+    /// be confirmed: it succeeded unless the next line is `FAILED:`.
+    unconfirmed: bool,
+    /// The steps shown running last, in the phase shown.
+    running: usize,
+}
+
+/// Adds the arguments of a dry run to `command`, a launch of Ninja: it
+/// says which steps building `targets` in `directory` would run, in
+/// [`FORMAT`], and builds nothing.
+pub(super) fn dry_run<'c>(
+    command: &'c mut Command,
+    directory: &Path,
+    targets: &[String],
+) -> &'c mut Command {
+    command
+        .arg("-n")
+        .arg("-C")
+        .arg(directory)
+        .args(["-k", "0"])
+        .args(targets)
+        .env(STATUS, FORMAT)
+}
+
+impl Steps {
+    /// Reads the steps the build will run from what its dry run, `dry`,
+    /// printed, and begins the first phase. `objects` is how many
+    /// objects the targets need, compiled or not.
+    pub(super) fn planned(dry: &io::Result<Output>, objects: usize) -> Self {
+        let planned = match dry {
+            Ok(dry) if dry.status.success() => {
+                let mut planned = Planned {
+                    compiles: 0,
+                    links: 0,
+                };
+                for line in String::from_utf8_lossy(&dry.stdout).lines() {
+                    match Line::read(line).and_then(|line| line.kind()) {
+                        Some(Kind::Compile) => planned.compiles += 1,
+                        Some(Kind::Link) => planned.links += 1,
+                        None => {}
+                    }
+                }
+                Some(planned)
+            }
+            // The build itself says why its dry run failed.
+            _ => None,
+        };
+        let mut steps = Self::new(planned, objects);
+        match planned {
+            Some(planned) if planned.compiles > 0 => {
+                progress::begin_counted(Phase::Compiling, planned.compiles);
+            }
+            Some(planned) if planned.links > 0 => {
+                progress::begin_counted(Phase::Linking, planned.links);
+                steps.linking = true;
+            }
+            Some(_) => {}
+            None => progress::begin(Phase::Compiling),
+        }
+        steps
+    }
+
+    fn new(planned: Option<Planned>, objects: usize) -> Self {
+        Self {
+            planned,
+            ended: 0,
+            compiled: 0,
+            failed: 0,
+            linked: 0,
+            linking: false,
+            objects,
+            unconfirmed: false,
+            running: 0,
+        }
+    }
+
+    /// Reads one line of the build's output, and gives it back as
+    /// Ninja's default status form would have printed it.
+    pub(super) fn line(&mut self, text: &str) -> String {
+        if text.starts_with("FAILED:") {
+            if std::mem::take(&mut self.unconfirmed) {
+                self.failed += 1;
+            }
+            return text.to_string();
+        }
+        let Some(line) = Line::read(text) else {
+            return text.to_string();
+        };
+        self.confirm();
+        match line.kind() {
+            Some(Kind::Compile) => {
+                self.ended += 1;
+                self.unconfirmed = true;
+            }
+            Some(Kind::Link) => self.linked += 1,
+            None => {}
+        }
+        // Ninja prints a step's status line before it stops counting the
+        // step as running.
+        self.show(line.running.saturating_sub(1));
+        format!("[{}/{}] {}", line.finished, line.total, line.description)
+    }
+
+    /// Counts the compile still to be confirmed as compiled: no
+    /// `FAILED:` followed its status line.
+    fn confirm(&mut self) {
+        if std::mem::take(&mut self.unconfirmed) {
+            self.compiled += 1;
+        }
+    }
+
+    /// Moves the phases on to the steps that have ended, with `running`
+    /// steps still running. A phase shows no more running than it has
+    /// steps left: those beyond are of the next phase.
+    fn show(&mut self, running: usize) {
+        let Some(planned) = self.planned else {
+            self.running = running;
+            progress::advance(Phase::Compiling, self.ended, Some(running));
+            return;
+        };
+        if !self.linking {
+            self.running = running.min(planned.compiles.saturating_sub(self.ended));
+            progress::advance(Phase::Compiling, self.ended, Some(self.running));
+            // Linking begins when every compile has ended, failed or not:
+            // with `-k 0` Ninja then runs each link that does not need a
+            // failed unit, maybe none. A link that ended while units
+            // still compiled is counted when linking begins.
+            if planned.links > 0 && self.ended >= planned.compiles {
+                progress::begin_counted(Phase::Linking, planned.links);
+                self.linking = true;
+            }
+        }
+        if self.linking {
+            self.running = running.min(planned.links.saturating_sub(self.linked));
+            progress::advance(Phase::Linking, self.linked, Some(self.running));
+        }
+    }
+
+    /// Ends the build's phase and counts its units.
+    pub(super) fn finish(mut self) {
+        self.confirm();
+        if let Some(planned) = self.planned
+            && !self.linking
+            && self.linked > 0
+        {
+            progress::begin_counted(Phase::Linking, planned.links);
+            progress::advance(Phase::Linking, self.linked, None);
+        }
+        progress::end();
+        let reused = self
+            .planned
+            .map(|planned| self.objects.saturating_sub(planned.compiles));
+        progress::units(self.compiled, reused);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps(compiles: usize, links: usize) -> Steps {
+        Steps::new(Some(Planned { compiles, links }), 3)
+    }
+
+    #[test]
+    fn a_status_line_is_read_back_and_other_lines_are_not() {
+        assert_eq!(
+            Line::read("[hgl 3/7 2] compile modules/mod-demo.cpp"),
+            Some(Line {
+                finished: 3,
+                total: 7,
+                running: 2,
+                description: "compile modules/mod-demo.cpp",
+            })
+        );
+        assert_eq!(Line::read("[3/7] compile modules/mod-demo.cpp"), None);
+        assert_eq!(Line::read("modules/mod-demo.cpp:3:1: error: oops"), None);
+        assert_eq!(Line::read("[hgl 3/x 2] link bin/demo"), None);
+    }
+
+    #[test]
+    fn a_line_is_given_back_in_ninjas_default_form() {
+        let mut steps = steps(1, 1);
+        assert_eq!(
+            steps.line("[hgl 1/2 1] compile modules/a.cpp"),
+            "[1/2] compile modules/a.cpp"
+        );
+        assert_eq!(steps.line("[hgl 2/2 0] link bin/a"), "[2/2] link bin/a");
+        assert_eq!(steps.line("warning: kept"), "warning: kept");
+        assert_eq!((steps.compiled, steps.linked, steps.linking), (1, 1, true));
+    }
+
+    /// Ninja prints the last compile's status line as it ends, and the
+    /// link's only once it has linked: linking is under way in between.
+    #[test]
+    fn linking_begins_as_the_last_compile_ends_before_the_link_does() {
+        let mut steps = steps(2, 1);
+        steps.line("[hgl 1/3 1] compile modules/a.cpp");
+        assert!(!steps.linking);
+        steps.line("[hgl 2/3 1] compile entries/main.cpp");
+        assert_eq!((steps.ended, steps.linking, steps.linked), (2, true, 0));
+        // Its success is known once the next line is not `FAILED:`.
+        assert_eq!(steps.compiled, 1);
+        steps.line("[hgl 3/3 0] link bin/main");
+        assert_eq!((steps.compiled, steps.linked), (2, 1));
+    }
+
+    /// Where the last compile fails, linking has begun as it ended; Ninja
+    /// then runs only the links that do not need it, maybe none.
+    #[test]
+    fn a_last_compile_that_fails_is_not_counted_as_compiled() {
+        let mut steps = steps(2, 1);
+        steps.line("[hgl 1/3 1] compile modules/a.cpp");
+        steps.line("[hgl 2/3 0] compile entries/main.cpp");
+        steps.line("FAILED: [code=1] obj/entries/main.o");
+        steps.line("ninja: build stopped: subcommand failed.");
+        steps.confirm();
+        assert_eq!(
+            (steps.ended, steps.compiled, steps.failed, steps.linked),
+            (2, 1, 1, 0)
+        );
+    }
+
+    /// Ninja counts the step a status line reports among those running.
+    /// Running steps beyond a phase's last are not shown in it.
+    #[test]
+    fn the_step_a_line_reports_is_not_shown_running() {
+        let mut two = steps(2, 1);
+        two.line("[hgl 1/3 2] compile modules/a.cpp");
+        assert_eq!(two.running, 1);
+        // The last compile, failed: linking begins with nothing running.
+        two.line("[hgl 2/3 1] compile entries/main.cpp");
+        two.line("FAILED: [code=1] obj/entries/main.o");
+        assert_eq!((two.linking, two.running), (true, 0));
+        let mut one = steps(1, 1);
+        one.line("[hgl 1/2 3] compile modules/a.cpp");
+        assert_eq!((one.linking, one.running), (true, 1));
+    }
+
+    /// Ninja prints a failed step's status line, then `FAILED:`.
+    #[test]
+    fn a_failed_compile_is_not_counted_and_linking_begins_as_the_compiles_end() {
+        let mut steps = steps(3, 1);
+        for line in [
+            "[hgl 1/4 3] compile modules/a.cpp",
+            "[hgl 2/4 2] compile modules/b.cpp",
+            "FAILED: [code=1] obj/modules/b.o",
+            "g++ -c modules/b.cpp",
+            "modules/b.cpp:1:1: error: oops",
+            "[hgl 3/4 1] compile modules/c.cpp",
+            "ninja: build stopped: subcommand failed.",
+        ] {
+            steps.line(line);
+        }
+        steps.confirm();
+        assert_eq!((steps.compiled, steps.failed, steps.linking), (2, 1, true));
+    }
+
+    /// With two independent targets and `-k 0`, the link that does not
+    /// need the failed unit still runs, and is timed as linking.
+    #[test]
+    fn a_link_that_survives_a_failed_compile_is_timed_as_linking() {
+        let mut steps = steps(2, 2);
+        for line in [
+            "[hgl 1/4 1] compile entries/a.cpp",
+            "FAILED: [code=1] obj/entries/a.o",
+            "[hgl 2/4 1] compile entries/b.cpp",
+        ] {
+            steps.line(line);
+        }
+        // Before link B ends.
+        assert_eq!(
+            (steps.ended, steps.failed, steps.linked, steps.linking),
+            (2, 1, 0, true)
+        );
+        steps.line("[hgl 3/4 0] link bin/b");
+        assert_eq!((steps.compiled, steps.linked), (1, 1));
+    }
+
+    /// With two jobs, a link can end before the last compile.
+    #[test]
+    fn a_link_that_ends_while_units_compile_is_counted_when_linking_begins() {
+        let mut steps = steps(2, 2);
+        for line in [
+            "[hgl 1/4 2] compile entries/a.cpp",
+            "[hgl 2/4 2] link bin/a",
+            "[hgl 3/4 1] compile entries/b.cpp",
+        ] {
+            steps.line(line);
+        }
+        // The last compile has ended, so linking has begun, with the link
+        // that ended before it counted.
+        assert_eq!((steps.linked, steps.linking), (1, true));
+        steps.line("[hgl 4/4 1] link bin/b");
+        assert_eq!((steps.compiled, steps.linked), (2, 2));
+    }
+
+    #[test]
+    fn a_failed_dry_run_leaves_the_totals_unknown() {
+        let failed = Command::new("false").output();
+        let Ok(output) = &failed else {
+            return;
+        };
+        assert!(!output.status.success());
+        let steps = Steps::planned(&failed, 3);
+        assert_eq!(steps.planned, None);
+        let not_started = Steps::planned(&Err(io::Error::other("no ninja")), 3);
+        assert_eq!(not_started.planned, None);
+    }
+}

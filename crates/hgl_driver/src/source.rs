@@ -15,6 +15,7 @@ use hgl_source::{FileId, SourceMap};
 use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
+use crate::progress::{self, Phase};
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -22,6 +23,7 @@ pub const CORE_MODULE: &str = Program::CORE;
 /// Read the original bytes. The lexer diagnoses non-UTF-8 source (LEX-16).
 pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
     fs::read(path).map_err(|error| {
+        progress::end();
         eprintln!("hgl: cannot read {}: {error}", path.display());
         ExitCode::from(EXIT_FAILED)
     })
@@ -69,10 +71,12 @@ pub fn discover_sources(
         }
         let contains_source =
             walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
+                progress::end();
                 eprintln!("hgl: cannot read {}: {error}", root.display());
                 ExitCode::from(EXIT_FAILED)
             })?;
         if !contains_source {
+            progress::end();
             eprintln!("hgl: no .hgl file under {}", root.display());
             return Err(ExitCode::from(EXIT_FAILED));
         }
@@ -185,15 +189,18 @@ pub struct ProgramSources {
 impl ProgramSources {
     /// Discovers a program's sources and reads their bytes once.
     pub fn read(roots: &[PathBuf]) -> Result<Self, ExitCode> {
+        progress::begin(Phase::Reading);
         Self::read_paths(&find_sources(roots)?)
     }
 
     /// Reads a source list that has already been discovered and ordered.
     pub fn read_paths(paths: &[PathBuf]) -> Result<Self, ExitCode> {
+        progress::begin(Phase::Reading);
         let files = paths
             .iter()
             .map(|path| Ok((path.display().to_string(), read_source(path)?)))
-            .collect::<Result<_, ExitCode>>()?;
+            .collect::<Result<Vec<_>, ExitCode>>()?;
+        progress::read(files.len());
         Ok(Self { files })
     }
 }
@@ -278,6 +285,7 @@ fn parse_sources_inner(
     examples: Examples,
     excluding_rejections: bool,
 ) -> Result<Parsed, ExitCode> {
+    progress::begin(Phase::Reading);
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut example_diagnostics = Diagnostics::new();
@@ -302,6 +310,7 @@ fn parse_sources_inner(
             _ => sources.add_bytes(name, bytes.clone()),
         }
         .map_err(|error| {
+            progress::end();
             eprintln!("hgl: {error}");
             ExitCode::from(EXIT_FAILED)
         })?;
@@ -335,12 +344,14 @@ fn parse_sources_inner(
             && (!excluding_rejections
                 || !hgl_runner::file_owns_case(sources.file(file.file), file.file, &file.root))
     });
+    progress::parsed(inputs.files.len(), declared_modules(&files));
     let mut supplied = 0;
     if !has_core {
         for (name, text) in hgl_analyser::CORE_FILES {
             let file = match sources.add(name, text) {
                 Ok(file) => file,
                 Err(error) => {
+                    progress::end();
                     eprintln!("hgl: {error}");
                     return Err(ExitCode::from(EXIT_FAILED));
                 }
@@ -381,4 +392,19 @@ fn parse_sources_inner(
         example_diagnostics,
         supplied,
     })
+}
+
+/// How many modules `files` declare by their `module` lines (UNIT-1):
+/// several files of one module count once. For progress only.
+fn declared_modules(files: &[ParsedFile]) -> usize {
+    files
+        .iter()
+        .filter_map(|file| {
+            ast::SourceFile::cast(file.root.clone())?
+                .module_decl()?
+                .path()
+                .map(|path| path.dotted())
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
