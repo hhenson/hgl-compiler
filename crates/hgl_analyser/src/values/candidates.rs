@@ -2607,15 +2607,6 @@ impl<'a> Typer<'a> {
             let ty = option_type(name)?;
             typer.borrow().read_value(node.view(), Some(&ty)).ok()
         };
-        // GEN-17: a pack the caller's own pack completes is known once
-        // the caller is, so its requirement is held to the caller's own.
-        if quantified
-            && type_packs
-                .iter()
-                .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
-        {
-            return Admits::Unknown;
-        }
         if quantified {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.

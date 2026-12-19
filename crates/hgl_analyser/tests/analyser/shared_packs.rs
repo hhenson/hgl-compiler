@@ -1130,3 +1130,32 @@ fn a_forwarding_callbacks_bound_is_reported_once() {
     let program = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\nconst fn sample<...Ps>(f: const fn(...{Ps}{3:*}) -> bool, h: const fn(...{Ps}) -> bool) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool => sample(g, ints)\n";
     sole_finding(program);
 }
+
+#[test]
+fn a_requires_over_a_forwarded_pack_still_tests_its_other_guards() {
+    // GEN-17, GEN-3 (#1910 r7 round 3): `sample(x, g, g)` leaves `Ps` to the
+    // caller's pack, so the pack's own guard waits; `T == i64` and the
+    // options are still tested, and a pack guard no longer stands for them.
+    let program = |call: &str| {
+        format!(
+            "module m\noperator sample<T, ...Ps>(x: T, f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\nimpl const fn sample<T, ...Ps>(x: T, f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires T == i64 && \"a\" in arg_keys(Ps) => true\nexport const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => {call}\n"
+        )
+    };
+    rejects(
+        &program("sample(true, g, g)"),
+        "operator/operator.no_candidate",
+    );
+    accepts(&program("sample(1, g, g)"));
+    // Two candidates that differ by an option are not ambiguous.
+    let candidate = |mode: i64| {
+        format!(
+            "impl const fn sample<const mode: i64 = 0, ...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n    requires mode == {mode} && \"a\" in arg_keys(Ps) => true\n"
+        )
+    };
+    let source = format!(
+        "module m\noperator sample<const mode: i64 = 0, ...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool\n{}{}export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => sample(g, g, mode: 2)\n",
+        candidate(1),
+        candidate(2)
+    );
+    accepts(&source);
+}
