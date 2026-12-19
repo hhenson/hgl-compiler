@@ -90,6 +90,14 @@ test the_opening_reference_publishes_once {
     assert eval opening_reference(previous_close: 100.0, venue: "XNYS") == [(100.0, "XNYS")]
 }
 
+/** Whether a feed has a reference: the previous close and its venue, or null while none is known. */
+export fn has_reference(reference: tuple<f64, str>?) -> bool => reference != null
+
+test an_unknown_reference_is_told_from_a_known_one {
+    let known: tuple<f64, str>? = (100.0, "XNYS")
+    assert eval has_reference(reference: [null, known, null]) == [false, true, false]
+}
+
 # TYPE-16, OPS-2: the pair of a struct's delta is the pair it was given.
 /** A feed's reference: the previous close and its venue as one pair. */
 struct Reference {

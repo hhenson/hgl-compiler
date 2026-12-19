@@ -389,6 +389,21 @@ std::size_t hash_of(const T& value);
 template <class T>
 struct value_form;
 
+/// A position of a tuple read in value code (EXPR-7): the position of a
+/// tuple the code holds, as `std::get` gives it, and a copy of the position
+/// of one it has just made, a nullable endpoint's payload read among them
+/// (TYPE-14), so that a reference bound to it does not outlive the tuple.
+template <std::size_t I, class T>
+constexpr decltype(auto) tuple_position(T&& value) {
+    if constexpr (std::is_lvalue_reference_v<T>) {
+        return std::get<I>(value);
+    } else {
+        // `decltype(auto)` gives a named local's declared type: a value.
+        std::tuple_element_t<I, std::remove_cvref_t<T>> position = std::get<I>(std::move(value));
+        return position;
+    }
+}
+
 namespace detail {
 
 /// Mixes the hash `next` into `seed`, as `boost::hash_combine` does.

@@ -26,6 +26,7 @@
 //! slot (FN-8), including Boolean chains (OPS-5).
 
 use super::Emitter;
+use super::equality::Written;
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names::{self, identifier};
@@ -102,9 +103,16 @@ impl Emitter<'_> {
             }
             scope.acted = true;
             return Some(if let Some(other) = other {
+                // OPS-2: the payloads are compared by what `==` selects for
+                // their type with the comparison's test candidates in view,
+                // as value code compares them (`nullable_equality`).
+                let same = match self.compared_by(first) {
+                    Ok(same) => same,
+                    Err(stand_in) => return Some(stand_in),
+                };
                 let right = printer.supply(self, scope, other);
                 format!(
-                    "::hgraph::wire<::{library}::CompareNullable<{schema}, {equal}>>({WIRING}, {port}, {right})"
+                    "::hgraph::wire<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
                 )
             } else {
                 format!(
@@ -130,6 +138,50 @@ impl Emitter<'_> {
             ));
         }
         self.read_port(reads, &port)
+    }
+
+    /// OPS-2, TST-1: the third template argument of `CompareNullable` for
+    /// `compare`, a comparison of two connections of one nullable type:
+    /// empty where C++'s `==` of the optionals is OPS-2's, and otherwise
+    /// `, equal_00_`, a struct written beside the graph's nodes whose
+    /// `same` compares two optionals by what `==` selects for the payload
+    /// (`equality`). `Err` holds the stand-in where that is refused.
+    fn compared_by(&mut self, compare: &Read) -> Result<String, String> {
+        let Type::Nullable(payload) = &compare.input else {
+            return Ok(String::new());
+        };
+        let lambda = match self.nullable_structural_equality(
+            (&compare.input, &compare.input),
+            payload,
+            (compare.test_candidates, compare.at),
+        ) {
+            Written::Same => return Ok(String::new()),
+            Written::Lambda(lambda) => lambda,
+            Written::Refused => return Err("0".to_string()),
+        };
+        let Some(held) = self.written_type(&compare.input, compare.at) else {
+            return Err("0".to_string());
+        };
+        let name = if self.kind() == Some(Kind::Entry) {
+            let unique = self.temporary();
+            format!(
+                "equal_0{}_{}_{unique}_",
+                compare.at.file.index(),
+                compare.at.span.start
+            )
+        } else {
+            names::temporary("equal", self.temporary())
+        };
+        let text = format!(
+            "struct {name}\n{{\n\
+             {INDENT}static bool same(const {held}& lhs, const {held}& rhs)\n\
+             {INDENT}{{\n{INDENT}{INDENT}return ({lambda})(lhs, rhs);\n{INDENT}}}\n}};\n",
+        );
+        let Some(context) = self.temporal.as_mut() else {
+            return Err(self.missing_reason(compare.at, &reasons::READ_OUTSIDE));
+        };
+        context.lifted.push(text);
+        Ok(format!(", {name}"))
     }
 
     /// ERR-7: the child can project a port immediately after it enters.

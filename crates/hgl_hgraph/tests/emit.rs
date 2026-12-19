@@ -856,8 +856,8 @@ fn configurations_are_written() {
         "::hgraph::Scalar<\"by\", ::std::optional<::hgraph::Int>> by_hgl",
         "(!by_hgl.value().has_value())",
         "(*by_hgl.value())",
-        "::std::get<0>(by_hgl.value())",
-        "::std::get<1>(by_hgl.value().held)",
+        "::hglrt::tuple_position<0>(by_hgl.value())",
+        "::hglrt::tuple_position<1>(by_hgl.value().held)",
         // Bundled structs (TYPE-9, hgraph#1834) are held directly as their
         // `native_bundle` value, and a nullable or list of one as it is.
         "::hgraph::Scalar<\"h\", ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl> h_hgl",
@@ -3904,6 +3904,243 @@ fn two_nullable_connections_compare_whole_in_a_graph() {
         )),
         "{unit}"
     );
+}
+
+/// TYPE-14, TYPE-15 and OPS-2 (#1777): a graph input of `tuple<i64, i64>?`
+/// is one endpoint, `TS<Optional<std::tuple<...>>>`; its test against null
+/// is `::hglrt::CompareNull` and two of them compare whole. The tests that
+/// reach them are run, and each trace cell of the nullable tuple is written
+/// whole, as a nullable struct's is (TST-5).
+#[test]
+fn a_nullable_tuple_connection_is_one_endpoint_in_a_graph() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
+                "fn same(a: tuple<i64, i64>?, b: tuple<i64, i64>?) -> bool => a == b\n",
+                "\n",
+                "test whole_tuple_or_null {\n",
+                "    let some: tuple<i64, i64>? = (1, 2)\n",
+                "    assert eval present(x: [some, null]) == [true, false]\n",
+                "    assert eval same(a: [some, null], b: [some, some]) == [true, false]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("whole_tuple_or_null"), None);
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let payload = "::std::tuple<::hgraph::Int, ::hgraph::Int>";
+    let schema = format!("::hgraph::TS<::hgraph::Optional<{payload}>>");
+    for written in [
+        format!("::hgraph::wire<::hglrt::CompareNull<{schema}, false>>(wiring_, x_hgl)"),
+        format!("::hgraph::wire<::hglrt::CompareNullable<{schema}, true>>(wiring_, a_hgl, b_hgl)"),
+        format!(
+            "::hglrt::testing::Cell<::std::optional<{payload}>>{{::hglrt::testing::Whole<::std::optional<{payload}>>"
+        ),
+    ] {
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
+}
+
+/// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
+/// whose delta the held value cannot take, one of an empty tuple (#1173),
+/// one with a struct position that has no bundle, an atomic position or a
+/// `timezone?` or `zoned_time?` position, a
+/// connection of a tuple given where its `T?` is expected (hgraph widens a
+/// `TS` alone), and a delta of a nullable tuple a declaration publishes,
+/// `yield`ed, returned or written as a trace cell, are reported, not written.
+/// So is one returned by an instance of a user's generic function, which a
+/// capture reaches: only core's `replay` is exempt, whose cells are whole
+/// or null (TIME-7, ERR-7).
+#[test]
+fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Empty {}\n",
+                "struct Plain {\n",
+                "    a: i64\n",
+                "}\n",
+                "fn listed(x: tuple<list<i64>, i64>?) -> bool => x != null\n",
+                "fn empty(x: tuple<>?) -> bool => x != null\n",
+                "fn unbundled(x: tuple<Empty, i64>?) -> bool => x != null\n",
+                "fn wrapped(x: tuple<atomic<Plain>, i64>?) -> bool => x != null\n",
+                "fn widen(x: tuple<i64, i64>) -> tuple<i64, i64>? => x\n",
+                "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
+                "fn drive() -> tuple<i64, i64>? {\n",
+                "    let change: delta<tuple<i64, i64>> = (null, 5)\n",
+                "    yield 0s: (1, 2)\n",
+                "    yield 1s: change\n",
+                "}\n",
+                "fn give(x: i64) -> tuple<i64, i64>? {\n",
+                "    when {\n",
+                "        let change: delta<tuple<i64, i64>> = (null, x)\n",
+                "        return change\n",
+                "    }\n",
+                "}\n",
+                "test a_delta_cell {\n",
+                "    let some: tuple<i64, i64>? = (1, 2)\n",
+                "    let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "    assert eval present(x: [some, d]) == [true, true]\n",
+                "}\n",
+                "fn gives<T>(x: T) -> tuple<i64, i64>? {\n",
+                "    when modified(x) {\n",
+                "        let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "        return d\n",
+                "    }\n",
+                "}\n",
+                "fn caught(x: i64) -> tuple<i64, i64>? {\n",
+                "    let seen = capture(gives, x)\n",
+                "    return seen.value\n",
+                "}\n",
+                "fn zoned(x: tuple<timezone?, i64>?) -> i64 => if x != null { x[1] } else { 0 }\n",
+                "fn timed(x: tuple<zoned_time?, i64>?) -> bool => x != null\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let mut reported = emitted.reported.clone();
+    reported.sort();
+    assert_eq!(
+        reported,
+        vec![
+            "m.hgl:10:53 the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet",
+            "m.hgl:15:15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+            "m.hgl:20:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+            "m.hgl:26:35 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+            "m.hgl:31:16 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
+            "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
+            "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
+            "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
+            "m.hgl:7:10 the hgraph target does not write a temporal value of `tuple<>?` yet",
+            "m.hgl:8:14 the hgraph target does not write a temporal value of `tuple<Empty, i64>?` yet",
+            "m.hgl:9:12 the hgraph target does not write a temporal value of `tuple<atomic<Plain>, i64>?` yet",
+        ]
+    );
+}
+
+/// TIME-7, TYPE-16, ERR-7 (#1777): a delta that reaches a nullable tuple
+/// inside another value, a tuple's position or a list's element, is
+/// reported where it is returned, yielded or written as a trace cell, and a
+/// capture of the node that returns one is not written to fail on a valid
+/// write. A whole value of such a type, and a null, are written.
+#[test]
+fn a_delta_into_a_nested_nullable_tuple_is_reported() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn outer(x: i64) -> tuple<tuple<i64, i64>?, i64> {\n",
+                "    when modified(x) {\n",
+                "        let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "        let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
+                "        return o\n",
+                "    }\n",
+                "}\n",
+                "fn caught(x: i64) -> tuple<tuple<i64, i64>?, i64> {\n",
+                "    let seen = capture(outer, x)\n",
+                "    return seen.value\n",
+                "}\n",
+                "fn listed(x: i64) -> list<tuple<tuple<i64, i64>?, i64>> {\n",
+                "    when modified(x) {\n",
+                "        let d: delta<tuple<i64, i64>> = (null, x)\n",
+                "        let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
+                "        return delta<list<tuple<tuple<i64, i64>?, i64>>>(updated: [0: o])\n",
+                "    }\n",
+                "}\n",
+                "fn drive() -> tuple<tuple<i64, i64>?, i64> {\n",
+                "    let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "    let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
+                "    yield 0s: ((1, 2), 3)\n",
+                "    yield 1s: o\n",
+                "}\n",
+                "fn whole(x: tuple<tuple<i64, i64>?, i64>) -> tuple<tuple<i64, i64>?, i64> => x\n",
+                "test cells {\n",
+                "    let some: tuple<tuple<i64, i64>?, i64> = ((1, 2), 3)\n",
+                "    let none: tuple<tuple<i64, i64>?, i64> = (null, 3)\n",
+                "    let d: delta<tuple<i64, i64>> = (null, 5)\n",
+                "    let o: delta<tuple<tuple<i64, i64>?, i64>> = (delta<tuple<i64, i64>?>(value: d), null)\n",
+                "    assert eval whole(x: [some, o]) == [some, some]\n",
+                "}\n",
+                "test whole_values {\n",
+                "    let some: tuple<tuple<i64, i64>?, i64> = ((1, 2), 3)\n",
+                "    let none: tuple<tuple<i64, i64>?, i64> = (null, 3)\n",
+                "    assert eval whole(x: [some, none]) == [some, none]\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    let mut reported = emitted.reported.clone();
+    reported.sort();
+    assert_eq!(
+        reported,
+        vec![
+            "m.hgl:17:16 the hgraph target does not write a delta published to `list<tuple<tuple<i64, i64>?, i64>>` yet",
+            "m.hgl:24:15 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
+            "m.hgl:32:33 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
+            "m.hgl:6:16 the hgraph target does not write a delta published to `tuple<tuple<i64, i64>?, i64>` yet",
+        ]
+    );
+    assert_eq!(emitted.blocked("whole_values"), None);
+    assert!(emitted.blocked("cells").is_some());
+}
+
+/// OPS-2, TST-1 (#1777): two connections of a nullable tuple whose position
+/// has an equality the program declares compare by it in a graph, `==` and
+/// `!=`: `CompareNullable` takes a struct beside the graph's nodes whose
+/// `same` is the comparison value code writes. One with no declared part
+/// compares by C++'s `==`.
+#[test]
+fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Grade {\n",
+                "    label: str\n",
+                "    rank: i64\n",
+                "}\n",
+                "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+                "fn same(a: tuple<Grade, i64>?, b: tuple<Grade, i64>?) -> bool => a == b\n",
+                "fn other(a: tuple<Grade, i64>?, b: tuple<Grade, i64>?) -> bool => a != b\n",
+                "fn plain(a: tuple<i64, i64>?, b: tuple<i64, i64>?) -> bool => a == b\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let plain = "::hgraph::TS<::hgraph::Optional<::std::tuple<::hgraph::Int, ::hgraph::Int>>>";
+    for written in [
+        "::hglrt::CompareNullable<".to_string(),
+        ", true, equal_".to_string(),
+        ", false, equal_".to_string(),
+        "static bool same(const ::std::optional<::std::tuple<".to_string(),
+        format!("::hglrt::CompareNullable<{plain}, true>>(wiring_, a_hgl, b_hgl)"),
+    ] {
+        assert!(unit.contains(&written), "{written} in\n{unit}");
+    }
 }
 
 /// TYPE-14: a connection of T is one of `T?` where one is taken, through

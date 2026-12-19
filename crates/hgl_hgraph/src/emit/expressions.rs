@@ -9,7 +9,7 @@
 //! | `null`, `value == null` | `std::nullopt`, `!(value).has_value()` (ERR-12: where a test has proved a binding is not null, it is read as `*binding`) |
 //! | `Side.buy` | `Side::buy` |
 //! | `(a, b)`, `[a, b]` | `std::tuple<A, B>{a, b}`, `::hglrt::list<T>{a, b}`, each written in order |
-//! | `items[i]`, `pair[0]` | `::hglrt::item(items, i)`, which fails for a position outside the list (EXPR-3); `std::get<0>(pair)` |
+//! | `items[i]`, `pair[0]` | `::hglrt::item(items, i)`, which fails for a position outside the list (EXPR-3); `::hglrt::tuple_position<0>(pair)`, a copy of the position where the tuple is a temporary |
 //! | `a && b`, `!a` | `(a && b)`, `(!a)` (EXPR-6) |
 //! | `if c { a } else { b }` | `(c ? T(a) : T(b))`, `T` the `if`'s type (CTRL-10) |
 //! | `{ statements; value }` | a lambda called where it is written, where the statements do not return |
@@ -247,7 +247,12 @@ impl Emitter<'_> {
                         return self.missing_reason(index.at, &reasons::TUPLE_POSITION);
                     };
                     let base = self.expression(scope, base);
-                    format!("::std::get<{position}>({base})")
+                    // A copy where the tuple is a temporary, a refined
+                    // nullable's payload among them (TYPE-14).
+                    format!(
+                        "::{}::tuple_position<{position}>({base})",
+                        runtime::NAMESPACE
+                    )
                 }
                 // EXPR-2: the list, then the index. Where they are held
                 // (`held_read`), the list is held first, and the element
