@@ -432,6 +432,36 @@ fn a_conditions_bindings_are_kept_with_its_lines() {
     assert!(read.iter().all(|&local| local < expectations.locals.len()));
 }
 
+/// FN-20: a line's message is `expect` and the condition as written. The
+/// analyser gives that text, grouping kept (EXPR-1), so the emitter
+/// reads no source for it.
+#[test]
+fn a_line_keeps_its_condition_as_written() {
+    let checked = check(&[(
+        "m.hgl",
+        &module(concat!(
+            "const fn g(x: i64) -> i64\n",
+            "    expect (x  >  0) raises \"order.lot\"\n",
+            "=> x\n",
+        )),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked
+        .program
+        .modules
+        .iter()
+        .find(|module| module.path == "m")
+        .expect("the module");
+    let position = module
+        .declarations
+        .iter()
+        .position(|declaration| declaration.name == "g")
+        .expect("g");
+    let lines = &module.expectations[position].lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].written, "(x  >  0)");
+}
+
 /// FN-20: a graph's condition "reads only what is fixed then" and may
 /// call value functions: a temporal call a statement makes is a
 /// connection, bound to a local no one reads too (r22, round 2).

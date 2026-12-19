@@ -171,8 +171,7 @@ impl<'a> Emitter<'a> {
             let line = guard.line;
             // FN-20: "whose message is `expect` and the condition as
             // written".
-            let written = self.program.slice(line.written).unwrap_or_default();
-            let message = names::string(&format!("expect {written}"));
+            let message = names::string(&format!("expect {}", line.written));
             let code = names::string(&line.code);
             let raise = match raising {
                 Raising::Fails => format!("::{library}::fail({code}, {message});"),

@@ -180,7 +180,8 @@ impl Typer<'_> {
         self.failure_of_error(at);
         Expectation {
             condition,
-            written: condition_at,
+            // EXPR-1: the text of the place the line keeps, grouping and all.
+            written: program.slice(condition_at).unwrap_or_default().to_owned(),
             code,
             at,
         }
