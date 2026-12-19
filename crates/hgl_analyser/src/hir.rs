@@ -120,9 +120,11 @@ impl Expectations {
 pub struct Expectation {
     /// The condition, a `bool`.
     pub condition: Expr,
-    /// The condition as written, its grouping kept (EXPR-1): FN-20's
-    /// error message is `expect` and the condition as written.
-    pub written: Location,
+    /// The condition as written, its grouping kept (EXPR-1), in the
+    /// spelling the parser saw (SDOC-9 margins are spaces). FN-20's error
+    /// message is `expect` and this text. Empty where the line wrote no
+    /// condition.
+    pub written: String,
     /// The code the line lists, an accepted code of the module (ERR-16).
     /// Empty where the line wrote none that could be read.
     pub code: String,
@@ -1695,6 +1697,9 @@ pub struct ReflectedInputs {
     /// Each fixed input's original key and type. An unapplied template
     /// can leave a name unknown until the static function is supplied.
     pub prefix: Vec<(Option<PackKey>, Type)>,
+    /// The name of the pack the function given forwards, when it forwards
+    /// one: what follows the types of this reflection (GEN-17).
+    pub forwarded: Option<String>,
 }
 
 impl TypePackArgument {

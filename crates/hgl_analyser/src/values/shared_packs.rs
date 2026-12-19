@@ -1,5 +1,6 @@
 //! One type pack that a call's function arguments and its tuple both name:
-//! `f: const fn(...{Ps}) -> R` and `given: tuple<Ps>` (GEN-17, GEN-10).
+//! `f: const fn(...{Ps}) -> R` and `given: tuple<Ps>` (GEN-17, GEN-10),
+//! or that several function arguments name with no tuple.
 //! Part of the typing pass ([`super`]).
 //!
 //! The first source in declared parameter order binds the pack whole, and
@@ -72,20 +73,36 @@ impl Callback<'_> {
     }
 }
 
-/// What one source says of the pack: the types it settles at the start and
-/// at the end, and the lengths it admits. A forwarded pack ends the types
-/// settled at the start and begins those settled at the end.
+/// What one source says of the pack: the types it settles at a position
+/// counted from the start or from the end, and the lengths it admits. A
+/// forwarded pack of one width moves the positions after it by that width;
+/// one of several widths ends those counted from the start and begins those
+/// counted from the end (GEN-10).
 struct Shape {
-    prefix: Vec<Type>,
-    suffix: Vec<Type>,
+    /// Each type settled at a position from the start, in order.
+    front: Vec<(u64, Type)>,
+    /// Each type settled at a position from the end, the last at 0, in
+    /// order from the end.
+    back: Vec<(u64, Type)>,
     range: (u64, Option<u64>),
     open: bool,
 }
 
 impl Shape {
+    /// A list of types written out, with no forwarded pack.
+    fn written(types: &[Type]) -> Shape {
+        let count = types.len() as u64;
+        Shape {
+            front: (0..).zip(types.iter().cloned()).collect(),
+            back: (0..).zip(types.iter().rev().cloned()).collect(),
+            range: (count, Some(count)),
+            open: false,
+        }
+    }
+
     /// Every type and the length are settled.
     fn exact(&self) -> bool {
-        !self.open && self.prefix.iter().all(whole)
+        !self.open && self.front.iter().all(|(_, ty)| whole(ty))
     }
 
     /// Some length is admitted by both.
@@ -112,8 +129,11 @@ impl Shape {
             // Only the positions either source settles are compared, never
             // every position of a long pack.
             let positions = |shape: &Shape| {
-                let front = 0..(shape.prefix.len() as u64).min(length);
-                let back = length.saturating_sub(shape.suffix.len() as u64)..length;
+                let front = shape.front.iter().map(|(position, _)| *position);
+                let back = shape
+                    .back
+                    .iter()
+                    .filter_map(|(from_end, _)| length.checked_sub(from_end.checked_add(1)?));
                 front.chain(back).collect::<Vec<_>>()
             };
             return positions(self)
@@ -126,41 +146,33 @@ impl Shape {
                     }
                 });
         }
-        self.suffix
-            .iter()
-            .rev()
-            .zip(other.suffix.iter().rev())
-            .all(|(left, right)| same(left, right))
-            && self
-                .prefix
-                .iter()
-                .zip(&other.prefix)
-                .all(|(left, right)| same(left, right))
+        let agree = |left: &[(u64, Type)], right: &[(u64, Type)]| {
+            left.iter()
+                .all(|(position, ty)| at(right, *position).is_none_or(|other| same(ty, other)))
+        };
+        agree(&self.front, &other.front) && agree(&self.back, &other.back)
     }
 
     /// The type this source settles at `position` of a pack of `length`.
     fn known(&self, position: u64, length: u64) -> Option<&Type> {
-        let from_start = usize::try_from(position)
-            .ok()
-            .and_then(|position| self.prefix.get(position));
-        from_start.or_else(|| {
-            let from_end = length.checked_sub(position + 1)?;
-            let index = (self.suffix.len() as u64).checked_sub(from_end + 1)?;
-            self.suffix.get(usize::try_from(index).ok()?)
+        at(&self.front, position).or_else(|| {
+            let from_end = length.checked_sub(position.checked_add(1)?)?;
+            at(&self.back, from_end)
         })
     }
 
     /// How the source reads in a message.
     fn describe(&self) -> String {
-        let list = |types: &[Type]| {
+        let list = |types: &[&Type]| {
             types
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let prefix = run(&self.front);
         if !self.open {
-            return format!("`{}`", list(&self.prefix));
+            return format!("`{}`", list(&prefix));
         }
         let (low, high) = self.range;
         let lengths = match high {
@@ -171,16 +183,79 @@ impl Shape {
             Some(high) => format!("{low} to {high}"),
             None => format!("at least {low}"),
         };
-        let ending = if self.suffix.is_empty() {
+        let mut suffix = run(&self.back);
+        suffix.reverse();
+        let leading = if prefix.is_empty() {
             String::new()
         } else {
-            format!(" and ending in `{}`", list(&self.suffix))
+            format!(", led by `{}`", list(&prefix))
         };
-        format!(
-            "a forwarded pack of {lengths} types, led by `{}`{ending}",
-            list(&self.prefix)
-        )
+        let ending = if suffix.is_empty() {
+            String::new()
+        } else {
+            format!(" and ending in `{}`", list(&suffix))
+        };
+        // A type between forwarded packs, at the index it has from the
+        // start. Where the length is not settled, one after a pack of
+        // several widths has an index only from the end.
+        let from_end = if high == Some(low) {
+            &[][..]
+        } else {
+            &self.back[suffix.len()..]
+        };
+        // Where the length is settled, a position the end already names is
+        // not told twice.
+        let covered = match high {
+            Some(high) if high == low => low.saturating_sub(suffix.len() as u64),
+            _ => u64::MAX,
+        };
+        let between =
+            self.front[prefix.len()..]
+                .iter()
+                .filter(|(position, _)| *position < covered)
+                .map(|(position, ty)| format!(", with `{ty}` at index {position}"))
+                .chain(from_end.iter().map(|(from_end, ty)| {
+                    format!(", with `{ty}` at index {from_end} from the end")
+                }))
+                .collect::<String>();
+        format!("a forwarded pack of {lengths} types{leading}{between}{ending}")
     }
+}
+
+/// The types settled at the very start, or the very end, of a pack.
+fn run(settled: &[(u64, Type)]) -> Vec<&Type> {
+    settled
+        .iter()
+        .zip(0..)
+        .take_while(|((position, _), index)| position == index)
+        .map(|((_, ty), _)| ty)
+        .collect()
+}
+
+/// The type `settled` gives `position`, when it gives one.
+fn at(settled: &[(u64, Type)], position: u64) -> Option<&Type> {
+    settled
+        .binary_search_by_key(&position, |(settled, _)| *settled)
+        .ok()
+        .map(|index| &settled[index].1)
+}
+
+/// The lengths the sources together admit, leaving out one already
+/// reported and one whose lengths meet none the others admit, which has
+/// said what it has to elsewhere (GEN-10, GEN-17).
+fn settled_range(sources: &[Source], reported: &[Location]) -> (u64, Option<u64>) {
+    let mut range = (0, None);
+    for source in sources {
+        if source.at.is_some_and(|at| reported.contains(&at)) {
+            continue;
+        }
+        let low = range.0.max(source.shape.range.0);
+        let high = range.1.into_iter().chain(source.shape.range.1).min();
+        if high.is_none_or(|high| low <= high) {
+            range = (low, high);
+        }
+    }
+    range
 }
 
 /// An argument that says what the pack is, in declared order.
@@ -207,18 +282,34 @@ impl Typer<'_> {
         pack: TypePackArgument,
     ) -> (TypePackArgument, bool) {
         let at = shared.generics[pack.parameter].at;
-        let (pack, mut held) = self.settle_sources(shared, pack);
+        let (pack, mut held, settled) = self.settle_sources(shared, pack);
         // GEN-10: a function that forwards a pack of its own reflected no
         // count, so the width the call settled is held to the bounds here,
-        // the function type's own among them, once.
-        if pack.forwarded_from.is_none() {
+        // the function type's own among them, once. A forwarded tuple whose
+        // packs each have one width settles one width too (GEN-10c.2).
+        // The width is what every source that was not reported admits
+        // together: a tuple of several widths and a function that forwards
+        // a pack of its own settle one between them, and a source that
+        // disagreed has said so and gives none.
+        let width = if pack.forwarded_from.is_none() {
+            Some(pack.types.len() as u64)
+        } else {
+            let range = settled.unwrap_or_else(|| {
+                tuple_pack_cardinality(&pack, &self.env.signature.generics, self.env.program)
+            });
+            match range {
+                (low, Some(high)) if low == high => Some(low),
+                _ => None,
+            }
+        };
+        if let Some(width) = width {
             let generic = &shared.generics[pack.parameter];
             let callbacks = self.callbacks_of(shared, at, pack.parameter);
             // A function that forwards nothing has held this width to the
             // generic's bound at its own argument already.
             held |= callbacks.iter().any(|callback| {
                 callback.reflected.is_some_and(|reflected| {
-                    reflected.forwarded_from.is_none() && reflected.types.len() == pack.types.len()
+                    reflected.forwarded_from.is_none() && reflected.types.len() as u64 == width
                 })
             });
             for callback in callbacks {
@@ -241,24 +332,21 @@ impl Typer<'_> {
                     reflected_bounds(reflects, generic)
                 };
                 held = true;
-                self.check_pack_count(
-                    list,
-                    &generic.name,
-                    bounds,
-                    &vec![callback.at; pack.types.len()],
-                );
+                self.check_pack_width(list, &generic.name, bounds, width, |_| callback.at);
             }
         }
         (pack, held)
     }
 
     /// Settle the pack from its sources, and say whether a reflection that
-    /// read the pack's width has held it to its declared bound.
+    /// read the pack's width has held it to its declared bound. Also gives
+    /// the lengths every source not reported admits together, when there
+    /// were sources to read.
     fn settle_sources(
         &mut self,
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
-    ) -> (TypePackArgument, bool) {
+    ) -> (TypePackArgument, bool, Option<(u64, Option<u64>)>) {
         let at = shared.generics[pack.parameter].at;
         let name = shared.generics[pack.parameter].name.clone();
         let callbacks = self.callbacks_of(shared, at, pack.parameter);
@@ -268,7 +356,7 @@ impl Typer<'_> {
             .iter()
             .any(|callback| callback.reflected.is_some())
         {
-            return (pack, false);
+            return (pack, false, None);
         }
         // A splice no length can fill takes no place in the tuple (GEN-10).
         let pack = self.without_empty_splices(pack);
@@ -299,23 +387,28 @@ impl Typer<'_> {
         let pack = self.fit_leading(pack, &leading);
         let sources = self.sources_of(shared, &callbacks, &pack, tuple);
         let reported = self.hold_sources(&sources, &name);
+        let range = Some(settled_range(&sources, &reported));
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
         if complete && tuple_first {
             // The tuple binds the pack; a function that matches gives it
             // its names.
-            let equal = callbacks
-                .iter()
-                .filter_map(Callback::bound)
-                .find(|bound| bound.types == pack.types);
+            let equal = callbacks.iter().filter_map(Callback::bound).find(|bound| {
+                bound
+                    .types
+                    .iter()
+                    .map(|ty| self.without_empty_splices_in(ty))
+                    .eq(pack.types.iter().cloned())
+            });
             let bounded = callbacks.iter().filter_map(Callback::exact).any(|exact| {
                 exact.forwarded_from.is_none() && exact.types.len() == pack.types.len()
             });
-            return (equal.unwrap_or(pack), bounded);
+            let bound = equal.map_or(pack, |bound| self.without_nested_splices(bound));
+            return (bound, bounded, range);
         }
         // A forwarded tuple that binds the pack stays as it is; the
         // functions after it have been held to it above (GEN-2).
         if tuple_first && pack.forwarded_from.is_some() {
-            return (pack, false);
+            return (pack, false, range);
         }
         // A function binds the pack, and the tuple is fitted to it,
         // completing what the tuple left open. A forwarded tuple after the
@@ -325,11 +418,72 @@ impl Typer<'_> {
             .iter()
             .any(|source| source.tuple && source.at.is_some_and(|at| reported.contains(&at)));
         match lead.and_then(|callback| callback.bound().map(|bound| (callback, bound))) {
-            Some(_) if said && pack.forwarded_from.is_some() => (pack, false),
+            Some(_) if said && pack.forwarded_from.is_some() => (pack, false, range),
             // A function that forwards a pack read no count.
-            Some((callback, bound)) => (bound, !callback.zero_tail),
-            None => (pack, false),
+            Some((callback, bound)) => (
+                self.without_nested_splices(bound),
+                !callback.zero_tail,
+                range,
+            ),
+            None => (pack, false, range),
         }
+    }
+
+    /// Hold the function arguments that reflect `parameter`, where no tuple
+    /// captures it, to one another: the first in declared order binds the
+    /// pack, and each later one is held to it and reported once at its own
+    /// argument (GEN-2, GEN-17). Gives the pack the first one binds, when
+    /// it settles all of it and none disagrees, with whether that function
+    /// read the pack's width (GEN-10). A function that forwards a pack of
+    /// its own is then held to the bounds its function type states, as
+    /// [`Typer::settle_shared_pack`] holds it.
+    pub(super) fn settle_reflections(
+        &mut self,
+        list: &SourceUse,
+        shared: &SharedPack<'_>,
+        parameter: usize,
+    ) -> Option<(TypePackArgument, bool)> {
+        let generic = &shared.generics[parameter];
+        let (at, name) = (generic.at, generic.name.clone());
+        let callbacks = self.callbacks_of(shared, at, parameter);
+        let mut sources = self.callback_sources(&callbacks);
+        sources.sort_by_key(|source| source.order);
+        if !self.hold_sources(&sources, &name).is_empty() {
+            return None;
+        }
+        let (pack, mut read) = callbacks
+            .iter()
+            .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))?;
+        // An empty splice in a tuple it takes is no place (GEN-10).
+        let pack = self.without_nested_splices(pack);
+        // GEN-10: the function that binds the pack held its width to the
+        // generic's bound at its own argument; each forwarding one is held
+        // to its own function type's.
+        for callback in &callbacks {
+            if callback
+                .reflected
+                .is_none_or(|reflected| reflected.forwarded_from.is_none())
+                || callback.zero_tail
+            {
+                continue;
+            }
+            let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied() else {
+                continue;
+            };
+            let Some(reflects) = &function.named_pack else {
+                continue;
+            };
+            let bounds = if read {
+                reflects.bounds
+            } else {
+                reflected_bounds(reflects, generic)
+            };
+            // The generic's bound is held once; a later forwarding
+            // function is held to its own alone.
+            read = true;
+            self.check_pack_count(list, &name, bounds, &vec![callback.at; pack.types.len()]);
+        }
+        Some((pack, read))
     }
 
     /// Whether `ty` stands for several types: a pack, not an ordinary parameter.
@@ -357,7 +511,7 @@ impl Typer<'_> {
         for reflected in leading {
             for (position, settled) in reflected.types.iter().enumerate().take(known) {
                 if !claimed[position] && whole(settled) {
-                    pack.types[position] = settled.clone();
+                    pack.types[position] = self.without_empty_splices_in(settled);
                     claimed[position] = true;
                 }
             }
@@ -404,9 +558,23 @@ impl Typer<'_> {
         }
     }
 
-    /// The pack without its empty splices. A pack that forwards no other is
-    /// then a plain one.
+    /// The pack with the empty splices of the tuples in its types left out,
+    /// the types and names it has otherwise kept (GEN-10).
+    fn without_nested_splices(&self, mut pack: TypePackArgument) -> TypePackArgument {
+        for ty in &mut pack.types {
+            *ty = self.without_empty_splices_in(ty);
+        }
+        pack
+    }
+
+    /// The pack without its empty splices, those of the tuples in its types
+    /// included. A pack that forwards no other is then a plain one.
     fn without_empty_splices(&self, mut pack: TypePackArgument) -> TypePackArgument {
+        for ty in &mut pack.types {
+            if matches!(ty, Type::Tuple(_)) {
+                *ty = self.without_empty_splices_in(ty);
+            }
+        }
         let keep: Vec<bool> = pack
             .types
             .iter()
@@ -460,10 +628,9 @@ impl Typer<'_> {
             .iter()
             .find_map(|(slot, pattern, actual)| {
                 let types = pack_of(shared, pattern, actual, at)?;
-                Some((
-                    TypePackArgument::positional(pack.parameter, types),
-                    Some(*slot),
-                ))
+                // A splice no length can fill takes no place there either.
+                let tuple = TypePackArgument::positional(pack.parameter, types);
+                Some((self.without_empty_splices(tuple), Some(*slot)))
             })
             .unwrap_or((pack, tuple))
     }
@@ -477,18 +644,41 @@ impl Typer<'_> {
         tuple: Option<usize>,
     ) -> Vec<Source> {
         let enclosing = &self.env.signature.generics;
-        // Only a pack stands for several types; an ordinary parameter is one.
-        let markers = |ty: &Type| self.is_pack_marker(ty);
-        let settled = pack
-            .types
-            .iter()
-            .position(markers)
-            .unwrap_or(pack.types.len());
-        let ending = pack
-            .types
-            .iter()
-            .rposition(markers)
-            .map_or(0, |last| last + 1);
+        // Only a pack stands for several types; an ordinary parameter is
+        // one. A pack of one width moves the types after it by that width,
+        // and one of several ends what is settled from that side.
+        let width = |ty: &Type| -> Option<u64> {
+            if !self.is_pack_marker(ty) {
+                return Some(1);
+            }
+            let splice = TypePackArgument::positional(0, vec![ty.clone()]);
+            match tuple_pack_cardinality(&splice, enclosing, self.env.program) {
+                (low, Some(high)) if low == high => Some(low),
+                _ => None,
+            }
+        };
+        let settled = |types: &mut dyn Iterator<Item = &Type>| {
+            let mut found = Vec::new();
+            let mut position = 0u64;
+            for ty in types {
+                // A position that cannot be counted past is not told; the
+                // widths so far already fill a pack of any length.
+                if position == u64::MAX {
+                    break;
+                }
+                if !self.is_pack_marker(ty) {
+                    found.push((position, ty.clone()));
+                }
+                let Some(width) = width(ty) else {
+                    break;
+                };
+                let Some(next) = position.checked_add(width) else {
+                    break;
+                };
+                position = next;
+            }
+            found
+        };
         let tuple_at = tuple.and_then(|slot| {
             shared
                 .assigned
@@ -501,35 +691,44 @@ impl Typer<'_> {
             at: tuple_at,
             tuple: true,
             shape: Shape {
-                prefix: pack.types[..settled].to_vec(),
-                suffix: pack.types[ending..].to_vec(),
+                front: settled(&mut pack.types.iter()),
+                back: settled(&mut pack.types.iter().rev()),
                 range: tuple_pack_cardinality(pack, enclosing, self.env.program),
-                open: settled != pack.types.len(),
+                open: pack.types.iter().any(|ty| self.is_pack_marker(ty)),
             },
         }];
-        for callback in callbacks {
-            let Some(reflected) = callback.reflected else {
-                continue;
-            };
-            let open = reflected.forwarded_from.is_some() && !callback.zero_tail;
-            sources.push(Source {
-                order: Some(callback.slot),
-                at: Some(callback.at),
-                tuple: false,
-                shape: Shape {
-                    prefix: reflected.types.clone(),
-                    suffix: if open {
-                        Vec::new()
-                    } else {
-                        reflected.types.clone()
-                    },
-                    range: callback.range,
-                    open,
-                },
-            });
-        }
+        sources.extend(self.callback_sources(callbacks));
         sources.sort_by_key(|source| source.order);
         sources
+    }
+
+    /// What each function argument that read as one says of the pack.
+    fn callback_sources(&self, callbacks: &[Callback<'_>]) -> Vec<Source> {
+        callbacks
+            .iter()
+            .filter_map(|callback| {
+                let reflected = callback.reflected?;
+                // An empty splice in a tuple it takes is no place (GEN-10).
+                let types: Vec<Type> = reflected
+                    .types
+                    .iter()
+                    .map(|ty| self.without_empty_splices_in(ty))
+                    .collect();
+                let mut shape = Shape::written(&types);
+                shape.range = callback.range;
+                // What a forwarded pack follows is settled only from the start.
+                if reflected.forwarded_from.is_some() && !callback.zero_tail {
+                    shape.back.clear();
+                    shape.open = true;
+                }
+                Some(Source {
+                    order: Some(callback.slot),
+                    at: Some(callback.at),
+                    tuple: false,
+                    shape,
+                })
+            })
+            .collect()
     }
 
     /// Hold each source to the ones before it, reporting a source once, at

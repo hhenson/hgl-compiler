@@ -226,8 +226,10 @@ impl Stamp {
         if self.key != key
             || self.partial_tests
             || tests.is_some_and(|tests| tests != self.program.tests.is_some())
-            // The test runner omits rejection owners (TST-13). An ordinary
-            // build or run checks the whole source under TST-14.
+            // A test build checks rejection cases and builds on whatever
+            // their outcome (TST-14). An ordinary build or run is rejected
+            // by a case that fails, so it checks the cases itself and
+            // does not reuse a test build that holds any (TST-13, #1940).
             || (tests != Some(true)
                 && self.program.tests.iter().flatten().any(|case| case.kind == CaseKind::Rejection))
         {

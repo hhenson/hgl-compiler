@@ -1,5 +1,6 @@
 //! The report `hgl check --json` writes for an editor: every diagnostic
-//! of the program, as one JSON object on standard output.
+//! of the program, as one JSON object on standard output, and every
+//! error an `expect-error` annotation met, flagged `expected` (TST-13).
 //! `docs/architecture/analyser.md` describes the format.
 //!
 //! It comes after the analyser, and changes nothing the stages found.
@@ -11,24 +12,39 @@
 use std::io::Write;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Related, Severity};
+use hgl_driver::checked::Expected;
 use hgl_source::{SourceFile, SourceMap};
 use serde_json::{Value, json};
 
-/// Writes the report on `diagnostics` to `writer`:
+/// Writes the report on `diagnostics` and `expected` to `writer`:
 /// `{"version": 1, "diagnostics": [...]}`, an entry for each diagnostic
-/// in the order it is given (the caller sorts them by place). A program
-/// with nothing to report has an empty array. A failure to write, which
-/// a buffered `writer` may hold back until it is flushed, is returned.
+/// and each expected error, in source order: by file, and by where in it
+/// each begins. The caller sorts `diagnostics` so; at one place the
+/// diagnostics come first, in their order. A program with nothing to
+/// report has an empty array. A failure to write, which a buffered
+/// `writer` may hold back until it is flushed, is returned.
 pub(super) fn write(
     mut writer: impl Write,
     sources: &SourceMap,
     diagnostics: &Diagnostics,
+    expected: &[Expected],
 ) -> std::io::Result<()> {
-    let entries: Vec<Value> = diagnostics
+    let mut entries: Vec<(Location, Value)> = diagnostics
         .as_slice()
         .iter()
-        .map(|diagnostic| entry(sources, diagnostic))
+        .map(|diagnostic| (diagnostic.primary, entry(sources, diagnostic, None)))
+        .chain(expected.iter().map(|expected| {
+            let diagnostic = &expected.diagnostic;
+            (
+                diagnostic.primary,
+                entry(sources, diagnostic, Some(&expected.case)),
+            )
+        }))
         .collect();
+    // A stable sort, on the key `Diagnostics::sort_by_location` sorts by:
+    // each run keeps its order, and the two are merged.
+    entries.sort_by_key(|(at, _)| (at.file, at.span.start));
+    let entries: Vec<Value> = entries.into_iter().map(|(_, entry)| entry).collect();
     // `json!` builds a JSON value from text written as JSON, each value
     // in it a Rust expression.
     serde_json::to_writer(
@@ -41,8 +57,11 @@ pub(super) fn write(
 /// One diagnostic as the report writes it: its severity, category and
 /// code; whether the code is the specification's (`catalogued`) or the
 /// compiler's own; its place and message; the rule that requires it,
-/// `null` for none; its notes; and the other places it names.
-fn entry(sources: &SourceMap, diagnostic: &Diagnostic) -> Value {
+/// `null` for none; its notes; and the other places it names. An error
+/// an annotation met is `expected`, with the identity of its rejection
+/// `case` (TST-13, TST-15); any other entry has `expected` false and
+/// `case` `null`. Both are for the IDE plugin (hgl_jetbrains_plugin#256).
+fn entry(sources: &SourceMap, diagnostic: &Diagnostic, case: Option<&str>) -> Value {
     let severity = match diagnostic.severity {
         Severity::Error => "error",
         Severity::Warning => "warning",
@@ -62,6 +81,8 @@ fn entry(sources: &SourceMap, diagnostic: &Diagnostic) -> Value {
         "rule": diagnostic.rule,
         "notes": diagnostic.notes,
         "related": related,
+        "expected": case.is_some(),
+        "case": case,
     })
 }
 
@@ -134,7 +155,12 @@ mod tests {
                 Ok(())
             }
         }
-        let result = write(BufWriter::new(Full), &SourceMap::new(), &Diagnostics::new());
+        let result = write(
+            BufWriter::new(Full),
+            &SourceMap::new(),
+            &Diagnostics::new(),
+            &[],
+        );
         assert_eq!(result.unwrap_err().to_string(), "full");
     }
 }

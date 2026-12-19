@@ -37,12 +37,13 @@
 //! placeholder overloads are inserted".
 
 mod annotation;
+mod checked;
+mod discovery;
 mod owner;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
-use hgl_analyser::{ParsedFile, Program, analyse, analyse_for_rejections};
+use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
 use hgl_source::{FileId, SourceFile, SourceMap};
@@ -50,7 +51,9 @@ use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
-use owner::{Owner, file_owner, owner_of, owner_of_error, owners};
+pub use checked::{Analysis, Checked, check_program, surviving_program};
+use discovery::Discovery;
+use owner::file_owner;
 
 /// Why no executable case is run when the run is given no
 /// [`Executor`].
@@ -212,6 +215,10 @@ pub struct Case {
     pub selection: CaseSelection,
     /// What became of it.
     pub outcome: Outcome,
+    /// For a rejection case, the errors its annotations met (TST-13):
+    /// what a command that checks or builds the program reports as
+    /// expected. Empty for an executable case.
+    pub expected: Vec<Diagnostic>,
 }
 
 /// How a case is selected after discovery (TST-14, TST-17).
@@ -269,9 +276,10 @@ impl Report {
 /// `module` or `application` line so that the whole file owns a
 /// rejection case (TST-18, TST-19).
 ///
-/// The driver uses this during `hgl test` so an annotated `module core`
-/// file does not suppress the compiler-supplied mandatory Core module
-/// for surviving files (UNIT-11, TST-13).
+/// The driver uses this for every command that leaves rejection owners
+/// out (`check`, `doc`, `emit`, `test`, `build`, `run`), so an annotated
+/// `module core` file does not suppress the compiler-supplied mandatory
+/// Core module for surviving files (UNIT-11, TST-13).
 pub fn file_owns_case(source: &SourceFile, file: FileId, root: &SyntaxNode) -> bool {
     let Some((_, header_lines)) = file_owner(source, file, root) else {
         return false;
@@ -356,138 +364,19 @@ fn prepare_cases(
     selection: &Selection,
     complete: bool,
 ) -> PreparedRun {
-    let mut report = Report::default();
-
     // 1. The annotations, diagnostic match regions, and 2. what can own them.
-    let mut expectations: Vec<Expectation> = Vec::new();
-    let mut match_regions: HashMap<FileId, Vec<MatchRegion>> = HashMap::new();
-    let mut candidates: Vec<Owner> = Vec::new();
-    for parsed in files.iter().filter(|parsed| !parsed.compiler_supplied) {
-        let source = sources.file(parsed.file);
-        let (file_expectations, regions) =
-            annotation::read(source, parsed.file, &parsed.root, &mut report.problems);
-        match_regions.insert(parsed.file, regions);
-        // TST-18, TST-19: an annotation that applies to a file's `module`
-        // or `application` line makes the file itself the sole owner of
-        // one rejection case; no item of the file owns a case of its own.
-        let owns_file =
-            file_owner(source, parsed.file, &parsed.root).and_then(|(owner, header_lines)| {
-                file_expectations
-                    .iter()
-                    .any(|expectation| header_lines.contains(&expectation.line))
-                    .then_some(owner)
-            });
-        match owns_file {
-            Some(owner) => candidates.push(owner),
-            None => candidates.extend(owners(source, parsed.file, &parsed.root)),
-        }
-        expectations.extend(file_expectations);
-    }
-    let last_line = |file: FileId| sources.file(file).line_count() as usize - 1;
-    let end_of = |file: FileId| sources.file(file).text().len() as u32;
-    // The files the end of the file cut something short in: those with
-    // an error at their end (TST-12, TST-13).
-    let cut_short: Vec<FileId> = errors(front_end)
-        .map(|diagnostic| diagnostic.primary)
-        .filter(|primary| primary.span.start >= end_of(primary.file))
-        .map(|primary| primary.file)
-        .collect();
-
-    // Each annotation with the position in `candidates` of its owner.
-    let mut owned: Vec<(usize, Expectation)> = Vec::new();
-    for expectation in expectations {
-        let file = expectation.at.file;
-        match owner_of(
-            &candidates,
-            file,
-            expectation.line,
-            last_line(file),
-            cut_short.contains(&file),
-        ) {
-            Some(owner) => owned.push((owner, expectation)),
-            None => report.problems.push(Problem::at(
-                expectation.at,
-                "this `expect-error` annotation applies to a line of no import, \
-                 declaration or named test (TST-12)",
-            )),
-        }
-    }
-    // The candidates that own a case, in source order.
-    let mut owning: Vec<usize> = owned.iter().map(|(owner, _)| *owner).collect();
-    owning.sort_unstable();
-    owning.dedup();
-
-    // The lexer's and parser's errors, each given to the owner it is
-    // inside, or to the surviving source.
-    let mut front_end_of: Vec<Vec<Diagnostic>> = vec![Vec::new(); candidates.len()];
-    for diagnostic in errors(front_end) {
-        let file = diagnostic.primary.file;
-        let owner = owner_of_error(
-            &candidates,
-            file,
-            diagnostic.primary.span,
-            end_of(file),
-            cut_short.contains(&file),
-        );
-        match owner {
-            Some(owner) if owning.contains(&owner) => {
-                front_end_of[owner].push(diagnostic.clone());
-            }
-            _ => report.surviving.emit(diagnostic.clone()),
-        }
+    let discovery = Discovery::of(sources, files, front_end);
+    let mut report = Report {
+        problems: discovery.problems.clone(),
+        ..Report::default()
+    };
+    for diagnostic in errors(&discovery.surviving_front_end) {
+        report.surviving.emit(diagnostic.clone());
     }
 
     // 3. The surviving source: every owner left out (TST-13, TST-18).
-    // Attach each file's `hgl_source::SourceFile` once via `Arc` so every
-    // rejection-case analysis shares the line table and text without copying.
-    let shared_sources: Vec<Arc<hgl_source::SourceFile>> = files
-        .iter()
-        .map(|parsed| {
-            parsed
-                .source
-                .clone()
-                .unwrap_or_else(|| Arc::new(sources.file(parsed.file).clone()))
-        })
-        .collect();
-    let without = |kept: Option<usize>| -> Vec<ParsedFile> {
-        files
-            .iter()
-            .zip(&shared_sources)
-            .filter_map(|(parsed, source)| {
-                // TST-18: a file that owns a case is left out of the
-                // surviving source completely, and included only when its
-                // own case is checked.
-                let omitted_file = owning.iter().any(|&owner| {
-                    Some(owner) != kept
-                        && candidates[owner].whole_file
-                        && candidates[owner].file == parsed.file
-                });
-                if omitted_file {
-                    return None;
-                }
-                // Retain source scope (TST-14) and documentation
-                // examples of surviving declarations (SDOC-9).
-                let mut file = parsed.clone().with_shared_source(Arc::clone(source));
-                // TST-20: mark the file owner being checked alongside the
-                // surviving source so duplicate-file errors are reported
-                // once in this file and in no surviving file.
-                file.rejection_owner = kept.is_some_and(|owner| {
-                    candidates[owner].whole_file && candidates[owner].file == parsed.file
-                });
-                file.omit.extend(
-                    owning
-                        .iter()
-                        .filter(|&&owner| Some(owner) != kept)
-                        .map(|&owner| &candidates[owner])
-                        .filter(|owner| !owner.whole_file && owner.file == parsed.file)
-                        .map(|owner| owner.span),
-                );
-                Some(file)
-            })
-            .collect()
-    };
     let mut surviving = Diagnostics::new();
-    let surviving_files = without(None);
+    let surviving_files = discovery.without(files, None);
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
     for diagnostic in errors(&surviving) {
         report.surviving.emit(diagnostic.clone());
@@ -505,21 +394,7 @@ fn prepare_cases(
                 .map(|test| (format!("{}::{}", module.path, test.name), test))
         })
         .collect();
-    let identity = |owner: &Owner| match &owner.test {
-        Some((module, name)) => format!("{module}::{name}"),
-        None => format!(
-            "{}:{} {}",
-            sources.file(owner.file).name(),
-            owner.start_line + 1,
-            owner.label
-        ),
-    };
-    let rejected_tests: Vec<String> = owning
-        .iter()
-        .map(|&owner| &candidates[owner])
-        .filter(|owner| owner.test.is_some())
-        .map(identity)
-        .collect();
+    let rejected_tests = discovery.rejected_tests(sources);
 
     // TST-14: "Unknown selectors reject."
     let names: Vec<_> = executable
@@ -545,69 +420,30 @@ fn prepare_cases(
     }
 
     // 4. Each rejection case: its owner put back, alone (TST-13).
-    for &owner in &owning {
-        let candidate = &candidates[owner];
-        let identity = identity(candidate);
-        let case_selection = match candidate.test {
-            Some(_) => CaseSelection::Named {
-                integration: candidate.integration,
-            },
-            None => CaseSelection::Always,
-        };
-        if !selected(
-            &identity,
-            CaseKind::Rejection,
-            case_selection,
-            candidate.file,
-        ) {
-            continue;
-        }
-        let mut reported = Diagnostics::new();
-        if candidate.whole_file {
-            // TST-18: this file was absent from the surviving source.
-            analyse(&without(Some(owner)), &mut reported);
-        } else {
-            // TST-13: restore one item in the same set of files.
-            checks.check(Location::new(candidate.file, candidate.span), &mut reported);
-        }
-        let mut unexpected: Vec<Diagnostic> = front_end_of[owner].clone();
-        unexpected.extend(errors(&reported).cloned());
-        let mut missing: Vec<Expectation> = owned
-            .iter()
-            .filter(|(of, _)| *of == owner)
-            .map(|(_, expectation)| expectation.clone())
-            .collect();
-
-        // TST-13: "Every primary diagnostic must match one annotation
-        // exactly by category, code, file, and next-line location; every
-        // annotation must match once."
-        unexpected.retain(|diagnostic| {
-            let met = missing
-                .iter()
-                .position(|expectation| meets(sources, &match_regions, diagnostic, expectation));
-            match met {
-                // The annotation is used up, and the error is expected:
-                // `false` drops it from `unexpected`.
-                Some(position) => {
-                    missing.remove(position);
-                    false
-                }
-                None => true,
-            }
-        });
+    let chosen: Vec<usize> = discovery
+        .owning
+        .iter()
+        .copied()
+        .filter(|&owner| {
+            selected(
+                &discovery.identity(sources, owner),
+                CaseKind::Rejection,
+                discovery.selection(owner),
+                discovery.file(owner),
+            )
+        })
+        .collect();
+    // The surviving source is not rejected here, so `surviving` has no
+    // error for a case to be judged by.
+    let outcomes = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
+    for (owner, outcome, expected) in outcomes {
         report.cases.push(Case {
-            identity,
-            file: candidate.file,
+            identity: discovery.identity(sources, owner),
+            file: discovery.file(owner),
             kind: CaseKind::Rejection,
-            selection: case_selection,
-            outcome: if missing.is_empty() && unexpected.is_empty() {
-                Outcome::Passed
-            } else {
-                Outcome::Failed {
-                    missing,
-                    unexpected,
-                }
-            },
+            selection: discovery.selection(owner),
+            outcome,
+            expected,
         });
     }
 
@@ -628,6 +464,7 @@ fn prepare_cases(
                 kind: CaseKind::Executable,
                 selection: case_selection,
                 outcome: Outcome::NotRun(NO_TARGET.to_string()),
+                expected: Vec::new(),
             });
         }
     }

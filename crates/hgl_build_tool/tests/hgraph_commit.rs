@@ -3,7 +3,8 @@
 //! `scripts/hgraph-dependencies.sh` that `scripts/package-release.sh` asks of
 //! a staged tree, a clone and each SDK stamp, fresh or cached, and
 //! `scripts/provision-hgraph-sdk.sh` of a cached SDK, a checkout and a staged
-//! tree (hgl-compiler#1775).
+//! tree (hgl-compiler#1775), and the SDK and dependency prefixes
+//! `runtime/hgraph` takes (hgl-compiler#1804).
 
 // Every test here runs Bash, which Windows need not provide (#1914). The provisioning
 // tests were already Unix-only (#1817); the helpers of the other tests would be dead
@@ -481,6 +482,137 @@ fn a_staged_tree_of_other_files_under_the_locked_commit_is_refused() {
     assert!(!said.contains(" ran"), "{said}");
 }
 
+/// A checkout whose `.git` is a file naming its Git directory elsewhere, a
+/// linked worktree or a clone made with `--separate-git-dir`, is checked as
+/// a checkout: at the tag it is built, and moved off the tag it is refused
+/// before CMake runs, whatever `HGL_HGRAPH_COMMIT` claims. A Git-free
+/// archive of the tag's files still needs that commit (hgl-compiler#1800).
+#[cfg(unix)]
+#[test]
+fn a_checkout_with_a_git_file_is_checked_as_a_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let (scripts, checkout, commit) = pinned(root.path());
+    let run = |name: &str, source: &Path, set: &[(&str, &str)]| {
+        let mut set = set.to_vec();
+        set.push(("HGL_HGRAPH_SOURCE", source.to_str().unwrap()));
+        provision(
+            &scripts,
+            FIXTURE_TAG,
+            root.path(),
+            &root.path().join(name),
+            &set,
+        )
+    };
+    let linked = root.path().join("linked");
+    git_in(
+        &checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().unwrap(),
+            FIXTURE_TAG,
+        ],
+    );
+    let separate = root.path().join("separate");
+    git_in(
+        root.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--separate-git-dir",
+            root.path().join("separate.git").to_str().unwrap(),
+            checkout.to_str().unwrap(),
+            separate.to_str().unwrap(),
+        ],
+    );
+    for (name, source) in [("linked", &linked), ("separate", &separate)] {
+        assert!(source.join(".git").is_file(), "{name}: .git is no file");
+        // At the tag: its files are the tag's, its `.git` file not among
+        // them, and it reaches the build.
+        let output = run(&format!("sdk-{name}-tagged"), source, &[]);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("cmake ran"), "{name}: {said}");
+
+        // HEAD moved off the tag: refused, though HGL_HGRAPH_COMMIT names
+        // the locked commit, and CMake never runs.
+        git_in(
+            source,
+            &["commit", "--quiet", "--allow-empty", "-m", "moved"],
+        );
+        let output = run(
+            &format!("sdk-{name}-moved"),
+            source,
+            &[("HGL_HGRAPH_COMMIT", &commit)],
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(
+            said.contains(&format!("not at the tag {FIXTURE_TAG} ({commit})")),
+            "{name}: {said}"
+        );
+        assert!(!said.contains(" ran"), "{name}: {said}");
+    }
+
+    // A `.git` file that names no Git directory is refused, not taken for
+    // an archive.
+    let broken = archive(root.path(), "broken", "the tag's node\n");
+    std::fs::write(broken.join(".git"), "gitdir: /nonexistent/hgl-1800\n").unwrap();
+    let output = run("sdk-broken", &broken, &[("HGL_HGRAPH_COMMIT", &commit)]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("finds no repository of its own"), "{said}");
+    assert!(!said.contains(" ran"), "{said}");
+
+    // A `.git` that is a dangling link, or an incomplete directory, inside a
+    // Git repository of its own parent is refused, not taken for an archive
+    // or read as the parent's checkout: Git would read the parent's HEAD, which
+    // is the commit the tag is checked against here.
+    let outer = root.path().join("outer");
+    std::fs::create_dir_all(&outer).unwrap();
+    git_in(&outer, &["init", "--quiet"]);
+    git_in(
+        &outer,
+        &["commit", "--quiet", "--allow-empty", "-m", "outer"],
+    );
+    for name in ["dangling", "incomplete"] {
+        let inner = archive(&outer, name, "the tag's node\n");
+        if name == "dangling" {
+            std::os::unix::fs::symlink(root.path().join("no-such-git"), inner.join(".git"))
+                .unwrap();
+        } else {
+            std::fs::create_dir(inner.join(".git")).unwrap();
+        }
+        let output = run(
+            &format!("sdk-{name}"),
+            &inner,
+            &[("HGL_HGRAPH_COMMIT", &commit)],
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(
+            said.contains("finds no repository of its own"),
+            "{name}: {said}"
+        );
+        assert!(!said.contains(" ran"), "{name}: {said}");
+    }
+
+    // A Git-free archive of the tag's files is built with its commit given,
+    // and refused without it.
+    let staged = root.path().join("staged");
+    std::fs::create_dir_all(&staged).unwrap();
+    let archived = archive(&staged, &commit, "the tag's node\n");
+    let output = run("sdk-archive", &archived, &[("HGL_HGRAPH_COMMIT", &commit)]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("cmake ran"), "{said}");
+    let output = run("sdk-archive-uncommitted", &archived, &[]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("has no .git"), "{said}");
+    assert!(!said.contains(" ran"), "{said}");
+}
+
 /// A checkout whose tag names another commit than the lock is refused.
 #[cfg(unix)]
 #[test]
@@ -512,4 +644,90 @@ fn a_checkout_of_the_tag_at_another_commit_is_refused() {
         "{said}"
     );
     assert!(!said.contains(" ran"), "{said}");
+}
+
+/// Configures `runtime/hgraph` into a new build directory of `root`, with
+/// the SDK and dependency prefixes given, and returns CMake's output.
+fn configure_runtime(root: &Path, name: &str, sdk: &Path, deps: &Path) -> Output {
+    Command::new("cmake")
+        .arg("-S")
+        .arg(workspace().join("runtime/hgraph"))
+        .arg("-B")
+        .arg(root.join(format!("build-{name}")))
+        .arg("-DBUILD_TESTING=OFF")
+        .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
+        .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
+        .env_remove("HGL_HGRAPH_SDK")
+        .env_remove("HGL_HGRAPH_DEPS")
+        .output()
+        .expect("CMake runs")
+}
+
+/// CMake's messages, wrapped over lines, joined as one line of words.
+fn words(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Whether `cmake` runs on `PATH`: the configure test needs it, and skips
+/// without it.
+fn cmake_runs() -> bool {
+    Command::new("cmake")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// CMake's `if` takes a path ending in `-NOTFOUND` as false, so the runtime
+/// tests its SDK and dependency prefixes as strings. A prefix of that suffix
+/// that exists is not refused as unnamed: it goes on to a later check, the
+/// stamp or the compiler the runtime needs (GCC 15, Apple clang 21), which
+/// this test accepts whichever host runs it. A prefix not named at all, empty
+/// SDK or empty dependency prefix, is still refused as unnamed
+/// (hgl-compiler#1804). Without CMake on `PATH` the test returns early, and
+/// says so on standard error.
+#[test]
+fn a_prefix_ending_in_notfound_is_checked_as_any_other() {
+    if !cmake_runs() {
+        eprintln!("skipped: no cmake on PATH; the runtime's prefix checks did not run");
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let sdk = root.join("sdk-NOTFOUND");
+    let deps = root.join("deps-NOTFOUND");
+    let plain = root.join("plain");
+    for directory in [&sdk, &deps, &plain] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    for (name, sdk, deps) in [
+        ("sdk-suffixed", &sdk, &plain),
+        ("deps-suffixed", &plain, &deps),
+    ] {
+        let output = configure_runtime(root, name, sdk, deps);
+        let said = words(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(!said.contains("must name"), "{name}: {said}");
+        assert!(
+            said.contains("holds no hgl-sdk.txt")
+                || said.contains("needs GCC 15 or later")
+                || said.contains("needs Apple clang 21 or later"),
+            "{name}: {said}"
+        );
+    }
+
+    for (name, sdk, deps) in [
+        ("unnamed-sdk", Path::new(""), plain.as_path()),
+        ("unnamed-deps", plain.as_path(), Path::new("")),
+    ] {
+        let output = configure_runtime(root, name, sdk, deps);
+        let said = words(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(
+            said.contains("must name the hgraph SDK and its dependencies"),
+            "{name}: {said}"
+        );
+    }
 }
