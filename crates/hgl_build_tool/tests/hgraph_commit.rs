@@ -3,7 +3,8 @@
 //! `scripts/hgraph-dependencies.sh` that `scripts/package-release.sh` asks of
 //! a staged tree, a clone and each SDK stamp, fresh or cached, and
 //! `scripts/provision-hgraph-sdk.sh` of a cached SDK, a checkout and a staged
-//! tree (hgl-compiler#1775).
+//! tree (hgl-compiler#1775), and the SDK and dependency prefixes
+//! `runtime/hgraph` takes (hgl-compiler#1804).
 
 // Every test here runs Bash, which Windows need not provide (#1914). The provisioning
 // tests were already Unix-only (#1817); the helpers of the other tests would be dead
@@ -610,4 +611,64 @@ fn a_checkout_of_the_tag_at_another_commit_is_refused() {
         "{said}"
     );
     assert!(!said.contains(" ran"), "{said}");
+}
+
+/// Configures `runtime/hgraph` into a new build directory of `root`, with
+/// the SDK and dependency prefixes given, and returns CMake's output.
+fn configure_runtime(root: &Path, name: &str, sdk: &Path, deps: &Path) -> Output {
+    Command::new("cmake")
+        .arg("-S")
+        .arg(workspace().join("runtime/hgraph"))
+        .arg("-B")
+        .arg(root.join(format!("build-{name}")))
+        .arg("-DBUILD_TESTING=OFF")
+        .arg(format!("-DHGL_HGRAPH_SDK={}", sdk.display()))
+        .arg(format!("-DHGL_HGRAPH_DEPS={}", deps.display()))
+        .env_remove("HGL_HGRAPH_SDK")
+        .env_remove("HGL_HGRAPH_DEPS")
+        .output()
+        .expect("CMake runs")
+}
+
+/// CMake's messages, wrapped over lines, joined as one line of words.
+fn words(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// CMake's `if` takes a path ending in `-NOTFOUND` as false, so the runtime
+/// tests its SDK and dependency prefixes as strings. A prefix of that
+/// suffix that exists is checked as any other: here, with no stamp, it is
+/// refused at the stamp, not as unnamed. A prefix not named at all is still
+/// refused as unnamed (hgl-compiler#1804).
+#[test]
+fn a_prefix_ending_in_notfound_is_checked_as_any_other() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let sdk = root.join("sdk-NOTFOUND");
+    let deps = root.join("deps-NOTFOUND");
+    let plain = root.join("plain");
+    for directory in [&sdk, &deps, &plain] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    for (name, sdk, deps) in [
+        ("sdk-suffixed", &sdk, &plain),
+        ("deps-suffixed", &plain, &deps),
+    ] {
+        let output = configure_runtime(root, name, sdk, deps);
+        let said = words(&output.stderr);
+        assert!(!output.status.success(), "{name}: {said}");
+        assert!(said.contains("holds no hgl-sdk.txt"), "{name}: {said}");
+        assert!(!said.contains("must name"), "{name}: {said}");
+    }
+
+    let output = configure_runtime(root, "unnamed", &plain, Path::new(""));
+    let said = words(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("must name the hgraph SDK and its dependencies"),
+        "{said}"
+    );
 }
