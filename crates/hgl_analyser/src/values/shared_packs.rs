@@ -391,6 +391,19 @@ impl Typer<'_> {
         }
     }
 
+    /// Whether a tuple in `ty` has an empty splice that
+    /// [`Self::without_empty_splices_in`] leaves out (GEN-10). A type that
+    /// holds a deferred query is not equal to itself, so its rewrite is
+    /// told by this and not by comparing it with what it was (#1885).
+    pub(super) fn has_empty_splices_in(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Tuple(elements) => elements
+                .iter()
+                .any(|element| self.is_empty_splice(element) || self.has_empty_splices_in(element)),
+            _ => false,
+        }
+    }
+
     /// The pack without its empty splices. A pack that forwards no other is
     /// then a plain one.
     fn without_empty_splices(&self, mut pack: TypePackArgument) -> TypePackArgument {

@@ -5045,6 +5045,117 @@ const fn text(a: Tag<type("")>) -> bool => probe("s", a{text_arg})
     }
 }
 
+/// TYPE-18, GEN-7 D2/D4, ERR-12, OPS-2: a tuple that holds a call
+/// selected for each member, in a guarded query, stays open in the
+/// declaration, read whole or by position (#1885). Each member reads
+/// its own type: `i64` gives `bool` where the other tag is a `str`'s.
+#[test]
+fn a_query_of_a_tuple_with_a_selected_call_is_read_for_each_member() {
+    let declaration = |operand: &str, members: &str, other: &str| {
+        format!(
+            r#"struct Tag<const K: Type> {{ rank: i64 }}
+operator describe<I, O>(input: I) -> O
+impl const fn describe(input: i64) -> bool => true
+impl const fn describe<A>(input: A) -> str => ""
+const fn probe<T>(p: T?) -> bool requires T in {{{members}}} {{
+    if p != null {{
+        let tag = Tag<type({operand})>(rank: 1)
+        return (tag, 1) == ({other}, 1)
+    }}
+    return false
+}}
+"#
+        )
+    };
+    for operand in ["(1, describe(p))[1]", "(1, describe(p))"] {
+        let other = r#"Tag<type("")>(rank: 1)"#;
+        rejects_member(
+            &declaration(operand, "i64, str", other),
+            "==",
+            "OPS-2",
+            "i64",
+        );
+        let same = declaration(operand, "i64, str", "tag");
+        let checked = module(&format!(
+            "{same}const fn flag() -> bool => probe(1)\nconst fn text() -> bool => probe(\"s\")\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{operand}\n{}", checked.report);
+    }
+    for (operand, members, other) in [
+        ("(1, describe(p))[1]", "str", r#"Tag<type("")>"#),
+        ("(1, describe(p))[1]", "i64", "Tag<type(true)>"),
+        ("(1, describe(p))", "str", r#"Tag<type((1, ""))>"#),
+        ("(1, describe(p))", "i64", "Tag<type((1, true))>"),
+    ] {
+        let source = declaration(operand, members, &format!("{other}(rank: 1)"));
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            NONE,
+            "{operand} {members}\n{}",
+            checked.report
+        );
+    }
+    // The whole tuple is each member's own: `i64` gives `(i64, bool)`.
+    rejects_member(
+        &declaration(
+            "(1, describe(p))",
+            "i64, str",
+            r#"Tag<type((1, ""))>(rank: 1)"#,
+        ),
+        "==",
+        "OPS-2",
+        "i64",
+    );
+}
+
+/// TYPE-18, ERR-12, GEN-7: a guarded parameter is captured in its own
+/// slot, by its refined type, while an unrefined parameter beside it is
+/// typed from the signature. Neither binds a generic (#1895).
+#[test]
+fn a_guarded_parameter_is_captured_beside_an_unrefined_one() {
+    let declaration = |members: &str, first: &str| {
+        format!(
+            r#"struct Tag<const K: Type> {{ rank: i64 }}
+operator describe<I, O>(input: I) -> O
+impl const fn describe(input: i64) -> bool => true
+impl const fn describe<A>(input: A) -> str => ""
+const fn probe<T>(p: T?, q: T?) -> bool requires T in {{{members}}} {{
+    if p != null {{
+        let tag = Tag<type((describe(p), q))>(rank: 1)
+        return (tag, 1) == (Tag<type(({first}, q))>(rank: 1), 1)
+    }}
+    return false
+}}
+"#
+        )
+    };
+    for (members, first) in [("i64", "true"), ("str", r#""""#)] {
+        let checked = module(&declaration(members, first));
+        assert_eq!(checked.summary(), NONE, "{members}\n{}", checked.report);
+    }
+    rejects_member(&declaration("i64, str", "true"), "==", "OPS-2", "str");
+}
+
+/// TYPE-18, GEN-7, OPS-2: outside a guard too, a position read from a
+/// tuple with a selected call is open until the instance (#1885).
+#[test]
+fn a_position_of_a_tuple_with_a_selected_call_is_open_in_the_declaration() {
+    let checked = module(
+        r#"struct Tag<const K: Type> { rank: i64 }
+operator describe<I, O>(input: I) -> O
+impl const fn describe(input: i64) -> bool => true
+impl const fn describe<A>(input: A) -> str => ""
+const fn probe<T>(p: T) -> bool requires T in {i64, str} {
+    let tag = Tag<type((1, describe(p))[1])>(rank: 1)
+    return tag == tag
+}
+const fn flag() -> bool => probe(1)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-5, GEN-7 D2, TYPE-18: both a contextual request and an explicit
 /// output argument select the overload for the same member as the input.
 #[test]

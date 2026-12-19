@@ -192,7 +192,7 @@ impl Typer<'_> {
                 .zip(&bindings)
                 .collect();
             let projected = self.env.program.specialize_type(result, &map);
-            return (projected != value.ty || projected == Type::Unknown).then_some(projected);
+            return still_open(projected, &value.ty);
         }
         let project = |part: &Expr| self.project_result(part, selections);
         if let Some(branches) = value.kind.branch_values() {
@@ -351,7 +351,7 @@ impl Typer<'_> {
                 Type::Unknown
             }
         };
-        (partial != value.ty || partial == Type::Unknown).then_some(partial)
+        still_open(partial, &value.ty)
     }
 
     /// Reuse ordinary GEN-2 inference with the partially known operands.
@@ -400,6 +400,16 @@ impl Typer<'_> {
                 .collect(),
         )
     }
+}
+
+/// The projection of a part that reads a provisional result, where the
+/// instance can change it: one the declaration does not know already,
+/// or one with a part left open. A tuple that holds an open result reads
+/// as it is projected, so `(1, f(x))[1]` is still open (TYPE-18, GEN-7).
+fn still_open(projected: Type, read: &Type) -> Option<Type> {
+    let open =
+        projected != *read || projected.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    open.then_some(projected)
 }
 
 /// A branch or homogeneous collection may receive any of its projected

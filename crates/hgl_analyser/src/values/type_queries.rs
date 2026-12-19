@@ -163,6 +163,15 @@ fn query_type_with_bindings_inner(
     };
     let map: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
     let captured: HashMap<Location, &Argument> = map.iter().copied().collect();
+    // TYPE-18, GEN-7: a replay marker or a captured local binds a local or
+    // the query, never a generic a written type can name. Only the
+    // generics' bindings specialize the operand's types (#1895).
+    let generics: HashSet<Location> = signature.generics.iter().map(|g| g.at).collect();
+    let generic_map: Vec<_> = map
+        .iter()
+        .copied()
+        .filter(|(at, _)| generics.contains(at))
+        .collect();
     // GEN-7 D2, I3: a replayed initializer's written types and generic
     // arguments see the instance's arguments, as the query's own do.
     let index = if instance
@@ -185,8 +194,9 @@ fn query_type_with_bindings_inner(
     tables::project_operand(
         module,
         &roots,
-        &map,
-        |ty| program.specialize_type(ty, &map),
+        !map.is_empty(),
+        &generic_map,
+        |ty| program.specialize_type(ty, &generic_map),
         |found| {
             let mut discard = Diagnostics::new();
             let diagnostics = sink.unwrap_or(&mut discard);
@@ -210,7 +220,7 @@ fn query_type_with_bindings_inner(
                 let ty = match captured.get(&parameter.at) {
                     Some(Argument::Type(ty)) => ty.clone(),
                     _ if parameter.pack.is_some() => Type::Unknown,
-                    _ => program.specialize_type(&parameter.ty, &map),
+                    _ => program.specialize_type(&parameter.ty, &generic_map),
                 };
                 let kind = if parameter.var {
                     LocalKind::Var
@@ -230,7 +240,7 @@ fn query_type_with_bindings_inner(
                 // A nested constructor can keep ordinary value expressions such as
                 // N*2+1 in its nominal arguments. The enclosing Type describes the
                 // concrete application after those arguments have also been placed.
-                ty = program.specialize_type(&ty, &map);
+                ty = program.specialize_type(&ty, &generic_map);
             }
             let new_errors = typer.results.diagnostics.as_slice()[before..]
                 .iter()
@@ -317,6 +327,8 @@ thread_local! {
     pub(crate) static INITIALIZER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Initializers read for a replayed local.
     pub(crate) static REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Parameter locations a capture indexes or looks a local up in.
+    pub(crate) static PARAMETER_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Resolves declaration-level `ConstantValue::DeferredTypeQuery` entries left
@@ -1277,6 +1289,11 @@ impl<'a> Typer<'a> {
                 .chain([waits(query.at())])
                 .collect()
         };
+        // The parameters' locations, indexed once for the whole capture,
+        // so ruling out each local does not scan them all (#1895).
+        let parameters: HashSet<Location> = signature.parameters.iter().map(|p| p.at).collect();
+        #[cfg(test)]
+        PARAMETER_PROBES.set(PARAMETER_PROBES.get() + parameters.len());
         let mut used = HashSet::new();
         let mut locals = Vec::new();
         let mut replays = Vec::new();
@@ -1306,7 +1323,9 @@ impl<'a> Typer<'a> {
                 };
                 // TYPE-18, ERR-12: replay starts outside the enclosing
                 // guard. Only unrefined parameters can use the signature.
-                if !present && signature.parameters.iter().any(|p| p.at == *at) {
+                #[cfg(test)]
+                PARAMETER_PROBES.set(PARAMETER_PROBES.get() + 1);
+                if !present && parameters.contains(at) {
                     continue;
                 }
                 if self.flow.provisional_locals.contains_key(&id) {
@@ -1461,9 +1480,32 @@ fn member_queries_keep_their_declaration_level() {
 /// aliases, each a provisional local the capture and each trial replay.
 #[cfg(test)]
 fn alias_chain(length: usize) -> String {
+    alias_chain_with(length, 0)
+}
+
+/// [`alias_chain`], where `probe` also takes `parameters` unused `i64`s.
+#[cfg(test)]
+fn alias_chain_with(length: usize, parameters: usize) -> String {
+    alias_chain_capturing(length, parameters, 0)
+}
+
+/// [`alias_chain_with`], where the query also reads `captured` locals
+/// that are no operator results, so are captured by type.
+#[cfg(test)]
+fn alias_chain_capturing(length: usize, parameters: usize, captured: usize) -> String {
+    let unused: String = (1..=parameters)
+        .map(|parameter| format!(", p{parameter}: i64"))
+        .collect();
     let aliases: String = (1..=length)
         .map(|alias| format!("    let x{alias} = x{}\n", alias - 1))
+        .chain((1..=captured).map(|local| format!("    let y{local} = v\n")))
         .collect();
+    let locals: String = (1..=captured).map(|local| format!(", y{local}")).collect();
+    let read = if captured == 0 {
+        format!("x{length}")
+    } else {
+        format!("keep(x{length}, (0{locals}))")
+    };
     // Unrelated declarations, each with written types, in the same module.
     let others: String = (0..length)
         .map(|other| format!("const fn other{other}(x: i64) -> i64 => x\n"))
@@ -1478,11 +1520,11 @@ operator marker<A, R>(a: A) -> R
 impl const fn marker<A>(a: A) -> i64 => 42
 impl const fn marker(a: str) -> bool => false
 const fn keep<A, B>(a: A, b: B) -> A => a
-const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>) -> bool
+const fn probe<T>(v: T, a: Tag<type(descriptor(values<T>()))>{unused}) -> bool
     requires T in {{i64, str}} {{
     let xs = values<T>()
     let x0 = marker(v)
-{aliases}    let tag = Tag<type(descriptor(keep(xs, x{length})))>(rank: 1)
+{aliases}    let tag = Tag<type(descriptor(keep(xs, {read})))>(rank: 1)
     return (tag, 1) == (a, 1)
 }}
 "#
@@ -1567,5 +1609,72 @@ fn a_projection_searches_its_roots_once_per_term() {
     assert!(short > 0);
     // Four times the declarations and the roots: about three times the
     // comparisons with a search of the roots, over seven with a scan.
+    assert!(long <= 5 * short, "{short} {long}");
+}
+
+/// TYPE-18, GEN-7: as parameters and aliases grow together, a capture
+/// looks each local up in the parameters it indexed once, so its work
+/// grows with them, not with their product (#1895).
+#[test]
+fn a_capture_indexes_the_parameters_once() {
+    let probes = |length: usize| {
+        let (diagnostics, probes) = crate::body::tests::analyse_with_core(
+            &alias_chain_with(length, length),
+            || PARAMETER_PROBES.set(0),
+            || PARAMETER_PROBES.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        probes
+    };
+    let base = probes(0);
+    let (short, long) = (probes(10) - base, probes(40) - base);
+    assert!(short > 0);
+    // Four times the parameters and the aliases: four times the probes
+    // with an index, sixteen with a scan of the parameters for each.
+    assert!(long <= 5 * short, "{short} {long}");
+}
+
+/// TYPE-18, GEN-7, GEN-13: a replay marker is no generic a parameter's
+/// type names. Typing the parameters looks for none, so the work grows
+/// with the parameters and the aliases, not with their product (#1895).
+#[test]
+fn parameters_are_typed_without_the_replay_markers() {
+    let scans = |length: usize| {
+        let (diagnostics, scans) = crate::body::tests::analyse_with_core(
+            &alias_chain_with(length, length),
+            || crate::declared::MENTION_SCANS.set(0),
+            || crate::declared::MENTION_SCANS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        scans
+    };
+    // Core and the rest of the module make the same scans at every length.
+    let base = scans(0);
+    let (short, long) = (scans(10) - base, scans(40) - base);
+    assert!(short > 0);
+    // Four times the chain: about four times the scans. Each parameter
+    // looked for in each marker's binding would make it sixteen.
+    assert!(long <= 5 * short, "{short} {long}");
+}
+
+/// TYPE-18, GEN-7, GEN-13: a local captured by type binds no generic
+/// either, so typing the parameters looks for none of the captured
+/// locals as parameters and locals grow together (#1895).
+#[test]
+fn parameters_are_typed_without_the_captured_locals() {
+    let scans = |length: usize| {
+        let (diagnostics, scans) = crate::body::tests::analyse_with_core(
+            &alias_chain_capturing(1, length, length),
+            || crate::declared::MENTION_SCANS.set(0),
+            || crate::declared::MENTION_SCANS.get(),
+        );
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        scans
+    };
+    let base = scans(0);
+    let (short, long) = (scans(10) - base, scans(40) - base);
+    assert!(short > 0);
+    // Four times the parameters and the locals: about four times the
+    // scans. Each parameter looked for in each local's would be sixteen.
     assert!(long <= 5 * short, "{short} {long}");
 }
