@@ -1255,12 +1255,27 @@ pub(crate) fn substitute_with_members(
 
 /// GEN-13: the weight of the heaviest argument `ty` can take. An argument
 /// for a parameter it does not name stands nowhere in it, so is not charged.
+/// No result weighs the least any argument does, so is not looked for
+/// (TYPE-18: a query's replay markers are such bindings, #1895).
 fn heaviest_substituted(ty: &Type, map: &[(Location, &Argument)]) -> usize {
     map.iter()
+        .filter(|(_, argument)| {
+            // Every binding visited is counted, looked for or not, so a
+            // test sees a map that carries more than the generics.
+            #[cfg(test)]
+            MENTION_SCANS.set(MENTION_SCANS.get() + 1);
+            !matches!(argument, Argument::NoResult)
+        })
         .filter(|(at, _)| mentions(ty, &[*at]))
         .map(|(_, argument)| argument_weight(argument))
         .max()
         .unwrap_or(1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bindings [`heaviest_substituted`] visits for a type.
+    pub(crate) static MENTION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// GEN-10 and GEN-17: specialize member types and expand type packs in
