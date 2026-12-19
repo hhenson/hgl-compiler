@@ -1392,6 +1392,59 @@ impl SourceUse {
     }
 }
 
+/// Which publication a `yield` of `value` is, where the source's result
+/// `result` and the value's type are known in full: what
+/// [`Typer::published`] decides where it reads the value, decided again
+/// for a specialised body, whose yields keep what the generic reading
+/// said while their types came from `T` (GEN-5, TIME-7, TYPE-16). A
+/// `delta<T>` the generic body wrote is the whole of `T` at an instance
+/// where the two are one type, as `delta<atomic<Quote>>` is a `Quote`.
+pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
+    let delta = Type::delta(result.clone());
+    if let Type::RollingWindow {
+        value: arriving, ..
+    } = result
+    {
+        return if delta != **arriving && !fits(arriving, value) && fits(&delta, value) {
+            Publication::Delta
+        } else {
+            Publication::Whole
+        };
+    }
+    let whole = match result {
+        Type::Atomic(inner) => (**inner).clone(),
+        other => other.clone(),
+    };
+    if delta != whole && !fits(&whole, value) && fits(&delta, value) {
+        change(result, value)
+    } else {
+        Publication::Whole
+    }
+}
+
+/// True where a value of the fully known type `ty` is one of `expected`:
+/// the same type, a `T` where a `T?` is expected (TYPE-14), or the
+/// delta forms TYPE-16 admits. The reading of `Typer::admits` for types
+/// with no open part, which has no struct inheritance: a struct that
+/// inherits is no delta, so it reads as the whole either way.
+fn fits(expected: &Type, ty: &Type) -> bool {
+    if expected == ty {
+        return true;
+    }
+    match expected {
+        Type::Nullable(inner) => fits(inner, ty),
+        Type::Delta(of) => match &**of {
+            Type::Nullable(payload) => fits(&Type::delta((**payload).clone()), ty),
+            Type::Atomic(inner) => match &**inner {
+                Type::Nullable(payload) => fits(payload, ty),
+                _ => false,
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Which change `given` is, where a value of the result `result` is
 /// published as one: the `delta<V>` of the payload of a nullable result
 /// `V?` and no payload whole or the nullable's own delta, which a source

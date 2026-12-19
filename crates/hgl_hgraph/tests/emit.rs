@@ -1613,6 +1613,41 @@ fn a_source_of_a_struct_window_yields_each_arrival() {
     );
 }
 
+/// TIME-7, TYPE-16, GEN-5: a generic source's yields are as its instance's
+/// types say. At `T = Quote` a `delta<atomic<T>>` is the `Quote` that
+/// arrives, and at `T = i64` a `delta<T>` of a `T?` is the `i64`, so each
+/// instance yields one type (`Yielded<Quote>`, `Yielded<optional<Int>>`),
+/// with no variant of a whole and a delta.
+#[test]
+fn a_generic_source_yields_what_its_instance_says() {
+    let emitted = emit_with(
+        &[(
+            "demo.generic_sources.hgl",
+            include_str!("fixtures/demo.generic_sources.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_goldens("demo.generic_sources", &emitted.output);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-generic_sources.cpp")
+        .unwrap()
+        .text;
+    for yielded in [
+        "using yielded_type_ = ::hglrt::Yielded<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>;",
+        "using yielded_type_ = ::hglrt::Yielded<::std::optional<::hgraph::Int>>;",
+    ] {
+        assert!(unit.contains(yielded), "{yielded}\n{unit}");
+    }
+    assert!(!unit.contains("payload_type_"), "{unit}");
+}
+
 /// The windows' family (TYPE-11; core's END-9): a window of a tick count
 /// is hgraph's `TSW` and one of a duration its `TSWDuration`; a window's
 /// value, its delta and `removed_value` are read through the runtime
