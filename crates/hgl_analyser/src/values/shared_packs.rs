@@ -1215,6 +1215,7 @@ pub(super) fn reflected_tuple_input(
     signature: &Signature,
     given: &[Given],
     slots: &[Option<usize>],
+    reflections: &[TypePackArgument],
     index: usize,
     found: &mut [Option<Argument>],
     takes_place: impl FnOnce(&Given, &Type) -> bool,
@@ -1224,14 +1225,38 @@ pub(super) fn reflected_tuple_input(
         return;
     };
     let input = &given[argument];
-    // Other parameters still bind in declaration order (GEN-2).
-    let mut inferred = found.to_vec();
-    super::inference::infer(
-        &signature.parameters[slot].ty,
-        input.ty(),
-        &signature.generics,
-        &mut inferred,
-    );
+    // GEN-3, GEN-10: solve the tuple equations without result widths
+    // first. A later tuple or a concrete sibling callback can determine
+    // the split even when the requested result has the wrong length.
+    let generics = &signature.generics;
+    let mut inferred = vec![None; generics.len()];
+    for pack in reflections {
+        if pack.parameter != index && pack.forwarded_from.is_none() {
+            inferred[pack.parameter]
+                .get_or_insert_with(|| Argument::Type(Type::Tuple(pack.types.clone())));
+        }
+    }
+    let tuples: Vec<_> = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| has_tuple_equation(&parameter.ty, generics))
+        .filter_map(|(position, parameter)| {
+            let argument = slots.iter().position(|slot| *slot == Some(position))?;
+            Some((&parameter.ty, given[argument].ty()))
+        })
+        .collect();
+    super::inference::settle_tuple_inputs(&tuples, generics, &mut inferred);
+    // Only an unresolved split needs the other requested pack widths.
+    if inferred[index].is_none() {
+        inferred.clone_from_slice(found);
+        super::inference::infer(
+            &signature.parameters[slot].ty,
+            input.ty(),
+            generics,
+            &mut inferred,
+        );
+    }
     found[index] = inferred[index].take();
     // EXPR-5: the public check must establish that the literal fits
     // before using its contextual types to diagnose a callback.

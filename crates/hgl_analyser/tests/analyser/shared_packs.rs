@@ -2184,3 +2184,73 @@ export const fn probe<...Us, ...Vs>(g1: const fn(a: i64, ...{{Us}}) -> bool, g2:
         );
     }
 }
+
+#[test]
+fn an_input_can_settle_the_pack_beside_a_contextual_result() {
+    // GEN-2b.1, GEN-5, GEN-17, EXPR-5: the result supplies Ps alone.
+    for (head, value) in [
+        ("head: tuple<...As>", "(true,)"),
+        ("h: const fn(...{As}) -> bool", "flag"),
+    ] {
+        for first in [true, false] {
+            let tuple = "given: tuple<...As, ...Ps>";
+            let parameters = if first {
+                format!("{head}, {tuple}")
+            } else {
+                format!("{tuple}, {head}")
+            };
+            let signature = format!(
+                "both<...As, ...Ps>({parameters}, f: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>"
+            );
+            let program = |items, result| {
+                let tuple = format!("(true, {items})");
+                let arguments = if first {
+                    format!("{value}, {tuple}")
+                } else {
+                    format!("{tuple}, {value}")
+                };
+                format!("module m
+const fn flag(b: bool) -> bool => b
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> tuple<{result}> => both({arguments}, g)\n")
+            };
+            accepts(&program("1, 2", "f64, f64"));
+            accepts(&program("null, null", "i64?, i64?"));
+            rejects(
+                &program("true, 2", "f64, f64"),
+                "operator/operator.no_candidate",
+            );
+        }
+    }
+}
+
+#[test]
+fn the_result_width_cannot_move_the_split_between_input_packs() {
+    // GEN-5, GEN-17: h fixes As before t is compared with g.
+    for first in [true, false] {
+        let (parameters, arguments) = if first {
+            ("given: tuple<...As, ...Ps>, head: tuple<...As>", "t, h, g")
+        } else {
+            ("head: tuple<...As>, given: tuple<...As, ...Ps>", "h, t, g")
+        };
+        let signature = format!(
+            "both<...As, ...Ps>({parameters}, f: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>"
+        );
+        let program = |ty, result| {
+            format!("module m
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(t: tuple<i64, bool, i64>, h: tuple<i64, bool>, g: const fn(a: {ty}, ...{{Us}}) -> bool) -> tuple<{result}> => both({arguments})\n")
+        };
+        accepts(&program("i64", "i64"));
+        expect(
+            &program("i64", "i64, i64"),
+            &[("operator/operator.no_candidate", "both")],
+        );
+        expect(
+            &program("bool", "bool, i64"),
+            &[("type/type.mismatch", "g")],
+        );
+    }
+}

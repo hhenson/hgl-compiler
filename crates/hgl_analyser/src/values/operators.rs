@@ -1264,6 +1264,7 @@ impl<'a> Typer<'a> {
                     public,
                     given,
                     &slots,
+                    &resolved.packs,
                     index,
                     &mut found,
                     |input, pattern| {

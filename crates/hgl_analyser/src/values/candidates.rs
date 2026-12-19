@@ -5593,16 +5593,14 @@ fn candidate_bindings(
             }
             if found[slot].is_some() {
                 let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
-                // GEN-5: this binding is provisional. Candidate admission
-                // checks the literal against the full specialized parameter.
-                super::shared_packs::reflected_tuple_input(
-                    signature,
-                    given,
-                    &slots,
-                    slot,
-                    &mut found,
-                    |input, _| input.by_place,
-                );
+                // GEN-5, EXPR-5: a sibling pack may be supplied by a
+                // later input. Keep the requested places provisionally
+                // until all inputs have been inferred and fitted.
+                if super::shared_packs::operator_tuple(signature, &slots, slot)
+                    .is_none_or(|(_, argument)| !given[argument].by_place)
+                {
+                    found[slot] = None;
+                }
             }
             reflected_slots.push(slot);
         }
