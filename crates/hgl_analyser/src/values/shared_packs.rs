@@ -355,7 +355,7 @@ impl Typer<'_> {
         if !self.hold_sources(&sources, &name).is_empty() {
             return None;
         }
-        let (pack, read) = callbacks
+        let (pack, mut read) = callbacks
             .iter()
             .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))?;
         // GEN-10: the function that binds the pack held its width to the
@@ -380,6 +380,9 @@ impl Typer<'_> {
             } else {
                 reflected_bounds(reflects, generic)
             };
+            // The generic's bound is held once; a later forwarding
+            // function is held to its own alone.
+            read = true;
             self.check_pack_count(list, &name, bounds, &vec![callback.at; pack.types.len()]);
         }
         Some((pack, read))

@@ -2607,6 +2607,15 @@ impl<'a> Typer<'a> {
             let ty = option_type(name)?;
             typer.borrow().read_value(node.view(), Some(&ty)).ok()
         };
+        // GEN-17: a pack the caller's own pack completes is known once
+        // the caller is, so its requirement is held to the caller's own.
+        if quantified
+            && type_packs
+                .iter()
+                .any(|pack| pack.forwarded_from.is_some() && !pack.holds_its_source())
+        {
+            return Admits::Unknown;
+        }
         if quantified {
             // GEN-6: the options the condition names keep the values
             // this call gives them, a default included.
@@ -5372,6 +5381,13 @@ fn hold_reflected_packs(
     let generics = &signature.generics;
     let mut bound: Vec<hir::TypePackArgument> = Vec::new();
     let mut open: Vec<(usize, (u64, Option<u64>))> = Vec::new();
+    // GEN-10: the widths the call's values settled before any
+    // callback was read; a forwarding callback is held to them too.
+    let settled: Vec<(usize, u64)> = type_packs
+        .iter()
+        .filter(|pack| pack.forwarded_from.is_none() && pack.reflected.is_none())
+        .map(|pack| (pack.parameter, pack.types.len() as u64))
+        .collect();
     let reflectors = resolved
         .reflectors
         .into_iter()
@@ -5436,13 +5452,17 @@ fn hold_reflected_packs(
         type_packs.push(pack);
     }
     open.into_iter().all(|(parameter, (low, high))| {
-        bound
+        let width = bound
             .iter()
             .find(|pack| pack.parameter == parameter)
-            .is_none_or(|pack| {
-                let width = pack.types.len() as u64;
-                width >= low && high.is_none_or(|high| width <= high)
-            })
+            .map(|pack| pack.types.len() as u64)
+            .or_else(|| {
+                settled
+                    .iter()
+                    .find(|(settled, _)| *settled == parameter)
+                    .map(|(_, width)| *width)
+            });
+        width.is_none_or(|width| width >= low && high.is_none_or(|high| width <= high))
     })
 }
 

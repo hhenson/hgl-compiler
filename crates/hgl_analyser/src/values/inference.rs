@@ -1825,7 +1825,12 @@ impl<'a> Typer<'a> {
                         // the declaration gives the types the expansion
                         // decided their keys, whether it is matched
                         // before the expansion or after it.
-                        if input.pack == Some(Pack::Named) && Some(given.len() as u64) == length {
+                        // A pack a function argument reflects keeps the names
+                        // that function gave it (GEN-2, GEN-17).
+                        if input.pack == Some(Pack::Named)
+                            && pack.reflected.is_none()
+                            && Some(given.len() as u64) == length
+                        {
                             pack.keys = assigned
                                 .iter()
                                 .filter(|entry| entry.slot == Some(slot))

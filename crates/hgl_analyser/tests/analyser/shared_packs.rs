@@ -1076,3 +1076,57 @@ fn an_unread_generic_callback_is_not_counted_before_the_candidate_reads_it() {
         "module m\nconst fn typed<T>(a: T, b: T) -> T => a\nconst fn ints(a: i64, b: i64) -> i64 => a\noperator apply<R, ...Ps>(f: const fn(...{Ps}) -> R, values: ...Ps) -> R\nimpl const fn apply<...Ps>(f: const fn(...{Ps}) -> i64, values: ...Ps) -> i64 => 1\noperator pair<R, ...Ps>(f: const fn(...{Ps}) -> R, h: const fn(...{Ps}) -> R) -> R\nimpl const fn pair<...Ps>(f: const fn(...{Ps}) -> i64, h: const fn(...{Ps}) -> i64) -> i64 => 1\nexport const fn p() -> i64 => apply(typed, 1, 2)\nexport const fn q() -> i64 => pair(ints, typed)\nexport const fn r() -> i64 => pair(typed, ints)\n",
     );
 }
+
+#[test]
+fn a_reflected_pack_keeps_its_keys_beside_a_named_pack_of_values() {
+    // GEN-2, GEN-17 (#1910 r7): `first` binds `Ks` with its names `a`, `b`;
+    // the written `size`, `side` give it none.
+    let program = |arguments: &str| {
+        format!(
+            "module m\nconst fn first(a: i64, b: i64) -> bool => true\noperator sample<...Ks>(f: const fn(...{{Ks}}) -> bool, kwargs: ...{{Ks}}) -> bool\nimpl const fn sample<...Ks>(f: const fn(...{{Ks}}) -> bool, kwargs: ...{{Ks}}) -> bool\n    requires \"a\" in arg_keys(Ks) => true\nexport const fn probe() -> bool => sample({arguments})\n"
+        )
+    };
+    accepts(&program("first, size: 1, side: 2"));
+    let function = "module m\nconst fn first(a: i64, b: i64) -> bool => true\nconst fn sample<...Ks>(f: const fn(...{Ks}) -> bool, kwargs: ...{Ks}) -> bool\n    requires \"a\" in arg_keys(Ks) => true\nexport const fn probe() -> bool => sample(first, size: 1, side: 2)\n";
+    accepts(function);
+}
+
+#[test]
+fn a_forwarding_callback_is_held_to_its_bounds_by_the_values_that_settle_the_width() {
+    // GEN-10 (#1910 r7): `many(g, 1, 2)` gives `Ps` two types, so a bound
+    // of `{3:*}` or `{1:1}` on `f` cannot hold.
+    let header = "module m\n";
+    let forwarding = "export const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool";
+    for (bound, accepted) in [("2:*", true), ("3:*", false), ("1:1", false), ("2:2", true)] {
+        let signature =
+            format!("<...Ps>(f: const fn(...{{Ps}}{{{bound}}}) -> bool, values: ...Ps) -> bool");
+        let operator = format!(
+            "{header}operator many{signature}\nimpl const fn many{signature} => true\n{forwarding} => many(g, 1, 2)\n"
+        );
+        if accepted {
+            accepts(&operator);
+        } else {
+            rejects(&operator, "operator/operator.no_candidate");
+        }
+    }
+}
+
+#[test]
+fn callbacks_that_only_forward_leave_the_pack_to_the_enclosing_one() {
+    // GEN-17 (#1910 r7): `sample(g, g)` settles nothing, so `Ps` is `Us`,
+    // not an empty pack: the result is `tuple<...Us>`, and a `requires`
+    // over the pack waits for the caller's own.
+    accepts(
+        "module m\noperator sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nnative impl const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> tuple<...Ps>\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> tuple<...Us> => sample(g, g)\n",
+    );
+    accepts(
+        "module m\noperator sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool\nimpl const fn sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool\n    requires \"a\" in arg_keys(Ps) => true\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool\n    requires \"a\" in arg_keys(Us) => sample(g, g)\n",
+    );
+}
+
+#[test]
+fn a_forwarding_callbacks_bound_is_reported_once() {
+    // GEN-10 (#1910 r7): one report where the pack's width breaks `f`'s bound.
+    let program = "module m\nconst fn ints(a: i64, b: i64) -> bool => true\nconst fn sample<...Ps>(f: const fn(...{Ps}{3:*}) -> bool, h: const fn(...{Ps}) -> bool) -> bool => true\nexport const fn probe<...Us>(g: const fn(...{Us}) -> bool) -> bool => sample(g, ints)\n";
+    sole_finding(program);
+}

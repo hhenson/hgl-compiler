@@ -488,9 +488,13 @@ pub(super) fn operator_packs(
                     },
                 });
             }
-            result
-                .packs
-                .push(reflected_argument(index, template, value, reflected));
+            let mut pack = reflected_argument(index, template, value, reflected);
+            // GEN-17: a callback that forwards a pack of its own gives the
+            // pack only the types before it; the rest is that pack.
+            if let Type::Function(actual) = &value.ty {
+                pack.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
+            }
+            result.packs.push(pack);
             result.reflectors.push(Some(callback));
         }
     }
