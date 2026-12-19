@@ -11,7 +11,7 @@ use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
     walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{Detail, Phase, Program, Role, Scalar, Type};
+use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Program, Role, Scalar, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -713,12 +713,11 @@ fn composes_store_in(
     tails: &[&Expr],
     visited: &mut Vec<GraphIdentity>,
 ) -> bool {
-    let store = program.capability_type("global_state");
     let mut found = false;
     let mut calls = Vec::new();
     let mut visit = |node: Node| match node {
         Node::Statement(Stmt::Inject { local, .. }) => {
-            found |= store.as_ref() == Some(&locals[*local].ty);
+            found |= locals[*local].kind == LocalKind::Inject(Injectable::GlobalState);
         }
         Node::Expression(
             value @ Expr {

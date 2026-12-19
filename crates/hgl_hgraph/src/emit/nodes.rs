@@ -26,7 +26,7 @@
 //! `out`.
 
 use hgl_analyser::hir::{Body, Expectations, Expr, ExprKind, Hook, Local, Stmt};
-use hgl_analyser::{Detail, LocalKind, Phase, Signature, Type};
+use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::{
     Handler, Timer, guard_inputs, guarded_inputs, is_input, is_out, required_inputs,
@@ -538,16 +538,17 @@ impl Emitter<'_> {
                 }
                 Stmt::Inject { local, at, .. } => {
                     let name = &body.locals[*local].name;
-                    if name == "out" {
+                    let kind = body.locals[*local].kind.injected();
+                    if kind == Some(Injectable::Out) {
                         continue;
                     }
-                    if capability(name).is_none() {
+                    if kind.and_then(capability).is_none() {
                         self.unsupported(*at, &format!("an injected `{name}`"));
                         return;
                     }
                     // TIME-9: the scheduler or the alarm, which wakes the
                     // node beside its inputs (`scheduling`).
-                    if let Some(timer) = Timer::of(name) {
+                    if let Some(timer) = kind.and_then(Timer::of) {
                         context.timer = Some((timer, *local));
                     }
                     injected.push(*local);
@@ -1198,10 +1199,13 @@ impl Emitter<'_> {
         let mut written = String::new();
         for &local in injected {
             let name = &body.locals[local].name;
-            if !uses(statements, local) && !(hook == Hook::When && Timer::of(name).is_some()) {
+            let kind = body.locals[local].kind.injected();
+            if !uses(statements, local)
+                && !(hook == Hook::When && kind.and_then(Timer::of).is_some())
+            {
                 continue;
             }
-            let Some((view, made)) = capability(name) else {
+            let Some((view, made)) = kind.and_then(capability) else {
                 self.unsupported(body.locals[local].at, &format!("an injected `{name}`"));
                 return None;
             };
@@ -1210,7 +1214,9 @@ impl Emitter<'_> {
             written.push_str(&format!(
                 "{INDENT}{INDENT}[[maybe_unused]] const {made} {}{{{parameter}{}}};\n",
                 local_names.local(&body.locals, local),
-                super::scheduling::made_in(name, hook, dated, parameters)
+                kind.map_or_else(String::new, |kind| super::scheduling::made_in(
+                    kind, hook, dated, parameters
+                ))
             ));
         }
         Some(written)
@@ -1722,8 +1728,8 @@ fn maybe_unused(parameters: &[String]) -> String {
 /// view of it and the library's type made from that: the endpoints'
 /// (`clock`, `logger`, `global_state`), and the scheduler and the alarm
 /// (`scheduling`). `None` for any other name.
-fn capability(name: &str) -> Option<(&'static str, &'static str)> {
-    super::endpoints::capability(name).or_else(|| super::scheduling::capability(name))
+fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
+    super::endpoints::capability(injected).or_else(|| super::scheduling::capability(injected))
 }
 
 /// True where `statements` name `local`.

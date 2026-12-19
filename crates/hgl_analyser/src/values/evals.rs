@@ -22,7 +22,9 @@ use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value,
     ValueCategory,
 };
-use crate::program::{Declaration, DeclarationKind, LocalKind, RUN_CONFIG, Role, StoreStatement};
+use crate::program::{
+    Declaration, DeclarationKind, Injectable, LocalKind, RUN_CONFIG, Role, StoreStatement,
+};
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
 
@@ -298,8 +300,10 @@ impl<'a> Typer<'a> {
             }
             argument.value.walk(&mut |part| {
                 if let ExprKind::Local(local) = &part.kind
-                    && self.flow.locals[*local].kind == LocalKind::Inject
-                    && self.flow.locals[*local].name != RUN_CONFIG
+                    && matches!(
+                        self.flow.locals[*local].kind,
+                        LocalKind::Inject(injected) if injected != Injectable::RunConfig
+                    )
                 {
                     reads.push(part.at);
                 }
@@ -334,8 +338,8 @@ impl<'a> Typer<'a> {
                 matches!(
                     &argument.value.kind,
                     ExprKind::Local(local)
-                        if self.flow.locals[*local].kind == LocalKind::Inject
-                            && self.flow.locals[*local].name == "global_state"
+                        if self.flow.locals[*local].kind
+                            == LocalKind::Inject(Injectable::GlobalState)
                 )
             });
         put && on_store
@@ -779,7 +783,7 @@ impl<'a> Typer<'a> {
         self.flow
             .locals
             .iter()
-            .position(|local| local.kind == LocalKind::Inject && local.name == RUN_CONFIG)
+            .position(|local| local.kind == LocalKind::Inject(Injectable::RunConfig))
     }
 
     /// The call an eval or a run statement takes, `target` being the
@@ -868,7 +872,9 @@ impl<'a> Typer<'a> {
             body.statements
                 .iter()
                 .find_map(|statement| match statement {
-                    Stmt::Inject { local, .. } if body.locals[*local].name == RUN_CONFIG => {
+                    Stmt::Inject { local, .. }
+                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
+                    {
                         Some(&body.locals[*local])
                     }
                     _ => None,
@@ -877,7 +883,7 @@ impl<'a> Typer<'a> {
             self.declare(
                 RUN_CONFIG,
                 configuration.at,
-                LocalKind::Inject,
+                LocalKind::Inject(Injectable::RunConfig),
                 configuration.ty.clone(),
                 true,
             );

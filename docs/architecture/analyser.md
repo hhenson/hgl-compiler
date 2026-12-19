@@ -643,6 +643,13 @@ each cell of a trace (`hir::Cell::publication`) and on each `yield`
 (`Stmt::Yield::publication`): TST-5, TIME-7 and TYPE-16. A transpiler
 writes what it says and does not compare types.
 
+What an `inject` binds is recorded on the local's kind
+(`LocalKind::Inject(Injectable)`: `out`, the timer, or another
+capability, TIME-8), so lowering and a transpiler read it there and not
+from the name. A parameter is the local at its position in the body's
+locals, which start with the parameters in order (FN-3); lowering reads
+the parameter's flags from the signature by that position.
+
 The types are the ones a value function has, so a symbol and a call
 select as they do there, with two differences (FN-4, GEN-5): a call
 takes the temporal definition of a name where there is one, and an

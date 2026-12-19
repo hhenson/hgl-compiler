@@ -23,7 +23,7 @@
 //! value elsewhere, are not written yet, and are reported.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt, Value};
-use hgl_analyser::{DeclarationKind, Detail, NamedKind, Program, Type};
+use hgl_analyser::{DeclarationKind, Detail, Injectable, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::forms::Family;
@@ -33,16 +33,16 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 
-/// The capability `inject name` binds (TIME-8), as the hook's hgraph
+/// The capability an `inject` binds (TIME-8), as the hook's hgraph
 /// view of it and the library's type made from that (`capabilities.h`).
 /// The borrowed logger and clock views supply CAP-2 and CAP-3.
 /// `None` for `scheduler` and `alarm`, which the timers' work writes, and
-/// for any other name.
-pub(super) fn capability(name: &str) -> Option<(&'static str, &'static str)> {
-    Some(match name {
-        "clock" => ("::hgraph::EvaluationClockView", "::hglrt::Clock"),
-        "logger" => ("::hgraph::LoggerView", "::hglrt::Logger"),
-        "global_state" => ("::hgraph::GlobalStateView", "::hglrt::GlobalState"),
+/// for any other capability.
+pub(super) fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
+    Some(match injected {
+        Injectable::Clock => ("::hgraph::EvaluationClockView", "::hglrt::Clock"),
+        Injectable::Logger => ("::hgraph::LoggerView", "::hglrt::Logger"),
+        Injectable::GlobalState => ("::hgraph::GlobalStateView", "::hglrt::GlobalState"),
         _ => return None,
     })
 }

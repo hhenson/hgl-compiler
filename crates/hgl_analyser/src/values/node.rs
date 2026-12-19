@@ -21,7 +21,7 @@ use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
     ValueCategory,
 };
-use crate::program::{LocalKind, RUN_CONFIG};
+use crate::program::{Injectable, LocalKind, RUN_CONFIG};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
@@ -299,7 +299,8 @@ impl<'a> Typer<'a> {
                 }
                 None => Vec::new(),
             };
-            let is_out = name.text.as_ref() == "out";
+            let injectable = Injectable::of(name.text.as_ref());
+            let is_out = injectable == Injectable::Out;
             // TIME-8: "`inject` binds each of the others to a local
             // of its capability's type, which core declares".
             let ty = match (&self.env.signature.result, is_out) {
@@ -313,17 +314,17 @@ impl<'a> Typer<'a> {
             };
             // TIME-8: "A node injects `alarm` or `scheduler`, not
             // both."
-            let other = match name.text.as_ref() {
-                "alarm" => Some("scheduler"),
-                "scheduler" => Some("alarm"),
+            let other = match injectable {
+                Injectable::Alarm => Some((Injectable::Scheduler, "scheduler")),
+                Injectable::Scheduler => Some((Injectable::Alarm, "alarm")),
                 _ => None,
             };
-            let earlier = other.and_then(|other| {
+            let earlier = other.and_then(|(other, written)| {
                 self.flow
                     .locals
                     .iter()
-                    .find(|local| local.kind == LocalKind::Inject && local.name == other)
-                    .map(|local| (other, local.at))
+                    .find(|local| local.kind == LocalKind::Inject(other))
+                    .map(|local| (written, local.at))
             });
             if let Some((other, first)) = earlier {
                 self.results.diagnostics.emit(
@@ -340,7 +341,13 @@ impl<'a> Typer<'a> {
                     .with_related(first, "injected here"),
                 );
             }
-            let local = self.declare(name.text.as_ref(), at, LocalKind::Inject, ty, true);
+            let local = self.declare(
+                name.text.as_ref(),
+                at,
+                LocalKind::Inject(injectable),
+                ty,
+                true,
+            );
             if is_out {
                 self.flow.out = Some(local);
             }

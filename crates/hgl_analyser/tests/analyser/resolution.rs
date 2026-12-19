@@ -1396,6 +1396,31 @@ fn inject_names_a_capability() {
         "{}",
         checked.report
     );
+    // The name that is no capability is bound all the same, and its kind
+    // says so; a capability's says which it is.
+    let kinds: Vec<_> = common::body(&checked, "node")
+        .locals
+        .iter()
+        .filter_map(|local| {
+            local
+                .kind
+                .injected()
+                .map(|injected| (local.name.as_str(), injected))
+        })
+        .collect();
+    use hgl_analyser::Injectable::{Clock, GlobalState, Logger, Out, Scheduler, Unknown};
+    assert_eq!(
+        kinds,
+        [
+            ("out", Out),
+            ("logger", Logger),
+            ("clock", Clock),
+            ("scheduler", Scheduler),
+            ("global_state", GlobalState),
+            ("banana", Unknown),
+            ("value_store", Unknown),
+        ]
+    );
 }
 
 /// The crate's list is TIME-8's, so a pin that changes the rule's list

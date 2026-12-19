@@ -1176,6 +1176,54 @@ pub enum Binding {
     },
 }
 
+/// What an `inject` binds (TIME-8): "The injectables are `out`,
+/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`, and
+/// `run_config`; `inject` names no other." The analyser reads the name
+/// once, where it binds it ([`Injectable::of`]); a stage after it reads
+/// this kind, and not the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Injectable {
+    /// `out`, the node's result (TIME-7).
+    Out,
+    /// `logger`.
+    Logger,
+    /// `clock`.
+    Clock,
+    /// `scheduler`: wakes the node beside its inputs (CAP-4, TIME-9).
+    Scheduler,
+    /// `alarm`: wakes the node beside its inputs (CAP-5, TIME-9).
+    Alarm,
+    /// `global_state`.
+    GlobalState,
+    /// `run_config` (RUN-6).
+    RunConfig,
+    /// A name `inject` may not name. It is reported where it is bound
+    /// (TIME-8) and bound all the same, so that its uses find it.
+    Unknown,
+}
+
+impl Injectable {
+    /// The capability named `name`: `Unknown` for a name that is none.
+    pub fn of(name: &str) -> Injectable {
+        match name {
+            "out" => Injectable::Out,
+            "logger" => Injectable::Logger,
+            "clock" => Injectable::Clock,
+            "scheduler" => Injectable::Scheduler,
+            "alarm" => Injectable::Alarm,
+            "global_state" => Injectable::GlobalState,
+            RUN_CONFIG => Injectable::RunConfig,
+            _ => Injectable::Unknown,
+        }
+    }
+
+    /// True for the capabilities that wake a node beside its inputs, the
+    /// scheduler and the alarm (TIME-9).
+    pub fn is_timer(self) -> bool {
+        matches!(self, Injectable::Scheduler | Injectable::Alarm)
+    }
+}
+
 /// What declares a binding inside a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalKind {
@@ -1187,8 +1235,8 @@ pub enum LocalKind {
     State,
     /// `cache`.
     Cache,
-    /// `inject`.
-    Inject,
+    /// `inject`, with the capability it binds (TIME-8).
+    Inject(Injectable),
     /// The names of a `for` pattern.
     Iteration,
     /// A parameter of a function, or of an anonymous function.
@@ -1203,6 +1251,15 @@ pub enum LocalKind {
 }
 
 impl LocalKind {
+    /// The capability an `inject` binds, or `None` for any other
+    /// binding.
+    pub fn injected(self) -> Option<Injectable> {
+        match self {
+            LocalKind::Inject(injectable) => Some(injectable),
+            _ => None,
+        }
+    }
+
     /// FN-14: whether an anonymous function may capture this binding.
     pub(crate) fn capture_allowed(self) -> bool {
         matches!(
@@ -1222,7 +1279,7 @@ impl LocalKind {
             LocalKind::Var => "a `var`",
             LocalKind::State => "a `state`",
             LocalKind::Cache => "a `cache`",
-            LocalKind::Inject => "an injected capability",
+            LocalKind::Inject(_) => "an injected capability",
             LocalKind::Iteration => "an iteration binding",
             LocalKind::Parameter => "a parameter",
             LocalKind::GenericParameter => "a generic parameter",
