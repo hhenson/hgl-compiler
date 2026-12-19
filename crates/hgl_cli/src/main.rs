@@ -861,22 +861,14 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
-/// The resource limits the C++ target gives the monomorphisation pass
-/// for static function arguments (FN-17), so the instances printed are
-/// the ones it writes.
-const DUMP_CALLABLE_LIMITS: hgl_analyser::CallableLimits = hgl_analyser::CallableLimits {
-    size: 200_000,
-    depth: 512,
-    growth: 64,
-};
-
 /// Every concrete instance the monomorphisation pass makes for the
-/// target, as lowering names them (GEN-2, GEN-8): by module, then
+/// default target, as lowering names them (GEN-2, GEN-8): by module, then
 /// declaration, then the instance's name suffix, which is unique within
 /// its declaration. Then any report the pass gave.
 fn concrete_instances(program: &Program) -> String {
     let mut reports = Diagnostics::new();
-    let made = hgl_analyser::monomorphise(program, DUMP_CALLABLE_LIMITS, &mut reports);
+    let limits = Target::default().driver().callable_limits();
+    let made = hgl_analyser::monomorphise(program, limits, &mut reports);
     let instances = hgl_lower::instances::Instances::of(program, made);
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
