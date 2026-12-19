@@ -458,9 +458,11 @@ fn bound_at_read(
     if let (Some(result), Some(place)) = (&declared.result, requested) {
         infer_from_place(result, place, false, generics, &mut found);
     }
-    // A pack's tuple capture is bound by the operands it captures.
+    // A value pack is bound by the operands it captures, each as read,
+    // whatever the result says of it, as the call binds it (GEN-10).
     let mut operands: Vec<(usize, &Type)> = Vec::new();
-    for ((place, given), read) in trial.bound.iter().zip(trial.given).zip(read) {
+    let mut captures: Vec<usize> = Vec::new();
+    for (place, read) in trial.bound.iter().zip(read) {
         let Some(slot) = place.parameter() else {
             continue;
         };
@@ -470,16 +472,14 @@ fn bound_at_read(
         };
         let captured = trial.type_packs.iter().find(|p| p.parameter == generic);
         if let (Place::Pack(_, position), Some(captured)) = (*place, captured) {
-            let types = found[generic]
-                .get_or_insert_with(|| Argument::Type(Type::Tuple(captured.types.clone())));
-            if let Argument::Type(Type::Tuple(types)) = types
+            if !captures.contains(&generic) {
+                captures.push(generic);
+                found[generic] = Some(Argument::Type(Type::Tuple(captured.types.clone())));
+            }
+            if let Some(Argument::Type(Type::Tuple(types))) = &mut found[generic]
                 && let Some(entry) = types.get_mut(position)
             {
-                *entry = if given.ty() == read {
-                    entry.clone()
-                } else {
-                    read.clone()
-                };
+                *entry = read.clone();
             }
         }
     }
@@ -544,9 +544,11 @@ fn bound_at_read(
         let projected = types.project(written, &map).unwrap_or(Type::Unknown);
         placed(projected, &own)
     };
+    // A value pack's parameter stays its pack's, as the trial's does: the
+    // entries it takes are the pack's types (GEN-10).
     let mut taken = trial.taken.clone();
     for (parameter, written) in taken.parameters.iter_mut().zip(&declared.parameters) {
-        if mentions(&written.ty, &changed) {
+        if mentions(&written.ty, &changed) && type_pack(written, generics).is_none() {
             parameter.ty = project(&written.ty);
         }
     }
@@ -561,6 +563,16 @@ fn bound_at_read(
         taken,
         read: read.to_vec(),
         call,
+        success: None,
+    }
+}
+
+/// The `T` of a `result<T, error>` place, or of one that is nullable: the
+/// success a candidate tried for it alone gives (GEN-5, GEN-6).
+fn success_of(place: Option<&Type>) -> Option<&Type> {
+    match super::fit::not_null(place) {
+        Some(Type::Result { value, error }) if **error == Type::Error => Some(value),
+        _ => None,
     }
 }
 
@@ -692,6 +704,9 @@ pub(super) struct AtRead {
     /// operator's own requirement admits for it (GEN-8). `None` where
     /// that call would be rejected before any candidate is tried.
     call: ReadCall,
+    /// The `result<T, error>` the read call asks for, where the trial is
+    /// for its success alone and `call` has that `T`.
+    success: Option<Type>,
 }
 
 /// What one trial of a candidate's conditions knows of nullable ties.
@@ -1009,6 +1024,10 @@ pub(super) struct CandidateTrial<'t> {
     /// Whether the call widens an integer literal, and converts an
     /// argument to its payload, as [`Typer::fits_call`] takes them.
     pub(super) fit: (bool, bool),
+    /// GEN-5, GEN-6: the `result<T, error>` the call's place expects,
+    /// where the candidate is tried for its success alone: `place` is
+    /// then that `T`, and the candidate must guarantee the success.
+    pub(super) success: Option<&'t Type>,
 }
 
 /// The ways one generic parameter of a candidate can be bound, for a
@@ -1771,6 +1790,19 @@ impl Typer<'_> {
             let requested = self.nullable_ties.frame.result_read.as_ref();
             Some((requested.or(trial.place).cloned(), None))
         });
+        // GEN-5, GEN-6: a trial for the success of a `result<T, error>`
+        // place is for the read call's `T` (#1886).
+        let mut success = None;
+        let call = call.map(
+            |(place, among)| match (trial.success, success_of(place.as_ref())) {
+                (Some(_), Some(payload)) => {
+                    let payload = payload.clone();
+                    success = place;
+                    (Some(payload), among)
+                }
+                _ => (place, among),
+            },
+        );
         let place = call.as_ref().and_then(|(place, _)| place.as_ref());
         let packs = packs_once_read(trial, read, place);
         // GEN-10: the trial has decided how a written sequence splits
@@ -1807,7 +1839,10 @@ impl Typer<'_> {
                 (!matches!(generic.kind, GenericKind::Pack { .. })).then_some((generic.at, read))
             })
             .collect();
-        let at_read = bound_at_read(self.env.program, trial, read, call.clone());
+        let at_read = AtRead {
+            success,
+            ..bound_at_read(self.env.program, trial, read, call.clone())
+        };
         let public = |taken: &Signature, place: Option<&Type>| {
             self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
@@ -2049,6 +2084,20 @@ impl Typer<'_> {
             (&given, trial.bound, &wanted),
             (widening, converting, true),
         ) {
+            return false;
+        }
+        // GEN-6: one tried for the success of a `result<T, error>` must
+        // guarantee it at the read too.
+        if let Some(result) = &at_read.success
+            && !candidate.kind.candidate().is_some_and(|(role, _)| {
+                super::candidate_contracts::guarantees_success(
+                    trial.public,
+                    &at_read.taken,
+                    role,
+                    result,
+                )
+            })
+        {
             return false;
         }
         let read = CandidateTrial {

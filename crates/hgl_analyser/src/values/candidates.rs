@@ -1002,6 +1002,7 @@ impl<'a> Typer<'a> {
                     bound: &bound,
                     place: wanted.place,
                     fit: (widening, converting),
+                    success,
                 };
                 let ties_before = self.nullable_ties.count();
                 let ties = if options.requirement_probe || whole_generics.is_some() {
@@ -1105,6 +1106,7 @@ impl<'a> Typer<'a> {
                         bound: &bound,
                         place: wanted.place,
                         fit: (widening, converting),
+                        success,
                     };
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
