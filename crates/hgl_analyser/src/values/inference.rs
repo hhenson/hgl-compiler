@@ -1760,6 +1760,7 @@ impl<'a> Typer<'a> {
         // argument that reflects it, and the others are held to it.
         let mut uncaptured: Vec<usize> = type_packs
             .iter()
+            .filter(|pack| pack.reflected.is_some())
             .map(|pack| pack.parameter)
             .filter(|parameter| captures.iter().all(|pack| pack.parameter != *parameter))
             .collect();
@@ -1769,11 +1770,14 @@ impl<'a> Typer<'a> {
             .into_iter()
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
-        shared_packs.extend(
-            uncaptured
-                .into_iter()
-                .filter_map(|parameter| self.settle_reflections(list, &shared, parameter)),
-        );
+        let mut from_values = Vec::new();
+        for parameter in uncaptured {
+            if let Some(bound) = self.settle_reflections(list, &shared, parameter, slots) {
+                shared_packs.push(bound);
+            } else if slots.iter().any(|slot| slot.type_pack == Some(parameter)) {
+                from_values.push(parameter);
+            }
+        }
         drop(shared);
         for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
@@ -1912,12 +1916,6 @@ impl<'a> Typer<'a> {
                 let written_types = written_pack
                     .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
                     .map(|(_, types)| types);
-                let bound_types = slots[index].type_pack.and_then(|generic| {
-                    type_packs
-                        .iter()
-                        .find(|bound| bound.parameter == generic)
-                        .map(|bound| bound.types.as_slice())
-                });
                 // GEN-29a (proposed), condition 2, and GEN-32: where the
                 // types expand a pack of the caller's, the argument has the
                 // type at its place among them: `Us[1]` for the second
@@ -1941,9 +1939,15 @@ impl<'a> Typer<'a> {
                         types.get(position).cloned()
                     }
                 };
-                let written_type = written_types
-                    .and_then(at_place)
-                    .or_else(|| bound_types.and_then(at_place));
+                // GEN-2, GEN-17: the first callback to fix an input
+                // supplies its type. A later one may fix more inputs.
+                let written_type = written_types.and_then(at_place).or_else(|| {
+                    let generic = slots[index].type_pack?;
+                    type_packs
+                        .iter()
+                        .filter(|bound| bound.parameter == generic)
+                        .find_map(|bound| at_place(&bound.types))
+                });
                 let written_type = written_type.as_ref();
                 let mut resolved_type = |ty| {
                     let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
@@ -2163,6 +2167,13 @@ impl<'a> Typer<'a> {
                     if cells.iter().all(|cell| cell.value.is_none()));
             !empty_trace
         });
+        // GEN-2, GEN-10: an open reflection gave its fixed inputs to
+        // argument fitting above. Leave the final pack to the values
+        // collected by the caller, including the types beyond that prefix.
+        type_packs.retain(|pack| !from_values.contains(&pack.parameter));
+        // GEN-2, GEN-17: the reflections are in declaration order within
+        // each generic. On disagreement keep the first for recovery.
+        type_packs.dedup_by_key(|pack| pack.parameter);
         Inferred {
             arguments,
             checked,
