@@ -688,6 +688,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         expected,
         passed,
         failed,
+        ..
     } = checked::check(&sources, &parsed, &front_end, Analysis::Tests);
     if arguments.json {
         diagnostics.sort_by_location();

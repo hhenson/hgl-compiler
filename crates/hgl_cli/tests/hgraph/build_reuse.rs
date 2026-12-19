@@ -2022,8 +2022,10 @@ fn build_debug_reports_the_application_launch() {
     assert_eq!(ninja.calls(), 2);
 }
 
-/// A test build omits rejection owners (TST-13). An ordinary command
-/// checks them as source even if the test artifacts are stamped (TST-14).
+/// A test build omits rejection owners and builds whatever their cases'
+/// outcome (TST-13, TST-14). An ordinary command checks the cases too,
+/// and a failing one rejects it even if the test artifacts are stamped
+/// (#1940).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
@@ -2038,7 +2040,7 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
         "src/rejected.hgl",
         concat!(
             "module demo.rejected\n\n",
-            "# expect-error(type, \"type.mismatch\")\n",
+            "# expect-error(name, \"name.unknown\")\n",
             "const fn wrong() -> i64 => true\n",
         ),
     );
@@ -2061,7 +2063,9 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
         build_tests();
         let output = ninja.hgl(&ordinary).output().unwrap();
         assert_eq!(output.status.code(), Some(1), "{}", text(&output.stdout));
-        assert!(text(&output.stderr).contains("type.mismatch"));
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("error[name/annotation.unmet]"), "{stderr}");
+        assert!(stderr.contains("error[type/type.mismatch]"), "{stderr}");
         assert!(!ninja.workspace.join(".hgl-built.json").exists());
         assert!(!ninja.workspace.join("results").exists());
     }

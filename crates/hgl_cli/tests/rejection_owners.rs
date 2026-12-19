@@ -367,3 +367,184 @@ fn an_example_application_runs_beside_the_examples_rejection_case() {
         text(&output.stderr)
     );
 }
+
+/// Writes `files`, each a name and its text, into a scratch directory,
+/// and gives `hgl check` of it: its status and its standard output.
+fn check_files(test: &str, files: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let root = scratch(test);
+    for (name, text) in files {
+        write(&root, name, text);
+    }
+    let output = hgl(&["check", &argument(&root)]);
+    (
+        output.status.code(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+/// TIME-8: a key of the global store keeps one type in the whole
+/// program, so a case is checked beside every module that uses the
+/// store, imported or not (TST-13).
+#[test]
+fn a_store_key_case_meets_another_modules_key() {
+    let (status, stdout, stderr) = check_files(
+        "store_key_across_modules",
+        &[
+            (
+                "a.hgl",
+                concat!(
+                    "module demo.a\n\n",
+                    "fn stored(reading: i64) -> i64 {\n",
+                    "    inject global_state\n",
+                    "    when {\n",
+                    "        put(global_state, \"demo.reading\", reading)\n",
+                    "        return reading\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "fn stored_as_text(reading: i64) -> i64 {\n",
+                    "    inject global_state\n",
+                    "    when {\n",
+                    "        # expect-error(injectable, \"store.key_type\")\n",
+                    "        put(global_state, \"demo.reading\", \"text\")\n",
+                    "        return reading\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// GEN-4b, GEN-6: a candidate of a core operator stands for every module
+/// that calls the operator, imported or not. A case whose error comes of
+/// two other modules' candidates, which tie, is checked beside both
+/// (TST-13).
+#[test]
+fn a_case_meets_other_modules_candidates_of_a_core_operator() {
+    let candidate = |module: &str| {
+        format!("module {module}\n\nimpl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n")
+    };
+    let (a, c) = (candidate("demo.a"), candidate("demo.c"));
+    let (status, stdout, stderr) = check_files(
+        "core_candidate_across_modules",
+        &[
+            ("a.hgl", &a),
+            (
+                "b.hgl",
+                concat!(
+                    "module demo.b\n\n",
+                    "# expect-error(operator, \"operator.ambiguous\")\n",
+                    "const fn uses() -> i64 => 1 + \"x\"\n",
+                ),
+            ),
+            ("c.hgl", &c),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// A case of core, given as source, is checked beside every module: here
+/// it is ambiguous only with another module's candidate (UNIT-11, GEN-6).
+#[test]
+fn a_case_of_core_meets_every_module() {
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    assert!(
+        core.is_dir(),
+        "no core sources; run `git submodule update --init`"
+    );
+    let root = scratch("core_case");
+    write(
+        &root,
+        "a.hgl",
+        "module demo.a\n\nimpl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n",
+    );
+    let extra = write(
+        &root,
+        "extra.hgl",
+        concat!(
+            "module core part extra\n\n",
+            "impl const fn add_(lhs: i64, rhs: str) -> i64 => lhs\n\n",
+            "# expect-error(operator, \"operator.ambiguous\")\n",
+            "const fn uses() -> i64 => 1 + \"x\"\n",
+        ),
+    );
+    let a = argument(&root.join("a.hgl"));
+    let output = hgl(&["check", &argument(&core), &extra, &a]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// A program whose tests alone are rejected: two test candidates of one
+/// operator give their option two kinds (GEN-6, TST-1), with an unrelated
+/// rejection case beside them.
+const TESTS_REJECTED: &str = concat!(
+    "module demo.tasting\n\n",
+    "export operator taste<T>(value: T) -> i64\n",
+    "impl const fn taste<T>(value: T) -> i64 => 0\n\n",
+    "# expect-error(type, \"type.mismatch\")\n",
+    "const fn wrong() -> i64 => \"text\"\n\n",
+    "test generic_option {\n",
+    "    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode\n",
+    "    assert true\n",
+    "}\n\n",
+    "test parameter_option {\n",
+    "    impl const fn taste{mode: i64 = 4}(value: i64) -> i64 => mode\n",
+    "    assert true\n",
+    "}\n",
+);
+
+/// TST-1, TST-14: what only the tests' view rejects rejects `hgl check`
+/// and runs no case of `hgl test`, but not a production build, which
+/// reads no test: it gets as far as its build, here with no SDK.
+#[test]
+fn a_production_build_is_not_rejected_by_its_tests_view() {
+    let root = scratch("tests_view_rejected");
+    write(&root, "tasting.hgl", TESTS_REJECTED);
+    let checked = hgl(&["check", &argument(&root)]);
+    assert_eq!(checked.status.code(), Some(1));
+    assert!(
+        text(&checked.stderr).contains("error[operator/impl.option_kind]"),
+        "{}",
+        text(&checked.stderr)
+    );
+    let tested = hgl(&["test", &argument(&root), "--rejections-only"]);
+    assert_eq!(tested.status.code(), Some(1));
+    assert_eq!(text(&tested.stdout), "no case was run\n");
+
+    let missing = argument(&root.join("no-such-sdk"));
+    let built = hgl_with(
+        &["build", &argument(&root), "--target", "hgraph"],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    );
+    assert_eq!(built.status.code(), Some(2), "{}", text(&built.stderr));
+    assert!(
+        text(&built.stderr).contains("no-such-sdk"),
+        "{}",
+        text(&built.stderr)
+    );
+}

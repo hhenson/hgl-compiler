@@ -2167,9 +2167,19 @@ fn test_candidate_option_conflicts_do_not_affect_an_application() {
         "taste.hgl",
         include_str!("fixtures/test_candidate_option_kind.hgl"),
     );
-    let checked = hgl_in(&["check", &file], &[], &[]);
-    assert_eq!(checked.status.code(), Some(1));
-    assert!(text(&checked.stderr).contains("error[operator/impl.option_kind]"));
+    // TST-13: `hgl check` checks the case as `hgl test` does, and its
+    // annotation meets the option kind error (#1940).
+    let checked = hgl_in(&["check", "--json", &file], &[], &[]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["code"] == "impl.option_kind" && entry["expected"] == true }),
+        "{report}"
+    );
     let tests = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let outcomes = text(&tests.stdout);
     assert!(tests.status.success(), "{outcomes}{}", text(&tests.stderr));

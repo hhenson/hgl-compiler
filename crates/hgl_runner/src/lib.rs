@@ -51,7 +51,7 @@ use serde::{Deserialize, Serialize};
 
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
-pub use checked::{Analysis, Checked, check_program, surviving_program};
+pub use checked::{Analysis, Checked, UNCHECKED, check_program, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
 
@@ -276,9 +276,10 @@ impl Report {
 /// `module` or `application` line so that the whole file owns a
 /// rejection case (TST-18, TST-19).
 ///
-/// The driver uses this during `hgl test` so an annotated `module core`
-/// file does not suppress the compiler-supplied mandatory Core module
-/// for surviving files (UNIT-11, TST-13).
+/// The driver uses this for every command that leaves rejection owners
+/// out (`check`, `doc`, `emit`, `test`, `build`, `run`), so an annotated
+/// `module core` file does not suppress the compiler-supplied mandatory
+/// Core module for surviving files (UNIT-11, TST-13).
 pub fn file_owns_case(source: &SourceFile, file: FileId, root: &SyntaxNode) -> bool {
     let Some((_, header_lines)) = file_owner(source, file, root) else {
         return false;
@@ -432,13 +433,22 @@ fn prepare_cases(
             )
         })
         .collect();
-    for (owner, outcome, expected) in discovery.check_cases(
-        sources,
-        files,
-        &chosen,
-        Some(&checks),
-        &mut report.surviving,
-    ) {
+    let outcomes = match discovery.check_cases(sources, files, &chosen, Some(&checks)) {
+        Ok(outcomes) => outcomes,
+        // TST-14: the surviving source a case is checked beside is
+        // rejected. No case is checked, and nothing is run.
+        Err(rejected) => {
+            for error in rejected.as_slice() {
+                report.surviving.emit(error.clone());
+            }
+            report.surviving.sort_by_location();
+            return PreparedRun {
+                report,
+                program: None,
+            };
+        }
+    };
+    for (owner, outcome, expected) in outcomes {
         report.cases.push(Case {
             identity: discovery.identity(sources, owner),
             file: discovery.file(owner),

@@ -18,7 +18,12 @@ use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
 use crate::discovery::Discovery;
-use crate::{Case, CaseKind, Problem};
+use crate::{Case, CaseKind, Outcome, Problem};
+
+/// Why a production command checked no rejection case: the surviving
+/// source is rejected in the tests' view, which it does not read.
+pub const UNCHECKED: &str =
+    "not checked: the surviving source is rejected with its tests; `hgl check` reports why";
 
 /// How the surviving source is analysed for a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +44,10 @@ pub struct Checked {
     /// Invalid metadata and annotations nothing can own (TST-14).
     pub problems: Vec<Problem>,
     /// Each rejection case, in source order, with its outcome and the
-    /// errors its annotations met. None is checked where `problems` or
-    /// an error of the surviving source would stop a run (TST-14).
+    /// errors its annotations met. None is listed where `problems` or an
+    /// error of the surviving source would stop a run (TST-14). For a
+    /// production analysis whose surviving source only the tests' view
+    /// rejects, each is listed [`Outcome::NotRun`] with [`UNCHECKED`].
     pub cases: Vec<Case>,
 }
 
@@ -83,13 +90,30 @@ pub fn check_program(
     let mut cases = Vec::new();
     // TST-14: invalid metadata or a surviving error stops the cases.
     if problems.is_empty() && !surviving.has_errors() {
-        for (owner, outcome, expected) in discovery.check_cases(
-            sources,
-            files,
-            &discovery.owning,
-            whole.as_ref(),
-            &mut surviving,
-        ) {
+        let outcomes =
+            match discovery.check_cases(sources, files, &discovery.owning, whole.as_ref()) {
+                Ok(outcomes) => outcomes,
+                Err(rejected) => match analysis {
+                    // The surviving source, in the view the command reads,
+                    // is rejected: no case is checked (TST-14).
+                    Analysis::Tests => {
+                        for error in rejected.as_slice() {
+                            surviving.emit(error.clone());
+                        }
+                        Vec::new()
+                    }
+                    // Only the tests' view rejects the surviving source: a
+                    // production build or run is not rejected by what its
+                    // tests do (TST-1, TST-2). Its cases cannot be checked;
+                    // `hgl check` and `hgl test` say why.
+                    Analysis::Production => discovery
+                        .owning
+                        .iter()
+                        .map(|&owner| (owner, Outcome::NotRun(UNCHECKED.to_string()), Vec::new()))
+                        .collect(),
+                },
+            };
+        for (owner, outcome, expected) in outcomes {
             cases.push(Case {
                 identity: discovery.identity(sources, owner),
                 file: discovery.file(owner),

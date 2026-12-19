@@ -8,16 +8,21 @@
 //! left out, and [`Discovery::check_cases`] checks each owner put back.
 //!
 //! TST-13 checks an owner "alongside the surviving module": its own
-//! module and those it can meet. A module meets another only through a
-//! `use`, either way round (UNIT-2; a candidate of an imported operator
-//! stands in the module that imports it, GEN-4b), and every module
-//! meets core (UNIT-11). So a case is checked with the files of the
-//! modules its module is connected to by imports, and core's, and not
-//! with every module of the program. That is what keeps a check of a
-//! tree of many modules and cases short.
+//! module and those it can meet. A module meets another through a `use`,
+//! either way round (UNIT-2; a candidate of an imported operator stands
+//! in the module that imports it, GEN-4b). Every module meets core
+//! (UNIT-11), and so every module that gives a core operator a candidate
+//! (GEN-4b, GEN-6). Modules that use the global store meet one another:
+//! a key keeps one type in the whole program (TIME-8). So a case is
+//! checked with the modules connected to its own by those links, core,
+//! and the modules with candidates of core operators; a case of core or
+//! of such a module, with the whole program. Another module's tests and
+//! examples are its own (TST-1) and are left out, but for those that use
+//! the store. The cases are checked on several threads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hgl_analyser::{ParsedFile, RejectionChecks, analyse, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
@@ -50,14 +55,11 @@ pub(crate) struct Discovery {
     pub surviving_front_end: Diagnostics,
     /// Each file's text, shared by every analysis of a case.
     shared_sources: Vec<Arc<hgl_source::SourceFile>>,
-    /// For each file, by its position among the files, the group of
-    /// modules connected by imports its module is in; `None` for a file
-    /// every case is checked with: core's, and one whose module line
-    /// could not be read.
-    groups: Vec<Option<usize>>,
-    /// For each file, by its position, the path of its module; `None`
-    /// for one whose module line could not be read.
-    modules: Vec<Option<String>>,
+    /// For each file, by its position among the files, what a case is
+    /// checked beside.
+    scopes: Vec<FileScope>,
+    /// The stack a thread that analyses the program needs.
+    stack: usize,
 }
 
 impl Discovery {
@@ -149,7 +151,7 @@ impl Discovery {
         // Attach each file's `hgl_source::SourceFile` once via `Arc` so
         // every rejection-case analysis shares the line table and text
         // without copying.
-        let (groups, modules) = groups(files);
+        let scopes = scopes(files);
         let shared_sources = files
             .iter()
             .map(|parsed| {
@@ -168,15 +170,15 @@ impl Discovery {
             front_end_of,
             surviving_front_end,
             shared_sources,
-            groups,
-            modules,
+            scopes,
+            stack: stack(files),
         }
     }
 
     /// Step 3 of TST-13: `files` with every owner left out but `kept`.
     /// With `kept` `None`, this is the surviving source (TST-13, TST-18).
     pub fn without(&self, files: &[ParsedFile], kept: Option<usize>) -> Vec<ParsedFile> {
-        self.without_in(files, kept, &Scope::Program)
+        self.without_in(files, kept, &Scope::PROGRAM)
     }
 
     /// [`Discovery::without`], held to what `scope` takes.
@@ -190,22 +192,9 @@ impl Discovery {
         files
             .iter()
             .zip(&self.shared_sources)
-            .zip(self.groups.iter().zip(&self.modules))
-            .filter_map(|((parsed, source), (group, module))| {
-                let other_module = match scope {
-                    Scope::Program => false,
-                    Scope::Module {
-                        group: of,
-                        module: own,
-                    } => {
-                        if group.is_some() && group != of {
-                            return None;
-                        }
-                        module.as_deref().is_some_and(|module| Some(module) != *own)
-                    }
-                };
-                Some((parsed, source, other_module))
-            })
+            .zip(&self.scopes)
+            .filter(|(_, of)| scope.takes(of))
+            .map(|((parsed, source), of)| (parsed, source, scope.other_module(of).then_some(of)))
             .filter_map(|(parsed, source, other_module)| {
                 // TST-18: a file that owns a case is left out of the
                 // surviving source completely, and included only when its
@@ -237,14 +226,18 @@ impl Discovery {
                 );
                 // TST-1: a module's tests and examples are its own, and
                 // no case of another module meets them. The surviving
-                // source's analysis has checked them.
-                if other_module {
-                    file.examples.clear();
+                // source's analysis has checked them. A test that uses
+                // the store stays: its keys are the program's (TIME-8).
+                if let Some(of) = other_module {
+                    if !of.store {
+                        file.examples.clear();
+                    }
                     file.omit.extend(
                         parsed
                             .root
                             .descendants()
                             .filter_map(ast::TestDecl::cast)
+                            .filter(|test| !uses_store(&test.syntax().text().to_string()))
                             .map(|test| test.syntax().span()),
                     );
                 }
@@ -299,34 +292,22 @@ impl Discovery {
     /// outcome of each and the errors its annotations met, in the order
     /// `chosen` gives them.
     ///
-    /// The surviving source of each group of modules is analysed once,
-    /// and its cases checked against that. An error of that analysis is
-    /// added to `surviving`, and the group's cases are then not checked:
-    /// the surviving source is rejected (TST-14). `whole`, the whole
-    /// surviving source analysed for rejections, is used for a group
-    /// that is the whole program.
+    /// The surviving source a scope of cases is checked beside is
+    /// analysed once, in the tests' view, and its cases checked against
+    /// that on several threads. `whole`, the whole surviving source so
+    /// analysed, serves a scope that narrows nothing. Where a scope's
+    /// surviving source is rejected, no case is checked and its errors
+    /// are given instead: the caller decides what they mean (TST-14).
     pub fn check_cases(
         &self,
         sources: &SourceMap,
         files: &[ParsedFile],
         chosen: &[usize],
         whole: Option<&RejectionChecks<'_>>,
-        surviving: &mut Diagnostics,
-    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
-        let index_of = |file: FileId| files.iter().position(|parsed| parsed.file == file);
-        // A case is checked within its module's group, beside its
-        // module's tests; an owner in a file with no module line read,
-        // beside the whole program.
-        let scope_of = |owner: usize| match index_of(self.candidates[owner].file) {
-            Some(index) if self.modules[index].is_some() => Scope::Module {
-                group: self.groups[index],
-                module: self.modules[index].as_deref(),
-            },
-            _ => Scope::Program,
-        };
+    ) -> Result<Vec<(usize, Outcome, Vec<Diagnostic>)>, Diagnostics> {
         let mut by_scope: Vec<(Scope<'_>, Vec<usize>)> = Vec::new();
         for &owner in chosen {
-            let scope = scope_of(owner);
+            let scope = self.scope_of(files, owner);
             match by_scope.iter_mut().find(|(of, _)| *of == scope) {
                 Some((_, owners)) => owners.push(owner),
                 None => by_scope.push((scope, vec![owner])),
@@ -345,73 +326,140 @@ impl Discovery {
                     let mut reported = Diagnostics::new();
                     analysed = analyse_for_rejections(&surviving_files, &mut reported).1;
                     if reported.has_errors() {
+                        let mut rejected = Diagnostics::new();
                         for error in errors(&reported) {
-                            if !surviving.as_slice().contains(error) {
-                                surviving.emit(error.clone());
-                            }
+                            rejected.emit(error.clone());
                         }
-                        continue;
+                        return Err(rejected);
                     }
                     &analysed
                 }
             };
-            for owner in owners {
-                let (outcome, expected) = self.check_case(sources, files, checks, owner, &scope);
+            // A file owner is analysed afresh with its file put back,
+            // from parsed files, which stay on this thread (TST-18).
+            // Every other case restores its item in `checks`, which the
+            // threads share.
+            let (whole_files, items): (Vec<usize>, Vec<usize>) = owners
+                .into_iter()
+                .partition(|&owner| self.candidates[owner].whole_file);
+            for owner in whole_files {
+                let mut reported = Diagnostics::new();
+                analyse(&self.without_in(files, Some(owner), &scope), &mut reported);
+                let (outcome, expected) = self.judge(sources, owner, &reported);
                 outcomes.push((owner, outcome, expected));
             }
+            outcomes.extend(self.check_items(sources, checks, &items));
         }
         // Back in the order asked for.
         outcomes.sort_by_key(|(owner, _, _)| chosen.iter().position(|of| of == owner));
+        Ok(outcomes)
+    }
+
+    /// The item cases `owners`, each restored in `checks` (TST-13), on
+    /// as many threads as there are processors, up to eight.
+    fn check_items(
+        &self,
+        sources: &SourceMap,
+        checks: &RejectionChecks<'_>,
+        owners: &[usize],
+    ) -> Vec<(usize, Outcome, Vec<Diagnostic>)> {
+        let check = |owner: usize| {
+            let candidate = &self.candidates[owner];
+            let mut reported = Diagnostics::new();
+            checks.check(Location::new(candidate.file, candidate.span), &mut reported);
+            let (outcome, expected) = self.judge(sources, owner, &reported);
+            (owner, outcome, expected)
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(8)
+            .min(owners.len());
+        if threads <= 1 {
+            return owners.iter().map(|&owner| check(owner)).collect();
+        }
+        // Each thread takes the next case not yet taken, so a slow case
+        // holds up no other. `thread::scope` lets the threads borrow
+        // `checks` and `self`, and joins them all before it returns.
+        let next = AtomicUsize::new(0);
+        let mut outcomes = Vec::new();
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(self.stack)
+                        .spawn_scoped(scope, || {
+                            let mut done = Vec::new();
+                            loop {
+                                let at = next.fetch_add(1, Ordering::Relaxed);
+                                let Some(&owner) = owners.get(at) else {
+                                    return done;
+                                };
+                                done.push(check(owner));
+                            }
+                        })
+                        .expect("a thread to check rejection cases on")
+                })
+                .collect();
+            for worker in workers {
+                // A panic in a worker carries on here, as if there had
+                // been no thread.
+                outcomes.extend(
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                );
+            }
+        });
         outcomes
+    }
+
+    /// What `owner`'s case is checked beside (TST-13): its module's group
+    /// and its module's tests; for a case of core, of a module with a
+    /// candidate of a core operator, or of a file whose module line could
+    /// not be read, every module.
+    fn scope_of(&self, files: &[ParsedFile], owner: usize) -> Scope<'_> {
+        let file = self.candidates[owner].file;
+        let Some(of) = files
+            .iter()
+            .position(|parsed| parsed.file == file)
+            .map(|index| &self.scopes[index])
+        else {
+            return Scope::PROGRAM;
+        };
+        Scope {
+            group: of.group,
+            module: of.module.as_deref(),
+        }
     }
 
     /// True when `scope` leaves out a file, or a test or an example, that
     /// the whole program has.
     fn narrows(&self, files: &[ParsedFile], scope: &Scope<'_>) -> bool {
-        let Scope::Module {
-            group: of,
-            module: own,
-        } = scope
-        else {
-            return false;
-        };
-        files
-            .iter()
-            .zip(self.groups.iter().zip(&self.modules))
-            .any(|(parsed, (group, module))| {
-                let other_group = group.is_some() && group != of;
-                let other_module = module.as_deref().is_some_and(|module| Some(module) != *own);
-                other_group
-                    || (other_module
-                        && (!parsed.examples.is_empty()
-                            || parsed.root.descendants().any(|node| {
-                                node.kind() == hgl_parser::SyntaxKind::TestDecl
-                                    && !parsed.omit.contains(&node.span())
-                            })))
-            })
+        files.iter().zip(&self.scopes).any(|(parsed, of)| {
+            !scope.takes(of)
+                || (scope.other_module(of)
+                    && ((!of.store && !parsed.examples.is_empty())
+                        || parsed.root.descendants().any(|node| {
+                            ast::TestDecl::cast(node.clone()).is_some_and(|test| {
+                                !parsed.omit.contains(&node.span())
+                                    && !uses_store(&test.syntax().text().to_string())
+                            })
+                        })))
+        })
     }
 
-    /// One case: `owner` put back beside the surviving source of its
-    /// `group`, which `checks` holds.
-    fn check_case(
+    /// The outcome of `owner`'s case, from what checking it `reported`:
+    /// its errors and the lexer's and parser's inside it, matched one to
+    /// one with its annotations (TST-13). Gives the errors annotations
+    /// met too.
+    fn judge(
         &self,
         sources: &SourceMap,
-        files: &[ParsedFile],
-        checks: &RejectionChecks<'_>,
         owner: usize,
-        scope: &Scope<'_>,
+        reported: &Diagnostics,
     ) -> (Outcome, Vec<Diagnostic>) {
-        let candidate = &self.candidates[owner];
-        let mut reported = Diagnostics::new();
-        if candidate.whole_file {
-            // TST-18: this file was absent from the surviving source.
-            analyse(&self.without_in(files, Some(owner), scope), &mut reported);
-        } else {
-            // TST-13: restore one item in the same set of files.
-            checks.check(Location::new(candidate.file, candidate.span), &mut reported);
-        }
         let mut unexpected: Vec<Diagnostic> = self.front_end_of[owner].clone();
-        unexpected.extend(errors(&reported).cloned());
+        unexpected.extend(errors(reported).cloned());
         let mut missing: Vec<Expectation> = self
             .owned
             .iter()
@@ -451,27 +499,55 @@ impl Discovery {
 }
 
 /// What a case is checked beside.
-#[derive(PartialEq, Eq)]
-enum Scope<'a> {
-    /// Every file of the program.
-    Program,
-    /// The files of one group of modules connected by imports, and
-    /// those in none; the tests and examples of `module`'s files alone.
-    Module {
-        /// The group; `None` for a module in none, core.
-        group: Option<usize>,
-        /// The case's module.
-        module: Option<&'a str>,
-    },
+#[derive(Debug, PartialEq, Eq)]
+struct Scope<'a> {
+    /// The group of modules it takes; `None` for every module.
+    group: Option<usize>,
+    /// The module whose tests and examples it takes; `None` for every
+    /// module's.
+    module: Option<&'a str>,
 }
 
-/// For each file, by its position: the group of modules connected by
-/// imports its module is in, and its module's path (TST-13). An import
-/// joins the module that writes it and each module whose path is the
-/// imported path or begins it. Core's files, compiler-supplied or
-/// given, and a file with no module or application line it can be read
-/// by, are in no group: every case is checked with them (UNIT-11).
-fn groups(files: &[ParsedFile]) -> (Vec<Option<usize>>, Vec<Option<String>>) {
+impl Scope<'_> {
+    /// The whole program, every test in it.
+    const PROGRAM: Scope<'static> = Scope {
+        group: None,
+        module: None,
+    };
+
+    /// Whether the scope takes the file `of` describes.
+    fn takes(&self, of: &FileScope) -> bool {
+        self.group.is_none() || of.group.is_none() || of.group == self.group
+    }
+
+    /// Whether the file `of` describes is of another module than the
+    /// scope's, so that its tests are not the scope's.
+    fn other_module(&self, of: &FileScope) -> bool {
+        self.module
+            .is_some_and(|own| of.module.as_deref().is_some_and(|module| module != own))
+    }
+}
+
+/// What a file is to the scope of a case (TST-13).
+struct FileScope {
+    /// The path of its module or application; `None` where its first
+    /// line could not be read as one.
+    module: Option<String>,
+    /// The group of connected modules its module is in; `None` for a
+    /// file every case is checked with: core's, one of a module with a
+    /// candidate of a core operator, and one with no module read.
+    group: Option<usize>,
+    /// Whether its text may use the global store (TIME-8).
+    store: bool,
+}
+
+/// For each file, by its position: its module, and the group of modules
+/// connected to it (TST-13). A `use` joins the module that writes it and
+/// each module whose path is the imported path or begins it; the modules
+/// that use the store are joined; core, a module that gives a core
+/// operator a candidate, and a file with no module or application line
+/// read are in no group, as every case meets them.
+fn scopes(files: &[ParsedFile]) -> Vec<FileScope> {
     let path_of = |parsed: &ParsedFile| {
         let source = ast::SourceFile::cast(parsed.root.clone())?;
         let path = source
@@ -481,12 +557,55 @@ fn groups(files: &[ParsedFile]) -> (Vec<Option<usize>>, Vec<Option<String>>) {
         Some(path.dotted())
     };
     let modules: Vec<Option<String>> = files.iter().map(path_of).collect();
-    let read: Vec<Option<(String, Vec<String>)>> = files
+    let is_core = |module: Option<&str>| module == Some(hgl_analyser::Program::CORE);
+    // GEN-4b, GEN-6: core's operators, every module's to call and to
+    // give candidates.
+    let core_operators: HashSet<String> = files
+        .iter()
+        .zip(&modules)
+        .filter(|(parsed, module)| parsed.compiler_supplied || is_core(module.as_deref()))
+        .flat_map(|(parsed, _)| {
+            parsed
+                .root
+                .descendants()
+                .filter_map(ast::OperatorDecl::cast)
+        })
+        .filter_map(|operator| operator.name())
+        .map(|name| name.text().to_string())
+        .collect();
+    let store: Vec<bool> = files
+        .iter()
+        .map(|parsed| uses_store(&parsed.root.text().to_string()))
+        .collect();
+    let mut global: HashSet<&str> = HashSet::new();
+    let mut stores: HashSet<&str> = HashSet::new();
+    for ((parsed, module), store) in files.iter().zip(&modules).zip(&store) {
+        let Some(module) = module.as_deref() else {
+            continue;
+        };
+        let candidate = parsed
+            .root
+            .descendants()
+            .filter_map(ast::FnDecl::cast)
+            .any(|function| {
+                function.is_impl()
+                    && function
+                        .name()
+                        .is_some_and(|name| core_operators.contains(name.text()))
+            });
+        if candidate {
+            global.insert(module);
+        }
+        if *store {
+            stores.insert(module);
+        }
+    }
+    let read: Vec<Option<(&str, Vec<String>)>> = files
         .iter()
         .zip(&modules)
         .map(|(parsed, path)| {
-            let path = path.clone()?;
-            if parsed.compiler_supplied || path == hgl_analyser::Program::CORE {
+            let path = path.as_deref()?;
+            if parsed.compiler_supplied || is_core(Some(path)) || global.contains(path) {
                 return None;
             }
             // Every `use` of the file, an owner's among them.
@@ -500,11 +619,7 @@ fn groups(files: &[ParsedFile]) -> (Vec<Option<usize>>, Vec<Option<String>>) {
             Some((path, imports))
         })
         .collect();
-    let mut paths: Vec<&str> = read
-        .iter()
-        .flatten()
-        .map(|(path, _)| path.as_str())
-        .collect();
+    let mut paths: Vec<&str> = read.iter().flatten().map(|(path, _)| *path).collect();
     paths.sort_unstable();
     paths.dedup();
     // Union-find over the module paths: `parent[i]` leads to the
@@ -517,6 +632,10 @@ fn groups(files: &[ParsedFile]) -> (Vec<Option<usize>>, Vec<Option<String>>) {
         }
         at
     }
+    fn join(parent: &mut [usize], a: usize, b: usize) {
+        let (a, b) = (root(parent, a), root(parent, b));
+        parent[a] = b;
+    }
     let position = |path: &str| paths.binary_search(&path).ok();
     for (path, imports) in read.iter().flatten() {
         let from = position(path).expect("every module path is listed");
@@ -527,18 +646,74 @@ fn groups(files: &[ParsedFile]) -> (Vec<Option<usize>>, Vec<Option<String>>) {
                         .strip_prefix(module)
                         .is_some_and(|rest| rest.starts_with('.'));
                 if named {
-                    let (a, b) = (root(&mut parent, from), root(&mut parent, to));
-                    parent[a] = b;
+                    join(&mut parent, from, to);
                 }
             }
         }
     }
-    let groups = read
+    // TIME-8: a store key keeps one type in the whole program.
+    let stored: Vec<usize> = paths
         .iter()
-        .map(|file| {
-            let (path, _) = file.as_ref()?;
+        .enumerate()
+        .filter(|(_, path)| stores.contains(**path))
+        .map(|(at, _)| at)
+        .collect();
+    for pair in stored.windows(2) {
+        join(&mut parent, pair[0], pair[1]);
+    }
+    let groups: Vec<Option<usize>> = read
+        .iter()
+        .map(|read| {
+            let (path, _) = read.as_ref()?;
             Some(root(&mut parent, position(path)?))
         })
         .collect();
-    (groups, modules)
+    modules
+        .into_iter()
+        .zip(groups)
+        .zip(store)
+        .map(|((module, group), store)| FileScope {
+            module,
+            group,
+            store,
+        })
+        .collect()
+}
+
+/// Whether `text` may use the global store (TIME-8, CAP-6): it names
+/// `global_state`, or calls `put`, `get` or `has`. A file's documentation
+/// examples are in its text too. More is taken than is used.
+fn uses_store(text: &str) -> bool {
+    if text.contains("global_state") {
+        return true;
+    }
+    ["put", "get", "has"].iter().any(|name| {
+        text.match_indices(name).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + name.len()..].trim_start().chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && matches!(after, Some('(' | '<'))
+        })
+    })
+}
+
+/// A stack on which analysing `files` does not overflow: the analyser's
+/// for trees as deep as the deepest of them, and no less than for the
+/// default limits (`hgl_analyser::stack_size`).
+fn stack(files: &[ParsedFile]) -> usize {
+    let mut deepest = 0;
+    for parsed in files {
+        // Depth-first, with a list of its own rather than the call
+        // stack, which a deep tree would exhaust.
+        let mut pending = vec![(parsed.root.clone(), 1)];
+        while let Some((node, depth)) = pending.pop() {
+            deepest = deepest.max(depth);
+            pending.extend(node.children().map(|child| (child, depth + 1)));
+        }
+    }
+    let limits = hgl_parser::Limits {
+        nesting: deepest.max(hgl_parser::Limits::DEFAULT.nesting),
+        tree_depth: deepest.max(hgl_parser::Limits::DEFAULT.tree_depth),
+    };
+    hgl_analyser::stack_size(limits).max(limits.stack_size())
 }

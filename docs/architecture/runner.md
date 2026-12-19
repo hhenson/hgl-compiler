@@ -65,13 +65,21 @@ Invalid metadata, an annotation with no owner, an unknown selector and an
 error in the surviving source stop the run before any case (TST-14). A
 case that does not match fails alone.
 
-Each case is checked beside its surviving module (TST-13): the files of
-its own module and of every module connected to it by a `use`, either
-way round (UNIT-2, GEN-4b), and core's. Tests and documentation examples
-of the other modules are left out of that check, as they are private to
-their module (TST-1). The surviving source of each such group is
-analysed once for all its cases; a group that is the whole program
-reuses the surviving source's analysis.
+Each case is checked beside its surviving module (TST-13): its own
+module, every module connected to it by a `use` either way round (UNIT-2,
+GEN-4b), and, when it uses the global store, every module that does
+(TIME-8). Core and every module that gives a core operator a candidate
+are with every case (UNIT-11, GEN-4b, GEN-6). A case of core or of such a
+module is checked beside the whole program. Tests and documentation
+examples of the other modules are left out, as they are private to their
+module (TST-1), but a test or file that may use the store stays. The links
+are read from the syntax, and more is taken than is needed. The surviving
+source of each scope is analysed once, in the tests' view; a scope that is
+the whole program reuses the surviving source's analysis. Its cases are
+checked on up to eight threads. Where that analysis is rejected, no case
+is checked: `test` runs nothing, `check` reports the errors, and a
+production `build` or `run`, which reads no test, is not rejected by them
+(TST-1, TST-14).
 
 `hgl check`, `doc`, `emit`, `build` and `run` read a program the same
 way, through `hgl_runner::check_program` and the same selection (owner
