@@ -5,7 +5,8 @@
 
 use crate::common;
 
-use common::{module, selected};
+use common::{body, module, selected};
+use hgl_analyser::hir::{ExprKind, Stmt};
 
 /// The witness of the issue: the typed arguments fix `A` to `i64` and
 /// `B` to `bool`, so `A == B` fails even though the candidate takes
@@ -355,4 +356,50 @@ fn a_public_generic_bound_elsewhere_leaves_a_candidate_parameter_read() {
             );
         }
     }
+}
+
+/// ERR-15, GEN-5 A6: keeping a publicly read `T?` whole reads no result,
+/// so it does not raise the fewest result reads a reading is ranked by.
+/// Two arrangements of one result read each are ambiguous, and one that
+/// reads no result is taken before one that reads one (#1834).
+#[test]
+fn a_whole_kept_nullable_reads_no_result() {
+    let checked = module(
+        "operator describe<A, B, C>(a: A, b: B, c: C) -> i64\n    \
+             requires A == str? && ((B == i64 && C == result<bool, error>) || (B == result<i64, error> && C == bool))\n\
+         impl const fn describe<X, Y, Z>(a: X, b: Y, c: Z) -> i64 => 31\n\
+         const fn use_it(b: result<i64, error>, c: result<bool, error>, a: str?) -> i64 => describe(a, b, c)\n",
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "operator/operator.ambiguous"),
+        "{}",
+        checked.report
+    );
+    let checked = module(
+        "operator fallback<T>(x: T) -> bool\n\
+         impl const fn fallback(x: bool) -> bool => true\n\
+         operator describe<A, B, C, D>(a: A, b: B, c: C, d: D) -> i64\n    \
+             requires ((A == str && B == str && C == i64) || (A == str? && B == str? && C == result<i64, error>)) && fallback(D)\n\
+         impl const fn describe<W, X, Y, Z>(a: W, b: X, c: Y, d: Z) -> i64 => 31\n\
+         const fn use_it(c: result<i64, error>, a: str?, b: str?, d: bool?) -> i64 => describe(a, b, c, d)\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let [
+        Stmt::Return {
+            value: Some(call), ..
+        },
+    ] = body(&checked, "use_it").statements.as_slice()
+    else {
+        panic!("expected a return of an operator call");
+    };
+    let ExprKind::Call { arguments, .. } = &call.kind else {
+        panic!("expected an operator call, got {:?}", call.kind);
+    };
+    let raised: Vec<bool> = (arguments.iter())
+        .map(|argument| matches!(argument.value.kind, ExprKind::Raised { .. }))
+        .collect();
+    assert_eq!(raised, [false, false, false, false], "{}", checked.report);
 }

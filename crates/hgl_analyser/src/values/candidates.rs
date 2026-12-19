@@ -788,9 +788,11 @@ impl<'a> Typer<'a> {
                 (condition.as_ref())
                     .is_some_and(|condition| rejects(condition, (generic.at, &generic.name), ty))
             };
-            // Each queued alternative chooses one more result read. Try
-            // lower bounds in order and stop once they exceed an admitted
-            // read count (ERR-15).
+            // Each queued alternative that reads a result chooses one more
+            // result read; one that keeps a value whole chooses none, so a
+            // `T?` kept whole costs no result read. Try lower bounds in
+            // order, the queue kept in that order, and stop once they
+            // exceed an admitted read count (ERR-15).
             let mut trials = VecDeque::new();
             let mut initial = Some((0, Vec::new()));
             let mut best: Option<(Vec<usize>, Chosen)> = None;
@@ -809,15 +811,18 @@ impl<'a> Typer<'a> {
                     } else {
                         let mut available = options.into_iter().flatten();
                         let first = available.next().expect("at least one form is available");
-                        if best
-                            .as_ref()
-                            .is_none_or(|(reads, _)| at_least < reads.len())
-                        {
-                            for alternative in available {
-                                let mut next = trial.clone();
-                                next.push(alternative);
-                                trials.push_back((at_least + 1, next));
+                        for alternative in available {
+                            let cost = at_least + usize::from(alternative != ResultBinding::Whole);
+                            if best.as_ref().is_some_and(|(reads, _)| cost > reads.len()) {
+                                continue;
                             }
+                            let mut next = trial.clone();
+                            next.push(alternative);
+                            // After every queued trial of no higher bound.
+                            let at = (trials.iter())
+                                .position(|(queued, _)| *queued > cost)
+                                .unwrap_or(trials.len());
+                            trials.insert(at, (cost, next));
                         }
                         trial.push(first);
                         first
