@@ -124,9 +124,24 @@ impl Typer<'_> {
         let (condition, condition_at) = match condition.map(written) {
             Some(condition) => {
                 let reported = self.results.diagnostics.len();
+                let selected = self.results.selections_recorded();
+                let direct = self.results.direct_bodies();
                 let value = self.condition(&condition);
                 self.boolean_condition(&value);
                 self.fixed_condition(&value, reported);
+                // GEN-7: what each instance selects and what the selected
+                // candidate asks of the call (I1, I2), and the uses of the
+                // type an instance's answer gives (I3), are checked in the
+                // instance, which reads its lines again
+                // (`Program::checked_instance`).
+                for entry in self.instance_answers(&value, (selected, direct)) {
+                    program.defer_line_to_instances(
+                        owner,
+                        (condition.owner, condition.used),
+                        entry,
+                        value.at,
+                    );
+                }
                 // EXPR-1: the typed condition's place drops a grouping
                 // written around it; the line keeps the written one.
                 (value, condition.at())
@@ -169,6 +184,67 @@ impl Typer<'_> {
             code,
             at,
         }
+    }
+
+    /// GEN-7: what `condition`, read where a generic declaration is,
+    /// leaves to each instance. A call whose candidate each instance
+    /// selects, or whose answer a call of the declaration gives (a
+    /// requirement's operation), leaves the candidate and what it asks of
+    /// the call (I1, I2); one of an operator whose signature declares a
+    /// result leaves the uses of the type the candidate gives too (I3).
+    /// A requirement written with no `->` says nothing of the operator's
+    /// result: its signature does. `from` is the count of selections
+    /// recorded and of directly invoked anonymous bodies kept before the
+    /// condition was read: such a body's calls are no part of the typed
+    /// condition, and its selections are taken back once it is read
+    /// (FN-7, UNIT-8).
+    fn instance_answers(
+        &self,
+        condition: &Expr,
+        (selected, direct): (usize, usize),
+    ) -> Vec<crate::obligations::Entry> {
+        use crate::obligations::Entry;
+        if !self.env.instance().is_empty() || self.env.signature.generics.is_empty() {
+            return Vec::new();
+        }
+        let mut operators: Vec<(usize, usize)> = self
+            .results
+            .selected_operators_from(selected)
+            .iter()
+            .map(|operator| (operator.module, operator.declaration))
+            .collect();
+        let mut statements = vec![crate::hir::Stmt::Expr(condition.clone())];
+        statements.extend(
+            self.results
+                .direct_bodies_from(direct)
+                .into_iter()
+                .flatten(),
+        );
+        // Calls at any depth, an anonymous function's body's too.
+        super::forwarded_packs::walk_nested_calls(&statements, &mut |call| {
+            if let ExprKind::Call {
+                callee: crate::hir::Callee::Required { operator, .. },
+                ..
+            } = &call.kind
+            {
+                operators.push(*operator);
+            }
+        });
+        if operators.is_empty() {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        let gives_result = |(module, declaration): (usize, usize)| {
+            matches!(
+                program.modules.get(module).and_then(|unit| unit.details.get(declaration)),
+                Some(crate::Detail::Callable(signature)) if signature.result.is_some()
+            )
+        };
+        let mut entries = vec![Entry::Select, Entry::Asks];
+        if operators.into_iter().any(gives_result) {
+            entries.push(Entry::ResultUse);
+        }
+        entries
     }
 
     /// FN-20: "The condition is a `bool` expression". A condition of

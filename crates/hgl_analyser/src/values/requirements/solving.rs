@@ -31,6 +31,18 @@ pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
     without_strip_null(ty.clone(), true).unwrap_or(ty)
 }
 
+/// Where [`Typer::member_answers`] keeps the member requirements it
+/// answers: the sites of the constraint calls required of every member
+/// ([`required_member_calls`]), and each read there that holds, with the
+/// call.
+#[derive(Clone, Copy)]
+pub(super) struct MemberReads<'a> {
+    /// The required sites; a read at another is not kept.
+    sites: &'a [crate::body::Site],
+    /// The reads kept, each once.
+    reads: &'a RefCell<Vec<(SourceUse, Read)>>,
+}
+
 /// Facts available only at the place this requirement is tested.
 #[derive(Default)]
 pub(super) struct TrialFacts<'a> {
@@ -50,6 +62,10 @@ pub(super) struct TrialFacts<'a> {
     /// supplied with the trial's types for it. Set for the conditions of
     /// an operator candidate at a call.
     pub(super) supplied_packs: bool,
+    /// GEN-10, GEN-16: where given, each named requirement over a type
+    /// pack's members that holds, with the constraint call that states
+    /// it, read with the member's types ([`Typer::member_answers`]).
+    pub(super) member_reads: Option<MemberReads<'a>>,
 }
 
 impl<'a> Typer<'a> {
@@ -292,10 +308,28 @@ impl<'a> Typer<'a> {
          -> Option<bool> {
             let file = declared.at.file;
             let (operator, operands, result) = read_requirement(program, call, written)?;
+            // GEN-10: a read at a site required of every member is kept,
+            // once however often the condition's reading comes to it.
+            let kept = trial.member_reads.filter(|member| {
+                let site = call.site();
+                member.sites.contains(&site)
+                    && !member.reads.borrow().iter().any(|(at, (_, kept, arrow))| {
+                        at.site() == site
+                            && arrow == &result
+                            && kept
+                                .iter()
+                                .map(|(_, ty)| ty)
+                                .eq(operands.iter().map(|(_, ty)| ty))
+                    })
+            });
+            let read = kept.map(|_| (operator, operands.clone(), result.clone()));
             let mut typer = typer.borrow_mut();
             typer.nullable_ties.ask_on_passes(entries);
             let held = typer.callable(operator, (file, operands), result.as_ref(), call);
             typer.nullable_ties.ask_on_passes(&[]);
+            if let (Some(true), Some(member), Some(read)) = (held, kept, read) {
+                member.reads.borrow_mut().push((call.clone(), read));
+            }
             held
         };
         let unvalued = std::cell::Cell::new(false);
@@ -330,19 +364,26 @@ impl<'a> Typer<'a> {
     fn requirements_read(
         &self,
         parameters: &[GenericParameter],
-        generics: &[Argument],
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         calls: &[SourceUse],
     ) -> Vec<Option<Read>> {
         let program = self.env.program;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
+        // GEN-10: a type that spells a type pack, `tuple<...Ps>`, is read
+        // with the pack's types, as admission reads it.
+        let packs = (!type_packs.is_empty()).then(|| PackTypes::new(parameters, type_packs));
         // What a type written in the condition means, the declaration's
         // generic parameters in place.
         let written = |node: &SourceUse| -> Option<Type> {
             let read = program.written_of(node.owner, node.used)?;
+            let ty = match &packs {
+                Some(packs) => packs.project(&read.ty, &map).ok()?,
+                None => substitute_within(&read.ty, &map),
+            };
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
-            let ty = strip_null(placed(substitute_within(&read.ty, &map), &own))?;
+            let ty = strip_null(placed(ty, &own))?;
             whole(&ty).then_some(ty)
         };
         calls
@@ -400,6 +441,34 @@ impl<'a> Typer<'a> {
         uses: &[(usize, Location)],
         at: Option<Location>,
     ) -> Vec<hir::Answer> {
+        self.answers_reading((module, declaration), (generics, &[]), uses, at)
+    }
+
+    /// OPS-2, GEN-10, GEN-16: what answers each requirement of `callee`,
+    /// at a call that takes it with `generics` and `type_packs`, for the
+    /// part check alone: its scalar requirements, a type that spells a
+    /// pack read with the pack's types, and those it states of every
+    /// member of a pack ([`Typer::member_answers`]).
+    pub(in crate::values) fn pack_answers(
+        &mut self,
+        callee: (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) -> Vec<hir::Answer> {
+        let mut answers = self.answers_reading(callee, (generics, type_packs), &[], None);
+        answers.extend(self.member_answers(callee, generics, type_packs));
+        answers
+    }
+
+    /// [`Typer::answers_at`], a type that spells one of `type_packs` read
+    /// with the pack's types.
+    fn answers_reading(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        uses: &[(usize, Location)],
+        at: Option<Location>,
+    ) -> Vec<hir::Answer> {
         let site = at.filter(|_| {
             let unit = &self.env.program.modules[module];
             let declared = &unit.declarations[declaration];
@@ -431,7 +500,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let file = declared_in.files[declared.file].file;
-        let read = self.requirements_read(&signature.generics, generics, &predicates);
+        let read = self.requirements_read(&signature.generics, (generics, type_packs), &predicates);
         let report_unmet = !uses.is_empty()
             && generics.len() == signature.generics.len()
             && generics.iter().all(resolved_default_argument);
@@ -450,65 +519,148 @@ impl<'a> Typer<'a> {
             .map(|(index, read)| {
                 self.solver
                     .set_answering(answering || !uses.iter().any(|(used, _)| *used == index));
-                let Some((operator, operands, result)) = read else {
-                    return hir::Answer::Unread;
+                let answer = match read {
+                    Some(read) => self.answer_read(
+                        (module, declaration),
+                        (index, read, &predicates[index]),
+                        (file, site),
+                        (report_unmet, uses, &condition),
+                    ),
+                    None => hir::Answer::Unread,
                 };
-                // Where no test is underway, the requirement answered is
-                // the one the whole test began at (GEN-16); a cycle found
-                // under it reports there.
-                let rooted = self
-                    .solver
-                    .root_if_idle(Location::new(file, predicates[index].span()));
-                // GEN-10: answered with the steps it was tested with. One
-                // that holds by coming back through `field_types`, or
-                // does not hold where the candidate is left out (GEN-16),
-                // has no answer of its own to give.
-                let (testing, step) = self.requirement_step(
-                    operator,
-                    &operands,
-                    result.as_ref(),
-                    &predicates[index],
-                    file,
-                );
-                let at = self.solver.root();
-                match step {
-                    Step::Hold | Step::Fail => {
-                        let chain = self.solver.replay_chain(&testing);
-                        self.solver
-                            .record_verdict(chain, Some(matches!(step, Step::Hold)));
-                        if rooted {
-                            self.solver.leave_root(None);
-                        }
-                        self.solver.set_answering(answering);
-                        return hir::Answer::Unread;
-                    }
-                    Step::Test => {}
-                }
-                let negated = testing.negated;
-                self.solver.push_test(testing);
-                let answer = self.answer(
-                    (module, declaration),
-                    (index, operator, site),
-                    (file, operands),
-                    result.as_ref(),
-                    negated,
-                    (report_unmet, uses, &condition),
-                );
-                self.solver.pop_test();
-                if rooted {
-                    self.solver.leave_root(None);
-                    // GEN-10, GEN-16: a repeat met on the way that flips
-                    // a requirement tested on the way is the rejection
-                    // of the whole test; the check runs where the test
-                    // began.
-                    self.flip_check(at.unwrap_or(Location::new(file, predicates[index].span())));
-                }
                 self.solver.set_answering(answering);
                 answer
             })
             .collect();
         self.solver.set_answering(answering);
         answers
+    }
+
+    /// GEN-10, GEN-16: what answers each named operator requirement that
+    /// `declaration` of `module` states of every member of its type
+    /// packs, `each T in types(Ps) { eq_(T, T) -> bool }`, at a call that
+    /// takes it with `generics` and `type_packs`: one answer for each
+    /// member's requirement that holds, in the order the test reached
+    /// them ([`required_member_calls`]). [`Typer::answers`] gives the
+    /// others. The test that finds the members' types is taken back; the
+    /// call has made it. Where nothing is required of every member, no
+    /// test is made.
+    pub(in crate::values) fn member_answers(
+        &mut self,
+        (module, declaration): (usize, usize),
+        generics: &[Argument],
+        type_packs: &[hir::TypePackArgument],
+    ) -> Vec<hir::Answer> {
+        if type_packs.is_empty() {
+            return Vec::new();
+        }
+        let program = self.env.program;
+        let declared_in = &program.modules[module];
+        let declared = &declared_in.declarations[declaration];
+        let Some(condition) = declared.written_condition(program) else {
+            return Vec::new();
+        };
+        // GEN-15: only a call the condition requires of every member is
+        // answered, not one under a `!`, an `||` or an `any`.
+        let sites = required_member_calls(&condition);
+        if sites.is_empty() {
+            return Vec::new();
+        }
+        let file = declared_in.files[declared.file].file;
+        let reads = RefCell::new(Vec::new());
+        let answering = self.solver.answering();
+        let mark = self.mark();
+        self.solver.set_answering(true);
+        self.requires_for_trial(
+            (module, declaration),
+            (generics, type_packs),
+            None,
+            TrialFacts {
+                member_reads: Some(MemberReads {
+                    sites: &sites,
+                    reads: &reads,
+                }),
+                ..TrialFacts::default()
+            },
+        );
+        self.solver.set_answering(answering);
+        self.take_back(mark, false);
+        reads
+            .into_inner()
+            .into_iter()
+            .map(|(call, read)| {
+                // Answering reports nothing of its own: the test above
+                // was the call's (GEN-16). The index serves only an
+                // unmet report, which is not made here.
+                self.solver.set_answering(true);
+                let answer = self.answer_read(
+                    (module, declaration),
+                    (0, read, &call),
+                    (file, None),
+                    (false, &[], &condition),
+                );
+                self.solver.set_answering(answering);
+                answer
+            })
+            .collect()
+    }
+
+    /// What answers one requirement of `declaration` of `module`, `read`
+    /// from the constraint call `predicate`, at `index` among its
+    /// predicates, written in `file` ([`Typer::answers_at`]).
+    fn answer_read(
+        &mut self,
+        (module, declaration): (usize, usize),
+        (index, read, predicate): (usize, Read, &SourceUse),
+        (file, site): (FileId, Option<Location>),
+        (report_unmet, uses, condition): (bool, &[(usize, Location)], &SourceUse),
+    ) -> hir::Answer {
+        let (operator, operands, result) = read;
+        // Where no test is underway, the requirement answered is
+        // the one the whole test began at (GEN-16); a cycle found
+        // under it reports there.
+        let rooted = self
+            .solver
+            .root_if_idle(Location::new(file, predicate.span()));
+        // GEN-10: answered with the steps it was tested with. One
+        // that holds by coming back through `field_types`, or
+        // does not hold where the candidate is left out (GEN-16),
+        // has no answer of its own to give.
+        let (testing, step) =
+            self.requirement_step(operator, &operands, result.as_ref(), predicate, file);
+        let at = self.solver.root();
+        match step {
+            Step::Hold | Step::Fail => {
+                let chain = self.solver.replay_chain(&testing);
+                self.solver
+                    .record_verdict(chain, Some(matches!(step, Step::Hold)));
+                if rooted {
+                    self.solver.leave_root(None);
+                }
+                return hir::Answer::Unread;
+            }
+            Step::Test => {}
+        }
+        let negated = testing.negated;
+        self.solver.push_test(testing);
+        let answer = self.answer(
+            (module, declaration),
+            (index, operator, site),
+            (file, operands),
+            result.as_ref(),
+            negated,
+            (report_unmet, uses, condition),
+        );
+        self.solver.pop_test();
+        if rooted {
+            self.solver.leave_root(None);
+            // GEN-10, GEN-16: a repeat met on the way that flips
+            // a requirement tested on the way is the rejection
+            // of the whole test; the check runs where the test
+            // began.
+            self.flip_check(at.unwrap_or(Location::new(file, predicate.span())));
+        }
+        answer
     }
 
     /// What answers one requirement of `declared`, at `index` among its
@@ -1386,5 +1538,40 @@ impl<'a> Typer<'a> {
         }
         note.push_str(", the candidate being tested; it is left out");
         Some(note)
+    }
+}
+
+/// GEN-10, GEN-15, GEN-17: the sites of the constraint calls `condition`
+/// requires of every member of a type pack: each in the body of an `each`
+/// over `types(Ps)` or `arg_keys(Ps)`, an `each` nested in one included,
+/// that the condition itself, or a side of its `&&`, is, and there the
+/// body itself or a side of its `&&`. A call under a `!`, an `||` or an
+/// `any` is not required.
+fn required_member_calls(condition: &SourceUse) -> Vec<crate::body::Site> {
+    let mut sites = Vec::new();
+    member_calls(condition, false, &mut sites);
+    sites
+}
+
+/// One step of [`required_member_calls`] at `node`, `in_pack` where an
+/// `each` over a pack holds it.
+fn member_calls(node: &SourceUse, in_pack: bool, sites: &mut Vec<crate::body::Site>) {
+    let node = node.condition_term();
+    if node.quantifier() == Some(CollectionMode::All) {
+        if let (Some(domain), Some(body)) = (node.iteration_domain(), node.iteration_body())
+            && pack_view(domain).is_some()
+        {
+            member_calls(&body, true, sites);
+        }
+        return;
+    }
+    match node.predicate() {
+        Some(Predicate::Call) if in_pack => sites.push(node.site()),
+        Some(Predicate::And) => {
+            for side in node.parts() {
+                member_calls(&side, in_pack, sites);
+            }
+        }
+        _ => {}
     }
 }

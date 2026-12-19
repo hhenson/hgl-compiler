@@ -67,9 +67,14 @@ impl<'p> PackTypes<'p> {
             let mut unresolved = Vec::new();
             let mut types = Vec::new();
             for ty in std::mem::take(&mut pack.types) {
-                let source = match &ty {
-                    Type::Parameter { at, .. } if sources.contains(at) => Some(*at),
-                    _ => None,
+                // GEN-30: `...list<Us>` takes the pattern for each of the
+                // types the source supplies.
+                let (source, pattern) = match &ty {
+                    Type::Parameter { at, .. } if sources.contains(at) => (Some(*at), None),
+                    Type::Expansion { pack: at, pattern } if sources.contains(at) => {
+                        (Some(*at), Some(pattern.as_ref().clone()))
+                    }
+                    _ => (None, None),
                 };
                 let supplied = source.and_then(|source| {
                     self.packs
@@ -80,7 +85,15 @@ impl<'p> PackTypes<'p> {
                 if let Some(given) = supplied
                     && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
                 {
-                    types.extend(given.types.iter().cloned());
+                    match (&pattern, source) {
+                        (Some(pattern), Some(source)) => types.extend(
+                            given
+                                .types
+                                .iter()
+                                .map(|each| crate::declared::expand_pattern(pattern, source, each)),
+                        ),
+                        _ => types.extend(given.types.iter().cloned()),
+                    }
                     for source in &given.tuple_sources {
                         if !unresolved.contains(source) {
                             unresolved.push(*source);
@@ -95,9 +108,13 @@ impl<'p> PackTypes<'p> {
                     types.push(ty);
                 }
             }
-            pack.keys = (0..types.len())
-                .map(crate::hir::PackKey::Position)
-                .collect();
+            // GEN-32 (proposed): keys a named pack took from the call keep
+            // their names once the source gives as many types.
+            if pack.keys.len() != types.len() {
+                pack.keys = (0..types.len())
+                    .map(crate::hir::PackKey::Position)
+                    .collect();
+            }
             pack.types = types;
             pack.forwarded_from = unresolved.first().copied();
             pack.tuple_sources = unresolved;
@@ -200,11 +217,7 @@ impl<'p> PackTypes<'p> {
             }
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let types = pack.types.clone();
-            if let Some(source) = pack.forwarded_from
-                && !types
-                    .iter()
-                    .any(|ty| matches!(ty, Type::Parameter { at, .. } if *at == source))
-            {
+            if pack.forwarded_from.is_some() && !pack.holds_its_source() {
                 // A reflected callback whose suffix is not yet supplied
                 // has no tuple arity. Keep the entire type unresolved.
                 untold_sequence.set(true);

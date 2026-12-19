@@ -1,7 +1,9 @@
 //! Nullable structs with optional, nested-struct and atomic-struct fields
-//! through the hgraph SDK driver (TYPE-14, TYPE-15, TYPE-16, #1234).
+//! through the hgraph SDK driver (TYPE-14, TYPE-15, TYPE-16, #1234), a
+//! struct with a field of a nullable struct (TYPE-9, TYPE-14, #1894), and a
+//! nullable tuple (TYPE-14, TYPE-15, OPS-2, #1777).
 
-use super::{hgl_in, scratch, sdk_named, text, write};
+use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// TYPE-14, TYPE-15, TYPE-16: a nullable of a struct with optional fields,
 /// nested struct fields (including nested optionals) and atomic struct fields
@@ -179,5 +181,321 @@ fn a_two_field_nullable_struct_replays_a_null_on_the_sdk() {
          passed   executable  audit.nullable_struct_two_fields::single_control\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 4 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// The structs of #1894: `Book` has a field of the nullable struct `Order?`.
+const BOOK: &str = concat!(
+    "struct Order {\n",
+    "    id: i64\n",
+    "    note: str? = null\n",
+    "}\n",
+    "struct Book {\n",
+    "    name: str = \"a\"\n",
+    "    working: Order? = null\n",
+    "    size: i64 = 0\n",
+    "}\n",
+    "const fn working_id(book: Book) -> i64 {\n",
+    "    let order = book.working\n",
+    "    if order == null { return -1 }\n",
+    "    return order.id\n",
+    "}\n",
+);
+
+/// TYPE-9, TYPE-14: `hgl emit --target hgraph` writes #1894's
+/// `atomic<Book>`, whose `Book` has a field of a nullable struct: the
+/// atomic form is one `TS<Book>`, and the field is held in the bundle as
+/// hgraph's `Optional` of `Order`'s schema. A `Book?` connection, a
+/// nullable of a struct with an optional struct field, is still declined
+/// (TYPE-14's "Left" in `docs/rules/types-and-values.md`).
+#[test]
+fn an_atomic_struct_with_a_nullable_struct_field_is_written() {
+    let root = scratch("nullable_struct_field_emit");
+    for (name, declarations, declined) in [
+        (
+            "atomic",
+            "fn held(id: i64) -> atomic<Book> {\n    when { return Book(working: Order(id: id)) }\n}\n\
+             fn shown(id: i64) -> i64 => working_id(held(id))\n",
+            None,
+        ),
+        (
+            "whole",
+            "fn held(id: i64) -> Book {\n    when { return Book(working: Order(id: id)) }\n}\n\
+             fn shown(id: i64) -> i64 => working_id(held(id))\n",
+            None,
+        ),
+        (
+            "nullable",
+            "fn held(id: i64) -> Book? {\n    when { return Book(working: Order(id: id)) }\n}\n\
+             const fn some(book: Book?) -> bool => book != null\n\
+             fn shown(id: i64) -> bool => some(held(id))\n",
+            Some("the hgraph target does not write a temporal value of `Book?` yet"),
+        ),
+    ] {
+        let file = write(
+            &root,
+            &format!("{name}/src/probe.hgl"),
+            &format!("module probe\n{BOOK}{declarations}"),
+        );
+        let out = root.join(name).join("out");
+        let output = hgl_in(
+            &[
+                "emit",
+                &file,
+                "--target",
+                "hgraph",
+                "--out",
+                &argument(&out),
+            ],
+            &[],
+            &[],
+        );
+        let stderr = text(&output.stderr);
+        match declined {
+            None => {
+                assert_eq!(output.status.code(), Some(0), "{name}: {stderr}");
+                assert!(!stderr.contains("error["), "{name}: {stderr}");
+            }
+            Some(message) => {
+                assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+                assert!(stderr.contains(message), "{name}: {stderr}");
+            }
+        }
+    }
+}
+
+/// TYPE-9, TYPE-14, TYPE-16, TST-5: a struct with a field of a nullable
+/// struct runs on the SDK: #1894's `atomic<Book>` read in value code, its
+/// field null and present; a `Book` connection read so, and by a node's
+/// field read; each replayed and recorded whole; a `Book` given partial
+/// deltas, the nullable field's among them; an entry of a dictionary of
+/// `atomic<Book>`; and a window and a fixed list of `Book`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_struct_with_a_nullable_struct_field_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct_field_sdk");
+    let file = write(
+        &root,
+        "src/audit/nullable_struct_field.hgl",
+        &format!(
+            "module audit.nullable_struct_field\n{BOOK}{}",
+            concat!(
+                "fn held(id: i64) -> atomic<Book> {\n",
+                "    when {\n",
+                "        if id == 0 { return Book() }\n",
+                "        return Book(working: Order(id: id), size: id * 2)\n",
+                "    }\n",
+                "}\n",
+                "fn whole(id: i64) -> Book {\n",
+                "    when {\n",
+                "        if id == 0 { return Book() }\n",
+                "        return Book(working: Order(id: id), size: id)\n",
+                "    }\n",
+                "}\n",
+                "fn shown(id: i64) -> i64 => working_id(held(id))\n",
+                "fn shown_whole(id: i64) -> i64 => working_id(whole(id))\n",
+                "fn read_field(book: Book) -> i64 {\n",
+                "    when all_valid(book) {\n",
+                "        let order = book.working\n",
+                "        if order == null { return -1 }\n",
+                "        return order.id + book.size\n",
+                "    }\n",
+                "}\n",
+                "fn node_read(id: i64) -> i64 => read_field(whole(id))\n",
+                "fn hold(value: Book) -> Book => value\n",
+                "fn hold_atomic(value: atomic<Book>) -> atomic<Book> => value\n",
+                "fn drive() -> Book {\n",
+                "    yield 0s: Book(working: Order(id: 1), size: 5)\n",
+                "    yield 1s: delta<Book>(size: 6)\n",
+                "    yield 1s: delta<Book>(working: delta<Order?>(value: delta<Order>(id: 2, note: \"n\")))\n",
+                "    yield 1s: delta<Book>(working: delta<Order?>())\n",
+                "}\n",
+                "fn by_name(book: atomic<Book>) -> dict<str, atomic<Book>> {\n",
+                "    when { return delta<dict<str, atomic<Book>>>(updated: [book.name: book]) }\n",
+                "}\n",
+                "fn working_of(books: dict<str, atomic<Book>>, key: str) -> i64 {\n",
+                "    when {\n",
+                "        if valid(books[key]) {\n",
+                "            let order = books[key].working\n",
+                "            if order == null { return -1 }\n",
+                "            return order.id\n",
+                "        }\n",
+                "    }\n",
+                "}\n",
+                "fn keyed_id(book: atomic<Book>) -> i64 => working_of(by_name(book), \"a\")\n",
+                "fn last_two(value: Book) -> rolling_window<Book, 2> {\n",
+                "    when all_valid(value) { return value }\n",
+                "}\n",
+                "fn oldest(books: rolling_window<Book, 2>) -> i64 {\n",
+                "    when all_valid(books) { return working_id(books[0]) }\n",
+                "}\n",
+                "fn windowed(value: Book) -> i64 => oldest(last_two(value))\n",
+                "fn listed(value: Book) -> list<Book, 2> {\n",
+                "    when all_valid(value) { return [value, Book()] }\n",
+                "}\n",
+                "fn first_of(books: list<Book, 2>) -> i64 {\n",
+                "    when all_valid(books[0]) { return working_id(books[0]) }\n",
+                "}\n",
+                "fn list_id(value: Book) -> i64 => first_of(listed(value))\n",
+                "test an_atomic_book_holds_its_order {\n",
+                "    assert eval shown(id: [1, 0, 2]) == [1, -1, 2]\n",
+                "}\n",
+                "test a_book_holds_its_order {\n",
+                "    assert eval shown_whole(id: [3, 0]) == [3, -1]\n",
+                "}\n",
+                "test a_node_reads_the_field {\n",
+                "    assert eval node_read(id: [3, 0]) == [6, -1]\n",
+                "}\n",
+                "test a_book_replays {\n",
+                "    assert eval hold(value: [Book(working: Order(id: 1)), Book(), Book(working: Order(id: 3, note: \"x\"), size: 2)]) == [Book(working: Order(id: 1)), Book(), Book(working: Order(id: 3, note: \"x\"), size: 2)]\n",
+                "}\n",
+                "test an_atomic_book_replays {\n",
+                "    assert eval hold_atomic(value: [Book(working: Order(id: 1)), Book()]) == [Book(working: Order(id: 1)), Book()]\n",
+                "}\n",
+                "test a_book_takes_deltas {\n",
+                "    assert eval drive() == [\n",
+                "        0s: Book(working: Order(id: 1), size: 5),\n",
+                "        1s: Book(working: Order(id: 1), size: 6),\n",
+                "        2s: Book(working: Order(id: 2, note: \"n\"), size: 6),\n",
+                "        3s: Book(size: 6),\n",
+                "    ]\n",
+                "}\n",
+                "test a_keyed_book {\n",
+                "    assert eval keyed_id(book: [Book(working: Order(id: 4)), Book()]) == [4, -1]\n",
+                "}\n",
+                "test a_window_of_books {\n",
+                "    assert eval windowed(value: [Book(working: Order(id: 1)), Book(), Book(working: Order(id: 3))]) == [_, 1, -1]\n",
+                "}\n",
+                "test a_list_of_books {\n",
+                "    assert eval list_id(value: [Book(working: Order(id: 4))]) == [4]\n",
+                "}\n",
+            )
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_struct_field::an_atomic_book_holds_its_order\n\
+         passed   executable  audit.nullable_struct_field::a_book_holds_its_order\n\
+         passed   executable  audit.nullable_struct_field::a_node_reads_the_field\n\
+         passed   executable  audit.nullable_struct_field::a_book_replays\n\
+         passed   executable  audit.nullable_struct_field::an_atomic_book_replays\n\
+         passed   executable  audit.nullable_struct_field::a_book_takes_deltas\n\
+         passed   executable  audit.nullable_struct_field::a_keyed_book\n\
+         passed   executable  audit.nullable_struct_field::a_window_of_books\n\
+         passed   executable  audit.nullable_struct_field::a_list_of_books\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 9 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// TYPE-14, TYPE-15, OPS-2, ERR-12: a temporal value of a nullable tuple,
+/// its positions scalars, an optional scalar, an enum, a struct and a nested
+/// tuple, is one endpoint. A graph tests it against null on both ticks, a
+/// present tuple and a published null, and compares two whole, a position by
+/// the `==` the program selects for it (`Grade`'s ranks alone), `==` and `!=`;
+/// it replays and records a present value, a null and a present value again,
+/// from a trace and from a recording kept in a `let` (CEVAL-2, CEVAL-4);
+/// a source yields whole values and a null to it; and a graph and a hook
+/// refine it and read its positions, a nested one among them (#1777).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_tuple_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_tuple");
+    let file = write(
+        &root,
+        "src/audit/nullable_tuple.hgl",
+        concat!(
+            "module audit.nullable_tuple\n",
+            "enum Side { buy, sell }\n",
+            "struct Grade {\n",
+            "    label: str\n",
+            "    rank: i64\n",
+            "}\n",
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+            "fn same_grade(a: tuple<Grade, i64>?, b: tuple<Grade, i64>?) -> bool => a == b\n",
+            "fn other_grade(a: tuple<Grade, i64>?, b: tuple<Grade, i64>?) -> bool => a != b\n",
+            "fn present(x: tuple<i64, i64>?) -> bool => x != null\n",
+            "fn absent(x: tuple<i64, i64>?) -> bool => x == null\n",
+            "fn same(a: tuple<i64, i64>?, b: tuple<i64, i64>?) -> bool => a == b\n",
+            "fn hold(x: tuple<i64, str?, Side, tuple<f64, bool>>?) -> tuple<i64, str?, Side, tuple<f64, bool>>? => x\n",
+            "fn drive() -> tuple<i64, i64>? {\n",
+            "    yield 0s: (1, 2)\n",
+            "    yield 1s: null\n",
+            "    yield 1s: (3, 4)\n",
+            "}\n",
+            "fn second_or_zero(x: tuple<i64, i64>?) -> i64 => if x != null { x[1] } else { 0 }\n",
+            "fn nested_or(x: tuple<i64, str?, Side, tuple<f64, bool>>?) -> f64 {\n",
+            "    when x != null { return x[3][0] + 1.0 }\n",
+            "    when x == null { return -1.0 }\n",
+            "}\n",
+            "test whole_tuple_or_null {\n",
+            "    let some: tuple<i64, i64>? = (1, 2)\n",
+            "    assert eval present(x: [some, null]) == [true, false]\n",
+            "    assert eval absent(x: [some, null, some]) == [false, true, false]\n",
+            "    assert eval same(a: [some, null, null], b: [some, some, null]) == [true, false, true]\n",
+            "}\n",
+            "test mixed_positions_replay {\n",
+            "    let a: tuple<i64, str?, Side, tuple<f64, bool>>? = (1, null, Side.sell, (2.5, true))\n",
+            "    let b: tuple<i64, str?, Side, tuple<f64, bool>>? = (2, \"x\", Side.buy, (-0.5, false))\n",
+            "    assert eval hold(x: [a, null, b]) == [a, null, b]\n",
+            "}\n",
+            "test a_recording_replays {\n",
+            "    let a: tuple<i64, str?, Side, tuple<f64, bool>>? = (1, null, Side.sell, (2.5, true))\n",
+            "    let b: tuple<i64, str?, Side, tuple<f64, bool>>? = (2, \"x\", Side.buy, (-0.5, false))\n",
+            "    let recorded = eval hold(x: [a, null, b])\n",
+            "    assert eval hold(x: recorded) == [a, null, b]\n",
+            "}\n",
+            "test a_source_yields_whole_values_and_a_null {\n",
+            "    let one: tuple<i64, i64>? = (1, 2)\n",
+            "    let three: tuple<i64, i64>? = (3, 4)\n",
+            "    assert eval drive() == [0s: one, 1s: null, 2s: three]\n",
+            "}\n",
+            "test a_position_is_compared_by_its_selected_equality {\n",
+            "    let pass: tuple<Grade, i64>? = (Grade(label: \"pass\", rank: 1), 3)\n",
+            "    let merit: tuple<Grade, i64>? = (Grade(label: \"merit\", rank: 1), 3)\n",
+            "    let fail: tuple<Grade, i64>? = (Grade(label: \"fail\", rank: 0), 3)\n",
+            "    assert eval same_grade(a: [pass, pass, null, null], b: [merit, fail, merit, null]) == [true, false, false, true]\n",
+            "    assert eval other_grade(a: [pass, pass, null, null], b: [merit, fail, merit, null]) == [false, true, true, false]\n",
+            "}\n",
+            "test refined_positions {\n",
+            "    let some: tuple<i64, i64>? = (1, 2)\n",
+            "    let a: tuple<i64, str?, Side, tuple<f64, bool>>? = (1, null, Side.sell, (2.5, true))\n",
+            "    assert eval second_or_zero(x: [some, null, some]) == [2, 0, 2]\n",
+            "    assert eval nested_or(x: [a, null]) == [3.5, -1.0]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        stdout,
+        "passed   executable  audit.nullable_tuple::whole_tuple_or_null\n\
+         passed   executable  audit.nullable_tuple::mixed_positions_replay\n\
+         passed   executable  audit.nullable_tuple::a_recording_replays\n\
+         passed   executable  audit.nullable_tuple::a_source_yields_whole_values_and_a_null\n\
+         passed   executable  audit.nullable_tuple::a_position_is_compared_by_its_selected_equality\n\
+         passed   executable  audit.nullable_tuple::refined_positions\n\
+         rejection cases: 0 passed, 0 failed\n\
+         executable cases: 6 passed, 0 failed, 0 not run\n"
     );
 }

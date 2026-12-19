@@ -2066,15 +2066,46 @@ mod dependent_indices {
     fn discarded_callbacks_avoid_module_scans() {
         // FN-7, EXPR-7: skip evidence for an unindexed callback and
         // bound the lookup to the indexed callback's own lexical sites.
+        // A graph discards a direct call's body; value code closes it.
         let program = analyse_module(concat!(
             "module m\n",
-            "const fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
-            "const fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
+            "fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
+            "fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
         ));
         for (name, expected) in [("plain", 0), ("indexed", 2)] {
             crate::lookup::LEXICAL_LOOKUPS.set(0);
             assert!(!dependent_index_for(&program, name));
             assert_eq!(crate::lookup::LEXICAL_LOOKUPS.get(), expected, "{name}");
+        }
+    }
+
+    /// FN-7, GEN-7: a direct call in value code whose result has no type,
+    /// a statement's `(fn(v: T) => pick(v))(x)`, is not closed into its
+    /// callee, so the selection its body deferred to the instance is
+    /// taken back with it; one with a result keeps its own, as the plain
+    /// call does (#1923).
+    #[test]
+    fn a_direct_call_that_is_not_closed_keeps_no_selection() {
+        let program = analyse_module(concat!(
+            "module m\n",
+            "operator pick<T>(x: T) -> T\n",
+            "impl const fn pick(x: i64) -> i64 => x\n",
+            "impl const fn pick(x: str) -> str => x\n",
+            "const fn rejected<T>(x: T) -> i64 requires T in {i64, str} {\n",
+            "    (fn(v: T) => pick(v))(x)\n",
+            "    return 0\n",
+            "}\n",
+            "const fn kept<T>(x: T) -> T requires T in {i64, str} => (fn(v: T) -> T => pick(v))(x)\n",
+            "const fn plain<T>(x: T) -> T requires T in {i64, str} => pick(x)\n",
+        ));
+        let unit = &program.modules[0];
+        for (name, expected) in [("rejected", 0), ("kept", 1), ("plain", 1)] {
+            let position = unit
+                .declarations
+                .iter()
+                .position(|declaration| declaration.name == name)
+                .unwrap_or_else(|| panic!("missing declaration `{name}`"));
+            assert_eq!(unit.selecting[position].len(), expected, "{name}");
         }
     }
 

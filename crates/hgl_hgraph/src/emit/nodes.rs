@@ -81,6 +81,11 @@ pub(super) struct Context {
     pub(super) result: Option<Type>,
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
+    /// True where an instance of core's `replay` is written: it yields
+    /// the cells a test gives, each of which `nullables` writes whole or
+    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
+    /// TST-5, `nullables::refuses_tuple_delta`).
+    pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
     /// The delta type when a source can yield both it and a whole value.
@@ -119,6 +124,7 @@ impl Context {
             roles: vec![Role::Plain; locals],
             result: None,
             result_forms: None,
+            replay: false,
             input_reads: Vec::new(),
             mixed_source_delta: None,
             lifted: Vec::new(),
@@ -1905,6 +1911,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "a `return` with a value here");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 text.push_str(&format!("{indent}return;\n"));
@@ -1925,6 +1934,9 @@ impl Family for Nodes {
                     emitter.unsupported(*at, "this assignment to `out`");
                     return true;
                 };
+                if super::nullables::refuses_tuple_delta(emitter, &result, &value.ty, value.at) {
+                    return true;
+                }
                 let written = emitter.expression(scope, value);
                 text.push_str(&emitter.publish_result(&result, &written, *at, &indent));
                 true

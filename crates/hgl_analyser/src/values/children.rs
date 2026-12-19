@@ -27,14 +27,16 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Location};
 
+use super::anonymous::LiftedChild;
 use super::fit::{field_value_type, is_atomic_field, not_null, nullable, window_value};
 use super::node::RefRead;
 use super::{BOOL, Fact, Read, Typer};
 use crate::hir::{
-    EndpointOperation, Expr, ExprKind, Hook, LabelValue, LocalId, PackEndpointSelection, PackKey,
-    ValueCategory,
+    EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
+    PackKey, ValueCategory,
 };
 
+use crate::program::LocalKind;
 use crate::types::{ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
@@ -590,13 +592,92 @@ impl Typer<'_> {
             }
             Some(Child::Named(path)) => {
                 let whole = read_whole_all_valid(&value.ty);
-                self.admit_child(path, node, value.at, whole);
-                Expr {
+                let read = Expr {
                     ty: child_payload_type(&value.ty),
                     ..value
+                };
+                if let Some(input) = self.lift_child(&path, whole, &read) {
+                    return Expr {
+                        kind: ExprKind::Local(input),
+                        ..read
+                    };
                 }
+                self.admit_child(path, node, read.at, whole);
+                read
             }
         }
+    }
+
+    /// The input of a direct call's body that gives it the child `path`
+    /// of an enclosing hook's input, `read` where the call is (TIME-1).
+    /// The call then reads the child, and not the whole input, which a
+    /// closed body is given as a value and `all_valid` admits alone: a
+    /// quote whose `ask` has not ticked is no value, and its `bid`
+    /// is. `None` where the read is not a direct call's, is of a child
+    /// the hook has not admitted before the call (a test in the body
+    /// admits it there, not at the call), or is a pack's.
+    pub(super) fn lift_child(
+        &mut self,
+        path: &ChildPath,
+        whole: bool,
+        read: &Expr,
+    ) -> Option<LocalId> {
+        let first = self.env.anonymous.as_ref()?.first_local;
+        let lift = self.anonymous_flow.as_mut()?.lift.as_mut()?;
+        if path.input >= first || path.entry.is_some() {
+            return None;
+        }
+        // ERR-14: a read through an alias of the body, `let x = q.bid`, is
+        // the body's to make, with its endpoint of the input.
+        let mut outer = true;
+        read.walk(&mut |part| {
+            if let ExprKind::Local(local)
+            | ExprKind::BoundChild(local)
+            | ExprKind::EndpointOf(local) = part.kind
+            {
+                outer &= local < first;
+            }
+        });
+        if !outer {
+            return None;
+        }
+        let admitted = if whole {
+            lift.facts.contains(&Fact::AllValid(path.clone()))
+        } else {
+            lift.facts.contains(&Fact::ChildValid(path.clone()))
+                || lift.facts.contains(&Fact::AllValid(path.parent()))
+        };
+        if !admitted {
+            return None;
+        }
+        if let Some(known) = lift.reads.iter().find(|known| known.path == *path) {
+            return Some(known.input);
+        }
+        let mut name = format!("child_{}", lift.reads.len());
+        while self.flow.locals.iter().any(|local| local.name == name) {
+            name.push('_');
+        }
+        let input = self.flow.locals.len();
+        self.flow.locals.push(Local {
+            name,
+            at: read.at,
+            kind: LocalKind::Parameter,
+            ty: read.ty.clone(),
+            category: ValueCategory::Value,
+        });
+        self.flow.assigned.push(true);
+        self.anonymous_flow
+            .as_mut()?
+            .lift
+            .as_mut()?
+            .reads
+            .push(LiftedChild {
+                path: path.clone(),
+                whole,
+                input,
+                read: read.clone(),
+            });
+        Some(input)
     }
 
     /// Reports the read of the child `path`, written at `node` and

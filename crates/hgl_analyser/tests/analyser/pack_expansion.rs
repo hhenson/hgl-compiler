@@ -363,7 +363,7 @@ fn a_pattern_binds_its_other_generics_once_the_pack_is_known() {
     // GEN-31 (proposed) condition 2: `U` binds from the pattern though an
     // earlier argument bound the pack.
     accepts(
-        "const fn second<...Ts, U>(xs: tuple<...Ts>, ys: tuple<...Pair<Ts, U>>) -> U => ys[0].second
+        "const fn second<...Ts{1}, U>(xs: tuple<...Ts>, ys: tuple<...Pair<Ts, U>>) -> U => ys[0].second
 test t {
     let flag: bool = second((1,), (Pair<i64, bool>(first: 1, second: true),))
 }",
@@ -481,5 +481,427 @@ const fn f<...Ts{1}>(value: Sized<...Pair<Ts, i64>>) -> bool => true"
         )
         .0,
         "type/generic.argument_kind"
+    );
+}
+
+/// The codes of the findings of `source` after the declarations.
+fn codes(source: &str) -> Vec<String> {
+    let checked = common::module(&format!("{DECLARATIONS}{source}"));
+    checked.findings.iter().map(|f| f.code.clone()).collect()
+}
+
+#[test]
+fn r6_1_a_forwarded_pack_keeps_the_parameters_bounds() {
+    // GEN-10c, GEN-29a: the callee's own `...Ts{2}` still holds.
+    let declared = "const fn two<...Ts>(items: ...Ts{2}) -> i64 => 0\n";
+    rejects_with(
+        &format!("{declared}const fn f<...Us{{1}}>(xs: tuple<...Us>) -> i64 => two<...Us>(xs[0])"),
+        "type/pack.cardinality",
+    );
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => two<...Us>(xs[0], xs[1])"
+    ));
+    // Bounds that leave no count are the parameter's own (GEN-10), not
+    // those of arguments written out for a caller's pack.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}const fn narrow<...Ts{{0:2}}>(items: ...Ts{{3}}) -> i64 => 0
+test t {{ assert narrow(1, 2, 3) == 0 }}"
+    ));
+    let rules: Vec<_> = checked
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "type/pack.cardinality")
+        .map(|finding| finding.rule)
+        .collect();
+    assert!(
+        !rules.is_empty() && !rules.contains(&"GEN-29"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_2_an_index_counts_a_pattern_as_its_types() {
+    // GEN-30, EXPR-7: `tuple<...list<Ts>, str>` under `Ts{2}` has the
+    // `str` at index 2.
+    accepts("const fn f<...Ts{2}>(xs: tuple<...list<Ts>, str>) -> str => xs[2]");
+    rejects_with(
+        "const fn f<...Ts{2}>(xs: tuple<...list<Ts>, str>) -> str => xs[1]",
+        "type/type.mismatch",
+    );
+    rejects_with(
+        "const fn f<...Ts{2}>(xs: tuple<...list<Ts>, str>) -> str => xs[0]",
+        "type/type.mismatch",
+    );
+}
+
+#[test]
+fn r6_3_an_inferred_capture_of_a_pattern_counts_its_types() {
+    // GEN-10, GEN-30: `tuple<...list<Us>>` under `Us{2}` is two types.
+    let declared = "const fn one<...Ts{1}>(xs: tuple<...Ts>) -> bool => true\n";
+    assert!(
+        !codes(&format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...list<Us>>) -> bool => one(xs)"
+        ))
+        .is_empty()
+    );
+    accepts(&format!(
+        "{declared}const fn f<...Us{{1}}>(xs: tuple<...list<Us>>) -> bool => one(xs)"
+    ));
+}
+
+#[test]
+fn r6_4_a_forwarded_named_pack_is_counted() {
+    // GEN-32: the tuple decides two types, and no named argument is given.
+    let declared =
+        "const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool => true\n";
+    rejects_with(
+        &format!("{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs)"),
+        "type/pack.cardinality",
+    );
+    // Each named argument has the type at its place, and keeps its key.
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], side: xs[1])"
+    ));
+    rejects_with(
+        &format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[1], side: xs[0])"
+        ),
+        "type/type.mismatch",
+    );
+}
+
+#[test]
+fn r6_5_an_operator_written_pack_reaches_fixed_inputs() {
+    // GEN-8, GEN-29: `op<...Us>(())` under `Us{2}` gives `()` for a
+    // `tuple<Us[0], Us[1]>`.
+    let declared = "operator op<...Ts>(xs: tuple<...Ts>) -> bool
+impl const fn op<...Ts>(xs: tuple<...Ts>) -> bool => true
+";
+    assert!(
+        !codes(&format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => op<...Us>(())"
+        ))
+        .is_empty()
+    );
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => op<...Us>(xs)"
+    ));
+}
+
+#[test]
+fn r6_6_a_pattern_binds_from_a_pattern() {
+    // GEN-31: `tuple<...list<Us>>` matched with `tuple<...list<Ts>>`.
+    accepts(
+        "const fn columns<...Ts>(value: tuple<...list<Ts>>) -> bool => true
+const fn f<...Us>(xs: tuple<...list<Us>>) -> bool => columns(xs)",
+    );
+}
+
+#[test]
+fn r6_7_a_field_of_a_forwarded_struct_keeps_its_pattern() {
+    // GEN-30: `Columns<...Us>.cells` is `tuple<...list<Us>>`.
+    accepts(
+        "struct Columns<...Ts> {
+    cells: tuple<...list<Ts>>
+}
+const fn f<...Us>(row: Columns<...Us>) -> tuple<...list<Us>> => row.cells",
+    );
+}
+
+#[test]
+fn r6_8_a_construction_takes_the_pack_its_field_binds() {
+    // GEN-31, GEN-2: `Columns(cells: ([1], ["a"]))` is `Columns<i64, str>`.
+    accepts(
+        "struct Columns<...Ts> {
+    cells: tuple<...list<Ts>>
+}
+test t {
+    let c = Columns(cells: ([1], [\"a\"]))
+    let typed: Columns<i64, str> = c
+    let e = Columns(cells: ())
+    let none: tuple<> = e.cells
+}",
+    );
+}
+
+#[test]
+fn r6_9_a_fixed_pair_is_more_specific_than_a_pattern() {
+    // GEN-5: `tuple<A, B>` before `tuple<...list<Ts>>` for two lists.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}operator pick<T>(value: T) -> str
+impl const fn pick<...Ts>(value: tuple<...list<Ts>>) -> str => \"pattern\"
+impl const fn pick<A, B>(value: tuple<A, B>) -> str => \"pair\"
+const fn choices() -> str => pick(([1], [\"a\"]))"
+    ));
+    assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(common::selected(&checked, "choices"), ["pick(tuple<A, B>)"]);
+}
+
+#[test]
+fn r6_10_a_selected_value_member_takes_no_expansion() {
+    // FN-4, GEN-29: value code selects `pick<T>`, which has no pack.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}fn pick<...Ts>(x: tuple<...Ts>) -> bool => true
+const fn pick<T>(x: T) -> bool => true
+const fn f<...Us>(xs: tuple<...Us>) -> bool => pick<...Us>(1)"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/generic.argument_count" && f.primary == "..."),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_12_repeated_pack_arities_are_correlated() {
+    // GEN-10d condition 4: `Three<...list<Ts>, ...Ts>` gives 2n arguments.
+    rejects_with(
+        "struct Three<A, B, C> {
+    a: A
+    b: B
+    c: C
+}
+const fn f<...Ts>(x: Three<...list<Ts>, ...Ts>) -> bool => true",
+        "type/generic.argument_count",
+    );
+    // Two of each type for four arguments is a pack of two.
+    accepts(
+        "struct Four<A, B, C, D> {
+    a: A
+    b: B
+    c: C
+    d: D
+}
+const fn f<...Ts>(x: Four<...list<Ts>, ...Ts>) -> bool => true",
+    );
+}
+
+#[test]
+fn r6_13_an_inner_expansion_of_the_pattern_pack_is_whole() {
+    // GEN-30 condition 2: in `tuple<...tuple<Ts, ...Ts>>` the inner `...Ts`
+    // is every type, after the one the pattern is written for.
+    accepts(
+        "const fn g<...Ts>(x: tuple<...Ts>, y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g((1, \"a\"), ((1, 2, \"b\"), (\"a\", 3, \"c\"))) }",
+    );
+    assert!(
+        !codes(
+            "const fn g<...Ts>(x: tuple<...Ts>, y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g((1, \"a\"), ((1, 1), (\"a\", \"a\"))) }"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn r6_11_a_nested_expansion_is_weighed_whole() {
+    // GEN-10, GEN-30: `tuple<...tuple<Ts, ...Ts>>` holds every type of the
+    // pack once for each of them. For 101 types it is past the type-size
+    // bound, and the field has no type, where for 3 it has one.
+    let field = |count: usize| {
+        let types = vec!["i64"; count].join(", ");
+        common::module(&format!(
+            "{DECLARATIONS}struct Square<...Ts> {{
+    cells: tuple<...tuple<Ts, ...Ts>>
+}}
+const fn f(s: Square<{types}>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+        ))
+    };
+    let small = field(3);
+    assert!(
+        small
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        small.report
+    );
+    let large = field(101);
+    assert!(
+        !large
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        large.report.chars().take(2000).collect::<String>()
+    );
+}
+
+#[test]
+fn r6_r2_3_an_inferred_pattern_capture_keeps_its_type_and_requirements() {
+    // GEN-7, GEN-30: `echo(xs)` for `xs: tuple<...list<Us>>` is that tuple,
+    // and the callee's requirements are proved for `list<Us>`.
+    let wrapper = "const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> tuple<...list<Us>> {
+    let copy = echo(xs)
+    return copy
+}";
+    accepts(wrapper);
+    rejects_with(
+        "const fn f<...Us{2}>(xs: tuple<...list<Us>>) -> bool {
+    let copy: i64 = echo(xs)
+    return true
+}",
+        "type/type.mismatch",
+    );
+    let structures = "const fn structures<...Ts>(x: tuple<...Ts>) -> bool requires each T in types(Ts) { T in struct } => true\n";
+    rejects_with(
+        &format!(
+            "{structures}const fn f<...Us{{2}}>(xs: tuple<...list<Us>>) -> bool => structures(xs)"
+        ),
+        "constraint/requires.unmet",
+    );
+    // The pattern's type is tested at each of the source's types: a
+    // `Pair<Us, i64>` is a struct, and no type of `Us{0}` is tested
+    // (GEN-7, GEN-10a).
+    accepts(&format!(
+        "{structures}const fn f<...Us{{2}}>(xs: tuple<...Pair<Us, i64>>) -> bool => structures(xs)"
+    ));
+    accepts(&format!(
+        "{structures}const fn f<...Us{{0}}>(xs: tuple<...list<Us>>) -> bool => structures(xs)"
+    ));
+}
+
+#[test]
+fn r6_r2_4_a_forwarded_named_pack_keeps_its_keys() {
+    // GEN-32: the keys `size` and `side` hold when the wrapper is
+    // specialised, and the callee's requirement on them is rechecked.
+    let declared = "const fn named<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires any k in arg_keys(Ks) { k == \"side\" } => true
+";
+    accepts(&format!(
+        "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], side: xs[1])
+test t {{ assert f((1, \"a\")) }}"
+    ));
+    rejects_with(
+        &format!(
+            "{declared}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> bool => named(xs, size: xs[0], width: xs[1])
+test t {{ assert f((1, \"a\")) }}"
+        ),
+        "constraint/requires.unmet",
+    );
+}
+
+#[test]
+fn r6_r2_10_runtime_code_checks_the_member_it_selects() {
+    // FN-4, GEN-29: in a `when` block `pick<...Us>(1)` selects the value
+    // member, which has no pack.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}fn pick<...Ts>(x: tuple<...Ts>) -> bool => true
+const fn pick<T>(x: T) -> bool => true
+fn f<...Us>(xs: tuple<...Us>) -> bool {{
+    when {{ return pick<...Us>(1) }}
+}}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/generic.argument_count" && f.primary == "..."),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_r2_10_composition_keeps_the_temporal_member() {
+    // FN-4, GEN-29: composition selects `pick<...Ts>` for a connection,
+    // which takes the expansion.
+    accepts(
+        "fn pick<...Ts>(x: tuple<...Ts>) -> bool => true
+const fn pick<T>(x: T) -> bool => true
+fn f<...Us>(xs: tuple<...Us>) -> bool => pick<...Us>(xs)",
+    );
+}
+
+#[test]
+fn r6_r2_11_a_projected_member_is_weighed_at_each_expansion() {
+    // GEN-10, GEN-30: `Ts[key]` is written once for each type of the
+    // pack. With key 0, a first type of 200 `i64`s and 59 more types, the
+    // field weighs past the type-size bound and has no type.
+    let wide = vec!["i64"; 200].join(", ");
+    let rest = vec!["i64"; 59].join(", ");
+    let checked = common::module(&format!(
+        "{DECLARATIONS}struct Wide<const key: i64, ...Ts> {{
+    cells: tuple<...tuple<Ts, Ts[key]>>
+}}
+const fn f(s: Wide<0, tuple<{wide}>, {rest}>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+    ));
+    assert!(
+        !checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        checked.report.chars().take(2000).collect::<String>()
+    );
+    // A small pack still has its type.
+    let checked = common::module(&format!(
+        "{DECLARATIONS}struct Wide<const key: i64, ...Ts> {{
+    cells: tuple<...tuple<Ts, Ts[key]>>
+}}
+const fn f(s: Wide<0, i64, str>) -> bool {{
+    let c: tuple<> = s.cells
+    return true
+}}"
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|f| f.code == "type/type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
+#[test]
+fn r6_r2_13_an_inner_expansion_is_whole_when_only_the_pattern_binds() {
+    // GEN-30 condition 2, GEN-31: with no other parameter, the pattern
+    // `tuple<Ts, ...Ts>` alone binds `Ts` as `i64, str`.
+    accepts(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g(((1, 2, \"b\"), (\"a\", 3, \"c\"))) }",
+    );
+    accepts(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> tuple<...Ts>? => null
+const fn h() -> bool {
+    let typed: tuple<i64, str>? = g(((1, 2, \"b\"), (\"a\", 3, \"c\")))
+    return true
+}",
+    );
+    rejects_with(
+        "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> tuple<...Ts>? => null
+const fn h() -> bool {
+    let n: i64? = g(((1, 2, \"b\"), (\"a\", 3, \"c\")))
+    return true
+}",
+        "type/type.mismatch",
+    );
+    // Inference weighs the inner expansions as it writes them: three
+    // nested ones over 22 types are past the type-size bound, and a flat
+    // tuple of integers matches none of them.
+    let flat = vec!["1"; 22].join(", ");
+    let checked = common::module(&format!(
+        "{DECLARATIONS}const fn g<...Ts>(y: tuple<...tuple<Ts, ...tuple<Ts, ...tuple<Ts, ...Ts>>>>) -> bool => true
+test t {{ assert g(({flat})) }}"
+    ));
+    assert!(checked.rejected, "{}", checked.report);
+    // Each inner tuple holds every type of the pack after its own.
+    assert!(
+        !codes(
+            "const fn g<...Ts>(y: tuple<...tuple<Ts, ...Ts>>) -> bool => true
+test t { assert g(((1, 1), (\"a\", \"a\"))) }"
+        )
+        .is_empty()
     );
 }

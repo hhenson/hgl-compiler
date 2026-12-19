@@ -45,6 +45,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let at = Location::new(self.env.file, span);
+        self.symbol_tokens.insert(node.at(), at);
         match identity {
             CoreName::Unary(UnaryOperator::Not) => {
                 let operator = UnaryOperator::Not;
@@ -263,6 +264,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         };
         let operator_at = Location::new(self.env.file, span);
+        self.symbol_tokens.insert(node.at(), operator_at);
         if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
             // Configuration of these is for the pass that reads them
             // through core's `and_` and `or_`.
@@ -1184,7 +1186,12 @@ impl<'a> Typer<'a> {
                     );
                 }
                 self.note_equality((**payload).clone());
-                self.check_parts(ty, symbol.at);
+                // GEN-5, FN-17: not while an enclosing call's candidates
+                // are ranked; the selected reading checks it, a kept
+                // lambda's replay included.
+                if !self.modes.defer_parts {
+                    self.check_parts(ty, symbol.at);
+                }
             }
             if left == right {
                 break;

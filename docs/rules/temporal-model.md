@@ -137,7 +137,7 @@ analyser: partial
 transpiler: partial
 
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
-- A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). Such a read keeps a multiply written set or dictionary result unstaged. A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
+- A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
@@ -155,11 +155,16 @@ transpiler: partial
   valid dictionary is silent (hgraph#2009). Direct invalidation can wake
   subscribers before writes settle (hgraph#2198).
 - Written directly too: a dictionary of other values (nullable, list or tuple values among
-  them), a `ref` result, a result no evaluation writes twice, and one a handler reads other
-  than through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
-  `invalidate`, such as the whole output.
-- Otherwise a multiply written set or dictionary of sets, atomic structs or
-  dictionaries (nested leaves of scalars, sets or atomic structs) stages whole
+  them), a `ref` result, a result with fewer than two potential writes counted across the
+  selected `when` handlers, and one whose `when` conditions or bodies use `out` other than
+  through `valid`, `all_valid`, `modified`, `last_modified`, `delta_value` and
+  `invalidate`, such as a whole dictionary read. The count is static, the most writes
+  along one path through the handlers: mutually exclusive handlers add their writes where a
+  path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
+  ends its path, so two handlers that each only return count one. A read in `stop` changes
+  neither.
+- Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
+  leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
   can tick on set cancellation (hgraph#2188), retain withdrawn inner keys on
   nested restore or tick on restoring an empty child (#1070, #1812).

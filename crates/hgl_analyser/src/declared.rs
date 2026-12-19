@@ -469,16 +469,22 @@ pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) ->
 type PackMember<'a> = dyn Fn(Location, &str, &Constant) -> Option<Type> + 'a;
 
 /// Replace generic parameters with their bound arguments throughout a type.
+///
+/// `pack` gives the types of a type pack, which `...Ts` among a tuple's
+/// elements or a struct's arguments spreads. `single` is the pack whose
+/// pattern is being written for one of its types (GEN-30): its lone name
+/// is that one type, which `map` gives, and only an expansion written
+/// inside the pattern, `...Ts`, spreads it.
 fn substitute(
     ty: &Type,
     map: &[(Location, &Argument)],
     member: &PackMember<'_>,
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
-    applications: bool,
+    single: Option<Location>,
     resolve: Option<&QueryResolver<'_>>,
 ) -> Type {
     // `Box::new` puts the substituted part where a `Box<Type>` points.
-    let part = |inner: &Type| Box::new(substitute(inner, map, member, pack, applications, resolve));
+    let part = |inner: &Type| Box::new(substitute(inner, map, member, pack, single, resolve));
     // The constant given for the generic value parameter declared at
     // `at`, where `map` gives one.
     let given = |at: Location| {
@@ -548,7 +554,7 @@ fn substitute(
                 .iter()
                 .flat_map(|argument| {
                     let expanded = match argument {
-                        Argument::Type(Type::Parameter { at, .. }) if applications => {
+                        Argument::Type(Type::Parameter { at, .. }) if single != Some(*at) => {
                             pack(*at).map(spread)
                         }
                         // GEN-30: a pattern is written once for each type.
@@ -565,14 +571,9 @@ fn substitute(
                         _ => None,
                     };
                     let single = expanded.is_none().then(|| match argument {
-                        Argument::Type(argument) => Argument::Type(substitute(
-                            argument,
-                            map,
-                            member,
-                            pack,
-                            applications,
-                            resolve,
-                        )),
+                        Argument::Type(argument) => {
+                            Argument::Type(substitute(argument, map, member, pack, single, resolve))
+                        }
                         Argument::Constant(argument) => Argument::Constant(constant(argument)),
                         Argument::NoResult => Argument::NoResult,
                     });
@@ -589,6 +590,7 @@ fn substitute(
                 .iter()
                 .flat_map(|element| {
                     if let Type::Parameter { at, .. } = element
+                        && single != Some(*at)
                         && let Some(types) = pack(*at)
                     {
                         return spread(types);
@@ -602,19 +604,12 @@ fn substitute(
                             .map(|ty| expanded_each(pattern, *at, ty, map, member, pack, resolve))
                             .collect();
                     }
-                    vec![substitute(
-                        element,
-                        map,
-                        member,
-                        pack,
-                        applications,
-                        resolve,
-                    )]
+                    vec![substitute(element, map, member, pack, single, resolve)]
                 })
                 .collect(),
         ),
         Type::List { element, size } => Type::list(
-            substitute(element, map, member, pack, applications, resolve),
+            substitute(element, map, member, pack, single, resolve),
             size.as_ref().map(constant),
         ),
         Type::Set(inner) => Type::Set(part(inner)),
@@ -653,7 +648,7 @@ fn substitute(
             let mut function = function.as_ref().clone();
             for parameter in &mut function.parameters {
                 let ty = parameter.ty_mut();
-                *ty = substitute(ty, map, member, pack, applications, resolve);
+                *ty = substitute(ty, map, member, pack, single, resolve);
             }
             // GEN-1: only an unresolved result-only parameter can learn
             // the absence of a result. Another type parameter is a binding.
@@ -665,14 +660,12 @@ fn substitute(
                 _ => false,
             };
             function.result = bind_result(function.result.as_ref(), map)
-                .map(|ty| substitute(ty, map, member, pack, applications, resolve));
+                .map(|ty| substitute(ty, map, member, pack, single, resolve));
             Type::Function(Box::new(function))
         }
         // TYPE-16: "In a generic declaration it stays as written until
         // T is known", and is then what the table gives for that T.
-        Type::Delta(inner) => {
-            Type::delta(substitute(inner, map, member, pack, applications, resolve))
-        }
+        Type::Delta(inner) => Type::delta(substitute(inner, map, member, pack, single, resolve)),
         // TST-5: a tuple's trace cell names its T (`Type::trace_cell`),
         // which the tuple's delta formed again would not. A generic
         // target's parameter that is a tuple naming a parameter,
@@ -685,17 +678,17 @@ fn substitute(
         Type::Trace { cell, style } => {
             let cell = match &**cell {
                 Type::Delta(of) if matches!(**of, Type::Tuple(_)) => {
-                    Type::trace_cell(substitute(of, map, member, pack, applications, resolve))
+                    Type::trace_cell(substitute(of, map, member, pack, single, resolve))
                 }
                 own if names_parameter(own) => {
-                    match substitute(own, map, member, pack, applications, resolve) {
+                    match substitute(own, map, member, pack, single, resolve) {
                         of @ (Type::Tuple(_) | Type::Atomic(_) | Type::RollingWindow { .. }) => {
                             Type::trace_cell(of)
                         }
                         other => other,
                     }
                 }
-                other => substitute(other, map, member, pack, applications, resolve),
+                other => substitute(other, map, member, pack, single, resolve),
             };
             Type::Trace {
                 cell: Box::new(cell),
@@ -704,12 +697,10 @@ fn substitute(
         }
         // TYPE-14: "either a T or null". A `T?` whose T is given a
         // nullable type is that type.
-        Type::Nullable(inner) => {
-            match substitute(inner, map, member, pack, applications, resolve) {
-                inner @ Type::Nullable(_) => inner,
-                inner => Type::Nullable(Box::new(inner)),
-            }
-        }
+        Type::Nullable(inner) => match substitute(inner, map, member, pack, single, resolve) {
+            inner @ Type::Nullable(_) => inner,
+            inner => Type::Nullable(Box::new(inner)),
+        },
         Type::TypeValue
         | Type::Scalar(_)
         | Type::Signal
@@ -738,10 +729,35 @@ fn expanded(
         .map(|each| (at, each))
         .chain(map.iter().copied().filter(|(declared, _)| *declared != at))
         .collect();
-    // The pack's parameter is one type inside the pattern, and is not
-    // spread there.
-    let inner = |declared: Location| if declared == at { None } else { pack(declared) };
-    substitute(pattern, &map, member, &inner, true, resolve)
+    // The pack's lone name is one type inside the pattern; an expansion
+    // written inside it, `...Ts`, is every type (GEN-30, condition 2).
+    substitute(pattern, &map, member, pack, Some(at), resolve)
+}
+
+/// GEN-30: `pattern`, the pattern of an expansion of the pack at `at`,
+/// written for `each`, one of its types: `list<Ts>` for `Ts[1]` is
+/// `list<Ts[1]>`. An expansion written inside the pattern stays one.
+pub(crate) fn expand_pattern(pattern: &Type, at: Location, each: &Type) -> Type {
+    expanded(
+        pattern,
+        at,
+        Some(each),
+        &[],
+        &|_, _, _| None,
+        &|_| None,
+        None,
+    )
+}
+
+/// GEN-30, condition 2: `pattern`, the pattern of an expansion of the pack
+/// at `at`, with each expansion of that pack written inside it, `...Ts`,
+/// as `types`, every type of the pack. The lone `Ts` stays one type.
+/// `None` where that is past the type-size bound, [`WEIGHT`]: it is
+/// weighed before it is made (GEN-10).
+pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Option<Type> {
+    let pack = |pack: Location| (pack == at).then(|| types.to_vec());
+    (substituted_weight(pattern, &[], &pack, Some((at, 1))) <= WEIGHT)
+        .then(|| substitute(pattern, &[], &|_, _, _| None, &pack, Some(at), None))
 }
 
 /// GEN-10, GEN-10d and GEN-30: whether `part` spreads the pack declared
@@ -1110,9 +1126,42 @@ impl Program {
             ty,
             &binding.map,
             &indexed,
-            &|parameter| (parameter == pack.at).then(|| pack.types.clone()),
+            &|parameter| (parameter == pack.at).then(|| self.passed_on(&pack.types)),
             bound,
         ))
+    }
+
+    /// GEN-30 (proposed): the types a struct's pack takes, where a pack of
+    /// another declaration passed on among them, `...Us`, stands as its own
+    /// expansion, so that a pattern written for it stays an expansion of
+    /// it: `Columns<...Us>`'s `tuple<...list<Ts>>` is `tuple<...list<Us>>`.
+    fn passed_on(&self, types: &[Type]) -> Vec<Type> {
+        types
+            .iter()
+            .map(|ty| match ty {
+                Type::Parameter { at, .. } if self.is_type_pack(*at) => Type::Expansion {
+                    pack: *at,
+                    pattern: Box::new(ty.clone()),
+                },
+                other => other.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether the generic parameter declared at `at` is a type pack.
+    pub(crate) fn is_type_pack(&self, at: Location) -> bool {
+        self.modules
+            .iter()
+            .flat_map(|module| &module.details)
+            .find_map(|detail| {
+                let generics = match detail {
+                    Detail::Callable(signature) => &signature.generics,
+                    Detail::Struct(structure) => &structure.generics,
+                    _ => return None,
+                };
+                generics.iter().find(|generic| generic.at == at)
+            })
+            .is_some_and(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
     }
 
     /// Specialize a declared type, including cold queries whose overload is
@@ -1129,7 +1178,7 @@ impl Program {
         // TYPE-18: the first dependent query can occur in a body, after
         // the declaration pass has finished looking for layout queries.
         if crate::constant::type_has_instance_query(&ty) {
-            substitute(&ty, &[], &|_, _, _| None, &|_| None, false, Some(resolve))
+            substitute(&ty, &[], &|_, _, _| None, &|_| None, None, Some(resolve))
         } else {
             ty
         }
@@ -1224,11 +1273,14 @@ pub(crate) fn substitute_with_packs(
     pack_weight: usize,
 ) -> Type {
     let heaviest = heaviest_substituted(ty, map);
-    if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT {
+    if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT
+        || substituted_weight(ty, map, pack, None) > WEIGHT
+    {
+        note_size_failure();
         return Type::Unknown;
     }
     // GEN-10d: a struct's arguments take a pack as a tuple's elements do.
-    substitute(ty, map, member, pack, true, None)
+    substitute(ty, map, member, pack, None, None)
 }
 
 /// TYPE-18: project stored field types, including forwarded generic type
@@ -1242,8 +1294,147 @@ pub(crate) fn substitute_storage(
     pack_weight: usize,
 ) -> Option<Type> {
     let heaviest = heaviest_substituted(ty, map);
-    (weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT)
-        .then(|| substitute(ty, map, member, pack, true, None))
+    let within = weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT
+        && substituted_weight(ty, map, pack, None) <= WEIGHT;
+    if !within {
+        note_size_failure();
+    }
+    within.then(|| substitute(ty, map, member, pack, None, None))
+}
+
+thread_local! {
+    /// How many substitutions have been refused for weight on this thread
+    /// ([`size_failures`]).
+    static SIZE_FAILURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a substitution refused for weight: it gives an unknown type,
+/// and what is told with it is not told (GEN-13d).
+fn note_size_failure() {
+    SIZE_FAILURES.with(|count| count.set(count.get().wrapping_add(1)));
+}
+
+/// How many substitutions have been refused for weight on this thread,
+/// so far: a count taken before and after a piece of work says whether
+/// it met the bound, and so did not tell what it was asked (GEN-13d).
+pub(crate) fn size_failures() -> u64 {
+    SIZE_FAILURES.with(std::cell::Cell::get)
+}
+
+/// GEN-10, GEN-30: how much `ty` weighs with `map` and `pack` in place, as
+/// [`weight`] counts the type [`substitute`] would make, without making
+/// it. An expansion is counted once for each type of its pack, so that
+/// `tuple<...tuple<As, ...Bs>>` counts every `Bs` once for each `As`.
+/// `single` is a pack written for one of its types, with that type's
+/// weight. The count stops a little past [`WEIGHT`], so that a type far
+/// past the bound costs no more to weigh than one at it.
+fn substituted_weight(
+    ty: &Type,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    single: Option<(Location, usize)>,
+) -> usize {
+    let own = |ty: &Type| substituted_weight(ty, map, pack, single);
+    // Each sum stops once it is past the bound.
+    let sum = |parts: &mut dyn Iterator<Item = usize>| {
+        let mut total = 1usize;
+        for part in parts {
+            total = total.saturating_add(part);
+            if total > WEIGHT {
+                break;
+            }
+        }
+        total
+    };
+    // What an element of a tuple or an argument of a struct weighs: the
+    // types a pack spreads there, or the one type.
+    let spread = |element: &Type| -> usize {
+        let spread_of = |at: Location, each: &dyn Fn(&Type) -> usize| {
+            pack(at).map(|types| sum(&mut types.iter().map(each)).saturating_sub(1))
+        };
+        let spread = match element {
+            Type::Parameter { at, .. } if single.is_none_or(|(one, _)| one != *at) => {
+                spread_of(*at, &weight)
+            }
+            Type::Expansion { pack: at, pattern } => spread_of(*at, &|each: &Type| {
+                substituted_weight(pattern, map, pack, Some((*at, weight(each))))
+            }),
+            _ => None,
+        };
+        spread.unwrap_or_else(|| own(element))
+    };
+    match ty {
+        Type::Parameter { at, .. } => match single {
+            Some((one, each)) if one == *at => each,
+            _ => map
+                .iter()
+                .find(|(declared, _)| declared == at)
+                .map_or(1, |(_, argument)| argument_weight(argument)),
+        },
+        Type::Named { arguments, .. } => {
+            sum(&mut arguments.iter().map(|argument| match argument {
+                Argument::Type(ty) => spread(ty),
+                other => argument_weight(other),
+            }))
+        }
+        Type::Tuple(elements) => sum(&mut elements.iter().map(spread)),
+        Type::List { element, .. } => sum(&mut std::iter::once(own(element))),
+        Type::Set(inner)
+        | Type::Endpoint(inner)
+        | Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Trace { cell: inner, .. }
+        | Type::Nullable(inner)
+        | Type::StripNull(inner)
+        | Type::Expansion { pattern: inner, .. }
+        | Type::RollingWindow { value: inner, .. } => sum(&mut std::iter::once(own(inner))),
+        Type::Dict {
+            key: first,
+            value: second,
+        }
+        | Type::Result {
+            value: first,
+            error: second,
+        } => sum(&mut [own(first), own(second)].into_iter()),
+        Type::Function(function) => sum(&mut function
+            .parameters
+            .iter()
+            .map(|parameter| own(parameter.ty()))
+            .chain(function.result.as_ref().map(own))),
+        // GEN-17: `Ts[key]` written in an expansion's pattern weighs as
+        // the member it projects, at each type of the expansion. A key not
+        // yet known is charged the heaviest member. Elsewhere the member is
+        // charged by the caller's bound.
+        Type::PackMember { pack: at, key, .. } if single.is_some() => {
+            pack(*at).map_or(1, |types| {
+                let position = match &key.value {
+                    ConstantValue::Parameter { at, .. } => map
+                        .iter()
+                        .find(|(declared, _)| declared == at)
+                        .and_then(|(_, argument)| match argument {
+                            Argument::Constant(constant) => Some(&constant.value),
+                            _ => None,
+                        }),
+                    value => Some(value),
+                }
+                .and_then(|value| match value {
+                    ConstantValue::Int(position) => usize::try_from(*position).ok(),
+                    _ => None,
+                });
+                match position {
+                    Some(position) => types.get(position).map_or(1, weight),
+                    None => types.iter().map(weight).max().unwrap_or(1),
+                }
+            })
+        }
+        Type::TypeValue
+        | Type::Scalar(_)
+        | Type::PackMember { .. }
+        | Type::Signal
+        | Type::Error
+        | Type::ErrorContext
+        | Type::Unknown => 1,
+    }
 }
 
 /// TYPE-4: "A field is optional when its type is nullable, `T?`, or an
@@ -2860,7 +3051,7 @@ fn opened(ty: &Type) -> Type {
     if map.is_empty() {
         return ty.clone();
     }
-    substitute(ty, &map, &|_, _, _| None, &|_| None, false, None)
+    substitute(ty, &map, &|_, _, _| None, &|_| None, None, None)
 }
 
 #[derive(Clone, Copy)]
