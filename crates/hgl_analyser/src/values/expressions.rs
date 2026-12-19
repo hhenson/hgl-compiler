@@ -1011,9 +1011,10 @@ impl<'a> Typer<'a> {
         // with it is not followed."
         if self.modes.hook == Some(Hook::Start)
             && self.capability(local).is_some_and(|capability| {
-                let injected = &self.flow.locals[capability];
-                injected.kind == LocalKind::Inject
-                    && matches!(injected.name.as_str(), "scheduler" | "alarm")
+                matches!(
+                    self.flow.locals[capability].kind,
+                    LocalKind::Inject(injected) if injected.is_timer()
+                )
             })
         {
             self.flow.driven = true;

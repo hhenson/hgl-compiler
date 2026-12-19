@@ -585,7 +585,7 @@ impl<'a> Typer<'a> {
             | LocalKind::Var
             | LocalKind::State
             | LocalKind::Cache
-            | LocalKind::Inject => true,
+            | LocalKind::Inject(_) => true,
             _ => false,
         }
     }

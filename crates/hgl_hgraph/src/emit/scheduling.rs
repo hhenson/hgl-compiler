@@ -33,7 +33,8 @@ use hgl_analyser::hir::{
     Body, Callee, EndpointOperation, Expr, ExprKind, Hook, Stmt, walk_statements,
 };
 use hgl_analyser::{
-    DeclarationKind, Detail, LocalKind, Program, Role as DeclarationRole, Scalar, Signature, Type,
+    DeclarationKind, Detail, Injectable, LocalKind, Program, Role as DeclarationRole, Scalar,
+    Signature, Type,
 };
 use hgl_lower::instances::Instances;
 use hgl_lower::nodes::{Handler, Timer};
@@ -255,7 +256,7 @@ impl Family for Scheduling {
             // to it for the resumption it is read in.
             ExprKind::Local(local)
                 if emitter.kind() == Some(Kind::Source)
-                    && scope.body.locals[*local].kind == LocalKind::Inject =>
+                    && matches!(scope.body.locals[*local].kind, LocalKind::Inject(_)) =>
             {
                 scope.read = true;
                 Some(format!("{SLOT}.{}.get()", scope.local(*local)))
@@ -268,8 +269,8 @@ impl Family for Scheduling {
 /// The capability `inject name` binds where it is the scheduler or the
 /// alarm (TIME-8), as the hook's hgraph view of it and the library's
 /// type made from that (`capabilities.h`). `None` for any other name.
-pub(super) fn capability(name: &str) -> Option<(&'static str, &'static str)> {
-    Some(match Timer::of(name)? {
+pub(super) fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
+    Some(match Timer::of(injected)? {
         Timer::Scheduler => ("::hgraph::NodeScheduler", "::hglrt::Scheduler"),
         Timer::Alarm => ("::hgraph::NodeScheduler", "::hglrt::Alarm"),
     })
@@ -291,8 +292,13 @@ pub(super) fn drop_log(parameters: &mut Vec<String>) -> String {
 /// The extra arguments for a scheduler or alarm in `hook` (TIME-8): the
 /// hook and, where the hook can schedule a dated wake, the node's drop log.
 /// Other capabilities take only their own view.
-pub(super) fn made_in(name: &str, hook: Hook, dated: bool, parameters: &mut Vec<String>) -> String {
-    if Timer::of(name).is_none() {
+pub(super) fn made_in(
+    injected: Injectable,
+    hook: Hook,
+    dated: bool,
+    parameters: &mut Vec<String>,
+) -> String {
+    if Timer::of(injected).is_none() {
         return String::new();
     }
     let hook = match hook {
@@ -430,7 +436,12 @@ impl Emitter<'_> {
                 // which the analyser rejects.
                 Stmt::Inject { local, at, .. } => {
                     let name = &body.locals[*local].name;
-                    if super::endpoints::capability(name).is_none() {
+                    if body.locals[*local]
+                        .kind
+                        .injected()
+                        .and_then(super::endpoints::capability)
+                        .is_none()
+                    {
                         self.unsupported(*at, &format!("an injected `{name}` in a source"));
                         return None;
                     }
@@ -484,8 +495,10 @@ impl Emitter<'_> {
         let mut eval_parameters = Vec::new();
         let mut eval_before = String::new();
         for &local in &lent {
-            let name = &body.locals[local].name;
-            let (view, made) = super::endpoints::capability(name)?;
+            let (view, made) = body.locals[local]
+                .kind
+                .injected()
+                .and_then(super::endpoints::capability)?;
             let member = local_names.local(&body.locals, local);
             members.push_str(&format!("{two}::{library}::Lent<{made}> {member}{{}};\n"));
             let parameter = names::temporary("capability", local);
