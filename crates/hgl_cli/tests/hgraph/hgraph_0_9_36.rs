@@ -1412,7 +1412,8 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "    yield 1us: 7\n",
             "    yield 1us: 8\n",
             "}\n",
-            "eval late(flags(), nums(), 0)\n",
+            "fn entry() -> i64 => late(flags(), nums(), 0)\n",
+            "eval entry()\n",
         ),
         Some(4),
     );
@@ -1436,7 +1437,8 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "    yield 1us: []\n",
             "    yield 1us: [1]\n",
             "}\n",
-            "eval map(item, items())\n",
+            "fn entry() -> list<i64> => map(item, items())\n",
+            "eval entry()\n",
         ),
         Some(4),
     );
@@ -1469,7 +1471,8 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "    yield 1us: 1\n",
             "    yield 1us: 2\n",
             "}\n",
-            "eval sink(items(), pulses(), 0)\n",
+            "fn entry() -> i64 => sink(items(), pulses(), 0)\n",
+            "eval entry()\n",
         ),
         Some(4),
     );
@@ -1497,7 +1500,8 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "    yield 1us: 7\n",
             "    yield 1us: 8\n",
             "}\n",
-            "eval late(flags(), nums(), 0)\n",
+            "fn entry() -> i64 => late(flags(), nums(), 0)\n",
+            "eval entry()\n",
         ),
         None,
     );
