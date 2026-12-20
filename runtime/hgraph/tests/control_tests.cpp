@@ -328,6 +328,25 @@ TEST_CASE("a deferred child ordinary exception keeps its message and constructio
         CHECK(hglrt::describe(failure) ==
               "too much text (in audit.ordinary:if on line 5:branch 0, construction, at "
               "1970-01-01T00:00:00.000002)");
+        auto has_length_error = [](this auto&& self, const std::exception& ex) -> bool {
+            if (const auto* cause = dynamic_cast<const std::length_error*>(&ex);
+                cause != nullptr && std::string{cause->what()} == "too much text") {
+                return true;
+            }
+            const auto* nested = dynamic_cast<const std::nested_exception*>(&ex);
+            if (nested == nullptr || nested->nested_ptr() == nullptr) {
+                return false;
+            }
+            try {
+                nested->rethrow_nested();
+            } catch (const std::exception& inner) {
+                return self(inner);
+            } catch (...) {
+                return false;
+            }
+            return false;
+        };
+        CHECK(has_length_error(failure));
     }
 }
 
