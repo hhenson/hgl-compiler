@@ -274,6 +274,67 @@ TEST_CASE("a sampled gap drops the old duration window and its expiry (CTRL-2, E
     CHECK(row_ticks == std::vector<hglrt::datetime>{start, start + 1us, start + 4us});
 }
 
+using WindowRow = hgraph::TSB<"WindowRow", hgraph::Field<"prices", Window>>;
+using WindowRows = hgraph::TSL<WindowRow>;
+
+struct BundleRows {
+    static constexpr auto name = "test::bundle_rows";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<WindowRows> out) {
+        if (!out.valid()) {
+            out.resize(2);
+        }
+        const auto first = out[0];
+        if (tick.value() == 0) {
+            static_cast<void>(first.base().begin_mutation(out.evaluation_time()).invalidate());
+        } else {
+            first.field<"prices">().push(tick.value());
+        }
+        out[1].field<"prices">().push(tick.value());
+    }
+};
+
+std::vector<std::vector<std::size_t>> removed_rows;
+
+struct ObserveBundleRows {
+    static constexpr auto name = "test::observe_bundle_rows";
+
+    static void eval(hgraph::In<"rows", WindowRows> rows) {
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[1].valid());
+        removed_rows.emplace_back();
+        for (const auto index : rows.removed_positions()) {
+            removed_rows.back().push_back(index);
+        }
+        if (removed_rows.size() == 2) {
+            CHECK_FALSE(rows[0].valid());
+            CHECK(rows[0].field<"prices">().empty());
+        }
+    }
+};
+
+TEST_CASE("discarding a bundle's window preserves its list removal (TYPE-16c, CTRL-2, END-4, MAP-10)") {
+    for (bool rebind : {false, true}) {
+        CAPTURE(rebind);
+        removed_rows.clear();
+        (void)hglrt::testing::run([rebind](hgraph::Wiring& wiring, hglrt::datetime) {
+            auto rows = hgraph::wire<BundleRows>(wiring, replayed(wiring, Dense<i64>{2, 0}));
+            if (rebind) {
+                auto left = hgraph::wire<BundleRows>(wiring, replayed(wiring, Dense<i64>{1}));
+                auto choice = hgraph::wire<SelectCollection<WindowRows>>(
+                    wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<WindowRows>(), rows.as<WindowRows>());
+                auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<WindowRows>());
+                hgraph::wire<ObserveBundleRows>(wiring, copy);
+            } else {
+                auto copy = hgraph::wire<hglrt::keyed_detail::MapChildForward<WindowRows>>(
+                    wiring, rows.as<WindowRows>());
+                hgraph::wire<ObserveBundleRows>(wiring, copy.as<WindowRows>());
+            }
+        });
+        CHECK(removed_rows == std::vector<std::vector<std::size_t>>{{}, {0}});
+    }
+}
+
 using Mixed = hgraph::TSB<"Mixed", hgraph::Field<"outside", Window>, hgraph::Field<"own", Window>,
                           hgraph::Field<"positions", hgraph::TSL<Window>>>;
 using MixedSlots = hgraph::TSD<i64, Mixed>;

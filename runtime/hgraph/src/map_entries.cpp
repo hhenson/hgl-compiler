@@ -3,66 +3,37 @@
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
+#include <hgraph/types/time_series/ts_data/ops.h>
 
 namespace hglrt::keyed_detail {
 namespace {
 
-bool fixed_children(const hgraph::TSOutputView& target) {
-    const auto* schema = target.schema();
-    return schema->kind == hgraph::TSTypeKind::TSB ||
-           (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl());
-}
-
-// END-4, END-9. Invalidation drops dynamic members but reuses fixed
-// storage. Discard the windows there before withdrawing their parent.
-void withdraw(const hgraph::TSOutputView& target) {
-    if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
-        window_invalidate(target.as_window());
-        return;
-    }
-    if (!target.valid()) {
-        return;
-    }
-    if (fixed_children(target) && target.schema()->contains_window()) {
-        for (std::size_t i = 0; i < target.data_view().indexed_child_count(); ++i) {
-            const auto child = target.indexed_child_at(i);
-            if (child.schema()->contains_window()) {
-                withdraw(child);
-            }
-        }
-    }
-    static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
-}
-
-// CTRL-2, END-4, END-9. Sampling a collection can invalidate a position
-// without clearing its window. Drop those samples now, before a duration
-// expiry can wake the new branch. A gap can itself be a fixed composite.
-void clear_sample_gaps(const hgraph::TSOutputView& target) {
+// CTRL-2, END-4, END-9. Invalidation and sampling can leave retained
+// windows inside a gap. Drop their history before any duration expiry.
+void clear_withdrawn_windows(const hgraph::TSOutputView& target) {
     const auto* schema = target.schema();
     if (!schema->contains_window()) {
         return;
     }
-    const bool valid = target.valid();
     if (schema->kind == hgraph::TSTypeKind::TSW) {
-        if (!valid) {
-            withdraw(target);
+        if (!target.valid() && !target.as_window().empty()) {
+            // TYPE-16c. The removal was already published. A mutation's
+            // clear() would mark the enclosing row modified again and
+            // cancel its removal. Clear only the owned window storage.
+            const auto& data = target.data_view();
+            const auto& ops = static_cast<const hgraph::TSWDataOps&>(data.ops());
+            ops.clear_impl(ops.context, data.mutable_data(), target.evaluation_time());
         }
-        return;
-    }
-    if (schema->kind == hgraph::TSTypeKind::TSD) {
+    } else if (schema->kind == hgraph::TSTypeKind::TSD) {
         const auto dict = target.as_dict();
         for (const auto& child : dict.values()) {
-            clear_sample_gaps(child);
+            clear_withdrawn_windows(child);
         }
     } else {
         const auto size = target.data_view().indexed_child_count();
         for (std::size_t i = 0; i < size; ++i) {
-            clear_sample_gaps(target.indexed_child_at(i));
+            clear_withdrawn_windows(target.indexed_child_at(i));
         }
-    }
-    // Clearing a leaf can mark its enclosing result as published.
-    if (!valid && target.valid()) {
-        static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
     }
 }
 
@@ -154,7 +125,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         .sample_all = true,
         .membership = true,
     });
-    clear_sample_gaps(target);
+    clear_withdrawn_windows(target);
     // MAP-10, TIME-7: an empty dictionary is itself a publication.
     if (schema->kind == hgraph::TSTypeKind::TSD && !target.valid()) {
         target.as_dict().begin_mutation(now).touch();
@@ -163,7 +134,10 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!source.valid()) {
-        withdraw(target);
+        if (target.valid()) {
+            static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
+        }
+        clear_withdrawn_windows(target);
     } else if (!target.schema()->contains_window()) {
         hgraph::forward_delta(target, source);
     } else if (!target.valid() || source.delta_is_sampled_rebind()) {

@@ -1175,7 +1175,8 @@ hgraph: partial
   binding samples the new collection's windows. A forwarded window loses
   its history on withdrawal, including in a list position or dictionary
   entry that stays live. A gap in a sampled collection cancels the old
-  window's expiry (CTRL-2, END-4, END-9, TIME-7, TYPE-16c, #2035).
+  window's expiry. When a whole row leaves, the enclosing list's delta
+  reports its position (CTRL-2, END-3, END-4, END-9, TIME-7, TYPE-16c, #2035).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 

@@ -215,6 +215,11 @@ test growing_position_starts_again {
 # withdrawing the containing element of the growing list.
 fn rows(x: i64) -> list<list<rolling_window<i64, 2, 1>, 2>> {
     when {
+        if x < 0 {
+            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(removed: [0], updated: {
+                1: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x}),
+            })
+        }
         if x == 0 {
             return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
                 0: delta<list<rolling_window<i64, 2, 1>, 2>>(removed: [0]),
@@ -222,6 +227,7 @@ fn rows(x: i64) -> list<list<rolling_window<i64, 2, 1>, 2>> {
         }
         return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
             0: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x, 1: 9}),
+            1: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x}),
         })
     }
 }
@@ -239,6 +245,40 @@ fn nested_positions(items: list<i64>, x: i64) -> list<i64> => first_cell(map(pas
 
 test nested_position_starts_again {
     assert eval nested_positions(items: [[7]], x: [1, 2, 0, 3]) == [[1], [1, 2], [], [3]]
+}
+
+# END-3, TYPE-16c, CTRL-2, MAP-10. A whole row leaves while its sibling
+# ticks. Discarding the row's windows must preserve the outer removal.
+fn row_removals(d: list<list<rolling_window<i64, 2, 1>, 2>>) -> set<i64> {
+    when modified(d) { return delta_value(d).removed }
+}
+
+fn mapped_removals(d: list<list<list<rolling_window<i64, 2, 1>, 2>>>) -> set<i64> {
+    when modified(d) {
+        for index, item in delta_value(d).updated { return item.removed }
+        return []
+    }
+}
+
+fn choose_rows(open: bool, left: list<list<rolling_window<i64, 2, 1>, 2>>,
+               right: list<list<rolling_window<i64, 2, 1>, 2>>) -> list<list<rolling_window<i64, 2, 1>, 2>> {
+    if open { return left } else { return right }
+}
+
+fn direct_rows(x: i64) -> set<i64> => row_removals(rows(x))
+
+fn forwarded_rows(items: list<i64>, x: i64) -> set<i64> => mapped_removals(map(pass_rows, items, rows(x)))
+
+fn switched_rows(open: list<bool>, x: i64, y: i64) -> set<i64> =>
+    mapped_removals(map(choose_rows, open, rows(x), rows(y)))
+
+test a_forwarded_row_leaves_the_growing_list {
+    assert eval direct_rows(x: [1, -1]) == [[], [0]]
+    assert eval forwarded_rows(items: [[7]], x: [1, -1]) == [[], [0]]
+}
+
+test a_sampled_gap_removes_the_old_row {
+    assert eval switched_rows(open: [[true], [false]], x: [1], y: [2, -1]) == [[], [0]]
 }
 
 # CTRL-2, END-4, END-9, TIME-7. The old position would expire at 3us.
