@@ -47,6 +47,7 @@ Rules for every stage:
 | `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl run`; see [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, and target interface | see [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands) |
+| `hgl_manifest` | Reads `hgl.toml` and `hgl.lock`: the entries, release order, which tree a library uses, and whether the lock is in step (LIB-6 to LIB-10, FND-12); no command uses it yet | implemented |
 | `hgl_build_tool` | Workspace commands for the Core conformance gate, release packaging and checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
@@ -171,7 +172,7 @@ the job the way the design needs is dropped.
 | `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | runner case rows and the release's path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
-| `toml` | `hgl_build_tool`, `hgl_analyser`'s tests | workspace version and Core conformance inventory; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
+| `toml` | `hgl_manifest`, `hgl_build_tool`, `hgl_analyser`'s tests | the manifest and lock files; workspace version and Core conformance inventory; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |
@@ -181,7 +182,7 @@ the job the way the design needs is dropped.
 | `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings and links of a checked document ([examples](examples.md)) |
 | `shlex` | `hgl_cli`'s tests | a checked document's `$ hgl ...` line split into arguments as a POSIX shell splits it |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
-| `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_build_tool` | temporary files and atomic staging for documentation, builds, releases and tests |
+| `tempfile` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_manifest`'s tests | temporary files and atomic staging for documentation, builds, releases and tests |
 | `walkdir` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | source discovery, SDK and release-tree inspection, checked-document discovery, and the CLI source guard |
 | `dirs` | `hgl_hgraph_driver` | the user's cache directory, where the hgraph target's builds are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
