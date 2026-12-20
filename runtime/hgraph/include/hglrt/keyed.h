@@ -993,6 +993,10 @@ struct MapChildForward {
     }
 };
 
+/// MAP-10, TYPE-11: copy the first publication of a child into a fresh
+/// entry, preserving the distinction between window samples and arrivals.
+void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 /// Observe the live children of a keyed map through a dictionary of publications.
 template <class K, class V>
 struct PublishedMapEntries {
@@ -1046,16 +1050,7 @@ struct PublishedMapEntries {
                 if (published) {
                     hgraph::forward_delta(entry, source);
                 } else {
-                    hgraph::reconcile_current_state(entry, source, {
-                        .scope = hgraph::TSCurrentReconcileScope::Sample,
-                        .sample_all = true,
-                        .membership = true,
-                    });
-                    // An empty dictionary has no child delta to make it
-                    // valid but is itself a publication (MAP-10, TIME-7).
-                    if (source.schema()->kind == hgraph::TSTypeKind::TSD && !entry.valid()) {
-                        entry.as_dict().begin_mutation(now).touch();
-                    }
+                    publish_map_entry(entry, source);
                 }
             }
         }

@@ -528,6 +528,8 @@ hgraph: partial
 
 - Reads current scalar, nullable, collection and window deltas, with checked result
   and nullable forms where selected.
+- A mapped window sampled on entry ticks without an arrival. Its key is
+  absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - Left: Reports delta reads outside supported endpoint forms. The temporal
   forms are under TYPE-9.
 
@@ -1166,6 +1168,8 @@ hgraph: partial
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
+- On first publication or republication, the dictionary holds the child's
+  window history and carries any arrival of the child's own (#2035).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 

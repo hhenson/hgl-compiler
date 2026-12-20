@@ -209,6 +209,7 @@ the runtime case counts.
 
 | What | Rules or core declarations | Header | Tests |
 | --- | --- | --- | --- |
+| A keyed map preserves each window's held samples and reports only arrivals in the dictionary delta, including when a child publishes again | TYPE-11, END-3, MAP-10 | `keyed.h`, `windows.h` | `mapped_window_tests.cpp`, `demo.mapped_windows.hgl` |
 | An execution failure: hgraph's `ExecutionFailure` carrying the error, its code or none, and the place it was raised at; `?` raising a retained error with its provenance | ERR-1, ERR-4, ERR-5, ERR-8 | `failure.h` | `failure_tests.cpp` |
 | Reads checked when they run: `value.unset_read`, or `err` of it where the place takes a result; an index outside an ordinary list, read or assigned, `value.index_out_of_range` | TIME-1, ERR-14, EXPR-3, EXPR-7 | `checked.h` | `checked_tests.cpp` |
 | `add_`, `sub_`, `mul_`, `neg_`, `floordiv_`, `mod_` of `i64`, checked, with their zero policies | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |

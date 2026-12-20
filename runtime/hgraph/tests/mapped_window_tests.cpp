@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
+#include <optional>
 #include <vector>
 
 namespace {
@@ -79,21 +80,35 @@ struct Collect {
 struct Mix {
     static constexpr auto name = "test::mixed_window_child";
 
-    static void eval(hgraph::In<"outside", Window> outside, hgraph::Out<MixedSlots> out) {
-        if (outside.size() < 3) {
-            return;
-        }
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick,
+                     hgraph::In<"outside", Window, hgraph::InputValidity::Unchecked> outside,
+                     hgraph::Out<MixedSlots> out) {
+        const bool joining = !out.contains(1);
         auto child = out[1];
-        hgraph::reconcile_current_state(child.field<"outside">().base(), outside.base(),
-                                        {.scope = hgraph::TSCurrentReconcileScope::Sample});
-        child.field<"own">().push(i64{7});
+        if (joining && outside.valid()) {
+            hgraph::reconcile_current_state(child.field<"outside">().base(), outside.base(),
+                                            {.scope = hgraph::TSCurrentReconcileScope::Sample});
+        } else if (outside.modified()) {
+            hgraph::forward_delta(child.field<"outside">().base(), outside.base());
+        }
+        child.field<"own">().push(tick.value());
         auto positions = child.field<"positions">();
-        positions.resize(2);
-        positions[1].push(i64{8});
+        if (joining) {
+            positions.resize(2);
+        }
+        positions[1].push(tick.value() + 1);
     }
 };
 
-bool observed;
+struct MixedTick {
+    list<i64> held;
+    std::optional<i64> outside;
+    i64 own;
+
+    friend bool operator==(const MixedTick&, const MixedTick&) = default;
+};
+
+std::vector<MixedTick> observed;
 
 struct ObserveMixed {
     static constexpr auto name = "test::observe_mixed_windows";
@@ -102,25 +117,37 @@ struct ObserveMixed {
         REQUIRE(entries.contains(1));
         const auto child = entries[1];
         const auto outside = child.field<"outside">();
-        CHECK(hglrt::window_value(outside) == list<i64>{1, 2, 3});
-        CHECK_FALSE(hglrt::has_delta(outside));
-        CHECK(hglrt::fn_delta_value(child.field<"own">()) == 7);
+        const auto own = hglrt::fn_delta_value(child.field<"own">());
         const auto positions = child.field<"positions">();
         REQUIRE(positions.size() == 2);
         CHECK_FALSE(positions[0].valid());
-        CHECK(hglrt::fn_delta_value(positions[1]) == 8);
-        observed = true;
+        CHECK(hglrt::fn_delta_value(positions[1]) == own + 1);
+        std::optional<i64> arrival;
+        if (hglrt::has_delta(outside)) {
+            arrival = hglrt::fn_delta_value(outside);
+        }
+        observed.push_back({outside.valid() ? hglrt::window_value(outside) : list<i64>{}, arrival, own});
     }
 };
 
-TEST_CASE("a map distinguishes samples from arrivals in one child result (TYPE-11, END-3)") {
-    observed = false;
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
-        auto outside = hgraph::wire<Collect>(wiring, replayed(wiring, Dense<i64>{1, 2, 3}));
-        auto slots = hgraph::wire<Mix>(wiring, outside.as<Window>());
+std::vector<MixedTick> mixed(const Dense<i64>& ticks, const Dense<i64>& values) {
+    observed.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto outside = hgraph::wire<Collect>(wiring, replayed(wiring, values));
+        auto slots = hgraph::wire<Mix>(wiring, replayed(wiring, ticks), outside.as<Window>());
         hgraph::wire<ObserveMixed>(wiring, hglrt::published_map_entries(wiring, slots.as<MixedSlots>()));
     });
-    CHECK(observed);
+    return observed;
+}
+
+TEST_CASE("a map distinguishes samples from arrivals in one child result (TYPE-11, END-3)") {
+    const Dense<i64> late{std::nullopt, std::nullopt, std::nullopt, 40, 50};
+    CHECK(mixed(late, Dense<i64>{1, 2, 3, std::nullopt, 4}) ==
+          std::vector<MixedTick>{{{1, 2, 3}, std::nullopt, 40}, {{2, 3, 4}, 4, 50}});
+    CHECK(mixed(late, Dense<i64>{1, 2, 3, 4, 5}) ==
+          std::vector<MixedTick>{{{2, 3, 4}, std::nullopt, 40}, {{3, 4, 5}, 5, 50}});
+    CHECK(mixed(Dense<i64>{10, 20, 30}, Dense<i64>{std::nullopt, 2, 3}) ==
+          std::vector<MixedTick>{{{}, std::nullopt, 10}, {{2}, 2, 20}, {{2, 3}, 3, 30}});
 }
 
 } // namespace
