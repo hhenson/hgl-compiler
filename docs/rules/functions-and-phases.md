@@ -33,7 +33,12 @@ analyser: partial
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10). Graph iteration over changing membership remains under CTRL-7 and CTRL-15 (#373).
 
-transpiler: partial
+lowering: partial
+
+- Lowers a graph's calls, and ordinary values taken as connections, to wire steps (`hgl_lower::wire`).
+- Left: a call or a connection lowering cannot wire is reported (`WIRE_CALL`, `WIRE_CONNECTION`).
+
+hgraph: partial
 
 - Emits calls in their analysed phase and wires supported ordinary values as constant
   connections. A supported fixed-size list publishes its positions together at graph start
@@ -78,7 +83,12 @@ analyser: partial
 - Each call records whether it is lifted: in a graph's body, of a value function or a value candidate that marks no parameter `var` (FN-15), given a connection; its arguments that are connections are the node's inputs, and the rest its configuration
 - An outputless value helper used in composition with a connection is a sink.
 
-transpiler: partial
+lowering: partial
+
+- Turns a value helper over connections into a lifted step: its connections are the node's inputs and the rest its configuration (`hgl_lower::wire::lifting`).
+- Left: a lifted call lowering cannot wire is reported (`LIFT_CALL`).
+
+hgraph: partial
 
 - Wires a helper's temporal inputs and binds ordinary arguments and omitted defaults as
   configuration. Includes the value-function eval path.
@@ -86,6 +96,7 @@ transpiler: partial
 - An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
   nullable-returning value function, is evaluated where the graph is built and held as the
   `std::optional` it gives (EXPR-14, ERR-6).
+- Left: the forms the `lowering` entry reports.
 
 ## FN-7
 
@@ -98,7 +109,12 @@ analyser: partial
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context.
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 
-transpiler: partial
+lowering: partial
+
+- Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
+- Left: a `return` with a value where a graph gives none is reported (`WIRE_RETURN`).
+
+hgraph: partial
 
 - Graph returns choose a connection, hook returns publish and exit the evaluation, and
   ordinary functions return values.
@@ -131,10 +147,16 @@ analyser: partial
 - Candidate inference reads the default of a `without` parameter before projecting a reflected pack. A written exclusion overrides that default (GEN-8).
 - An operator call gives each entry of a pack declared for its callback as the callback's call would. A function entry is read against the callback parameter its key reaches. A value entry of the wrong type is rejected where the instance gives it on (`type.mismatch`, FN-19). Left: a plain generic function's dependent pack does not yet read a function entry; it reports `generic.unresolved`. Core's fixed-size `map` passes a function entry on whole through its private `at_position` (FN-17 below).
 
-transpiler: partial
+lowering: partial
+
+- Gives the runtime slots of a native value call with packed inputs, and identifies an instance by its captured types and keys (`hgl_lower::instances`).
+- Left: a lifted call that leaves out a pack is reported (`LIFT_PACK`).
+
+hgraph: partial
 
 - C++ writes a concrete parameter for each captured argument in value functions, nodes, graphs, and lifted calls.
 - FN-19 describes how the body reads and forwards these entries.
+- Left: the forms the `lowering` entry reports.
 
 ## FN-9
 
@@ -146,7 +168,13 @@ analyser: partial
 - A graph injects it alone too, and a call on it there is given no connection (`connection.as_constant`). An instance checks arguments whose categories were unsettled at the declaration (GEN-7).
 - `scheduled()` in a value function or a graph, which has no schedule of its own (TIME-9), is `scheduled.outside_node`; so is one in an anonymous function written there, and `scheduled<T>()`
 
-transpiler: partial
+lowering: partial
+
+- Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
+- An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Executes the root graph's native store calls at construction in source order. Nodes
   and sources bind their admitted capabilities in the corresponding hooks.
@@ -174,7 +202,12 @@ analyser: partial
 
 - The analyser records a nullable connection read as T at the reader (ERR-12). Lifted input admission is applied at execution.
 
-transpiler: partial
+lowering: partial
+
+- Says how each lifted connection supplies its argument (`hgl_lower::wire::lifting`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Uses default or null when a lifted input is invalid and gates required inputs. Wires
   an omitted optional input with no publication.
@@ -187,15 +220,21 @@ analyser: partial
 - A window's connection is given to a value function's parameter in composition as the `list<V>` it holds, which binds its generic parameters: the `T` of `list<T>` is V, and a bare `T` is `list<V>` (TYPE-11, FN-1); a `list<V>?` takes it too, "whatever its default or null contract" (FN-11). An operator's value candidate takes the window as its `list<V>` in the same way, and the candidate is lifted over it; a temporal candidate's `list<T>` takes no window, and a window whose V is not the list's element admits no candidate (#997)
 - A lifted helper whose parameter takes the complete ordinary V of an `atomic<V>` is given the payload read whole, one invocation per publication (TYPE-9, #962); an operator's value candidate is lifted over the atomic the same way.
 
-transpiler: partial
+lowering: partial
+
+- Says which lifted inputs are read only where all valid: a struct, a tuple, a fixed list or a window (`hgl_lower::types::admitted_all_valid`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Lifts whole list, dictionary, struct, tuple and window reads using the input's
   eligibility for a whole read.
 - A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
+- Left: whole reads of the forms TYPE-9 does not write.
 
 ## FN-13
 
-transpiler: done
+lowering: done
 
 - Lowering retains copies that must survive mutation, and passes stable ordinary
   arguments or local read-only data for the duration of the call.
@@ -226,7 +265,12 @@ analyser: partial
 - The call is held to what an assignment of the place is: a property of a native value or of a delta is `binding.immutable` (NATIVE-6, TYPE-16), and in a graph a `var` of an ordinary value in a branch selected at runtime is `binding.category` (CTRL-14) and one declared outside a loop that still makes a child for each member local `loop.carried` (CTRL-15, #373)
 - A native implementation part's `var` marks match its declaration's (NATIVE-2)
 
-transpiler: partial
+lowering: partial
+
+- The copy rule gives a `var` parameter the place the call gives (`hgl_lower::copies`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Passes `var` places by mutable reference and holds ordinary arguments independently of
   changes a call makes. Holds indexes before resolving a place at the call.
@@ -255,7 +299,12 @@ analyser: partial
 - A `return` to a `ref` result, and `out =` of one, names a temporal input of the node, `ref` or not, or a child of one: it is read as the designation it is (`EndpointOf`, `ChildEndpointOf`), of the result's type (EXPR-5), reads no payload and needs no admission; a value there is `type.mismatch`, and so is a source's `yield` to a `ref` result: a source has no temporal input to name (TIME-7: "A `ref` result takes no value")
 - A native implementation part's parameter and result `ref` marks match its declaration's (NATIVE-2)
 
-transpiler: partial
+lowering: partial
+
+- Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Writes node `ref` inputs and results. A return can sample a ref-parameter designation,
   designate a whole ordinary input, or designate a child of an input, `ref` or not: a
@@ -293,13 +342,20 @@ analyser: partial
 - A function given in a pack declared for a callback goes to the callback parameter its key reaches (FN-8). If that parameter takes a function, the entry is checked against its function type and takes that type. If not, the entry reports `function.value`.
 - A pack selection passes a whole function argument on to its matched parameter (hgl_spec#406). Core's private `at_position<P>(arg, at)` is selected by the compiler, keyed to that declaration: an argument of type `P` is passed on whole (a function as the function the call fixed, checked at the parameter it reaches), and a `list<P, N>` is read at `at`. A program's own `at_position` is an ordinary operator; FN-17 still rejects its candidate returning a function. FN-17 pinned carries the sentence (hgl_spec#406).
 
-transpiler: partial
+lowering: partial
+
+- Gives the hidden inputs an instance's function argument takes, and the lowered specializations a child reaches (`hgl_lower::nodes`, `selection`).
+- An anonymous function whose capture names no local of the enclosing graph is reported defensively (`WIRE_CAPTURE`); one with no captures is wired.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - A static target specializes the called body. The hgraph target emits ordinary value helpers and composed graph calls; anonymous functions carry their permitted lexical captures as inputs.
 - A resultless specialization emits its callback invocation and side effects without a result port (GEN-7).
 - An anonymous target's identity also carries the normalized const inputs of its enclosing instance when those inputs determined its code (FN-1, FMT-3).
 - The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
-- The hgraph target specializes reflected templates by the static callback and the dependent argument shape. It does not yet write `valid` on a temporal input captured by a value callback (#397).
+- The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
+- Left: `valid` on a temporal input captured by a value callback (#397).
 
 ## FN-18
 
@@ -314,11 +370,7 @@ analyser: partial
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
 - Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8).
 - A callback can have defaulted configuration. Its function type and reflected pack omit those slots.
-
-transpiler: partial
-
-- Passes scalar configuration to value functions, hooks and value candidates. Temporal declarations can receive connected configuration where their own parameter rules admit it (EXPR-14).
-- Calls through a static function parameter use the callback declaration's configuration defaults (FN-17).
+- Supplied configuration keeps its parameter slots in the written order (`call_inputs::runtime_arguments`). The hgraph target passes scalar configuration to value functions, hooks and value candidates, connected configuration to temporal declarations where their own parameter rules admit it (EXPR-14), and a static function parameter's callback defaults (FN-17). Only its test fixtures name FN-18, so it has no `hgraph` entry yet (#1988).
 
 ## FN-19
 
@@ -353,13 +405,17 @@ analyser: partial
 - A `let` can name an existing pack or keep the selected entries of a comprehension. Both forms preserve their keys and support indexing and spreading. A pack name in an ordinary value expression rejects.
 - A homogeneous positional parameter pack can be iterated in value code and in a node hook. In composition its fitted number of entries makes a fixed loop, with one pass per connection (CTRL-15).
 
-transpiler: partial
+lowering: partial
+
+- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Lowers forwarded entries and constant-key reads from the same fitted pack input slots, including captured values and connections. The SDK cases also exercise operator selection, static callbacks and constructors.
 - Lowers the concrete arguments of an inline computed spread. An anonymous body is specialized for the enclosing pack keys even when each pass supplies a value of the same type. The SDK cases also cover mixed entry types, named and positional keys, selected nested conditions, and written pack-member types.
 - Stores each computed entry once where its `let` runs. Bindings of an existing pack reuse the same entries. SDK cases cover all four forwarding examples, constructor fields, reuse, and a fixed graph loop that carries a connection binding.
-
-Left: A computed spread can be declined when its pass condition depends on a constant computed by a value function (#240, CTRL-16). A condition that reads an ordinary runtime parameter rejects during analysis.
+- Left: A computed spread can be declined when its pass condition depends on a constant computed by a value function (#240, CTRL-16). A condition that reads an ordinary runtime parameter rejects during analysis.
 
 ## FN-20
 
@@ -374,7 +430,12 @@ analyser: partial
 - A line with no `raises` or no code is the parser's report alone: the analyser reads the missing code as a gap (`body/build/declarations.rs`, tested in `tests/analyser/expectations.rs`).
 - Left: a condition evaluated where a call is compiled, so a call whose line is constantly false is rejected, #1333. `hgl check` does not follow the calls of a line: an instance only a line asks for is judged by a target alone, #1915. Nor does it make an instance for what only a line leaves to it with no such call: a generic `result<U, E>`'s `result.propagation_type`, a generic value's `switch.duplicate_label` (CTRL-6), a dependent pattern (FMT-3), a dependent index (GEN-21) and a pack read or given on (FN-19); a target judges them, #1915.
 
-transpiler: partial
+lowering: partial
+
+- Gives an instance's `expect` lines with its arguments in place, and the inputs a node's lines read (`hgl_lower::instances`, `nodes::guard_inputs`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - hgraph writes each line as a guard, in the order written, whose false condition raises its code with the message `expect` and the condition as written, at the line: a value function's before its body, at each call and so at each evaluation of its lifted call; one that gives `result<U, error>` returns the error as its `err(...)`; a graph's at the top of `compose`, where it is built, a graph with a line counting as fallible composition, so one in a temporal branch is built where the branch is selected (CTRL-2); a source's, and a node's that reads no input, in `start` after the state and caches are initialised and before the hook's own statements; a node's that reads an input in `eval` before the first `when`, where each input it reads is valid, and one with children is `all_valid` where it is a struct, a tuple, a fixed list or a window, and holds no such child, however deep, that is valid and not all valid (`hglrt/admitted.h`, `fn_admitted`, core's LIFT-11). The line then reads each input's value whole, as a lifted argument is passed (FN-12), an input given through a reader (a `result`, or a nullable for a required parameter) converted once by it (ERR-12, ERR-15): a key the dictionary does not hold fails with `value.missing_key`, and a position of an unsized list that holds no value does not hold the line back but is read as TIME-1's table has it: NaN for an `f64`, null for a `T?`, and for any other element type the whole read fails with `value.unset_read`. A condition's grouping is kept in the message (EXPR-1), its block's bindings follow the copy rule (EXPR-3), and a contextual failure in a result function's condition is its `err` (ERR-5). Such a line subscribes to nothing, and node-wide validity counts it by the inputs it reads, the inputs a function it calls captures among them (TIME-4, FN-17, `hgl_lower::nodes::guard_inputs`, `guarded_inputs`). A condition's calls are finished as a body's are, callback captures given as arguments, and asked for instances (`values.rs`, `monomorphise`). An instance of a generic declaration, and one written by instance for a function or pack parameter, writes its lines with its arguments in place, in a value function, a node, a graph and a source (GEN-2, FN-17, FN-8, #1871) (`emit/expectations.rs`, tested in `tests/emit/expectations.rs` and on the SDK in `hgl_cli`'s `hgraph/expect_guards.rs`).
 - Left: an instance whose line does not read in it is declined (`EXPECT_INSTANCE`), so no line is left unchecked; the analyser reports why. A condition that calls a native of the program's own runs nowhere yet: the target has no provider of one (NATIVE-7).

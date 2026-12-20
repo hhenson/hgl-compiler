@@ -8,7 +8,7 @@ diagnostics: done
 
 - Every diagnostic has a category and a code; a warning has its code alone, is listed apart from the source codes, and does not reject
 
-transpiler: done
+hgraph: done
 
 - Reports escaping failures with their code and HGL statement location. Test assertions,
   unsupported target forms and ordinary result data have separate outcomes.
@@ -24,7 +24,7 @@ analyser: partial
   while a generic call is being inferred (GEN-2). An unconstrained generic call
   can report `generic.unresolved` when no type completes the expected result.
 
-transpiler: done
+hgraph: done
 
 - Emits tagged successes and errors with one evaluated payload. A temporal result is one
   publication of that tagged value.
@@ -32,7 +32,7 @@ transpiler: done
 
 ## ERR-3
 
-transpiler: done
+hgraph: done
 
 - Emits the result tag test and the corresponding success or error payload read after
   the analyser proves the tag.
@@ -63,7 +63,11 @@ analyser: done
 - `.context` is an `error context?`, a type of this compiler's, whose `.node` and `.phase` are a `str` and `.evaluation_time` a `datetime`, read under ERR-12 and never assigned (`binding.immutable`)
 - An assignment to `.message`, `.code` or `.context`, wherever the error is reached from, and the same place given to a `var` parameter, rejects with `binding.immutable` and not `argument.place`; a call's own `.message` stays `argument.place` (FN-15). Tested in `errors.rs` (#1282).
 
-transpiler: done
+lowering: done
+
+- A member read of an error or a context is a read step of its own (`hgl_lower::wire::reads`).
+
+hgraph: done
 
 - Emits error construction, message and code reads, equality and nullable provenance,
   and a direct property read of an error connection: a node of its own, the value
@@ -77,7 +81,12 @@ analyser: partial
 
 - A place that needs the value of a result records where a failure goes. A value function returning a result requires the same error type. In other phases only `error` can be raised (`result.propagation_type`).
 
-transpiler: partial
+lowering: partial
+
+- Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - C++ returns the original error from a fallible value function. In a `when`, `start`,
   `stop` or source body, at graph build, and in test or application statements, it
@@ -90,6 +99,7 @@ transpiler: partial
   #1501). A pass-through or forwarding result is given a child-owned terminal.
 - A live map evaluates fallible ordinary work at member entry. An empty
   collection with no members evaluates none (FN-9, MAP-7).
+- Left: not itemised; the target reports each form it does not write.
 
 ## ERR-6
 
@@ -97,7 +107,7 @@ analyser: done
 
 - Brackets read an ordinary dictionary by its key. Core's two-argument `get` gives `result<V, error>` and the place selects its form (ERR-15).
 
-transpiler: done
+hgraph: done
 
 - C++ brackets perform a strict read. Two-argument `get` returns the whole result to the
   recorded ERR-15 form. A temporal dictionary child is an endpoint read (ERR-14).
@@ -113,7 +123,12 @@ analyser: partial
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
 - Left: Dropping the whole `capture` or binding it with `var` is unchecked.
 
-transpiler: partial
+lowering: partial
+
+- Wires a temporal error boundary and its two connections (`hgl_lower::wire`).
+- Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
+
+hgraph: partial
 
 - Wires an error boundary around a resolved temporal function, a temporal
   HGL operator candidate, a temporal native candidate whose wiring the runtime
@@ -130,7 +145,7 @@ transpiler: partial
 
 ## ERR-8
 
-transpiler: partial
+hgraph: partial
 
 - The capture emits the original failure event and keeps the child live for later work.
   Start and stop failures escape; re-raising preserves the first provenance.
@@ -172,7 +187,7 @@ analyser: partial
 
 ## ERR-11
 
-transpiler: done
+hgraph: done
 
 - Uses native numeric outcomes for infinities, NaNs, unordered comparisons and checked
   result data. Only an escaping failure fails execution (NUM-3, NUM-6, NUM-10).
@@ -187,7 +202,11 @@ analyser: done
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
-transpiler: done
+lowering: done
+
+- Places each contextual read at its producer, at its consumer or in a step of its own (`hgl_lower::wire::readers`, `reads`).
+
+hgraph: done
 
 - C++ reads the payload at the recorded expression and reports `value.null` in its recorded phase. A null publication on a required connection fails its consumer that cycle, before handler or lifted-call admission. This includes an input bound through a pack.
 - A refined connection in a temporal branch projects its present payload. That projection follows its source's validity when the branch changes.
@@ -214,7 +233,7 @@ analyser: done
 - Comparing a runtime-checked child with `null` takes the nullable form when its concrete type is nonnullable. If the child has a nullable type, the comparison reads its payload and an unset child still fails. An operator candidate can keep the whole read result, including from a child bound in a generic hook (GEN-7, ERR-15).
 - `delta_value` takes the same forms. TYPE-11 restricts a duration-window delta to a result or nullable place, and `removed_value` to a result place for every window.
 
-transpiler: partial
+hgraph: partial
 
 - Holds the position or key of an inferred child binding through pack expansion
   and static value-function captures (FN-8, FN-14, FN-17). A payload read happens at
@@ -244,7 +263,11 @@ analyser: partial
 - Among admitted operator candidates, fewer result reads take precedence over GEN-5 ranking. Equal counts use normal candidate ranking. [Compiler issue #429](https://github.com/hhenson/hgl-compiler/issues/429)
 - A checked child supplies its payload type to ordinary parameter inference. A candidate with a result slot can keep the whole read, and ranking counts each checked child consumed as an ordinary operand (ERR-14).
 
-transpiler: done
+lowering: done
+
+- Gives the reads a producer makes before publication and those its consumer makes (`hgl_lower::wire::readers`).
+
+hgraph: done
 
 - C++ follows the recorded whole, success or nullable form. A lifted call or node publishes the chosen form. A held failure taken as a value fails on its publication cycle, before the consumer runs a handler. Consumers that need child tracking use a projected endpoint. [Compiler issue #355](https://github.com/hhenson/hgl-compiler/issues/355)
 - The SDK cases check that generic `i64` and `f64` instances read checked division into a nullable return in value functions, node handlers and graphs. [Compiler issue #465](https://github.com/hhenson/hgl-compiler/issues/465)

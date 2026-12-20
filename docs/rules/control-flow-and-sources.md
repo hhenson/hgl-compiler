@@ -10,7 +10,12 @@ analyser: done
 
 ## CTRL-2
 
-transpiler: partial
+lowering: partial
+
+- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
@@ -23,11 +28,11 @@ transpiler: partial
   unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
-- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
-- Mapping children start on entry (CTRL-7, MAP-7). Several split growing lists remain in #370.
+- Mapping children start on entry (CTRL-7, MAP-7).
+- Left: several split growing lists (#370).
 
 ## CTRL-3
 
@@ -35,7 +40,11 @@ analyser: done
 
 - A temporal `if` with no `else` whose value is used is a connection of `T`, not a `T?` (with CTRL-13)
 
-transpiler: done
+lowering: done
+
+- Selection gives a branch with no value a silent connection: an omitted `else` of a consumed `if` over a connection (`hgl_lower::selection`).
+
+hgraph: done
 
 - An omitted `else` of a consumed temporal `if` is a typed branch with no publication.
   An outputless `if` needs no synthetic result.
@@ -48,7 +57,7 @@ analyser: done
 - Reading a `var` after a temporal `if` requires an incoming binding or an assignment on every continuing path (with CTRL-11 and CTRL-14).
 - Assignments to multiple outer connections are checked separately.
 
-lowering, transpiler: done
+lowering: done
 
 - Temporal `if` and `switch` arms give the same ordered connections. Each outer
   binding takes its own typed port and forwards its incoming port in arms that
@@ -59,6 +68,10 @@ lowering, transpiler: done
   a wiring-time expression (CTRL-11). An iterable or loop condition can
   establish a binding before the first pass. A skipped body, comprehension
   entry or short-circuit operand contributes no first binding.
+
+hgraph: done
+
+- Writes the arms' ordered connections and outer bindings as `lowering` gives them (`emit/control.rs`).
 
 ## CTRL-5
 
@@ -72,7 +85,7 @@ analyser: done
   a runtime-branch return and its outstanding tail checks cannot leak into the
   reading that stands (CTRL-14).
 
-lowering and transpiler: partial
+lowering: partial
 
 - A temporal return in a fixed-position or resolved constant-range loop selects the
   enclosing graph result. Only its continuing arm runs the rest of that pass,
@@ -81,11 +94,9 @@ lowering and transpiler: partial
   `if` that initializes a binding in a wiring-time arm, and distinct bindings that
   reuse the same source spelling across a returning initializer and its branch keep
   separate C++ identities in generated selection children (#1506, UNIT-10, UNIT-12,
-  CTRL-14). Ordinary collections and unresolved ranges
-  retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
-  graph for the nested selections. A pass counts once for each copy written:
-  a guarded pass whose arms both continue writes the later passes in each, so
-  eight such passes exceed the budget at the loop (#1503, CTRL-15).
+  CTRL-14). Expansion stops at the budget of passes the target gives
+  (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
+  pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -101,11 +112,21 @@ lowering and transpiler: partial
   through the graphs it calls, checks a zoned literal, an `if` with no
   `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
+- Left: a temporal return in a loop over an ordinary collection or an unresolved
+  range (`UNROLLED_RETURN`), and the forms above that keep the value refusal
+  (`VALUE_RETURN`), are reported.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
   (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
   reach its end does not.
+
+hgraph: partial
+
+- Writes the selections and continuations `lowering` gives for a temporal return (`emit/control.rs`).
+- Gives lowering a budget of 128 expanded passes per graph for the nested selections, so
+  eight guarded passes whose arms both continue exceed it at the loop (`emit/graphs.rs`).
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
 
@@ -120,18 +141,28 @@ analyser: partial
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
-lowering, transpiler: partial
+lowering: partial
 
-- Value and temporal switches select by typed label value, with no fallthrough. An
-  unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
-  in value code, hooks and both forms of composition.
+- A `switch` over a connection is lowered to a selection with a branch for each case and
+  for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
+  enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
 - A wiring-time switch with a possible miss and no default defers its enclosing
   temporal arm until selection. Enclosing composition still checks the temporal
   selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
+- Left: labels using module constants computed by calls depend on constant evaluation, as the analyser's entry says (#240).
+
+hgraph: partial
+
+- Value and temporal switches select by typed label value, with no fallthrough. An
+  unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
+  in value code, hooks and both forms of composition. A switch over an ordinary value is
+  written from its cases as ordered comparisons (`emit/statements.rs`); one over a
+  connection from the selection `lowering` gives (`emit/control.rs`).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`
   and assigned by the inner one.
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-7
 
@@ -140,11 +171,15 @@ analyser: partial
 - A graph loop binds values from ordinary data and child connections from a fixed-size temporal list.
 - Struct fields and rejecting a temporal sequence with changing membership await #373. The compiler still accepts dynamic temporal loop forms. Core still tests the dictionary form.
 
-transpiler: partial
+lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values. Changing membership stays
   on the HIR path pending #1290.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
+
 - A graph unrolls an ordinary collection or a fixed-list connection.
   Core mapping operators build live children on the shared run store at
   entry and re-entry, keeping the child across updates (FN-9, MAP-7).
@@ -163,7 +198,7 @@ analyser: partial
 - Left: Dedicated hook-scoped views remain pending. `elements`, `values` and `items`
   have no callable binding in the pinned Core.
 
-transpiler: partial
+hgraph: partial
 
 - Hooks loop over the supported whole list, set and dictionary reads, retaining list
   index order.
@@ -184,7 +219,12 @@ analyser: done
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
 
-transpiler: partial
+lowering: partial
+
+- In a graph, a block with no statements gives its tail as a connection, and one with statements is left to the graph walk (`Operand::Hir`). A block with neither is reported defensively (`WIRE_BLOCK`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Emits value blocks and typed `if`, including a nullable result for an omitted `else`.
   A block with a `let` and a value can be used as a call argument, a module initializer
@@ -219,7 +259,7 @@ analyser: partial
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
-transpiler: partial
+hgraph: partial
 
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
 - An ordinary struct iterable is held once. Each field pass has its own
@@ -233,14 +273,20 @@ analyser: done
 - When an instance selects a deferred operator call, the resulting categories settle a no-else expression. Its type propagates through inferred tuple and list members, block tails and local reads. The analyser fits newly known types at their conditions, assignments, arguments and returns, including any required implicit reads (GEN-7, EXPR-5).
 - A consumed `if` with an `else` reconciles newly known branch types using the source rules. When one branch returns, the surviving branch supplies the type. A dropped `if` still has no common type requirement (CTRL-10, GEN-7).
 
-transpiler: partial
+lowering: partial
 
 - A graph selects an `if` during wiring for an ordinary condition or wires a runtime
   selector for a connection. A consumed branch can have no publication (CTRL-3).
   A returning `if` bound directly by a `let` can give the graph's result or continue
   with the other branch's value. A consumed temporal `if` can give its value
   alongside the selected bindings of outer variables.
-- Left: A returning temporal `if` nested in another expression is reported (#1042).
+- Left: A returning temporal `if` nested in another expression is reported (#1042), unless it is a call argument that CTRL-5 lets stand as a statement.
+- Left: a `return` in an `if` over a connection that gives a `let` or a `var` its value, with a branch that has no value, is reported (`MISSING_VALUE`).
+
+hgraph: partial
+
+- Writes the selection `lowering` gives: its child graphs, and the value beside the selected bindings.
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-14
 
@@ -252,7 +298,7 @@ analyser: done
 - An instance applies the same temporal-branch restrictions to assignments through a call's `var` parameter (FN-15).
 - A valued return from a branch that becomes temporal in an instance requires a complete continuation (FN-7). A final switch whose cases all return can complete it when its enum coverage becomes known, including at the end of an arm of a final two-branch conditional (CTRL-6).
 
-transpiler: partial
+lowering: partial
 
 - Rebinds a whole connection in wiring-time branches. A temporal branch selects each
   assigned connection or the result of its return and continuation. A return from a wiring-time
@@ -263,6 +309,11 @@ transpiler: partial
   included, and the selection gives nothing (#1656, CTRL-5).
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
   range are reported (#1042, incorporating #986).
+
+hgraph: partial
+
+- Writes the selections and continuations `lowering` gives.
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-15
 
@@ -276,14 +327,18 @@ analyser: partial
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range with constant bounds (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
 - Struct and atomic struct iteration and the proposed `for.sequence` diagnostic await #373. Dynamic loops continue to accept temporal collections and report local `loop.carried` for an outer assignment or a return.
 
-transpiler: partial
+lowering: partial
 
 - An unrolled loop's pass shares the graph's locals, including outer bindings
-  carried across passes. The target wires a fixed-list source once, including a
-  call result, and visits its child ports in position order. A fitted pack
-  supplies the ports in argument order. Lowering expands fixed positions and
-  constant ranges for a temporal return, preserving outer bindings and giving
-  each pass fresh local bindings (CTRL-5).
+  carried across passes. A fitted pack supplies the ports in argument order.
+  Lowering expands fixed positions and constant ranges for a temporal return,
+  preserving outer bindings and giving each pass fresh local bindings (CTRL-5).
+- Left: a `for` over a connection of a list whose size lowering cannot give is reported (`LOOP_SIZE`).
+
+hgraph: partial
+
+- Wires a fixed-list source once, including a call result, and visits its child
+  ports in position order (`emit/each.rs`).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic
@@ -311,7 +366,7 @@ analyser: partial
 - Left: A nominal struct type or constructor with a field name as its
   written generic value argument still rejects before the pass (#373).
 
-transpiler: partial
+hgraph: partial
 
 - C++ emits the entries supplied by the selected branches of a computed pack.
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
@@ -323,10 +378,18 @@ analyser: planned
 
 - `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
 
-transpiler: partial
+lowering: partial
+
+- The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
-- A value function's `for` holds a copy of the place it iterates where its body changes the place. A value loop form (EXPR-17) does the same where its entry changes the place, including in an application's entry arguments (UNIT-14). Otherwise it visits a dictionary place where it is, and holds a copy of a list or set place.
+- Holds a copy where `lowering` marks the loop. Otherwise a statement `for` visits a place
+  where it is, and holds a value that is no place (`emit/composites/collections.rs`); a loop
+  form visits a dictionary place where it is, and holds a copy of a list or set
+  (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
 - Left: a composed loop form whose count is known only when building the graph, which gives a connected `list<T>` the target does not write yet (EXPR-17, `#1327`).
 
@@ -342,7 +405,7 @@ analyser: done
 - It injects neither `scheduler` nor `alarm`, so `scheduled()` in it is `inject.no_scheduler` (TIME-9)
 - A source with no result arrow is rejected at its name with the proposed code `source.result`.
 
-transpiler: done
+hgraph: done
 
 - Emits source bodies as coroutines, with state, cache, and lifecycle hooks. Supplies
   clock, logger and store capabilities.
@@ -355,7 +418,7 @@ analyser: done
 - A `yield` time is a `duration` or `datetime` (`yield.time_type` for other types). A nullable or fallible time is read as its payload (ERR-12, ERR-15). Any failure is raised in the source (ERR-5).
 - Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Positive conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The typed body retains the time's generic type for each instance.
 
-transpiler: done
+hgraph: done
 
 - Evaluates each yield's time and payload once in order, then resolves relative or
   absolute time and validates it. Each generic instance uses the relative or
@@ -363,7 +426,7 @@ transpiler: done
 
 ## SOURCE-3
 
-transpiler: done
+hgraph: done
 
 - Skips past targets, publishes current ones, and holds a future payload until its wake.
   The generator resumes after that yield and checks strictly increasing targets.
@@ -374,7 +437,7 @@ analyser: done
 
 - Proposed SOURCE-4 rejects a source's `return` with a value and a `yield` inside a block or an `if` whose value is used. The proposed catalogue codes are `source.return_value` and `yield.in_value`.
 
-transpiler: done
+hgraph: done
 
 - Completes on a bare return or body end, retaining locals across suspension. A
   source's `while` with no condition is `while (true)`: the body suspends at each
