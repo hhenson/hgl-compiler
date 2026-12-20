@@ -112,19 +112,11 @@ struct ReadFold {
     }
 };
 
-/// `latest` callback (ignores `acc`): returns `member` alone.
-struct LatestNode {
-    static constexpr auto name = "test::latest";
-
-    static void eval(hgraph::In<"acc", TS<i64>>, hgraph::In<"member", TS<i64>> member,
-                     hgraph::Out<TS<i64>> out) {
-        out.set(member.value());
-    }
-};
-
+/// `latest` callback (ignores `acc`): returns `member` directly so a live step
+/// during an invalid-accumulator gap leaks member ticks under the old guard.
 struct Latest {
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member) {
-        return hgraph::wire<LatestNode>(wiring, acc, member);
+    static Port<TS<i64>> compose(hgraph::Wiring&, Port<TS<i64>>, Port<TS<i64>> member) {
+        return member;
     }
 };
 
@@ -132,9 +124,6 @@ struct Latest {
 struct FoldEvent {
     std::string kind;
     i64 at_us;
-    i64 member;
-
-    friend bool operator==(const FoldEvent&, const FoldEvent&) = default;
 };
 
 std::vector<FoldEvent> fold_events;
@@ -150,8 +139,7 @@ struct FoldDigitNode {
                      hgraph::State<i64> visits, hgraph::DateTime now, hgraph::Out<TS<i64>> out) {
         i64& count = visits.modify();
         count = hglrt::add__i64_i64(count, 1);
-        fold_events.push_back(
-            FoldEvent{"eval", static_cast<i64>((now - hglrt_test::start) / 1us), member.value()});
+        fold_events.push_back(FoldEvent{"eval", static_cast<i64>((now - hglrt_test::start) / 1us)});
         if (member.value() < 0) {
             hglrt::fn_invalidate(out);
         } else {
@@ -161,7 +149,7 @@ struct FoldDigitNode {
     }
 
     static void stop(hgraph::DateTime now) {
-        fold_events.push_back(FoldEvent{"stop", static_cast<i64>((now - hglrt_test::start) / 1us), 0});
+        fold_events.push_back(FoldEvent{"stop", static_cast<i64>((now - hglrt_test::start) / 1us)});
     }
 };
 
@@ -177,16 +165,15 @@ struct TimedFoldStepNode {
     static constexpr auto name = "test::timed_fold_step";
 
     static void start(hgraph::DateTime now, hgraph::NodeScheduler scheduler) {
-        fold_events.push_back(FoldEvent{"start", static_cast<i64>((now - hglrt_test::start) / 1us), 0});
+        fold_events.push_back(FoldEvent{"start", static_cast<i64>((now - hglrt_test::start) / 1us)});
         scheduler.schedule(now + 2us, "wake");
     }
 
     static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"member", TS<i64>> member,
                      hgraph::DateTime now, hgraph::NodeScheduler scheduler, hgraph::Out<TS<i64>> out) {
         const bool woke = scheduler.is_scheduled_now();
-        fold_events.push_back(FoldEvent{woke ? "wake" : "eval",
-                                        static_cast<i64>((now - hglrt_test::start) / 1us),
-                                        member.value()});
+        fold_events.push_back(
+            FoldEvent{woke ? "wake" : "eval", static_cast<i64>((now - hglrt_test::start) / 1us)});
         if (woke) {
             out.set(i64{90});
         } else {
@@ -195,7 +182,7 @@ struct TimedFoldStepNode {
     }
 
     static void stop(hgraph::DateTime now) {
-        fold_events.push_back(FoldEvent{"stop", static_cast<i64>((now - hglrt_test::start) / 1us), 0});
+        fold_events.push_back(FoldEvent{"stop", static_cast<i64>((now - hglrt_test::start) / 1us)});
     }
 };
 
@@ -205,12 +192,12 @@ struct TimedFoldStep {
     }
 };
 
-/// `fold_quotient`: ignores `acc` and `member`, divides `12` by captured `divisor`.
+/// `fold_quotient`: wired only to captured `divisor` (ignores `acc` and
+/// `member`) so a live step during an invalid-accumulator gap evaluates `12 // 0`.
 struct FoldQuotientNode {
     static constexpr auto name = "test::fold_quotient";
 
-    static void eval(hgraph::In<"acc", TS<i64>>, hgraph::In<"member", TS<i64>>,
-                     hgraph::In<"divisor", TS<i64>> divisor, hgraph::Out<TS<i64>> out) {
+    static void eval(hgraph::In<"divisor", TS<i64>> divisor, hgraph::Out<TS<i64>> out) {
         out.set(hglrt::floordiv__i64_i64(i64{12}, divisor.value()));
     }
 };
@@ -218,9 +205,9 @@ struct FoldQuotientNode {
 struct FoldQuotient {
     using captures_type = hglrt::captures<Port<TS<i64>>>;
 
-    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member,
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>>, Port<TS<i64>>,
                                  hgraph::Scalar<"captures", captures_type> captures) {
-        return hgraph::wire<FoldQuotientNode>(wiring, acc, member, std::get<0>(captures.value()));
+        return hgraph::wire<FoldQuotientNode>(wiring, std::get<0>(captures.value()));
     }
 };
 
