@@ -13,7 +13,7 @@ analyser: done
 lowering: partial
 
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening (TYPE-14), and records which of those inputs are also projected into a child.
+- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -22,10 +22,13 @@ hgraph: partial
   child on selection changes and leaves outside producers running.
 - Captured inputs that flow to a reference input cross the parent `switch_` boundary
   as `::hgraph::REF<S>` so the original designation survives, including across nested
-  forwarding graphs and sink branches (#2051). When the same input is also projected
-  into a child (for example `p.left` or `items[0]`), the boundary keeps a value route
-  beside the reference route, binding non-projecting arms directly to the reference
-  route and substituting the reference route on direct non-projecting `ref` calls.
+  forwarding graphs and sink branches (#2051). When the same input also requires a value
+  route (child projection, fixed-list iteration, nullable widening, or non-whole node
+  designation follower), the boundary keeps a value route beside the reference route,
+  binding non-projecting arms directly to the reference route (keeping captured `var`
+  bindings mutable under CTRL-14), propagating the reference route through aliases and
+  pure forwarding calls, updating or mirroring it on rebinding, and substituting it on
+  direct non-projecting `ref` calls.
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent

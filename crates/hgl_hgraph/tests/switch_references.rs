@@ -167,8 +167,126 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { read_ord(probe, a) }\n",
         "}\n",
         "\n",
+        "fn widen_i64(x: i64) -> i64? => x\n",
+        "\n",
         "fn plain_widened_inside(open: bool, x: i64, probe: i64) -> bool {\n",
         "    if open { presence_opt(probe, x) }\n",
+        "}\n",
+        "\n",
+        "fn plain_widened_call(open: bool, x: i64, probe: i64) -> bool {\n",
+        "    if open { presence_opt(probe, widen_i64(x)) }\n",
+        "}\n",
+        "\n",
+        "fn plain_widened_let(open: bool, x: i64, probe: i64) -> bool {\n",
+        "    if open {\n",
+        "        let y: i64? = x\n",
+        "        presence_opt(probe, y)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn mixed_plain_and_widened(open: bool, x: i64, probe: i64) -> bool {\n",
+        "    if open { presence(probe, x) } else { presence_opt(probe, x) }\n",
+        "}\n",
+        "\n",
+        "fn route_list(idx: i64, ref items: list<i64, 3>) -> ref i64 {\n",
+        "    when valid(idx) { return items[idx] }\n",
+        "}\n",
+        "\n",
+        "fn presence_list2(probe: i64, ref items: list<i64, 2>) -> bool {\n",
+        "    when modified(probe) { return valid(items) }\n",
+        "}\n",
+        "\n",
+        "fn presence_list3(probe: i64, ref items: list<i64, 3>) -> bool {\n",
+        "    when modified(probe) { return valid(items) }\n",
+        "}\n",
+        "\n",
+        "fn route_list_branch(open: bool, idx: i64, items: list<i64, 3>) -> i64 {\n",
+        "    if open { route_list(idx, items) }\n",
+        "}\n",
+        "\n",
+        "fn mixed_route_list(open: bool, idx: i64, items: list<i64, 3>, probe: i64) -> bool {\n",
+        "    if open { presence_list3(probe, items) } else { read_ord(probe, route_list(idx, items)) }\n",
+        "}\n",
+        "\n",
+        "fn pick_pair(sel: i64, p: Pair) -> ref Pair {\n",
+        "    inject out\n",
+        "    when modified(sel) && valid([]) {\n",
+        "        if sel == 1 { return p }\n",
+        "        if sel == 2 { invalidate(out) }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn id_pair(p: Pair) -> Pair => p\n",
+        "\n",
+        "fn rebind_var_in_non_projecting_arm(open: bool, raw: Pair, other: Pair, probe: i64) -> bool {\n",
+        "    var p = raw\n",
+        "    if open {\n",
+        "        p = other\n",
+        "        return presence_pair(probe, p)\n",
+        "    } else {\n",
+        "        return read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn rebind_var_in_projecting_arm(open: bool, sel: i64, raw: Pair) -> bool {\n",
+        "    var p = raw\n",
+        "    if open {\n",
+        "        let tick = p.left\n",
+        "        p = pick_pair(sel, raw)\n",
+        "        presence_pair(tick, p)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn alias_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        let y = p\n",
+        "        presence_pair(probe, y) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn id_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        let y = id_pair(p)\n",
+        "        presence_pair(probe, y) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn direct_id_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        presence_pair(probe, id_pair(p)) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn id_pair_project_alias(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        let y = id_pair(p)\n",
+        "        presence_pair(probe, y) || read_ord(probe, y.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn mixed_list_ref_and_for(open: bool, items: list<i64, 2>, probe: i64) -> bool {\n",
+        "    if open {\n",
+        "        return presence_list2(probe, items)\n",
+        "    } else {\n",
+        "        var total = probe - probe\n",
+        "        for item in items {\n",
+        "            total = total + item\n",
+        "        }\n",
+        "        return read_ord(probe, total)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn mixed_list_ref_and_comprehension(open: bool, items: list<i64, 2>, probe: i64) -> bool {\n",
+        "    if open {\n",
+        "        return presence_list2(probe, items)\n",
+        "    } else {\n",
+        "        let bumped = [for item in items: item + 1]\n",
+        "        return read_ord(probe, bumped[0])\n",
+        "    }\n",
         "}\n",
         "\n",
         "fn mixed_pair_projection(open: bool, p: Pair, probe: i64) -> bool {\n",
@@ -306,11 +424,85 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         switch_inputs_of(&cpp, "ordinary_only"),
         "inputs_{a_hgl.erased(), probe_hgl.erased()};"
     );
-    // TYPE-14: widening inside the branch leaves plain `x: i64` as `TS<Int>`.
+    // TYPE-14: widening inside the branch (direct, via helper return, or via
+    // binding) leaves plain `x: i64` as `TS<Int>`.
     assert_eq!(
         switch_inputs_of(&cpp, "plain_widened_inside"),
         "inputs_{x_hgl.erased(), probe_hgl.erased()};"
     );
+    assert_eq!(
+        switch_inputs_of(&cpp, "plain_widened_call"),
+        "inputs_{x_hgl.erased(), probe_hgl.erased()};"
+    );
+    assert_eq!(
+        switch_inputs_of(&cpp, "plain_widened_let"),
+        "inputs_{x_hgl.erased(), probe_hgl.erased()};"
+    );
+    // Mixed whole-ref and widened arm keeps a value slot beside the ref slot.
+    let mixed_widen_inputs = switch_inputs_of(&cpp, "mixed_plain_and_widened");
+    assert!(
+        mixed_widen_inputs.contains("x_hgl.erased()")
+            && mixed_widen_inputs
+                .contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            && mixed_widen_inputs.contains("probe_hgl.erased()"),
+        "mixed_plain_and_widened: {mixed_widen_inputs}"
+    );
+    // FN-16: non-whole designation followers (`Position`) require the value route.
+    let route_list_inputs = switch_inputs_of(&cpp, "route_list_branch");
+    assert!(
+        route_list_inputs.contains("items_hgl.erased()")
+            && !route_list_inputs.contains(".as<::hgraph::REF<"),
+        "route_list_branch: {route_list_inputs}"
+    );
+    let mixed_route_inputs = switch_inputs_of(&cpp, "mixed_route_list");
+    assert!(
+        mixed_route_inputs.contains("items_hgl.erased()")
+            && mixed_route_inputs.contains(".as<::hgraph::REF<"),
+        "mixed_route_list: {mixed_route_inputs}"
+    );
+    // CTRL-14: captured `var` bound to the ref route stays mutable.
+    let rebind_non_proj_body =
+        namespace_body(&cpp, "namespace n_::rebind_var_in_non_projecting_arm_hgl\n");
+    assert!(
+        rebind_non_proj_body.contains("[[maybe_unused]] ::hgraph::Port<")
+            && rebind_non_proj_body.contains("p_hgl = ref_")
+            && !rebind_non_proj_body.contains("const ::hgraph::Port<"),
+        "expected mutable p_hgl binding:\n{rebind_non_proj_body}"
+    );
+    // CTRL-14, TIME-10: rebinding a dual-routed `var` updates its ref route.
+    let rebind_proj_body = namespace_body(&cpp, "namespace n_::rebind_var_in_projecting_arm_hgl\n");
+    assert!(
+        rebind_proj_body.contains("p_hgl = ") && rebind_proj_body.contains(" = p_hgl;"),
+        "expected ref-route update after rebinding p_hgl:\n{rebind_proj_body}"
+    );
+    // CTRL-2, TIME-10, FN-16: aliases and pure forwarding calls propagate the ref route.
+    for name in [
+        "alias_in_projecting_arm",
+        "id_pair_in_projecting_arm",
+        "id_pair_project_alias",
+    ] {
+        let body = namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+        assert!(
+            body.contains("ref_alias_")
+                && body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_alias_"),
+            "{name}: expected ref_alias_ passed to presence_pair_hgl:\n{body}"
+        );
+    }
+    let direct_id_body =
+        namespace_body(&cpp, "namespace n_::direct_id_pair_in_projecting_arm_hgl\n");
+    assert!(
+        direct_id_body.contains("ref_temp_")
+            && direct_id_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_temp_"),
+        "direct_id_pair_in_projecting_arm:\n{direct_id_body}"
+    );
+    // CTRL-15: fixed-list loop and comprehension keep a value slot beside the ref slot.
+    for name in ["mixed_list_ref_and_for", "mixed_list_ref_and_comprehension"] {
+        let inputs = switch_inputs_of(&cpp, name);
+        assert!(
+            inputs.contains("items_hgl.erased()") && inputs.contains(".as<::hgraph::REF<"),
+            "{name}: {inputs}"
+        );
+    }
     // Mixed whole-ref and child projection keeps a value slot beside the ref slot.
     let mixed_pair_body = namespace_body(&cpp, "namespace n_::mixed_pair_projection_hgl\n");
     let mixed_pair_inputs = all_switch_inputs(mixed_pair_body);

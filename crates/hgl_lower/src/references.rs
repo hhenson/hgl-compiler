@@ -28,14 +28,15 @@ pub struct SwitchReferences {
     /// Captured inputs that may flow to a reference input (a `ref` parameter
     /// or a node's whole-parameter designation follower).
     pub preserved: BTreeSet<usize>,
-    /// Subset of [`Self::preserved`] that is also projected into a child
-    /// (struct field, tuple position, or collection element) inside the
-    /// selection, so the branch boundary must keep a value route beside the
-    /// reference route.
+    /// Subset of [`Self::preserved`] that also requires a value route inside
+    /// the selection (child projection, fixed-list iteration, nullable
+    /// widening, or non-whole node designation follower), so the branch
+    /// boundary must keep a value route beside the reference route.
     pub projected: BTreeSet<usize>,
     /// Per-branch subset of [`Self::projected`] that the branch itself
-    /// projects (directly or through a called graph). A branch outside this
-    /// set can bind its local directly to the reference route.
+    /// requires via the value route (directly or through a called graph). A
+    /// branch outside this set can bind its local directly to the reference
+    /// route.
     pub branch_projected: Vec<BTreeSet<usize>>,
 }
 
@@ -216,8 +217,21 @@ impl DemandGraph {
             .collect()
     }
 
-    /// Propagate return demand backward and return locals flowing to `return`.
-    fn solve_return(&self) -> BTreeSet<usize> {
+    /// Propagate return demand backward along non-widening reference edges
+    /// and return locals flowing directly to `return` (TYPE-14).
+    fn solve_return_ref(&self) -> BTreeSet<usize> {
+        Self::solve_from(&self.ref_edges, [DemandNode::Return])
+            .into_iter()
+            .filter_map(|node| match node {
+                DemandNode::Local(local) => Some(local),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Propagate return demand backward along value edges and return locals
+    /// flowing to `return` (for propagating projection/value-route demand).
+    fn solve_return_value(&self) -> BTreeSet<usize> {
         Self::solve_from(&self.value_edges, [DemandNode::Return])
             .into_iter()
             .filter_map(|node| match node {
@@ -263,10 +277,16 @@ struct CalleeRefSummary {
     /// Parameter indices that may flow to a reference input (either a `ref`
     /// parameter or a node's whole-parameter designation follower).
     ref_params: BTreeSet<usize>,
-    /// Parameter indices that may be projected into a child inside a graph.
+    /// Parameter indices that require a value route inside the callee (child
+    /// projection, fixed-list iteration, nullable widening, or non-whole node
+    /// designation follower).
     projected_params: BTreeSet<usize>,
-    /// Graph parameter indices that may be returned directly as the result.
-    returned_params: BTreeSet<usize>,
+    /// Graph parameter indices that may be returned directly along
+    /// non-widening reference paths (TYPE-14).
+    returned_ref_params: BTreeSet<usize>,
+    /// Graph parameter indices that may be returned along value paths (used
+    /// to propagate projection/value-route demand).
+    returned_value_params: BTreeSet<usize>,
 }
 
 impl CalleeRefSummary {
@@ -276,18 +296,22 @@ impl CalleeRefSummary {
         let before = (
             self.ref_params.len(),
             self.projected_params.len(),
-            self.returned_params.len(),
+            self.returned_ref_params.len(),
+            self.returned_value_params.len(),
         );
         self.ref_params.extend(other.ref_params.iter().copied());
         self.projected_params
             .extend(other.projected_params.iter().copied());
-        self.returned_params
-            .extend(other.returned_params.iter().copied());
+        self.returned_ref_params
+            .extend(other.returned_ref_params.iter().copied());
+        self.returned_value_params
+            .extend(other.returned_value_params.iter().copied());
         before
             != (
                 self.ref_params.len(),
                 self.projected_params.len(),
-                self.returned_params.len(),
+                self.returned_ref_params.len(),
+                self.returned_value_params.len(),
             )
     }
 }
@@ -338,7 +362,7 @@ impl<'a> RefUseAnalysis<'a> {
         let scope = demand.fresh_scope();
         self.collect_steps(&branch.body.steps, scope, locals, &[], &mut demand);
         for source in branch.sources.iter().flatten() {
-            self.collect_hir_expr(source, None, None, false, &mut demand);
+            self.collect_hir_expr(source, None, None, locals, None, false, &mut demand);
         }
         (demand.solve_ref(), demand.solve_proj())
     }
@@ -505,10 +529,17 @@ impl<'a> RefUseAnalysis<'a> {
         if phase == Some(Phase::Graph) {
             if let Some(body) = body {
                 let mut demand = DemandGraph::default();
-                self.collect_hir_stmts(&body.statements, true, &mut demand);
+                self.collect_hir_stmts(
+                    &body.statements,
+                    &body.locals,
+                    signature.result.as_ref(),
+                    true,
+                    &mut demand,
+                );
                 let ref_locals = demand.solve_ref();
                 let proj_locals = demand.solve_proj();
-                let returned_locals = demand.solve_return();
+                let returned_ref_locals = demand.solve_return_ref();
+                let returned_val_locals = demand.solve_return_value();
                 for (index, param) in signature.parameters.iter().enumerate() {
                     if param.constant {
                         continue;
@@ -517,8 +548,11 @@ impl<'a> RefUseAnalysis<'a> {
                         if ref_locals.contains(&index) {
                             summary.ref_params.insert(index);
                         }
-                        if returned_locals.contains(&index) {
-                            summary.returned_params.insert(index);
+                        if returned_ref_locals.contains(&index) {
+                            summary.returned_ref_params.insert(index);
+                        }
+                        if returned_val_locals.contains(&index) {
+                            summary.returned_value_params.insert(index);
                         }
                     }
                     if proj_locals.contains(&index) {
@@ -537,13 +571,18 @@ impl<'a> RefUseAnalysis<'a> {
             && let Some(body) = body
         {
             // A node whose `ref` result follows an ordinary parameter whole
-            // binds that parameter to an internal reference follower input.
+            // binds that parameter to an internal reference follower input;
+            // non-whole followers (`Position`, `Field`, `Element`, `Key`) read
+            // the structural value route instead (FN-16).
             for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
-                if how == Designated::Whole
-                    && !is_reference(&body.locals, Some(signature), local)
-                    && local < signature.parameters.len()
-                {
-                    summary.ref_params.insert(local);
+                if local < signature.parameters.len() {
+                    if how == Designated::Whole {
+                        if !is_reference(&body.locals, Some(signature), local) {
+                            summary.ref_params.insert(local);
+                        }
+                    } else {
+                        summary.projected_params.insert(local);
+                    }
                 }
             }
         }
@@ -578,7 +617,9 @@ impl<'a> RefUseAnalysis<'a> {
                         );
                         for (source, &target) in branch.sources.iter().zip(&targets) {
                             if let Some(expr) = source {
-                                self.collect_hir_expr(expr, target, target, false, demand);
+                                self.collect_hir_expr(
+                                    expr, target, target, locals, None, false, demand,
+                                );
                             }
                         }
                     }
@@ -621,7 +662,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let child_scope = demand.fresh_scope();
                     self.collect_steps(&fold.child.steps, child_scope, locals, &mapped, demand);
                 }
-                Step::Hir(stmt) => self.collect_hir_stmt(stmt, false, demand),
+                Step::Hir(stmt) => self.collect_hir_stmt(stmt, locals, None, false, demand),
             }
         }
     }
@@ -636,10 +677,16 @@ impl<'a> RefUseAnalysis<'a> {
     ) {
         match &each.over {
             Over::Positions { list, .. } | Over::Values(list) => {
-                self.collect_hir_expr(list, None, None, false, demand);
+                // CTRL-15: fixed-list iteration emits `element_port` on the
+                // sequence, so it requires the value route.
+                let proj = demand.fresh_node();
+                demand.seed_proj(proj);
+                self.collect_hir_expr(list, None, Some(proj), locals, None, false, demand);
             }
             Over::Children { list: Ok(op), .. } => {
-                self.operand_node(op, scope, inputs, demand);
+                if let Some(node) = self.operand_node(op, scope, inputs, demand) {
+                    demand.seed_proj(node);
+                }
             }
             Over::Children { list: Err(_), .. } | Over::Range { .. } => {}
         }
@@ -655,6 +702,11 @@ impl<'a> RefUseAnalysis<'a> {
         inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) {
+        if let Some(Output::Value { name, ty }) = &wire.gives {
+            demand
+                .temp_nullable
+                .insert((scope, name.0), is_nullable_type(ty));
+        }
         let target = wire
             .gives
             .as_ref()
@@ -668,16 +720,21 @@ impl<'a> RefUseAnalysis<'a> {
                     };
                     let node = self.operand_node(op, scope, inputs, demand);
                     if let Some(node) = node {
-                        if summary.ref_params.contains(&input.parameter) {
+                        let need_ref = summary.ref_params.contains(&input.parameter)
+                            && !summary.projected_params.contains(&input.parameter);
+                        if need_ref {
                             demand.seed_ref(node);
                         }
                         if summary.projected_params.contains(&input.parameter) {
                             demand.seed_proj(node);
                         }
-                        if let Some(dst) = target
-                            && summary.returned_params.contains(&input.parameter)
-                        {
-                            demand.both_edge(node, dst);
+                        if let Some(dst) = target {
+                            if summary.returned_ref_params.contains(&input.parameter) {
+                                demand.ref_edge(node, dst);
+                            }
+                            if summary.returned_value_params.contains(&input.parameter) {
+                                demand.value_edge(node, dst);
+                            }
                         }
                     }
                 }
@@ -689,18 +746,19 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::View { of: Ok(op), ty, .. } => {
-                if let Some(Output::Value { name, .. }) = &wire.gives {
-                    demand
-                        .temp_nullable
-                        .insert((scope, name.0), is_nullable_type(ty));
-                }
                 let node = self.operand_node(op, scope, inputs, demand);
                 let widens = is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand);
-                if let (Some(dst), Some(src)) = (target, node) {
-                    if can_wrap_ref(ty) && !widens {
-                        demand.ref_edge(src, dst);
+                if let Some(src) = node {
+                    if widens {
+                        // TYPE-14: widening stops reference demand and needs
+                        // the plain value route for the nullable-target path.
+                        demand.seed_proj(src);
+                    } else if let Some(dst) = target {
+                        if can_wrap_ref(ty) {
+                            demand.ref_edge(src, dst);
+                        }
+                        demand.value_edge(src, dst);
                     }
-                    demand.value_edge(src, dst);
                 }
             }
             Wired::Capture { capture, .. } => {
@@ -732,7 +790,7 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.seed_proj(node);
                 }
                 if let wire::Selector::At(index) = by.as_ref() {
-                    self.collect_hir_expr(index, None, None, false, demand);
+                    self.collect_hir_expr(index, None, None, locals, None, false, demand);
                 }
             }
             Wired::Read { of, other, .. } => {
@@ -768,27 +826,69 @@ impl<'a> RefUseAnalysis<'a> {
             Operand::Temp { name, .. } => Some(DemandNode::Temp(scope, name.0)),
             Operand::Input { index, .. } => inputs.get(*index).copied().flatten(),
             Operand::Hir { value, .. } | Operand::Value { value, .. } => {
-                self.collect_hir_expr(value, None, None, false, demand);
+                self.collect_hir_expr(value, None, None, &[], None, false, demand);
                 None
             }
             Operand::Default { .. } | Operand::Null { .. } => None,
         }
     }
 
-    fn collect_hir_stmts(&mut self, stmts: &[Stmt], track_return: bool, demand: &mut DemandGraph) {
+    fn collect_hir_stmts(
+        &mut self,
+        stmts: &[Stmt],
+        locals: &[Local],
+        result_type: Option<&Type>,
+        track_return: bool,
+        demand: &mut DemandGraph,
+    ) {
         for stmt in stmts {
-            self.collect_hir_stmt(stmt, track_return, demand);
+            self.collect_hir_stmt(stmt, locals, result_type, track_return, demand);
         }
     }
 
-    fn collect_hir_stmt(&mut self, stmt: &Stmt, track_return: bool, demand: &mut DemandGraph) {
+    fn collect_hir_stmt(
+        &mut self,
+        stmt: &Stmt,
+        locals: &[Local],
+        result_type: Option<&Type>,
+        track_return: bool,
+        demand: &mut DemandGraph,
+    ) {
         match stmt {
             Stmt::Declare {
                 local,
                 value: Some(value),
             } => {
-                let target = Some(DemandNode::Local(*local));
-                self.collect_hir_expr(value, target, target, track_return, demand);
+                let widens = value.widened
+                    || locals
+                        .get(*local)
+                        .is_some_and(|declared| is_nullable_widening(&value.ty, &declared.ty));
+                if widens {
+                    // TYPE-14: widening in a binding stops reference demand and
+                    // requests the plain value route.
+                    let val = demand.fresh_node();
+                    demand.seed_proj(val);
+                    self.collect_hir_expr(
+                        value,
+                        None,
+                        Some(val),
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                } else {
+                    let target = Some(DemandNode::Local(*local));
+                    self.collect_hir_expr(
+                        value,
+                        target,
+                        target,
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                }
             }
             Stmt::Assign {
                 local,
@@ -796,29 +896,101 @@ impl<'a> RefUseAnalysis<'a> {
                 value,
                 ..
             } => {
-                let target = Some(DemandNode::Local(*local));
-                self.collect_hir_expr(value, target, target, track_return, demand);
+                let widens = value.widened
+                    || locals
+                        .get(*local)
+                        .is_some_and(|declared| is_nullable_widening(&value.ty, &declared.ty));
+                if widens {
+                    let val = demand.fresh_node();
+                    demand.seed_proj(val);
+                    self.collect_hir_expr(
+                        value,
+                        None,
+                        Some(val),
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                } else {
+                    let target = Some(DemandNode::Local(*local));
+                    self.collect_hir_expr(
+                        value,
+                        target,
+                        target,
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                }
             }
             Stmt::Assign { value, .. } | Stmt::Expr(value) => {
-                self.collect_hir_expr(value, None, None, track_return, demand);
+                self.collect_hir_expr(value, None, None, locals, result_type, track_return, demand);
             }
             Stmt::Return {
                 value: Some(value), ..
             } => {
-                let value_target = track_return.then_some(DemandNode::Return);
-                self.collect_hir_expr(value, None, value_target, track_return, demand);
+                let widens = value.widened
+                    || result_type.is_some_and(|to| is_nullable_widening(&value.ty, to));
+                if widens {
+                    // TYPE-14: a widened return does not forward a reference
+                    // designation and requires the value route at the source.
+                    let val = demand.fresh_node();
+                    demand.seed_proj(val);
+                    self.collect_hir_expr(
+                        value,
+                        None,
+                        Some(val),
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                } else {
+                    let ret = track_return.then_some(DemandNode::Return);
+                    self.collect_hir_expr(
+                        value,
+                        ret,
+                        ret,
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
+                }
             }
             Stmt::For { sequence, body, .. } => {
-                self.collect_hir_expr(sequence, None, None, false, demand);
-                self.collect_hir_stmts(body, track_return, demand);
+                // CTRL-15: fixed-list iteration emits `element_port` on the
+                // sequence, so it requires the value route.
+                let proj = demand.fresh_node();
+                demand.seed_proj(proj);
+                self.collect_hir_expr(
+                    sequence,
+                    None,
+                    Some(proj),
+                    locals,
+                    result_type,
+                    false,
+                    demand,
+                );
+                self.collect_hir_stmts(body, locals, result_type, track_return, demand);
             }
             Stmt::While {
                 condition, body, ..
             } => {
                 if let Some(condition) = condition {
-                    self.collect_hir_expr(condition, None, None, false, demand);
+                    self.collect_hir_expr(
+                        condition,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
-                self.collect_hir_stmts(body, track_return, demand);
+                self.collect_hir_stmts(body, locals, result_type, track_return, demand);
             }
             Stmt::Switch {
                 selector,
@@ -826,34 +998,52 @@ impl<'a> RefUseAnalysis<'a> {
                 default,
                 ..
             } => {
-                self.collect_hir_expr(selector, None, None, false, demand);
+                self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
                 for case in cases {
-                    self.collect_hir_expr(&case.label, None, None, false, demand);
-                    self.collect_hir_stmts(&case.body, track_return, demand);
+                    self.collect_hir_expr(
+                        &case.label,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
+                    self.collect_hir_stmts(&case.body, locals, result_type, track_return, demand);
                 }
                 if let Some(default) = default {
-                    self.collect_hir_stmts(default, track_return, demand);
+                    self.collect_hir_stmts(default, locals, result_type, track_return, demand);
                 }
             }
             Stmt::AssignPlace { place, value, .. } => {
-                self.collect_hir_expr(place, None, None, false, demand);
-                self.collect_hir_expr(value, None, None, false, demand);
+                self.collect_hir_expr(place, None, None, locals, result_type, false, demand);
+                self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
             }
             Stmt::Assert { condition, .. } => {
-                self.collect_hir_expr(condition, None, None, false, demand);
+                self.collect_hir_expr(condition, None, None, locals, result_type, false, demand);
             }
-            Stmt::AssertRaises { body, .. } => self.collect_hir_stmts(body, false, demand),
+            Stmt::AssertRaises { body, .. } => {
+                self.collect_hir_stmts(body, locals, result_type, false, demand)
+            }
             Stmt::Hook {
                 condition, body, ..
             } => {
                 if let Some(condition) = condition {
-                    self.collect_hir_expr(condition, None, None, false, demand);
+                    self.collect_hir_expr(
+                        condition,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
-                self.collect_hir_stmts(body, false, demand);
+                self.collect_hir_stmts(body, locals, result_type, false, demand);
             }
             Stmt::Yield { time, value, .. } => {
-                self.collect_hir_expr(time, None, None, false, demand);
-                self.collect_hir_expr(value, None, None, false, demand);
+                self.collect_hir_expr(time, None, None, locals, result_type, false, demand);
+                self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
             }
             Stmt::Declare { value: None, .. }
             | Stmt::Return { value: None, .. }
@@ -863,16 +1053,28 @@ impl<'a> RefUseAnalysis<'a> {
     }
 
     /// Visits every HIR expression exactly once, forwarding `ref_target`
-    /// along non-widening reference paths and `value_target` along projection
+    /// along non-widening reference paths and `value_target` along value-route
     /// and return paths.
+    #[allow(clippy::too_many_arguments)]
     fn collect_hir_expr(
         &mut self,
         expr: &Expr,
         ref_target: Option<DemandNode>,
         value_target: Option<DemandNode>,
+        locals: &[Local],
+        result_type: Option<&Type>,
         track_return: bool,
         demand: &mut DemandGraph,
     ) {
+        // TYPE-14: stop backward reference demand at any widened expression
+        // and request the plain value route instead.
+        let (ref_target, value_target) = if expr.widened {
+            let val = value_target.unwrap_or_else(|| demand.fresh_node());
+            demand.seed_proj(val);
+            (None, Some(val))
+        } else {
+            (ref_target, value_target)
+        };
         match &expr.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 let node = DemandNode::Local(*local);
@@ -884,9 +1086,17 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             ExprKind::Block { statements, value } => {
-                self.collect_hir_stmts(statements, track_return, demand);
+                self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
                 if let Some(value) = value {
-                    self.collect_hir_expr(value, ref_target, value_target, track_return, demand);
+                    self.collect_hir_expr(
+                        value,
+                        ref_target,
+                        value_target,
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
                 }
             }
             ExprKind::If {
@@ -895,13 +1105,23 @@ impl<'a> RefUseAnalysis<'a> {
                 otherwise,
                 ..
             } => {
-                self.collect_hir_expr(condition, None, None, false, demand);
-                self.collect_hir_expr(then, ref_target, value_target, track_return, demand);
+                self.collect_hir_expr(condition, None, None, locals, result_type, false, demand);
+                self.collect_hir_expr(
+                    then,
+                    ref_target,
+                    value_target,
+                    locals,
+                    result_type,
+                    track_return,
+                    demand,
+                );
                 if let Some(otherwise) = otherwise {
                     self.collect_hir_expr(
                         otherwise,
                         ref_target,
                         value_target,
+                        locals,
+                        result_type,
                         track_return,
                         demand,
                     );
@@ -909,18 +1129,20 @@ impl<'a> RefUseAnalysis<'a> {
             }
             ExprKind::Widen(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
-                self.collect_hir_expr(inner, None, value_target, false, demand);
+                let val = value_target.unwrap_or_else(|| demand.fresh_node());
+                demand.seed_proj(val);
+                self.collect_hir_expr(inner, None, Some(val), locals, result_type, false, demand);
             }
             ExprKind::Field { base, .. } | ExprKind::DeferredMember { base, .. } => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
-                self.collect_hir_expr(base, None, Some(proj), false, demand);
+                self.collect_hir_expr(base, None, Some(proj), locals, result_type, false, demand);
             }
             ExprKind::Index { base, index } => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
-                self.collect_hir_expr(base, None, Some(proj), false, demand);
-                self.collect_hir_expr(index, None, None, false, demand);
+                self.collect_hir_expr(base, None, Some(proj), locals, result_type, false, demand);
+                self.collect_hir_expr(index, None, None, locals, result_type, false, demand);
             }
             ExprKind::StaticCallable(callee) => {
                 if let Callee::Anonymous(function) = callee.as_ref()
@@ -930,7 +1152,9 @@ impl<'a> RefUseAnalysis<'a> {
                     let base = function.template.parameters.len();
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
-                        if summary.ref_params.contains(&param) {
+                        if summary.ref_params.contains(&param)
+                            && !summary.projected_params.contains(&param)
+                        {
                             demand.seed_ref(DemandNode::Local(local));
                         }
                         if summary.projected_params.contains(&param) {
@@ -960,58 +1184,81 @@ impl<'a> RefUseAnalysis<'a> {
                             || signature
                                 .and_then(|sig| sig.parameters.get(param))
                                 .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
-                        let need_ref = !widens && summary.ref_params.contains(&param);
-                        let need_proj = summary.projected_params.contains(&param);
-                        let need_ret = summary.returned_params.contains(&param);
+                        let need_ref = !widens
+                            && summary.ref_params.contains(&param)
+                            && !summary.projected_params.contains(&param);
+                        let need_proj = widens || summary.projected_params.contains(&param);
+                        let need_ret_ref = !widens && summary.returned_ref_params.contains(&param);
+                        let need_ret_val = summary.returned_value_params.contains(&param);
                         // Connect a single visit's node to every demand so
                         // `tap(tap(...))` stays linear.
-                        if need_ref || (need_ret && ref_target.is_some()) {
+                        if need_ref || (need_ret_ref && ref_target.is_some()) {
                             let node = demand.fresh_node();
                             if need_ref {
                                 demand.seed_ref(node);
                             }
-                            if need_ret && let Some(dst) = ref_target {
+                            if need_ret_ref && let Some(dst) = ref_target {
                                 demand.ref_edge(node, dst);
                             }
                             arg_ref = Some(node);
                         }
-                        if need_proj || (need_ret && value_target.is_some()) {
+                        if need_proj || (need_ret_val && value_target.is_some()) {
                             let node = demand.fresh_node();
                             if need_proj {
                                 demand.seed_proj(node);
                             }
-                            if need_ret && let Some(dst) = value_target {
+                            if need_ret_val && let Some(dst) = value_target {
                                 demand.value_edge(node, dst);
                             }
                             arg_val = Some(node);
                         }
                     }
-                    self.collect_hir_expr(&arg.value, arg_ref, arg_val, false, demand);
+                    self.collect_hir_expr(
+                        &arg.value,
+                        arg_ref,
+                        arg_val,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
                 if let Callee::Anonymous(function) = callee {
                     let base = function.template.parameters.len();
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
                         let node = DemandNode::Local(local);
-                        if summary.ref_params.contains(&param) {
+                        if summary.ref_params.contains(&param)
+                            && !summary.projected_params.contains(&param)
+                        {
                             demand.seed_ref(node);
                         }
                         if summary.projected_params.contains(&param) {
                             demand.seed_proj(node);
                         }
-                        if summary.returned_params.contains(&param) {
-                            if let Some(dst) = ref_target {
-                                demand.ref_edge(node, dst);
-                            }
-                            if let Some(dst) = value_target {
-                                demand.value_edge(node, dst);
-                            }
+                        if summary.returned_ref_params.contains(&param)
+                            && let Some(dst) = ref_target
+                        {
+                            demand.ref_edge(node, dst);
+                        }
+                        if summary.returned_value_params.contains(&param)
+                            && let Some(dst) = value_target
+                        {
+                            demand.value_edge(node, dst);
                         }
                     }
                 }
                 if let Some(text) = text {
                     for conversion in text.conversions.iter().flatten() {
-                        self.collect_hir_expr(conversion, None, None, false, demand);
+                        self.collect_hir_expr(
+                            conversion,
+                            None,
+                            None,
+                            locals,
+                            result_type,
+                            false,
+                            demand,
+                        );
                     }
                 }
             }
@@ -1019,11 +1266,27 @@ impl<'a> RefUseAnalysis<'a> {
                 arguments, text, ..
             } => {
                 for arg in arguments {
-                    self.collect_hir_expr(&arg.value, None, None, false, demand);
+                    self.collect_hir_expr(
+                        &arg.value,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
                 if let Some(text) = text {
                     for conversion in text.conversions.iter().flatten() {
-                        self.collect_hir_expr(conversion, None, None, false, demand);
+                        self.collect_hir_expr(
+                            conversion,
+                            None,
+                            None,
+                            locals,
+                            result_type,
+                            false,
+                            demand,
+                        );
                     }
                 }
             }
@@ -1042,7 +1305,7 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
-                    self.collect_hir_expr(input, None, None, false, demand);
+                    self.collect_hir_expr(input, None, None, locals, result_type, false, demand);
                 }
             }
             ExprKind::DeferredNegation {
@@ -1051,9 +1314,9 @@ impl<'a> RefUseAnalysis<'a> {
                 ..
             } => {
                 for value in configuration.iter().filter_map(|e| e.value.as_ref()) {
-                    self.collect_hir_expr(value, None, None, false, demand);
+                    self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
-                self.collect_hir_expr(operand, None, None, false, demand);
+                self.collect_hir_expr(operand, None, None, locals, result_type, false, demand);
             }
             ExprKind::DeferredBinary {
                 left,
@@ -1061,11 +1324,11 @@ impl<'a> RefUseAnalysis<'a> {
                 right,
                 ..
             } => {
-                self.collect_hir_expr(left, None, None, false, demand);
+                self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
                 for value in configuration.iter().filter_map(|e| e.value.as_ref()) {
-                    self.collect_hir_expr(value, None, None, false, demand);
+                    self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
-                self.collect_hir_expr(right, None, None, false, demand);
+                self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
             }
             ExprKind::Unary { operand: inner, .. }
             | ExprKind::ParentList(inner)
@@ -1088,58 +1351,357 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::CheckedWhole(inner)
             | ExprKind::CheckedDelta(inner)
             | ExprKind::Publications(inner) => {
-                self.collect_hir_expr(inner, None, None, false, demand);
+                self.collect_hir_expr(inner, None, None, locals, result_type, false, demand);
+            }
+            ExprKind::ListComprehension {
+                sequence, entry, ..
+            } => {
+                // CTRL-15: fixed-list comprehension emits `element_port` on the
+                // sequence, so it requires the value route.
+                let proj = demand.fresh_node();
+                demand.seed_proj(proj);
+                self.collect_hir_expr(
+                    sequence,
+                    None,
+                    Some(proj),
+                    locals,
+                    result_type,
+                    false,
+                    demand,
+                );
+                self.collect_hir_expr(entry, None, None, locals, result_type, false, demand);
             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Range {
                 lower: left,
                 upper: right,
             }
-            | ExprKind::ListComprehension {
-                sequence: left,
-                entry: right,
-                ..
-            }
             | ExprKind::TraceCompare { left, right, .. } => {
-                self.collect_hir_expr(left, None, None, false, demand);
-                self.collect_hir_expr(right, None, None, false, demand);
+                self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
+                self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
             }
             ExprKind::Construct { arguments, .. } | ExprKind::Delta { arguments } => {
                 for argument in arguments {
-                    self.collect_hir_expr(&argument.value, None, None, false, demand);
+                    self.collect_hir_expr(
+                        &argument.value,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
             }
             ExprKind::Error { message, code } => {
-                self.collect_hir_expr(message, None, None, false, demand);
+                self.collect_hir_expr(message, None, None, locals, result_type, false, demand);
                 if let Some(code) = code {
-                    self.collect_hir_expr(code, None, None, false, demand);
+                    self.collect_hir_expr(code, None, None, locals, result_type, false, demand);
                 }
             }
             ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => {
                 for entry in entries {
-                    self.collect_hir_expr(entry, None, None, false, demand);
+                    self.collect_hir_expr(entry, None, None, locals, result_type, false, demand);
                 }
             }
             ExprKind::Pairs(entries) => {
                 for (key, value) in entries {
-                    self.collect_hir_expr(key, None, None, false, demand);
-                    self.collect_hir_expr(value, None, None, false, demand);
+                    self.collect_hir_expr(key, None, None, locals, result_type, false, demand);
+                    self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
                 }
             }
             ExprKind::Eval { call, config, .. } => {
-                self.collect_hir_expr(call, None, None, false, demand);
+                self.collect_hir_expr(call, None, None, locals, result_type, false, demand);
                 for entry in config {
-                    self.collect_hir_expr(&entry.value, None, None, false, demand);
+                    self.collect_hir_expr(
+                        &entry.value,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
                 }
             }
             ExprKind::Trace(cells) => {
                 for cell in cells {
                     for part in [&cell.time, &cell.value].into_iter().flatten() {
-                        self.collect_hir_expr(part, None, None, false, demand);
+                        self.collect_hir_expr(part, None, None, locals, result_type, false, demand);
                     }
                 }
             }
         }
+    }
+}
+
+/// Returns the single runtime parameter index that `call` returns unchanged
+/// without side effects, nodes, expectations, or nullable widening (CTRL-2,
+/// TIME-10, FN-16), so emitters can propagate a dual-routed argument's
+/// reference route through pure forwarding calls without changing the value
+/// call itself.
+pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
+    if !call.publishes.is_empty() {
+        return None;
+    }
+    let mut active = BTreeSet::new();
+    match &call.callee {
+        Callee::Anonymous(function) if !function.template.value => {
+            let signature = anonymous_signature(function);
+            pure_body_return_param(
+                program,
+                instances,
+                CalleeKey::Anonymous(std::ptr::from_ref(function) as usize),
+                &signature,
+                &function.body,
+                &mut active,
+            )
+        }
+        _ => match (call.instance, call.callee.declaration()) {
+            (Some(index), _) => {
+                let instance = instances.at(index)?;
+                if instance
+                    .expectations
+                    .as_ref()
+                    .is_some_and(|lines| !lines.lines.is_empty())
+                {
+                    return None;
+                }
+                let (module, declaration) = instance.key().declaration;
+                let phase = program.modules[module]
+                    .phases
+                    .get(declaration)
+                    .copied()
+                    .flatten();
+                if phase != Some(Phase::Graph) {
+                    return None;
+                }
+                pure_body_return_param(
+                    program,
+                    instances,
+                    CalleeKey::Instance(std::ptr::from_ref(instance) as usize),
+                    &instance.signature,
+                    &instance.body,
+                    &mut active,
+                )
+            }
+            (None, Some((module, declaration))) => {
+                pure_declared_return_param(program, instances, module, declaration, &mut active)
+            }
+            _ => None,
+        },
+    }
+}
+
+fn pure_declared_return_param(
+    program: &Program,
+    instances: &Instances,
+    module: usize,
+    declaration: usize,
+    active: &mut BTreeSet<CalleeKey>,
+) -> Option<usize> {
+    let decl_module = &program.modules[module];
+    if !matches!(
+        decl_module.declarations[declaration].kind,
+        DeclarationKind::Function(Role::Temporal)
+            | DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    if decl_module
+        .expectations
+        .get(declaration)
+        .is_some_and(|lines| !lines.lines.is_empty())
+    {
+        return None;
+    }
+    if decl_module.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+        return None;
+    }
+    let Some(Detail::Callable(signature)) = decl_module.details.get(declaration) else {
+        return None;
+    };
+    let body = decl_module
+        .bodies
+        .get(declaration)
+        .and_then(Option::as_ref)?;
+    pure_body_return_param(
+        program,
+        instances,
+        CalleeKey::Declared(module, declaration),
+        signature,
+        body,
+        active,
+    )
+}
+
+fn pure_body_return_param(
+    program: &Program,
+    instances: &Instances,
+    key: CalleeKey,
+    signature: &Signature,
+    body: &Body,
+    active: &mut BTreeSet<CalleeKey>,
+) -> Option<usize> {
+    let result = signature.result.as_ref()?;
+    if !can_wrap_ref(result) || !active.insert(key) {
+        return None;
+    }
+    let mut aliases = HashMap::new();
+    for (index, param) in signature.parameters.iter().enumerate() {
+        if !param.constant && can_wrap_ref(&param.ty) {
+            aliases.insert(index, index);
+        }
+    }
+    let mut returned = None;
+    for stmt in &body.statements {
+        match stmt {
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } => {
+                let declared = body.locals.get(*local)?;
+                if declared.kind == hgl_analyser::LocalKind::Var
+                    || value.widened
+                    || is_nullable_widening(&value.ty, &declared.ty)
+                {
+                    active.remove(&key);
+                    return None;
+                }
+                let Some(param) = pure_expr_param(program, instances, value, &aliases, active)
+                else {
+                    active.remove(&key);
+                    return None;
+                };
+                aliases.insert(*local, param);
+            }
+            Stmt::Return {
+                value: Some(value), ..
+            } => {
+                if value.widened || is_nullable_widening(&value.ty, result) {
+                    active.remove(&key);
+                    return None;
+                }
+                let Some(param) = pure_expr_param(program, instances, value, &aliases, active)
+                else {
+                    active.remove(&key);
+                    return None;
+                };
+                if returned.is_some_and(|prev| prev != param) {
+                    active.remove(&key);
+                    return None;
+                }
+                returned = Some(param);
+            }
+            _ => {
+                active.remove(&key);
+                return None;
+            }
+        }
+    }
+    active.remove(&key);
+    returned
+}
+
+fn pure_expr_param(
+    program: &Program,
+    instances: &Instances,
+    expr: &Expr,
+    aliases: &HashMap<usize, usize>,
+    active: &mut BTreeSet<CalleeKey>,
+) -> Option<usize> {
+    if expr.widened {
+        return None;
+    }
+    match &expr.kind {
+        ExprKind::Local(local) => aliases.get(local).copied(),
+        ExprKind::Block {
+            statements,
+            value: Some(tail),
+        } if statements.is_empty() => pure_expr_param(program, instances, tail, aliases, active),
+        ExprKind::Call {
+            callee,
+            arguments,
+            lifted: false,
+            text: None,
+            ..
+        } => {
+            let (target, instance, signature) = match callee {
+                Callee::Anonymous(function) if !function.template.value => {
+                    let sig = anonymous_signature(function);
+                    let target = pure_body_return_param(
+                        program,
+                        instances,
+                        CalleeKey::Anonymous(std::ptr::from_ref(function) as usize),
+                        &sig,
+                        &function.body,
+                        active,
+                    )?;
+                    (target, None, Some(sig))
+                }
+                _ => {
+                    let (module, declaration) = callee.declaration()?;
+                    if instances.instanced_call(program, callee) {
+                        let instance = instances.find_call(program, callee, arguments)?;
+                        if instance
+                            .expectations
+                            .as_ref()
+                            .is_some_and(|lines| !lines.lines.is_empty())
+                        {
+                            return None;
+                        }
+                        let (m, d) = instance.key().declaration;
+                        if program.modules[m].phases.get(d).copied().flatten() != Some(Phase::Graph)
+                        {
+                            return None;
+                        }
+                        let target = pure_body_return_param(
+                            program,
+                            instances,
+                            CalleeKey::Instance(std::ptr::from_ref(instance) as usize),
+                            &instance.signature,
+                            &instance.body,
+                            active,
+                        )?;
+                        (target, Some(instance), None)
+                    } else {
+                        let target = pure_declared_return_param(
+                            program,
+                            instances,
+                            module,
+                            declaration,
+                            active,
+                        )?;
+                        let sig = match program.modules[module].details.get(declaration) {
+                            Some(Detail::Callable(sig)) => Some(sig.clone()),
+                            _ => None,
+                        };
+                        (target, None, sig)
+                    }
+                }
+            };
+            let arg = arguments.iter().find(|arg| {
+                instance.map_or_else(
+                    || arg.parameter.filter(|_| arg.pack.is_none()),
+                    |item| item.parameter(arg),
+                ) == Some(target)
+            })?;
+            let param_ty = instance
+                .and_then(|item| item.signature.parameters.get(target))
+                .or_else(|| {
+                    signature
+                        .as_ref()
+                        .and_then(|sig| sig.parameters.get(target))
+                })
+                .map(|p| &p.ty);
+            if arg.value.widened
+                || param_ty.is_some_and(|to| is_nullable_widening(&arg.value.ty, to))
+            {
+                return None;
+            }
+            pure_expr_param(program, instances, &arg.value, aliases, active)
+        }
+        _ => None,
     }
 }
 

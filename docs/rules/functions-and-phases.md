@@ -302,7 +302,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
-- Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, and which of those also need a value route for child projections (`hgl_lower::references`, #2051).
+- Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying pure forwarding calls (`hgl_lower::references`, #2051).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -314,8 +314,9 @@ hgraph: partial
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
 - Preserves captured reference designations across parent `switch_` boundaries as
-  `::hgraph::REF<S>` while keeping a value route beside it when a branch projects a child
-  of the same input (#2051).
+  `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
+  a value route, keeping captured `var` bindings mutable, updating reference routes on
+  rebinding, and propagating them through aliases and pure forwarding calls (#2051).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`; active `ref` startup callbacks remain in #2050; whole/captured map arguments in #2052; widening `ref T` to `ref T?` fails in hgraph; and a single forwarding graph parameter cannot carry both a value route for projections and a reference route into the same callee.
 
 ## FN-17

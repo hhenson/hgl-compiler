@@ -816,7 +816,7 @@ impl Emitter<'_> {
                     parameters.push(format!(
                         "[[maybe_unused]] ::hgraph::Port<{schema}> {value_param}"
                     ));
-                    ref_bindings.push((port.clone(), ref_port, schema.clone()));
+                    ref_bindings.push((local, port.clone(), ref_port, schema.clone()));
                 } else {
                     parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
                     if switch_refs.needs_dual_route(local) {
@@ -1037,7 +1037,14 @@ impl Emitter<'_> {
         Some(match selection.gives.as_slice() {
             [] | [Output::Value { .. }] => call,
             [Output::Returned(_)] => format!("return {call}"),
-            [Output::Var(var)] => format!("{} = {call}", scope.local(*var)),
+            [Output::Var(var)] => {
+                let name = scope.local(*var);
+                if let Some(ref_var) = scope.ref_ports.get(var) {
+                    format!("[&] {{ {name} = {call}; {ref_var} = {name}; }}()")
+                } else {
+                    format!("{name} = {call}")
+                }
+            }
             outputs => {
                 // EXPR-2: keep the call and its rebindings at the expression
                 // site. A nested selection can itself be a call argument.
@@ -1049,6 +1056,9 @@ impl Emitter<'_> {
                         Output::Var(var) => {
                             let name = scope.local(*var);
                             bindings.push_str(&format!("{name} = {field}; "));
+                            if let Some(ref_var) = scope.ref_ports.get(var) {
+                                bindings.push_str(&format!("{ref_var} = {name}; "));
+                            }
                         }
                         Output::Value { .. } => value = format!("return {field}; "),
                         Output::Returned(_) => {
@@ -1074,7 +1084,7 @@ impl Emitter<'_> {
         key_type: &str,
         output: Option<&str>,
         schemas: &[String],
-        ref_bindings: &[(String, String, String)],
+        ref_bindings: &[(usize, String, String, String)],
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
         preserved: &std::collections::BTreeSet<usize>,
     ) -> Option<String> {
@@ -1093,11 +1103,17 @@ impl Emitter<'_> {
             });
         }
         let mut text = String::new();
-        for (port, ref_port, schema) in ref_bindings {
+        for &(local, ref port, ref ref_port, ref schema) in ref_bindings {
             // Branches that do not project a dual-routed input bind its name
-            // directly to the reference route (CTRL-2, TIME-10, FN-16).
+            // directly to the reference route; keep `var` bindings mutable
+            // (CTRL-2, CTRL-14, TIME-10, FN-16).
+            let qualifier = if locals[local].kind == LocalKind::Var {
+                ""
+            } else {
+                "const "
+            };
             text.push_str(&format!(
-                "{indent}[[maybe_unused]] const ::hgraph::Port<{schema}> {port} = {ref_port};\n"
+                "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
             ));
         }
         let mut bound: Vec<usize> = branch
@@ -1157,6 +1173,23 @@ impl Emitter<'_> {
         }
         for (&local, ref_port) in branch_ref_ports {
             branch_scope.ref_ports.insert(local, ref_port.clone());
+        }
+        // Keep a mutable ref-route mirror for any connection `var` declared
+        // inside a projecting branch so reassignments from dual-routed locals
+        // preserve their reference route (CTRL-14, TIME-10, FN-16).
+        if !branch_ref_ports.is_empty() {
+            for &var in &branch.declares {
+                if locals[var].kind == LocalKind::Var
+                    && self.role(var) == Role::Connection
+                    && let Some(schema) = self.temporal_schema(&locals[var].ty, locals[var].at)
+                {
+                    let ref_alias = names::temporary("ref_alias", self.temporary());
+                    text.push_str(&format!(
+                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
+                    ));
+                    branch_scope.ref_ports.insert(var, ref_alias);
+                }
+            }
         }
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {

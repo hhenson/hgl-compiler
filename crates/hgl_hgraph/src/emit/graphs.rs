@@ -354,9 +354,35 @@ impl Emitter<'_> {
                         let qualifier = if kind == LocalKind::Var { "" } else { "const " };
                         if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
                             text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                            // CTRL-2, CTRL-14, TIME-10, FN-16: propagate or
+                            // mirror the reference route for aliases, pure
+                            // forwarding calls, and mutable locals in scopes
+                            // that carry dual-routed reference ports.
+                            if let Some(src_ref) = printer.last_ref.take() {
+                                let ref_alias = names::temporary("ref_alias", self.temporary());
+                                text.push_str(&format!(
+                                    "{indent}[[maybe_unused]] {qualifier}auto {ref_alias} = {src_ref};\n"
+                                ));
+                                scope.ref_ports.insert(local, ref_alias);
+                            } else if kind == LocalKind::Var && !scope.ref_ports.is_empty() {
+                                let ref_alias = names::temporary("ref_alias", self.temporary());
+                                text.push_str(&format!(
+                                    "{indent}[[maybe_unused]] auto {ref_alias} = {name};\n"
+                                ));
+                                scope.ref_ports.insert(local, ref_alias);
+                            }
                         }
                     }
-                    None => text.push_str(&format!("{indent}{name} = {port};\n")),
+                    None => {
+                        text.push_str(&format!("{indent}{name} = {port};\n"));
+                        // CTRL-14, TIME-10, FN-16: update the variable's
+                        // reference route on rebinding so a later `ref` reader
+                        // never keeps observing the previous endpoint.
+                        if let Some(ref_var) = scope.ref_ports.get(&local) {
+                            let updated = printer.last_ref.as_deref().unwrap_or(&name);
+                            text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
+                        }
+                    }
                 }
             }
             Some(Output::Returned(_)) => {
@@ -398,6 +424,13 @@ pub(super) struct Printer<'a> {
     // both the leaf and the original parents for writeback in this run.
     pub(super) saved: wire::SavedParents<String>,
     held: HeldInputs<'a>,
+    /// Reference-route ports held for single-use temps produced by aliases or
+    /// pure forwarding calls in a scope with dual-routed locals (CTRL-2,
+    /// TIME-10, FN-16).
+    ref_temps: std::collections::BTreeMap<u32, String>,
+    /// Reference route of the expression most recently emitted by
+    /// [`Self::wire`], consumed by `producer` or `wire_statement`.
+    last_ref: Option<String>,
 }
 
 impl<'a> Printer<'a> {
@@ -423,6 +456,16 @@ impl<'a> Printer<'a> {
             steps,
             saved: wire::SavedParents::default(),
             held,
+            ref_temps: std::collections::BTreeMap::new(),
+            last_ref: None,
+        }
+    }
+
+    fn ref_of(&self, scope: &Scope, operand: &Operand) -> Option<String> {
+        match operand {
+            Operand::Local { local, .. } => scope.ref_ports.get(local).cloned(),
+            Operand::Temp { name, .. } => self.ref_temps.get(&name.0).cloned(),
+            _ => None,
         }
     }
 
@@ -436,6 +479,7 @@ impl<'a> Printer<'a> {
         slot: usize,
     ) -> Option<String> {
         let step = self.steps[slot].take().expect("a temp has one reader");
+        self.last_ref = None;
         let port = match step {
             Step::Wire(wire) => self.wire(emitter, scope, &wire)?,
             Step::Selection(selection) => emitter.selection(scope, selection)?,
@@ -444,6 +488,13 @@ impl<'a> Printer<'a> {
             Step::Reduction(fold) => emitter.ordered_reduction(scope, self, *fold),
             Step::Hir(_) => unreachable!("statements precede the pass result"),
         };
+        if let Some(src_ref) = self.last_ref.take() {
+            let held_ref = names::temporary("ref_temp", emitter.temporary());
+            scope.before.push(format!(
+                "[[maybe_unused]] const auto {held_ref} = {src_ref};"
+            ));
+            self.ref_temps.insert(slot as u32, held_ref);
+        }
         if self.held.sink && slot + 1 == self.steps.len() {
             return Some(port);
         }
@@ -528,9 +579,16 @@ impl<'a> Printer<'a> {
         wire: &Wire,
     ) -> Option<String> {
         let at = wire.at;
+        self.last_ref = None;
         match &wire.what {
             Wired::Alias { of, .. } => match of {
-                Ok(from) => self.operand(emitter, scope, from),
+                Ok(from) => {
+                    let port = self.operand(emitter, scope, from);
+                    if port.is_some() {
+                        self.last_ref = self.ref_of(scope, from);
+                    }
+                    port
+                }
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
             Wired::Constant { value, ty, .. } => {
@@ -627,17 +685,58 @@ impl<'a> Printer<'a> {
         called: String,
     ) -> Option<String> {
         let mut written = vec![String::new(); call.inputs.len()];
-        let ref_params = (!scope.ref_ports.is_empty()).then(|| {
+        let has_refs = !scope.ref_ports.is_empty() || !self.ref_temps.is_empty();
+        let pure_param = has_refs
+            .then(|| {
+                hgl_lower::references::pure_return_param(emitter.program, emitter.instances, call)
+            })
+            .flatten();
+        let ref_params = has_refs.then(|| {
             hgl_lower::references::call_ref_params(emitter.program, emitter.instances, call)
         });
+        let mut forwarded_ref = None;
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
-            let mut text = if let Some(ref_params) = &ref_params
+            let mut text = if pure_param == Some(input.parameter) {
+                // Keep the value route for a pure forwarding call so any
+                // child projection on its result still binds, while carrying
+                // the argument's reference route alongside it (CTRL-2, FN-16).
+                let value = self.supply(emitter, scope, &input.from);
+                if let Ok(op) = &input.from
+                    && let Some(src_ref) = self.ref_of(scope, op)
+                {
+                    forwarded_ref = Some(if sequenced && !matches!(op, Operand::Temp { .. }) {
+                        let held_ref = names::temporary("ref_temp", emitter.temporary());
+                        scope.before.push(format!(
+                            "[[maybe_unused]] const auto {held_ref} = {src_ref};"
+                        ));
+                        held_ref
+                    } else {
+                        src_ref
+                    });
+                }
+                value
+            } else if let Some(ref_params) = &ref_params
                 && ref_params.contains(&input.parameter)
-                && let Ok(Operand::Local { local, .. }) = &input.from
-                && let Some(ref_port) = scope.ref_ports.get(local)
+                && let Ok(op) = &input.from
             {
-                ref_port.clone()
+                match op {
+                    Operand::Local { local, .. } => scope
+                        .ref_ports
+                        .get(local)
+                        .cloned()
+                        .unwrap_or_else(|| self.supply(emitter, scope, &input.from)),
+                    Operand::Temp { .. } => {
+                        let value = self.supply(emitter, scope, &input.from);
+                        if let Some(ref_port) = self.ref_of(scope, op) {
+                            scope.before.push(format!("static_cast<void>({value});"));
+                            ref_port
+                        } else {
+                            value
+                        }
+                    }
+                    _ => self.supply(emitter, scope, &input.from),
+                }
             } else {
                 self.supply(emitter, scope, &input.from)
             };
@@ -663,6 +762,7 @@ impl<'a> Printer<'a> {
             written[index] = text;
         }
         written.insert(0, WIRING.into());
+        self.last_ref = forwarded_ref;
         Some(format!("{called}({})", written.join(", ")))
     }
 }
@@ -694,6 +794,13 @@ impl Family for Graphs {
                     text.push_str(&format!(
                         "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
                     ));
+                    if !scope.ref_ports.is_empty() && declared.kind == LocalKind::Var {
+                        let ref_alias = names::temporary("ref_alias", emitter.temporary());
+                        text.push_str(&format!(
+                            "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
+                        ));
+                        scope.ref_ports.insert(local, ref_alias);
+                    }
                 }
             }
             Ok(Some(Statement::Steps(steps))) => emitter.write_steps(scope, steps, depth, text),
