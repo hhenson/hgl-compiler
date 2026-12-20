@@ -1,5 +1,5 @@
-//! `hgl fetch`: the libraries of `hgl.toml` brought into the cache, and
-//! `hgl.lock` written (LIB-10, LIB-11, LIB-13, LIB-14).
+//! Library selection and fetching for `hgl add`, `hgl update` and `hgl fetch`
+//! (LIB-10 to LIB-14).
 //!
 //! This crate sits beside the compiler's pipeline, not in it. It reads the
 //! project's manifest with [`hgl_manifest`], resolves it, makes sure that the
@@ -7,8 +7,8 @@
 //! writes the lock. It fetches with the `git` program, one commit at a time
 //! and with no history. A build that reads the lock is another crate's work.
 //!
-//! [`fetch`] is the one entry. It reports each library as it goes through a
-//! callback, and ends in an [`Outcome`] or a [`Failure`], whose
+//! [`fetch`] and [`change`] report each library as they go through a
+//! callback and end in an [`Outcome`] or a [`Failure`], whose
 //! [`Failure::status`] is the command's exit status.
 //!
 //! # For readers coming from C++
@@ -19,6 +19,7 @@
 //!   `From` or `map_err` says how.
 
 mod cache;
+mod choose;
 mod git;
 
 use std::collections::BTreeMap;
@@ -34,6 +35,8 @@ use tempfile::TempDir;
 
 pub use cache::{CACHE, Cache};
 
+pub use choose::Change;
+use choose::Selections;
 use git::Want;
 
 /// The variables that name a repository, which `git` is run without.
@@ -129,6 +132,29 @@ impl Failure {
 /// go after it writes the lock, so two fetches cannot publish locks from
 /// opposite sides of a tag that moves.
 pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome, Failure> {
+    execute(options, None, report)
+}
+
+/// Chooses releases for add or update, writes the manifest, then fetches
+/// under the same project lock (LIB-10, LIB-12, LIB-13).
+pub fn change(
+    options: &Options,
+    change: Change,
+    report: &mut dyn FnMut(Event),
+) -> Result<Outcome, Failure> {
+    if options.offline {
+        return Err(Failure::CannotRun(
+            "choosing releases needs a tag lookup".to_owned(),
+        ));
+    }
+    execute(options, Some(change), report)
+}
+
+fn execute(
+    options: &Options,
+    change: Option<Change>,
+    report: &mut dyn FnMut(Event),
+) -> Result<Outcome, Failure> {
     let start = &options.start;
     let file = find_manifest(start)
         .map_err(|error| Failure::CannotRun(format!("{}: {error}", start.display())))?
@@ -141,13 +167,21 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
     // First with no lock and no write: it ends here where the lock is in
     // step and every tree is in the cache. What it reports is kept back
     // until then, so a fetch that goes on reports each line once.
-    let mut held_back = Vec::new();
-    match attempt(options, &file, &mut |event| held_back.push(event), false) {
-        Attempt::Done(ended) => {
-            held_back.into_iter().for_each(&mut *report);
-            return ended;
+    if change.is_none() {
+        let mut held_back = Vec::new();
+        match attempt(
+            options,
+            &file,
+            &mut |event| held_back.push(event),
+            false,
+            None,
+        ) {
+            Attempt::Done(ended) => {
+                held_back.into_iter().for_each(&mut *report);
+                return ended;
+            }
+            Attempt::NeedsLock => {}
         }
-        Attempt::NeedsLock => {}
     }
     let directory = file.parent().unwrap_or(Path::new("."));
     let fetch_lock = directory.join(FETCH_LOCK_FILE);
@@ -163,7 +197,7 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
             fetch_lock.display()
         ))
     })?;
-    match attempt(options, &file, report, true) {
+    match attempt(options, &file, report, true, change) {
         Attempt::Done(ended) => ended,
         Attempt::NeedsLock => unreachable!("a fetch that holds the lock needs no lock"),
     }
@@ -182,21 +216,32 @@ enum Attempt {
 /// `file`, brings the trees into the cache and writes the lock. With
 /// `locked` false it fetches and writes nothing, and asks for the lock
 /// where it would have to.
-fn attempt(options: &Options, file: &Path, report: &mut dyn FnMut(Event), locked: bool) -> Attempt {
-    let parsed = match Manifest::read_project(file) {
-        Ok(parsed) => parsed,
-        Err(error) => return Attempt::Done(Err(Failure::Refused(error.to_string()))),
+fn attempt(
+    options: &Options,
+    file: &Path,
+    report: &mut dyn FnMut(Event),
+    locked: bool,
+    change: Option<Change>,
+) -> Attempt {
+    let lock_file = file.with_file_name(LOCK_FILE);
+    let (old, old_text) = match read_lock(&lock_file, report) {
+        Ok(read) => read,
+        Err(failure) => return Attempt::Done(Err(failure)),
+    };
+    let project = match change {
+        Some(change) => choose::apply(options, file, change, old.as_ref()),
+        None => Manifest::read_project(file)
+            .map(|parsed| (parsed, Selections::new()))
+            .map_err(|error| Failure::Refused(error.to_string())),
+    };
+    let (parsed, selections) = match project {
+        Ok(pair) => pair,
+        Err(failure) => return Attempt::Done(Err(failure)),
     };
     for warning in &parsed.warnings {
         report(Event::Warning(warning.to_string()));
     }
     let project = parsed.manifest;
-    let lock_file = project.directory().join(LOCK_FILE);
-    let (old, old_text) = match read_lock(&lock_file, report) {
-        Ok(read) => read,
-        Err(failure) => return Attempt::Done(Err(failure)),
-    };
-
     let paths = path_manifests(&project);
     let in_step = check_in_step(old.as_ref(), &project, &paths).is_ok();
     // A lock out of step is written. Under `--offline` the reading goes on,
@@ -205,6 +250,7 @@ fn attempt(options: &Options, file: &Path, report: &mut dyn FnMut(Event), locked
         return Attempt::NeedsLock;
     }
     let mut fetcher = Fetcher {
+        selections: &selections,
         options,
         directory: project.directory().to_path_buf(),
         old: old.as_ref(),
@@ -341,12 +387,22 @@ fn locked_release<'a>(lock: &'a Lock, name: &str) -> Option<(Release, &'a str)> 
         })
 }
 
-/// Writes `text` to `file` under another name in its directory and renames
-/// it into place, so a reader sees the old lock or the new one, whole.
+/// Stages a lock or manifest beside its destination so readers see a whole file.
 fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     let directory = file.parent().unwrap_or(Path::new("."));
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(text.as_bytes())?;
+    if file.file_name().is_some_and(|name| name == MANIFEST_FILE) {
+        // Persist replaces the directory entry itself, which would sever a link.
+        let metadata = fs::symlink_metadata(file)?;
+        if metadata.is_symlink() {
+            return Err(io::Error::other(
+                "cannot replace a symbolic link to a manifest",
+            ));
+        }
+        // Editing a shared manifest should keep its original permissions.
+        staged.as_file().set_permissions(metadata.permissions())?;
+    }
     staged.persist(file).map_err(|error| error.error)?;
     Ok(())
 }
@@ -366,8 +422,36 @@ fn is_remote(address: &str) -> bool {
     }
 }
 
+impl Options {
+    /// Use the test replacement only for std by name (LIB-14).
+    fn source_address<'a>(
+        &'a self,
+        name: &str,
+        requirement: &Requirement,
+        address: &'a str,
+    ) -> &'a str {
+        match requirement {
+            Requirement::Release { git: None, .. } if name == STD => {
+                self.std_address.as_deref().unwrap_or(address)
+            }
+            _ => address,
+        }
+    }
+}
+
+/// Resolve a directory address relative to the project once, before running git.
+fn locate(directory: &Path, address: &str) -> String {
+    if is_remote(address) {
+        address.to_owned()
+    } else {
+        directory.join(address).display().to_string()
+    }
+}
+
 /// What one fetch keeps while [`resolve`] asks for each library's tree.
 struct Fetcher<'a> {
+    /// Commits already inspected by add or update, by library name.
+    selections: &'a Selections,
     options: &'a Options,
     /// The project's directory: a relative directory address is taken from
     /// it.
@@ -399,7 +483,7 @@ impl Fetcher<'_> {
         let (directory, commit, line) = match requirement {
             Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
             Requirement::Rev { git, rev } => {
-                let from = self.locate(git);
+                let from = locate(&self.directory, git);
                 let state = self.obtain(name, &from, Want::Commit(rev), rev)?;
                 let line = format!("{name} rev {}  {state}", short(rev));
                 (self.options.cache.tree(name, rev), Some(rev.clone()), line)
@@ -444,7 +528,10 @@ impl Fetcher<'_> {
         let address = requirement.address(name).ok_or_else(|| {
             Failure::Refused(format!("`{name}` has no address: give `git` or `path`"))
         })?;
-        let from = self.locate(&self.source_address(name, requirement, address));
+        let from = locate(
+            &self.directory,
+            self.options.source_address(name, requirement, address),
+        );
         // A lock in step fixes the commit; a missing tree is fetched at it.
         // It may be a later release than the manifest's minimum (LIB-3),
         // and the line names the release the lock holds.
@@ -462,7 +549,10 @@ impl Fetcher<'_> {
         if !self.locked {
             return Err(self.ask_for_lock());
         }
-        let commit = self.look_up(name, &from, &tag)?;
+        let commit = match self.selections.get(name) {
+            Some((chosen, commit)) if *chosen == release => commit.clone(),
+            _ => self.look_up(name, &from, release)?,
+        };
         // LIB-10: a tag found at another commit than the lock's is refused.
         if let Some(locked) = self.old.and_then(|lock| {
             lock.libraries
@@ -486,37 +576,16 @@ impl Fetcher<'_> {
         Ok((commit, state, release))
     }
 
-    /// The commit the tag `tag` at `from` names, looked up from a new
+    /// The commit the tag `release` at `from` names, looked up from a new
     /// repository so no remote of one around it is taken for the address.
-    fn look_up(&self, name: &str, from: &str, tag: &str) -> Result<String, Failure> {
+    fn look_up(&self, name: &str, from: &str, release: Release) -> Result<String, Failure> {
         let stage = self.stage(name)?;
         let probe = stage.path().join("probe");
         git::init(&probe, "")
-            .and_then(|()| git::tag_commit(&probe, from, tag))
+            .and_then(|()| git::releases(&probe, from, Some(release)))
             .map_err(|line| git_failure(name, from, &line))?
-            .ok_or_else(|| git_failure(name, from, &format!("there is no tag {tag}")))
-    }
-
-    /// The address the commits of `name` are fetched from: std's
-    /// replacement where it has one and its entry gives no address.
-    fn source_address(&self, name: &str, requirement: &Requirement, address: &str) -> String {
-        match (requirement, &self.options.std_address) {
-            (Requirement::Release { git: None, .. }, Some(replacement)) if name == STD => {
-                replacement.clone()
-            }
-            _ => address.to_owned(),
-        }
-    }
-
-    /// The address as git is given it: a directory is taken from the
-    /// project's directory, once, so a lookup and a fetch name the same
-    /// repository and neither can be read as the name of a remote.
-    fn locate(&self, address: &str) -> String {
-        if is_remote(address) {
-            address.to_owned()
-        } else {
-            self.directory.join(address).display().to_string()
-        }
+            .remove(&release)
+            .ok_or_else(|| git_failure(name, from, &format!("there is no tag {release}")))
     }
 
     /// Notes that this fetch has to take the project's lock to go on, and

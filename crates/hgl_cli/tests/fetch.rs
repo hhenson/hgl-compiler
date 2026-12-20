@@ -1,8 +1,8 @@
-//! `hgl fetch` (LIB-10, LIB-11, LIB-13, LIB-14).
+//! `hgl fetch`, `hgl add` and `hgl update` (LIB-10 to LIB-14).
 //!
 //! Every address is a git repository made in a temporary directory, so no
 //! test uses the network, and the cache is a temporary directory too
-//! (`HGL_LIBRARY_CACHE`). `git` is run directly, with no shell.
+//! (`HGL_LIBRARY_CACHE`). One Unix test wraps git to move a tag after listing it.
 
 mod common;
 
@@ -130,10 +130,14 @@ impl World {
 
     /// `hgl fetch` with `arguments`, to run in the project's directory.
     fn fetch_command(&self, arguments: &[&str]) -> Command {
+        self.library_command("fetch", arguments)
+    }
+
+    fn library_command(&self, command_name: &str, arguments: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_hgl"));
         command
             .current_dir(self.project())
-            .arg("fetch")
+            .arg(command_name)
             .args(arguments)
             .env(common::PROGRESS, "off")
             .env(hgl_fetch::CACHE, self.cache());
@@ -145,6 +149,16 @@ impl World {
         self.fetch_command(arguments)
             .output()
             .expect("the hgl binary runs")
+    }
+
+    fn run(&self, command: &str, arguments: &[&str]) -> Output {
+        self.library_command(command, arguments)
+            .output()
+            .expect("the hgl binary runs")
+    }
+
+    fn manifest_text(&self) -> String {
+        fs::read_to_string(self.project().join("hgl.toml")).unwrap()
     }
 
     fn lock_file(&self) -> PathBuf {
@@ -894,4 +908,363 @@ fn an_in_step_checkout_with_the_cache_filled_is_not_written() {
         assert_eq!(stdout(&output), "pricing 2026.12.1  in the cache\n");
         assert_eq!(contents(&checkout), before, "{arguments:?}");
     }
+}
+
+/// LIB-7, LIB-8, LIB-12, LIB-13: choose by compiler, not by tag spelling or
+/// repository name. The invalid older manifest must never be read.
+#[test]
+fn add_git_stops_at_the_first_compatible_release_and_fetches_it() {
+    let world = World::new();
+    let (repo, _) = world.repository("repo name", "invalid TOML");
+    world.git(&repo, &["tag", "2026.12.9"]);
+    let chosen = world.commit(
+        &repo,
+        &format!(
+            "{}compiler = '{}'\n",
+            library("pricing"),
+            hgl_manifest::compiler_release()
+        ),
+    );
+    world.git(&repo, &["tag", "-a", "2026.12.10", "-m", "release"]);
+    world.commit(
+        &repo,
+        &format!("{}compiler = '9999.1.1'\n", library("pricing")),
+    );
+    world.git(&repo, &["tag", "2026.12.11"]);
+    world.commit(&repo, "invalid TOML again");
+    world.git(&repo, &["tag", "v2027.1.1"]);
+    world.manifest("# source\nsource = ['src']\n");
+    let nested = world.project().join("src");
+    fs::create_dir(&nested).unwrap();
+    let output = world
+        .library_command("add", &["--git", "../repo name"])
+        .current_dir(nested)
+        .output()
+        .unwrap();
+    assert_status(&output, 0);
+    assert_eq!(
+        world.manifest_text(),
+        "# source\nsource = ['src']\n[dependencies]\npricing = { git = \"../repo name\", release = \"2026.12.10\" }\n"
+    );
+    assert_eq!(world.trees("pricing"), std::slice::from_ref(&chosen));
+    assert_eq!(locked_commit(&world.lock(), "pricing"), chosen);
+    assert_status(&world.fetch(&["--offline"]), 0);
+}
+
+/// LIB-4, LIB-12, LIB-14: only std has an address by name. Its short entry
+/// and the real address in the lock survive a named update.
+#[test]
+fn add_std_and_update_by_name_use_the_builtin_address() {
+    let world = World::new();
+    let (repo, _) = world.repository("hgl_std", &library("std"));
+    world.git(&repo, &["tag", "2026.11.1"]);
+    world.manifest("[dependencies] # keep\n");
+    for args in [&[][..], &["std", "--git", "../hgl_std"]] {
+        assert_status(&world.run("add", args), 2);
+    }
+    assert_status(&world.run("add", &["hgl_std"]), 1);
+    assert_status(
+        &world.run("add", &["std", "--std-address", "../hgl_std"]),
+        0,
+    );
+    assert_eq!(
+        world.manifest_text(),
+        "[dependencies] # keep\nstd = \"2026.11.1\"\n"
+    );
+    let chosen = world.commit(&repo, &library("std"));
+    world.git(&repo, &["tag", "2026.11.2"]);
+    // LIB-13: plain fetch keeps the locked release.
+    assert_status(&world.fetch(&[]), 0);
+    assert_ne!(locked_commit(&world.lock(), "std"), chosen);
+    assert_status(
+        &world.run("update", &["std", "--std-address", "../hgl_std"]),
+        0,
+    );
+    assert_eq!(
+        world.manifest_text(),
+        "[dependencies] # keep\nstd = \"2026.11.2\"\n"
+    );
+    assert!(world.lock_text().unwrap().contains(STD_ADDRESS));
+    assert_eq!(locked_commit(&world.lock(), "std"), chosen);
+}
+
+/// LIB-9, LIB-12: one named update touches both entries of that name. A
+/// full update also raises test-only releases and keeps rev and path pins.
+#[test]
+fn update_preserves_the_two_tables_and_pins() {
+    let world = World::new();
+    for name in ["pricing", "other"] {
+        let (repo, _) = world.repository(name, &library(name));
+        world.git(&repo, &["tag", "2026.11.1"]);
+        world.commit(&repo, &library(name));
+        world.git(&repo, &["tag", "2026.11.10"]);
+    }
+    let (_, rev) = world.repository("pinned", &library("pinned"));
+    world.repository("local", &library("local"));
+    let original = format!(
+        "[dependencies]\n# pinned\npinned={{git='../pinned',rev='{rev}'}}\n\
+        pricing = {{ git = '../pricing', release = '2026.11.1' }} # keep\n\
+        local = {{path = '../local'}}\n[test-dependencies]\n\
+        other={{git='../other',release='2026.11.1'}}\n\
+        pricing = {{ git = '../pricing', release = '2026.11.1' }}\n"
+    );
+    world.manifest(&original);
+    assert_status(&world.run("update", &["unknown"]), 1);
+    assert_status(&world.run("update", &["pricing"]), 0);
+    assert_eq!(
+        world.manifest_text(),
+        original.replace("release = '2026.11.1'", "release = '2026.11.10'")
+    );
+    assert_eq!(locked_commit(&world.lock(), "pinned"), rev);
+    assert_status(&world.run("update", &[]), 0);
+    assert_eq!(
+        world.manifest_text(),
+        original.replace("'2026.11.1'", "'2026.11.10'")
+    );
+    assert!(
+        world
+            .lock()
+            .libraries
+            .iter()
+            .any(|l| l.name == "other" && l.test)
+    );
+}
+
+/// LIB-12, LIB-13: selection failure publishes no partial edits or lock.
+#[test]
+fn no_compatible_release_leaves_the_manifest_and_lock_alone() {
+    let world = World::new();
+    let (repo, _) = world.repository(
+        "future",
+        &format!("{}compiler='9999.1.1'\n", library("future")),
+    );
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("# keep\n");
+    let output = world.run("add", &["--git", "../future"]);
+    assert_status(&output, 1);
+    assert!(stderr(&output).contains(&hgl_manifest::compiler_release().to_string()));
+    assert_eq!(world.manifest_text(), "# keep\n");
+    assert!(world.lock_text().is_none());
+    let (repo, _) = world.repository("a", &library("a"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.git(&repo, &["tag", "2026.1.2"]);
+    let original = "[dependencies]\na={git='../a',release='2026.1.1'}\nfuture={git='../future',release='2026.1.1'}\n";
+    world.manifest(original);
+    assert_status(&world.fetch(&[]), 0);
+    let before = world.lock_text();
+    assert_status(&world.run("update", &[]), 1);
+    assert_eq!(world.manifest_text(), original);
+    assert_eq!(world.lock_text(), before);
+}
+
+/// LIB-9, LIB-10, LIB-12: until #1928, the first compatible tag with
+/// dependencies must fail before publication, even with a usable older tag.
+#[test]
+fn unsupported_dependencies_refuse_the_selection_before_editing() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.commit(
+        &repo,
+        &format!("{}[dependencies]\nstd = '2026.1.1'\n", library("rates")),
+    );
+    world.git(&repo, &["tag", "2026.1.2"]);
+    assert_candidate_refused(&world, "libraries that use libraries are not supported yet");
+}
+
+/// LIB-2, LIB-8: a repository can be fetched successfully yet have no
+/// manifest file at the tagged root. A directory is not a manifest either.
+#[test]
+fn missing_or_non_blob_candidate_manifests_are_refused() {
+    for directory in [false, true] {
+        let world = World::new();
+        let (repo, _) = world.repository("rates", &library("rates"));
+        world.git(&repo, &["tag", "2026.1.1"]);
+        world.git(&repo, &["rm", "hgl.toml"]);
+        if directory {
+            fs::create_dir(repo.join("hgl.toml")).unwrap();
+            fs::write(repo.join("hgl.toml/child"), "child").unwrap();
+            world.git(&repo, &["add", "hgl.toml/child"]);
+        }
+        world.git(&repo, &["commit", "-m", "no root manifest file"]);
+        world.git(&repo, &["tag", "2026.1.2"]);
+        assert_candidate_refused(&world, "hgl.toml");
+    }
+}
+
+/// Neither command may publish the bad second release (LIB-10, LIB-12).
+fn assert_candidate_refused(world: &World, reason: &str) {
+    world.manifest("# keep\n");
+    for (command, args) in [("add", &["--git", "../rates"][..]), ("update", &[][..])] {
+        if command == "update" {
+            world.manifest("[dependencies]\nrates = { git = '../rates', release = '2026.1.1' }\n");
+            assert_status(&world.fetch(&[]), 0);
+        }
+        let manifest = world.manifest_text();
+        let lock = world.lock_text();
+        let output = world.run(command, args);
+        assert_status(&output, 1);
+        let message = stderr(&output);
+        assert!(
+            message.contains("2026.1.2") && message.contains(reason),
+            "{message}"
+        );
+        assert_eq!(world.manifest_text(), manifest);
+        assert_eq!(world.lock_text(), lock);
+    }
+}
+
+/// LIB-10, LIB-12: refuse a moved tag even when there is a newer release.
+#[test]
+fn update_refuses_a_moved_tag_even_with_a_warm_cache() {
+    let world = World::new();
+    let (repo, first) = world.repository_as("rates", &library("rates"), "sha256");
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("");
+    assert_status(&world.run("add", &["--git", "../rates"]), 0);
+    let next = world.commit(&repo, &library("rates"));
+    world.git(&repo, &["tag", "-f", "2026.1.1"]);
+    let output = world.run("update", &[]);
+    assert_status(&output, 1);
+    assert!(stderr(&output).contains(&first) && stderr(&output).contains(&next));
+    world.git(&repo, &["tag", "2026.1.2"]);
+    let before = world.manifest_text();
+    assert_status(&world.run("update", &[]), 1);
+    assert_eq!(world.manifest_text(), before);
+    assert_eq!(locked_commit(&world.lock(), "rates"), first);
+}
+
+/// LIB-12, LIB-13: a check uses the lock and cache even after the repository
+/// disappears. An update that finds a different library cannot rename the entry.
+#[test]
+fn check_uses_the_locked_tree_and_update_checks_the_name() {
+    let world = World::new();
+    let (repo, _) = world.repository("repo", &library("rates"));
+    fs::create_dir(repo.join("hgl")).unwrap();
+    fs::write(
+        repo.join("hgl/rates.hgl"),
+        "module rates\nexport fn value() {}\n",
+    )
+    .unwrap();
+    world.commit(&repo, &library("rates"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("source = ['src']\n");
+    fs::create_dir(world.project().join("src")).unwrap();
+    fs::write(
+        world.project().join("src/app.hgl"),
+        "module app\nexport fn run_app() {}\n",
+    )
+    .unwrap();
+    assert_status(&world.run("add", &["--git", "../repo"]), 0);
+    let before = world.manifest_text();
+    let lock = world.lock_text();
+    world.commit(&repo, &library("other"));
+    world.git(&repo, &["tag", "2026.1.2"]);
+    let output = world.run("update", &["rates"]);
+    assert_status(&output, 1);
+    assert!(stderr(&output).contains("other"));
+    fs::rename(repo, world.path("away")).unwrap();
+    assert_status(&world.run("check", &[]), 0);
+    assert_eq!(world.manifest_text(), before);
+    assert_eq!(world.lock_text(), lock);
+}
+
+/// LIB-12: an edit must not detach the project from a shared manifest.
+#[cfg(unix)]
+#[test]
+fn add_and_update_leave_a_manifest_symlink_in_place() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.2"]);
+    let shared = world.path("shared.toml");
+    let file = world.project().join("hgl.toml");
+    std::os::unix::fs::symlink(&shared, &file).unwrap();
+    for (command, args, original) in [
+        ("add", &["--git", "../rates"][..], "# shared\n"),
+        (
+            "update",
+            &[][..],
+            "[dependencies]\nrates={git='../rates',release='2026.1.1'}\n",
+        ),
+    ] {
+        fs::write(&shared, original).unwrap();
+        let output = world.run(command, args);
+        assert_status(&output, 2);
+        assert!(stderr(&output).contains("symbolic link"));
+        assert_eq!(fs::read_link(&file).unwrap(), shared);
+        assert_eq!(world.manifest_text(), original);
+        assert!(world.lock_text().is_none());
+    }
+}
+
+/// LIB-6, LIB-12: git supplied the blob, but it is not a UTF-8 manifest.
+#[test]
+fn invalid_candidate_encoding_is_a_manifest_refusal() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    fs::write(repo.join("hgl.toml"), [0xff]).unwrap();
+    world.git(&repo, &["commit", "-am", "invalid encoding"]);
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("# keep\n");
+    let output = world.run("add", &["--git", "../rates"]);
+    assert_status(&output, 1);
+    let message = stderr(&output);
+    assert!(
+        message.contains("2026.1.1") && message.contains("hgl.toml is not UTF-8"),
+        "{message}"
+    );
+    assert_eq!(world.manifest_text(), "# keep\n");
+    assert!(world.lock_text().is_none());
+}
+
+/// LIB-10: a moved tag takes precedence over a missing manifest at the
+/// new commit. Move the tag only after git has printed the original listing.
+#[cfg(unix)]
+#[test]
+fn a_tag_moved_to_a_tree_without_a_manifest_names_both_commits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    let (repo, first) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("[dependencies]\nrates={git='../rates',release='2026.1.1'}\n");
+    assert_status(&world.fetch(&[]), 0);
+    world.git(&repo, &["rm", "hgl.toml"]);
+    world.git(&repo, &["commit", "-m", "remove manifest"]);
+    let second = world.git(&repo, &["rev-parse", "HEAD"]);
+
+    let wrapper = world.path("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -e
+"$REAL_GIT" "$@"
+for arg do
+    if [ "$arg" = ls-remote ]; then
+        "$REAL_GIT" -C "$REPO" tag -f 2026.1.1 >/dev/null
+    fi
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(world.path(""))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = world
+        .library_command("update", &[])
+        .env("REAL_GIT", which::which("git").unwrap())
+        .env("REPO", repo)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_status(&output, 1);
+    let message = stderr(&output);
+    assert!(
+        message.contains(&first) && message.contains(&second),
+        "{message}"
+    );
+    assert_eq!(locked_commit(&world.lock(), "rates"), first);
 }

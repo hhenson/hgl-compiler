@@ -40,7 +40,7 @@ where
         let key = format!("{}.{name}", wanted.table);
         let tree = library(&name, &wanted.requirement.in_directory(project.directory()))
             .map_err(|message| Error::new(&project.file, Some(&key), message))?;
-        check_tree(&name, &tree)?;
+        tree.manifest.check_library(&name)?;
         libraries.push(Library {
             source: source_of(project, &name, &key, &wanted.requirement, tree)?,
             name,
@@ -50,22 +50,21 @@ where
     Ok(libraries)
 }
 
-/// LIB-7 and LIB-2: the library's manifest has `[library]` with the name the
-/// entry gives it, and, in this slice, no `[dependencies]` of its own.
-fn check_tree(name: &str, tree: &Tree) -> Result<(), Error> {
-    let manifest = &tree.manifest;
-    manifest.check_library_name(name)?;
-    if !manifest.dependencies.is_empty() {
-        return Err(Error::new(
-            &manifest.file,
-            Some("dependencies"),
-            "libraries that use libraries are not supported yet",
-        ));
-    }
-    Ok(())
-}
-
 impl Manifest {
+    /// Checks a library before adding its release or resolving its tree
+    /// (LIB-2, LIB-7, LIB-9). Transitive dependencies await #1928.
+    pub fn check_library(&self, name: &str) -> Result<(), Error> {
+        self.check_library_name(name)?;
+        if !self.dependencies.is_empty() {
+            return Err(Error::new(
+                &self.file,
+                Some("dependencies"),
+                "libraries that use libraries are not supported yet",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks the library's own name against its entry (LIB-2, LIB-7).
     pub fn check_library_name(&self, name: &str) -> Result<(), Error> {
         match &self.library {

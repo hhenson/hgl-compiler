@@ -203,5 +203,5 @@ fn missing_std(
     let first = path
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .next();
-    (first == Some("std")).then_some("`std` is not in `hgl.toml`: add `std` to `[dependencies]`")
+    (first == Some("std")).then_some("`std` is missing from `hgl.toml`. Run `hgl add std`")
 }

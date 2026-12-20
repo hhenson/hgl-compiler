@@ -1,5 +1,6 @@
-//! Unit tests, one for each sentence of hgl-compiler#1900.
+//! Manifest, release and lock tests for hgl-compiler#1900 and #1927.
 
+mod edit;
 mod lock;
 mod manifest;
 mod release;
