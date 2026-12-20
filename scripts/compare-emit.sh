@@ -38,21 +38,27 @@ require_nonempty() {
   fi
 }
 
+# Lists are read NUL-separated (`find -print0`), so a name with spaces or a
+# newline stays one entry. `while read` rather than `mapfile`: macOS's
+# /bin/bash is 3.2, and this must run there as well as on bash 4+.
 core_tests=()
 if [ -d spec/hgl_core/tests ]; then
-  mapfile -t core_tests < <(find spec/hgl_core/tests -type f -name '*.hgl' | sort)
+  while IFS= read -r -d '' f; do core_tests+=("$f"); done \
+    < <(find spec/hgl_core/tests -type f -name '*.hgl' -print0 | sort -z)
 fi
 require_nonempty "spec/hgl_core/tests" "${#core_tests[@]}"
 
 crate_fixtures=()
 if [ -d crates ]; then
-  mapfile -t crate_fixtures < <(find crates -type f -name '*.hgl' -path '*fixtures*' | sort)
+  while IFS= read -r -d '' f; do crate_fixtures+=("$f"); done \
+    < <(find crates -type f -name '*.hgl' -path '*fixtures*' -print0 | sort -z)
 fi
 require_nonempty "crates fixtures" "${#crate_fixtures[@]}"
 
 example_dirs=()
 if [ -d examples ]; then
-  mapfile -t example_dirs < <(find examples -mindepth 1 -maxdepth 1 -type d | sort)
+  while IFS= read -r -d '' f; do example_dirs+=("$f"); done \
+    < <(find examples -mindepth 1 -maxdepth 1 -type d -print0 | sort -z)
 fi
 require_nonempty "examples" "${#example_dirs[@]}"
 
@@ -91,6 +97,6 @@ emit_all "$new" "$out/new"
 diff -r -I '^wrote [0-9][0-9]* files* for [^ ]* to ' "$out/base" "$out/new"
 status=$?
 programs=$(( ${#file_programs[@]} + ${#dir_programs[@]} ))
-files=$(find "$out/base" -type f | wc -l | tr -d ' ')
+files=$(find "$out/base" -type f -print0 | tr -cd '\0' | wc -c | tr -d ' ')
 echo "programs compared: $programs (core tests: ${#core_tests[@]}, crate fixtures: ${#crate_fixtures[@]}, examples: ${#example_dirs[@]}, core: ${#core_dirs[@]}); files compared: $files; diff exit $status"
 exit "$status"
