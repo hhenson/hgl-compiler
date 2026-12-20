@@ -243,7 +243,7 @@ impl Emitter<'_> {
                         return "0".to_string();
                     }
                 };
-                let Some(written) = self.trace_payload_type(result, call.at) else {
+                let Some((written, types)) = self.trace_types(result, call.at) else {
                     return "0".to_string();
                 };
                 // TST-5: "one written as a T [is compared] with the value
@@ -279,7 +279,7 @@ impl Emitter<'_> {
                 text.push_str(&format!(
                     "{indent}{record_with}({WIRING}, {target}, ::hgraph::Str{{{library}::run_output}});\n{INDENT}}}"
                 ));
-                format!("{library}::evaluate<{written}>({text}{configured})")
+                format!("{library}::evaluate<{types}>({text}{configured})")
             }
         };
         if steps.is_empty() {
@@ -352,6 +352,20 @@ impl Emitter<'_> {
         )
     }
 
+    /// The held type for `hold` and the template arguments of the trace
+    /// (TST-5, TST-16). A dictionary holds a window as a list but records
+    /// its arrival (TYPE-11, TYPE-16), so name core's exact delta type.
+    fn trace_types(&mut self, ty: &Type, at: Location) -> Option<(String, String)> {
+        let held = self.trace_payload_type(ty, at)?;
+        let types = if matches!(ty, Type::Dict { .. }) && super::composites::changes_whole(ty) {
+            let delta = self.written_type(&Type::delta(ty.clone()), at)?;
+            format!("{held}, {delta}")
+        } else {
+            held.clone()
+        };
+        Some((held, types))
+    }
+
     /// `value`, a trace written out (TST-5 to TST-7), of `ty`: dense, or
     /// timed, each cell as `ty`'s family writes it.
     fn trace(&mut self, scope: &mut Scope, value: &Expr, ty: &Type) -> String {
@@ -371,7 +385,7 @@ impl Emitter<'_> {
     ) -> String {
         let library = names::testing("");
         let library = library.trim_end_matches("::");
-        let Some(written) = self.trace_payload_type(ty, at) else {
+        let Some((_, written)) = self.trace_types(ty, at) else {
             return "0".to_string();
         };
         // TST-6: a dense trace; TST-7: a timed one, each cell with its key.

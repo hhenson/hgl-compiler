@@ -1,0 +1,57 @@
+module demo.window_trace
+
+# TYPE-11, CTRL-2, END-9: a mapped window stays valid on expiry.
+fn collect(x: i64) -> rolling_window<i64, 2us, 0s> {
+    when { return x }
+}
+
+fn grouped(ticks: dict<i64, i64>) -> dict<i64, rolling_window<i64, 2us, 0s>> =>
+    map(collect, ticks)
+
+fn changed(d: dict<i64, rolling_window<i64, 2us, 0s>>) -> bool {
+    when modified(d) { return valid(d[1]) }
+}
+
+fn watch(ticks: dict<i64, i64>) -> bool => changed(grouped(ticks))
+
+# TYPE-16, ERR-14: the dictionary ticks at expiry with no arrival.
+fn updated(d: dict<i64, rolling_window<i64, 2us, 0s>>) -> bool {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return true }
+        return false
+    }
+}
+
+fn follow(ticks: dict<i64, i64>) -> bool => updated(grouped(ticks))
+
+test stays {
+    assert eval watch(ticks: [{1: 7}]) == [true, _, _, true]
+}
+
+test visible {
+    assert eval follow(ticks: [{1: 7}]) == [true, _, _, false]
+}
+
+# TST-16, CEVAL-4: core's recording keeps the arrival and the empty change.
+const fn entries(items: list<tuple<datetime, delta<dict<i64, rolling_window<i64, 2us, 0s>>>>>) -> i64 {
+    var count = 0
+    for item in items { count += 1 }
+    return count
+}
+
+const fn changes(items: list<tuple<datetime, delta<dict<i64, rolling_window<i64, 2us, 0s>>>>>) -> bool {
+    return items[0] == (earliest_start, delta<dict<i64, rolling_window<i64, 2us, 0s>>>(updated: {1: 7})) &&
+        items[1] == (earliest_start + 3us, delta<dict<i64, rolling_window<i64, 2us, 0s>>>())
+}
+
+test recorded {
+    let v = eval grouped(ticks: [{1: 7}])
+    assert entries(v) == 2
+    assert changes(v)
+    # TST-5, TST-6: written deltas compare with the same recorded changes.
+    assert v == [
+        delta<dict<i64, rolling_window<i64, 2us, 0s>>>(updated: {1: 7}),
+        _, _,
+        delta<dict<i64, rolling_window<i64, 2us, 0s>>>(),
+    ]
+}

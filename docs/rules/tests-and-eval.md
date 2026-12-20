@@ -239,7 +239,8 @@ analyser: partial
 hgraph: partial
 
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
-  Structural traces retain each supported form's delta.
+  A dictionary of windows passes the arrival for each updated key and an empty
+  dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
 - Left: A trace whose form has no value representation, or an unsupported trace read in
   ordinary code, is reported (TYPE-16, TST-9).
 
