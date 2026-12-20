@@ -37,24 +37,40 @@ enum PackEntryKey {
     Rejected,
 }
 
-/// EXPR-7 and GEN-7: the type of an indexed parameter is known only in
-/// the instance. Reread the bracket and any call it supplies there.
+/// EXPR-7 and GEN-7i: the base type, list size or position may be known
+/// only in the instance. Reread the bracket and any call it supplies there.
 pub(crate) fn has_dependent_index(
     program: &Program,
     (module, declaration): (usize, usize),
     body: &Body,
 ) -> bool {
+    let Some(unit) = program.modules.get(module) else {
+        return false;
+    };
+    let own: Vec<Location> = match unit.details.get(declaration) {
+        Some(Detail::Callable(signature)) => signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let depends =
+        |ty: &Type| crate::declared::names_parameter(ty) || crate::declared::mentions(ty, &own);
     let mut dependent = false;
     let mut unread_locations = Vec::new();
     let mut unread_dependent_calls = Vec::new();
     super::forwarded_packs::walk_nested_calls(&body.statements, &mut |value| match &value.kind {
-        ExprKind::Index { base, .. }
-            if matches!(
-                index_base_shape(&base.ty),
-                Type::Parameter { .. } | Type::PackMember { .. }
-            ) =>
-        {
-            dependent = true;
+        ExprKind::Index { base, index } if !dependent => {
+            let shape = index_base_shape(&base.ty);
+            if let Type::List {
+                size: Some(size), ..
+            } = shape
+            {
+                dependent = size.value.names_one_of(&own) || index_uses_generic_value(index);
+            } else {
+                dependent = matches!(shape, Type::Parameter { .. } | Type::PackMember { .. });
+            }
         }
         ExprKind::Unread => {
             unread_locations.push(value.at);
@@ -65,10 +81,7 @@ pub(crate) fn has_dependent_index(
             ..
         } => {
             unread_locations.push(value.at);
-            if arguments
-                .iter()
-                .any(|arg| crate::declared::names_parameter(&arg.value.ty))
-            {
+            if arguments.iter().any(|arg| depends(&arg.value.ty)) {
                 unread_dependent_calls.push(value.at);
             }
         }
@@ -80,9 +93,6 @@ pub(crate) fn has_dependent_index(
     if unread_locations.is_empty() {
         return false;
     }
-    let Some(unit) = program.modules.get(module) else {
-        return false;
-    };
     let Some(declared) = unit.declarations.get(declaration) else {
         return false;
     };
@@ -100,18 +110,10 @@ pub(crate) fn has_dependent_index(
         .filter(|location| location.file == file)
         .map(|location| location.span)
         .collect();
-    let own: Vec<Location> = match unit.details.get(declaration) {
-        Some(Detail::Callable(signature)) => signature
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .collect(),
-        _ => Vec::new(),
-    };
     let dependent_locals: HashSet<&str> = body
         .locals
         .iter()
-        .filter(|local| crate::declared::names_parameter(&local.ty))
+        .filter(|local| depends(&local.ty))
         .map(|local| local.name.as_str())
         .collect();
     // FN-7: direct anonymous calls and standalone anonymous functions are
@@ -130,6 +132,13 @@ pub(crate) fn has_dependent_index(
     let owner = declared.typing_owner();
     let tree = program.body_tree.owner(owner);
     walk::roots(tree).any(|root| context.scan(program.operand_use(owner, root)))
+}
+
+/// GEN-7i: a position can use a generic value directly or in arithmetic.
+pub(super) fn index_uses_generic_value(index: &Expr) -> bool {
+    let mut found = false;
+    index.walk(&mut |part| found |= matches!(part.kind, ExprKind::GenericValue { .. }));
+    found
 }
 
 /// FN-7: the unread nodes are typed HIR, known by location only, so
@@ -261,8 +270,10 @@ impl AnonymousIndexContext<'_> {
                 // FN-7: only a name expression captures, not a type name.
                 if walk::form(node.body(), node.ungrouped().used) == crate::body::WrittenForm::Name
                     && let Some(name) = node.ungrouped().name()
-                    && self.dependent_locals.contains(name.text.as_ref())
                     && !shadowed.contains(name.text.as_ref())
+                    && (self.dependent_locals.contains(name.text.as_ref())
+                        || matches!(self.program.binding_of(node.owner, node.used),
+                            Some(Binding::Local { at, .. }) if self.own.contains(at)))
                 {
                     evidence.dependent = true;
                 }
@@ -801,6 +812,7 @@ impl<'a> Typer<'a> {
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
+            self.check_list_index(&base.ty, &value, Some(index));
             index_result(&base.ty, None)
                 .cloned()
                 .unwrap_or(Type::Unknown)
@@ -1012,6 +1024,52 @@ impl<'a> Typer<'a> {
         ));
     }
 
+    /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
+    fn constant_index(
+        &self,
+        index: &Expr,
+        written: Option<Written<'_>>,
+    ) -> Result<ConstantValue, Fault> {
+        // A wrong index type is reported by the normal fit.
+        if !self.admits(INTEGER, &index.ty) {
+            return Err(Fault::Reported);
+        }
+        match index.kind {
+            ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
+            _ => written
+                .or_else(|| self.retained_operand(Read::Key, index.at))
+                .map_or(Err(Fault::Reported), |node| {
+                    self.read_value(node, Some(INTEGER))
+                }),
+        }
+    }
+
+    /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count
+    /// negative indices from the end, including through an atomic wrapper.
+    pub(super) fn check_list_index(
+        &mut self,
+        base: &Type,
+        index: &Expr,
+        written: Option<Written<'_>>,
+    ) {
+        if let Type::List {
+            size: Some(size), ..
+        } = index_base_shape(base)
+            && let ConstantValue::Int(length) = size.value
+            && length >= 0
+            && let Ok(ConstantValue::Int(position)) = self.constant_index(index, written)
+            && !(-length..length).contains(&position)
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::LIST_INDEX,
+                index.at,
+                format!("the index {position} is outside a list of length {length}"),
+                "EXPR-7",
+            ));
+        }
+    }
+
     /// EXPR-7: a tuple index is a constant within its length. Read it
     /// as UNIT-13 reads other constants and retain the folded position.
     /// Type settlement can recover the type without reporting until
@@ -1026,24 +1084,11 @@ impl<'a> Typer<'a> {
         let Type::Tuple(elements) = base else {
             return Type::Unknown;
         };
-        let (integer, _) = index_operand(base).expect("a tuple index");
-        // A wrong index type is reported by the normal fit.
-        if !self.admits(integer, &index.ty) {
-            return Type::Unknown;
-        }
-        let found = match index.kind {
-            ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
-            _ => written
-                .or_else(|| self.retained_operand(Read::Key, index.at))
-                .map_or(Err(Fault::Reported), |node| {
-                    self.read_value(node, Some(integer))
-                }),
-        };
-        match found {
+        match self.constant_index(index, written) {
             Ok(ConstantValue::Int(position)) => {
                 if let Some(ty) = tuple_element(self.env.program, elements, position) {
                     index.kind = ExprKind::Literal(Value::Int(position));
-                    index.ty = integer.clone();
+                    index.ty = INTEGER.clone();
                     return ty;
                 }
             }
@@ -1121,9 +1166,11 @@ pub(super) fn indexed_payload(ty: &Type) -> &Type {
     received_type(ty, index_collection)
 }
 
+/// EXPR-7: lists and tuples both take an `i64` index.
+const INTEGER: &Type = &Type::Scalar(Scalar::I64);
+
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {
-    const INTEGER: &Type = &Type::Scalar(Scalar::I64);
     match ty {
         Type::List { .. } => Some((INTEGER, "the index of a list")),
         Type::Tuple(_) => Some((INTEGER, "the index of a tuple")),

@@ -20,7 +20,7 @@ use super::lifting::{
     assignment_category, block_tail, contextual_tail_use, record, record_with,
     resolve_contextual_tail,
 };
-use super::members::{index_collection, index_operand, indexed_payload};
+use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
 use super::statements::{
@@ -99,13 +99,16 @@ impl GraphDestinations {
                 }
                 _ => {}
             }
-            if let ExprKind::Index { base, .. } = &value.kind
+            if let ExprKind::Index { base, index } = &value.kind
                 && !whole(&base.ty)
                 && !matches!(indexed_payload(&base.ty), Type::Tuple(_) | Type::Set(_))
             {
                 // Source already checked a known tuple's position or
                 // rejected a set, even with unknown element types.
                 index_bases.insert(value.at);
+                // GEN-7i: folding a retained index such as I + 1 needs
+                // the instance's arguments after the base settles.
+                replay_source |= index_uses_generic_value(index);
             }
             if let ExprKind::Index { base, index } = &value.kind
                 && matches!(indexed_payload(&base.ty), Type::Tuple(_))
@@ -677,8 +680,8 @@ impl GraphDestinations {
 
     /// A previously unknown base may need its result or nullable value
     /// read, and a newly known index must fit the selected collection.
-    /// A tuple's index is then checked where its base's kind or its own
-    /// category was pending (EXPR-7, FN-3).
+    /// Check fixed-list bounds when the base settles. A tuple also needs
+    /// the index's category to settle (EXPR-7, GEN-21, FN-3).
     fn fit_index(
         &self,
         typer: &mut Typer<'_>,
@@ -706,6 +709,8 @@ impl GraphDestinations {
             && matches!(base.ty, Type::Tuple(_))
         {
             typer.tuple_index(&base.ty, index, None, true);
+        } else if base_kind_pending && whole(&index.ty) {
+            typer.check_list_index(&base.ty, index, None);
         }
     }
 
