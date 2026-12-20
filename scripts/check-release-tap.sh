@@ -39,11 +39,14 @@ tap_gate() {
     selected && /^    (needs|if): / { print }
   ' .github/workflows/release.yml
 }
-check 'reuse: successful publication reaches the tap' diff -u - <(tap_gate tap) <<'YAML'
+# Apple diff cannot read Bash's process substitution via /dev/fd.
+tap_gate tap > "$scratch/tap.yml"
+check 'reuse: successful publication reaches the tap' diff -u - "$scratch/tap.yml" <<'YAML'
     needs: [reuse-build, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
 YAML
-check 'reuse: an open tap pull request reaches the bottle' diff -u - <(tap_gate tap-bottle) <<'YAML'
+tap_gate tap-bottle > "$scratch/tap-bottle.yml"
+check 'reuse: an open tap pull request reaches the bottle' diff -u - "$scratch/tap-bottle.yml" <<'YAML'
     needs: [reuse-build, publish, tap]
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.tap.result == 'success' && needs.tap.outputs.state == 'open' }}
 YAML
@@ -63,14 +66,14 @@ check 'each source checksum is the archive digest' \
   grep -qFx "    sha256 \"$(digest_of "hgl-$VERSION-linux-x86_64.tar.gz")\"" "$scratch/hgl.rb"
 check 'the debug archive moves to the release' \
   grep -qFx "  sha256 \"$(digest_of "hgl-debug-$VERSION-macos-arm64.tar.gz")\"" "$scratch/hgl-debug.rb"
-check 'the previous bottle stanza is gone' bash -c '! grep -q "bottle do\|0\.2\.13" "$1" "$2"' _ "$scratch/hgl.rb" "$scratch/hgl-debug.rb"
+check 'the previous bottle stanza is gone' bash -c '! grep -Eq "bottle do|0\.2\.13" "$1" "$2"' _ "$scratch/hgl.rb" "$scratch/hgl-debug.rb"
 
 render "$scratch/hgl.rb" "$scratch/hgl.again.rb"
 check 'rendering a rendered formula changes nothing' cmp "$scratch/hgl.rb" "$scratch/hgl.again.rb"
 
 # Only URLs, checksums and the stanza differ from the original.
 check 'the rendered formula keeps every other line' bash -c '
-  ! diff "$1" "$2" | grep "^[<>]" | grep -v "url \"\|sha256 \|root_url\|bottle do\|^[<>]   end$\|^[<>] *$"' \
+  ! diff "$1" "$2" | grep "^[<>]" | grep -Ev "url \"|sha256 |root_url|bottle do|^[<>]   end$|^[<>] *$"' \
   _ "$fixtures/hgl.rb" "$scratch/hgl.rb"
 
 # The stanza of the original round-trips.
@@ -120,14 +123,14 @@ late=false
 release_json() {
   jq -nc --arg v "$VERSION" --arg b "$bottle_sha" --argjson late "$late" '
     def a($n; $id; $d): {name: $n, id: $id, state: "uploaded", digest: "sha256:\($d)"};
-    {draft: false, assets: [
+    {draft: false, assets: ([
       a("hgl-\($v)-linux-x86_64.tar.gz.sha256"; 1; "0"), a("hgl-\($v)-macos-arm64.tar.gz.sha256"; 2; "0"),
       a("hgl-debug-\($v)-macos-arm64.tar.gz.sha256"; 3; "0"),
       a("hgl-\($v)-linux-x86_64.tar.gz"; 4; "'"$(fake_digest "hgl-$VERSION-linux-x86_64.tar.gz")"'"),
       a("hgl-\($v)-macos-arm64.tar.gz"; 5; "'"$(fake_digest "hgl-$VERSION-macos-arm64.tar.gz")"'"),
       a("hgl-debug-\($v)-macos-arm64.tar.gz"; 6; "'"$(fake_digest "hgl-debug-$VERSION-macos-arm64.tar.gz")"'"),
       a("hgl-\($v).arm64_tahoe.bottle.tar.gz"; 7; $b)]
-      | if $late then map(select(.id != 7)) else . end}'
+      | if $late then map(select(.id != 7)) else . end)}'
 }
 gh() {
   local args="$*" stdin=''
