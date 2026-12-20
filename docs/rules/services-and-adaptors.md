@@ -128,7 +128,7 @@ parser: planned
 
 analyser: planned
 
-- Checks channel call reception options and resulting connection types.
+- Checks channel call reception options and resulting connection types: `burst` has one form and gives `atomic<list<delta<R>>>`, a member for each arrival taken; no `merge`.
 
 ## SVC-17
 
@@ -296,7 +296,7 @@ analyser: planned
 
 analyser: planned
 
-- Proposed: forbids hiding served interface names, called channels or their import aliases inside an adaptor.
+- Forbids hiding served interface names, called channels or their import aliases inside an adaptor.
 
 ## SVC-44
 
@@ -304,30 +304,24 @@ analyser: planned
 
 - Checks `bind{max_status_pending: ...}` as a positive `i64` constant.
 
-## SVC-46
-
-analyser: planned
-
-- Proposed: checks `burst`'s optional `merge: bool` configuration parameter at admission.
-
 ## SVC-47
 
 analyser: planned
 
-- Proposed: checks `reset` on a channel call as a `signal`-mode connection parameter.
+- Checks `reset` on a channel call as a `signal`-mode connection parameter.
 
 ## SVC-48
 
 analyser: planned
 
-- Proposed: rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
+- Rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
 
 ## SVC-49
 
 parser: planned
 
-- Proposed: parses `status_assignment` (`name.member = expression`) as a statement (`grammar.ebnf`).
+- Parses `status_assignment` (`name.member = expression`) as a statement (`grammar.ebnf`).
 
 analyser: planned
 
-- Proposed: admits `wire.status = value` in an HGL adaptor serving channel `wire`.
+- Admits `wire.status = value` in an HGL adaptor serving channel `wire`.
