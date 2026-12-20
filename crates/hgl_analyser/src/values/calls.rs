@@ -24,7 +24,7 @@ use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, w
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, infer, infer_from_place, mentions,
-    pack_bounds, placed, tuple_pack_cardinality, type_pack,
+    pack_bounds, placed, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
 use super::node::RefRead;
@@ -1968,8 +1968,22 @@ impl<'a> Typer<'a> {
         if let Some(pack) = &written_pack {
             type_packs[pack.parameter].get_or_insert_with(|| pack.clone());
         }
-        for pack in reflected {
+        for mut pack in reflected {
             let index = pack.parameter;
+            // GEN-10: a tuple parameter's pack member that the graph
+            // has yet to type is completed from that argument when it
+            // settles, and the call is judged then.
+            pack.infer_from_arguments = self.modes.graph
+                && !self.env.signature.generics.is_empty()
+                && !evaluating
+                && pack.forwarded_from.is_none()
+                && pack.reflected.is_none()
+                && !written_pack
+                    .as_ref()
+                    .is_some_and(|written| written.parameter == index)
+                && !missing_pack_context.contains(&index)
+                && !slots.iter().any(|slot| slot.type_pack == Some(index))
+                && pack.types.iter().any(|ty| !whole(ty));
             type_packs[index] = Some(pack);
         }
         // GEN-3, GEN-10: positive existential equalities can settle
@@ -2760,7 +2774,10 @@ impl<'a> Typer<'a> {
                 let Some(slot) = signature.parameters.iter().position(|parameter| {
                     type_pack(parameter, &signature.generics) == Some(pack.parameter)
                 }) else {
-                    return false;
+                    if !self.settle_tuple_pack(signature, arguments, pack, listed) {
+                        return false;
+                    }
+                    continue;
                 };
                 let captured = arguments
                     .iter()
@@ -2783,6 +2800,51 @@ impl<'a> Typer<'a> {
             }
             pack.infer_from_arguments = false;
         }
+        true
+    }
+
+    /// GEN-3, GEN-10: a pack that a tuple parameter captures, `tuple<...Ps>`,
+    /// takes its types from the settled argument for that parameter. False
+    /// where an argument is yet to settle or does not give the pack.
+    fn settle_tuple_pack(
+        &self,
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        pack: &mut hir::TypePackArgument,
+        listed: bool,
+    ) -> bool {
+        let at = signature.generics[pack.parameter].at;
+        let mut found = vec![None; signature.generics.len()];
+        for argument in arguments {
+            let Some(slot) = argument.parameter else {
+                continue;
+            };
+            let Some(parameter) = signature.parameters.get(slot) else {
+                continue;
+            };
+            if !mentions(&parameter.ty, &[at]) || !whole(&argument.value.ty) {
+                continue;
+            }
+            let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
+            let actual =
+                self.inference_input(&parameter.ty, &actual, &signature.generics, &found, None);
+            infer(&parameter.ty, actual, &signature.generics, &mut found);
+        }
+        let captured = tuple_pack_bindings(
+            &signature.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        let Some(settled) = captured
+            .into_iter()
+            .find(|captured| captured.parameter == pack.parameter)
+        else {
+            return false;
+        };
+        if settled.types.len() != pack.types.len() || !settled.types.iter().all(whole) {
+            return false;
+        }
+        pack.types = settled.types;
         true
     }
 

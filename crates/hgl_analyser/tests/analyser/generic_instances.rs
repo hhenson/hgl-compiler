@@ -4344,6 +4344,64 @@ fn graph_instances_check_requirements_on_settled_type_packs() {
     );
 }
 
+/// GEN-3, GEN-10 and GEN-16: a type pack named in a tuple parameter whose
+/// member settles late in a graph is judged once the graph types it.
+#[test]
+fn graph_instances_check_requirements_on_settled_tuple_pack_members() {
+    let checked = module(concat!(
+        "operator judge<T>(a: T) -> bool\n",
+        "impl const fn judge(a: str) -> bool => true\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn splat<U, ...Ps>(a: U, tag: tuple<...Ps>) -> bool\n",
+        "    requires each T in types(Ps) { judge(T) -> bool } => true\n",
+        "fn accepted<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { \"text\" }\n",
+        "    return splat(1, (chosen, \"more\"))\n",
+        "}\n",
+        "fn rejected<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return splat(1, (chosen, \"more\"))\n",
+        "}\n",
+        "fn admitted() -> bool => accepted(1)\n",
+        "fn refused() -> bool => rejected(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:18:25 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-10 and #1779: the program of #1909 with its pack written
+/// `...Ps`. The structural `==` part checks and the `requires` are judged
+/// once the graph types `chosen`.
+#[test]
+fn graph_instances_judge_tuple_pack_members_of_structural_requirements() {
+    let checked = module(concat!(
+        "operator judge<T>(a: T) -> bool\n",
+        "impl const fn judge(a: str) -> bool => true\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool\n",
+        "    requires eq_(U, U) -> bool && each T in types(Ps) { judge(T) -> bool } => a == b\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { (1, 1) }\n",
+        "    return splat(1, 1, (chosen, 2))\n",
+        "}\n",
+        "fn admitted() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:13:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-2 and GEN-2: inferred result bindings carry the types of both
 /// the success and the error after the generic argument types settle.
 #[test]
