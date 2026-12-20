@@ -13,7 +13,7 @@ use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
-use super::inference::{Inferred, Places, infer, mentions, placed};
+use super::inference::{Inferred, Places, infer_complete, mentions, placed};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
@@ -364,10 +364,20 @@ impl<'a> Typer<'a> {
     /// GEN-2: finish inference for a constructor whose supplied fields
     /// included an unsettled value. As with source inference, the first
     /// eligible field in written order decides each argument.
-    pub(super) fn infer_settled_fields(
+    pub(super) fn infer_settled_fields(&self, ty: Type, fields: &[hir::Argument]) -> Option<Type> {
+        // A later field must wait if this one can still decide the slot.
+        self.infer_fields_with(ty, fields, |field| {
+            whole(&field.ty).then(|| field.ty.clone())
+        })
+    }
+
+    /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
+    /// from its children. None means the field still needs a graph pass.
+    pub(super) fn infer_fields_with(
         &self,
         mut ty: Type,
         fields: &[hir::Argument],
+        input: impl Fn(&Expr) -> Option<Type>,
     ) -> Option<Type> {
         let Type::Named {
             module,
@@ -416,16 +426,15 @@ impl<'a> Typer<'a> {
             if !mentions(pattern, &unfound) {
                 continue;
             }
-            // A later field must wait if this one can still decide
-            // the slot. Other fields' already known types stay fixed.
-            if !whole(&field.value.ty) {
-                return None;
+            let ty = input(&field.value)?;
+            if ty == Type::Unknown {
+                continue;
             }
             let field_pattern = (!self.composes(&field.value) && is_atomic_field(pattern))
                 .then(|| field_value_type(pattern));
             let pattern = field_pattern.as_ref().unwrap_or(pattern);
-            let actual = self.inference_input(pattern, &field.value.ty, generics, &found, None);
-            infer(pattern, actual, generics, &mut found);
+            let actual = self.inference_input(pattern, &ty, generics, &found, None);
+            infer_complete(pattern, actual, generics, &mut found);
         }
         for (argument, inferred) in arguments.iter_mut().zip(found) {
             if let Some(inferred) = inferred {
