@@ -14,10 +14,10 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_source::Span;
 
+use crate::ParsedFile;
 use crate::{
-    ParsedFile, Program, assemble, body, cycles, declare, declared, documentation, error_codes,
-    forms, imports, key_types, phases, read, resolve, selections, signatures, store_keys,
-    test_candidates, values,
+    Program, assemble, body, cycles, declare, declared, documentation, error_codes, forms, imports,
+    key_types, phases, read, resolve, selections, signatures, store_keys, test_candidates, values,
 };
 
 /// Analyses a program: every file of every module it is made of.

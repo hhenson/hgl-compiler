@@ -466,6 +466,19 @@ const DOC_LAYOUT: &str =
 
 const COMMON: &str = "tests/analyser/common/mod.rs";
 
+/// The pass order, which takes the parser's files only to hand them on.
+const PIPELINE: &str = "src/pipeline.rs";
+
+/// #1958: exact lines of the entry points' signatures and their import.
+/// A field read inside the file is still a violation.
+const ENTRIES: &[&str] = &[
+    "use crate::ParsedFile;",
+    "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "files: &[ParsedFile],",
+    "files: &'a [ParsedFile],",
+];
+
 /// Exact lines of the test input adapter. Its root goes only to
 /// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
@@ -837,7 +850,8 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let allowed = file == "src/documentation.rs" && ALLOWED.contains(&code)
             || file == "hgl_doc/src/view/comment.rs" && code == DOC_LAYOUT
             || file == COMMON && PARSING.contains(&code)
-            || integration && STACK.contains(&code);
+            || integration && STACK.contains(&code)
+            || file == PIPELINE && ENTRIES.contains(&code);
         if !allowed {
             if let Some(&item) = FORBIDDEN.iter().find(|&&item| item == word) {
                 found.push((token.line, item));
@@ -850,8 +864,12 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
                     found.push((token.line, "syntax::"));
                 }
             }
-            // A test can infer a parsed input's type without naming it.
-            if integration && previous == "." && matches!(word, "root" | "examples") {
+            // A test, or the pass order, can infer a parsed input's type
+            // without naming it.
+            if (integration || file == PIPELINE)
+                && previous == "."
+                && matches!(word, "root" | "examples")
+            {
                 found.push((token.line, "parsed input field"));
             }
             if file == COMMON && matches!(word, "parse" | "tree" | "parse_examples" | "parsed_root")
@@ -1212,10 +1230,7 @@ mod tests {
                         | "inferred_key_exprs",
                     )
                     | ("read.rs", "annotation_slots")
-                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications")
-                    // #1958: the entry points take the parser's files and
-                    // hand them to the builder; they read no tree.
-                    | ("pipeline.rs", "ParsedFile") => {
+                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
                         continue;
                     }
                     _ => {}
@@ -1774,6 +1789,31 @@ mod tests {
             ),
             [(1, "bindings")]
         );
+    }
+
+    /// #1958: the pass order may name `ParsedFile` only on its entry
+    /// points' lines, and reads no tree field of one.
+    #[test]
+    fn pipeline_names_parsed_files_only_in_its_entry_points() {
+        for line in ENTRIES {
+            // A signature line opens a body; close it so the text lexes.
+            let text = if line.ends_with('{') {
+                format!("{line}\n}}")
+            } else {
+                line.to_string()
+            };
+            assert!(violations_in(PIPELINE, &text).is_empty(), "{line}");
+            assert!(!violations_in("src/new.rs", &text).is_empty(), "{line}");
+        }
+        for text in [
+            "fn peek(file: &ParsedFile) {}",
+            "use crate::{ParsedFile, Program};",
+            "let token = files[0].root.first_token();",
+            "let example = file.examples[0].test.clone();",
+        ] {
+            assert!(!violations_in(PIPELINE, text).is_empty(), "{text}");
+        }
+        assert!(violations_in(PIPELINE, "let omitted = file.omit.as_slice();").is_empty());
     }
 
     /// #1443: exemptions are scoped to files and lines. Token matching
