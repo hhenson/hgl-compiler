@@ -48,6 +48,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "constant.rs",
     // Slice 5 (#1441), family 1: shared typing infrastructure.
     "values.rs",
+    "values/typer.rs",
     "values/modes.rs",
     "values/fit.rs",
     // Slice 5 (#1441), C1: literals, results and aggregates.
@@ -183,6 +184,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant.rs", 48),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
     ("values.rs", 2),
+    ("values/typer.rs", 0),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
     // Slice 5 (#1441), C1: literals, results and aggregates.
