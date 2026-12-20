@@ -28,7 +28,8 @@ hgraph: partial
   binding non-projecting arms directly to the reference route (keeping captured `var`
   bindings mutable under CTRL-14), propagating the reference route through aliases and
   pure forwarding calls, updating or mirroring it on rebinding, and substituting it on
-  direct non-projecting `ref` calls.
+  direct non-projecting `ref` calls or passing both ports to a node's `*_refs_` helper
+  when its `ref` result also follows a child of a `ref` parameter.
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent

@@ -204,6 +204,18 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { route_list(idx, items) }\n",
         "}\n",
         "\n",
+        "fn route_pair(probe: i64, ref p: Pair, fallback: i64) -> ref i64 {\n",
+        "    when modified(probe) {\n",
+        "        if valid(p) { return p.left }\n",
+        "        return fallback\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn route_pair_branch(open: bool, sel: i64, raw: Pair, fallback: i64, probe: i64) -> i64 {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open { route_pair(probe, p, fallback) }\n",
+        "}\n",
+        "\n",
         "fn mixed_route_list(open: bool, idx: i64, items: list<i64, 3>, probe: i64) -> bool {\n",
         "    if open { presence_list3(probe, items) } else { read_ord(probe, route_list(idx, items)) }\n",
         "}\n",
@@ -489,18 +501,33 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
             && mixed_widen_inputs.contains("probe_hgl.erased()"),
         "mixed_plain_and_widened: {mixed_widen_inputs}"
     );
-    // FN-16: non-whole designation followers (`Position`) require the value route.
-    let route_list_inputs = switch_inputs_of(&cpp, "route_list_branch");
+    // FN-16, TIME-10: nodes that both take a `ref` parameter whole and follow
+    // a non-whole child (`Position` or `Field`) keep dual routes and call the
+    // generated `*_refs_` helper with value and `REF` ports supplied separately.
+    let route_list_body = namespace_body(&cpp, "namespace n_::route_list_branch_hgl\n");
+    let route_list_inputs = all_switch_inputs(route_list_body);
+    assert_eq!(route_list_inputs.len(), 1, "{route_list_body}");
     assert!(
-        route_list_inputs.contains("items_hgl.erased()")
-            && !route_list_inputs.contains(".as<::hgraph::REF<"),
-        "route_list_branch: {route_list_inputs}"
+        route_list_inputs[0].contains("items_hgl.erased()")
+            && route_list_inputs[0].contains(".as<::hgraph::REF<")
+            && route_list_body.contains("route_list_hgl_refs_(wiring_, idx_hgl, items_hgl, ref_"),
+        "route_list_branch:\n{route_list_body}"
     );
     let mixed_route_inputs = switch_inputs_of(&cpp, "mixed_route_list");
     assert!(
         mixed_route_inputs.contains("items_hgl.erased()")
             && mixed_route_inputs.contains(".as<::hgraph::REF<"),
         "mixed_route_list: {mixed_route_inputs}"
+    );
+    let route_pair_body = namespace_body(&cpp, "namespace n_::route_pair_branch_hgl\n");
+    let route_pair_inputs = all_switch_inputs(route_pair_body);
+    assert_eq!(route_pair_inputs.len(), 1, "{route_pair_body}");
+    assert!(
+        route_pair_inputs[0].contains("p_hgl.erased()")
+            && route_pair_inputs[0].contains(".as<::hgraph::REF<")
+            && route_pair_body
+                .contains("route_pair_hgl_refs_(wiring_, probe_hgl, p_hgl, fallback_hgl, ref_"),
+        "route_pair_branch:\n{route_pair_body}"
     );
     // CTRL-14: captured `var` bound to the ref route stays mutable.
     let rebind_non_proj_body =

@@ -316,7 +316,9 @@ hgraph: partial
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
   a value route, keeping captured `var` bindings mutable, updating reference routes on
-  rebinding, and propagating them through aliases and pure forwarding calls (#2051).
+  rebinding, propagating them through aliases and pure forwarding calls, and passing both
+  ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
+  `ref` parameter (#2051).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`; active `ref` startup callbacks remain in #2050; whole/captured map arguments in #2052; widening `ref T` to `ref T?` fails in hgraph; and a single forwarding graph parameter cannot carry both a value route for projections and a reference route into the same callee.
 
 ## FN-17

@@ -398,6 +398,18 @@ fn switch_reference_designations_run_on_the_sdk() {
             "    if open { route_list(idx, items) }\n",
             "}\n",
             "\n",
+            "fn route_pair(probe: i64, ref p: Pair, fallback: i64) -> ref i64 {\n",
+            "    when modified(probe) {\n",
+            "        if valid(p) { return p.left }\n",
+            "        return fallback\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "fn route_pair_branch(open: bool, sel: i64, raw: Pair, fallback: i64, probe: i64) -> i64 {\n",
+            "    let p = pick_pair(sel, raw)\n",
+            "    if open { route_pair(probe, p, fallback) }\n",
+            "}\n",
+            "\n",
             "fn mixed_route_list(open: bool, idx: i64, items: list<i64, 3>, probe: i64) -> bool {\n",
             "    if open { presence_list3(probe, items) } else { read_ord(probe, route_list(idx, items)) }\n",
             "}\n",
@@ -703,6 +715,11 @@ fn switch_reference_designations_run_on_the_sdk() {
             "    assert eval wrap_tap_in_projecting_arm(open: [false,true,_,_,_], sel: [0,0,1,2,_], raw: [Pair(left: 1, right: 2),_,_,_,_], init: [1,_,_,_,_], probe: [_,1,2,3,_], tick: [_,_,1,2,3]) ==\n",
             "        [_,_,false,true,false]\n",
             "}\n",
+            "\n",
+            "test route_pair_split_ref_and_field_follower {\n",
+            "    assert eval route_pair_branch(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 10, right: 20),_,_,_,_,_], fallback: [99,_,_,_,_,_], probe: [1,2,3,4,5,6]) ==\n",
+            "        [_,99,10,99,_,10]\n",
+            "}\n",
         ),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
@@ -714,7 +731,7 @@ fn switch_reference_designations_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 23 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

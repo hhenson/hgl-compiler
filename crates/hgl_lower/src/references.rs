@@ -108,6 +108,80 @@ pub fn call_ref_params(program: &Program, instances: &Instances, call: &Call) ->
         .collect()
 }
 
+/// Runtime parameter indices of a node whose `ref` result designates a
+/// non-whole child (`Position`, `Field`, `Element`, or `Key`) of a `ref`
+/// parameter or whole-parameter follower (FN-16, TIME-10), so the node wiring
+/// layer emits a separate `*_refs_` helper receiving the original `REF` port
+/// for the node input and the value port for its follower(s).
+pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usize> {
+    if !signature.reference {
+        return BTreeSet::new();
+    }
+    let mut whole = BTreeSet::new();
+    let mut child = BTreeSet::new();
+    for (index, param) in signature.parameters.iter().enumerate() {
+        if !param.constant && param.reference {
+            whole.insert(index);
+        }
+    }
+    for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
+        if local < signature.parameters.len() {
+            if how == Designated::Whole {
+                whole.insert(local);
+            } else {
+                child.insert(local);
+            }
+        }
+    }
+    whole.intersection(&child).copied().collect()
+}
+
+/// Runtime parameter indices of `call` whose node wiring function provides a
+/// separate `*_refs_` dual-route helper (FN-16, TIME-10).
+pub fn call_split_ref_params(
+    program: &Program,
+    instances: &Instances,
+    call: &Call,
+) -> BTreeSet<usize> {
+    match (call.instance, call.callee.declaration()) {
+        (Some(index), _) => {
+            let Some(instance) = instances.at(index) else {
+                return BTreeSet::new();
+            };
+            let (module, declaration) = instance.key().declaration;
+            if program.modules[module]
+                .phases
+                .get(declaration)
+                .copied()
+                .flatten()
+                != Some(Phase::Node)
+            {
+                return BTreeSet::new();
+            }
+            node_split_ref_params(&instance.signature, &instance.body)
+        }
+        (None, Some((module, declaration))) => {
+            let decl_module = &program.modules[module];
+            if !matches!(
+                decl_module.declarations[declaration].kind,
+                DeclarationKind::Function(Role::Temporal)
+                    | DeclarationKind::Implementation(Role::Temporal, _)
+            ) || decl_module.phases.get(declaration).copied().flatten() != Some(Phase::Node)
+            {
+                return BTreeSet::new();
+            }
+            let (Some(Detail::Callable(signature)), Some(body)) = (
+                decl_module.details.get(declaration),
+                decl_module.bodies.get(declaration).and_then(Option::as_ref),
+            ) else {
+                return BTreeSet::new();
+            };
+            node_split_ref_params(signature, body)
+        }
+        _ => BTreeSet::new(),
+    }
+}
+
 /// True where `ty` admits a reference designation (FN-16 forbids `ref` on
 /// `signal` and rolling windows).
 fn can_wrap_ref(ty: &Type) -> bool {
@@ -287,6 +361,9 @@ struct CalleeRefSummary {
     /// Graph parameter indices that may be returned along value paths (used
     /// to propagate projection/value-route demand).
     returned_value_params: BTreeSet<usize>,
+    /// Node parameter indices that need both the original `REF` input and a
+    /// separate value port for non-whole designation followers (FN-16, TIME-10).
+    split_ref_params: BTreeSet<usize>,
 }
 
 impl CalleeRefSummary {
@@ -298,6 +375,7 @@ impl CalleeRefSummary {
             self.projected_params.len(),
             self.returned_ref_params.len(),
             self.returned_value_params.len(),
+            self.split_ref_params.len(),
         );
         self.ref_params.extend(other.ref_params.iter().copied());
         self.projected_params
@@ -306,12 +384,15 @@ impl CalleeRefSummary {
             .extend(other.returned_ref_params.iter().copied());
         self.returned_value_params
             .extend(other.returned_value_params.iter().copied());
+        self.split_ref_params
+            .extend(other.split_ref_params.iter().copied());
         before
             != (
                 self.ref_params.len(),
                 self.projected_params.len(),
                 self.returned_ref_params.len(),
                 self.returned_value_params.len(),
+                self.split_ref_params.len(),
             )
     }
 }
@@ -585,6 +666,11 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
+            if phase == Some(Phase::Node) {
+                summary
+                    .split_ref_params
+                    .extend(node_split_ref_params(signature, body));
+            }
         }
         summary
     }
@@ -721,7 +807,8 @@ impl<'a> RefUseAnalysis<'a> {
                     let node = self.operand_node(op, scope, inputs, demand);
                     if let Some(node) = node {
                         let need_ref = summary.ref_params.contains(&input.parameter)
-                            && !summary.projected_params.contains(&input.parameter);
+                            && (!summary.projected_params.contains(&input.parameter)
+                                || summary.split_ref_params.contains(&input.parameter));
                         if need_ref {
                             demand.seed_ref(node);
                         }
@@ -1186,7 +1273,8 @@ impl<'a> RefUseAnalysis<'a> {
                                 .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
                         let need_ref = !widens
                             && summary.ref_params.contains(&param)
-                            && !summary.projected_params.contains(&param);
+                            && (!summary.projected_params.contains(&param)
+                                || summary.split_ref_params.contains(&param));
                         let need_proj = widens || summary.projected_params.contains(&param);
                         let need_ret_ref = !widens && summary.returned_ref_params.contains(&param);
                         let need_ret_val = summary.returned_value_params.contains(&param);

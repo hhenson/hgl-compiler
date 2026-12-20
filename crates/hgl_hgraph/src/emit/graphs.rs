@@ -695,9 +695,18 @@ impl<'a> Printer<'a> {
         let ref_params = has_refs.then(|| {
             hgl_lower::references::call_ref_params(emitter.program, emitter.instances, call)
         });
+        let split_params = if has_refs {
+            hgl_lower::references::call_split_ref_params(emitter.program, emitter.instances, call)
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        let mut extra_refs = std::collections::BTreeMap::new();
+        let mut used_split = false;
         let mut forwarded_ref = None;
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
+            let is_split = split_params.contains(&input.parameter);
+            let mut split_ref = None;
             let mut text = if pure_param == Some(input.parameter) {
                 // Keep the value route for a pure forwarding call so any
                 // child projection on its result still binds, while carrying
@@ -707,6 +716,25 @@ impl<'a> Printer<'a> {
                     && let Some(src_ref) = self.ref_of(scope, op)
                 {
                     forwarded_ref = Some(if sequenced && !matches!(op, Operand::Temp { .. }) {
+                        let held_ref = names::temporary("ref_temp", emitter.temporary());
+                        scope.before.push(format!(
+                            "[[maybe_unused]] const auto {held_ref} = {src_ref};"
+                        ));
+                        held_ref
+                    } else {
+                        src_ref
+                    });
+                }
+                value
+            } else if is_split {
+                // FN-16, TIME-10: keep the value route for the node's child
+                // follower(s) and pass the original `REF` route separately.
+                let value = self.supply(emitter, scope, &input.from);
+                if let Ok(op) = &input.from
+                    && let Some(src_ref) = self.ref_of(scope, op)
+                {
+                    used_split = true;
+                    split_ref = Some(if sequenced && !matches!(op, Operand::Temp { .. }) {
                         let held_ref = names::temporary("ref_temp", emitter.temporary());
                         scope.before.push(format!(
                             "[[maybe_unused]] const auto {held_ref} = {src_ref};"
@@ -760,11 +788,19 @@ impl<'a> Printer<'a> {
                 };
                 text = Self::hold(emitter, scope, "argument", &ty, text);
             }
+            if is_split {
+                extra_refs.insert(input.parameter, split_ref.unwrap_or_else(|| text.clone()));
+            }
             written[index] = text;
         }
         written.insert(0, WIRING.into());
         self.last_ref = forwarded_ref;
-        Some(format!("{called}({})", written.join(", ")))
+        if used_split {
+            written.extend(extra_refs.into_values());
+            Some(format!("{called}_refs_({})", written.join(", ")))
+        } else {
+            Some(format!("{called}({})", written.join(", ")))
+        }
     }
 }
 
