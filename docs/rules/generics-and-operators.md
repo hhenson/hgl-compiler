@@ -429,7 +429,7 @@ analyser: planned
 
 lowering: partial
 
-- A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset from the end (`Follow::Offset`). An ordinary index into a fixed list is selected directly.
+- A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
