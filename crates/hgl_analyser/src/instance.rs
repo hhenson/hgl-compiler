@@ -664,6 +664,11 @@ impl Program {
         functions: &[(usize, Callee)],
     ) {
         expression.ty = instance.project(&expression.ty);
+        // TYPE-14: a `T` marked widened to a `T?` is no `T` where this
+        // instance makes `T` a nullable itself.
+        if matches!(expression.ty, Type::Nullable(_)) {
+            expression.widened = false;
+        }
         // TYPE-18: a generic query holds the instance's operand type,
         // even though the literal's own type is always `Type`.
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
@@ -962,6 +967,7 @@ impl Program {
                 ty: ty.clone(),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             })
         };
         match value {
@@ -1018,6 +1024,7 @@ impl Program {
                             ty: (**element).clone(),
                             at,
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         })
                         .collect(),
                 ))

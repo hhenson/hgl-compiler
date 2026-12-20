@@ -681,6 +681,7 @@ pub(crate) fn part_call(
         ty: ty.clone(),
         at,
         category: ValueCategory::Value,
+        widened: false,
     };
     let (lhs, rhs) = (value(), value());
     let argument = |position: usize, value: Expr| hir::Argument {
@@ -710,6 +711,7 @@ pub(crate) fn part_call(
         ty: Type::Unknown,
         at,
         category: ValueCategory::Value,
+        widened: false,
     })
 }
 

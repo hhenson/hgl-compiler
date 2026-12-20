@@ -1655,7 +1655,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle.
+- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
 
 ## CSVC-4
 
@@ -1769,7 +1769,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Sends and delivers channel values only when the connection is readable whole.
+- A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 
 ## CSVC-21
 
@@ -1815,7 +1815,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Proposed: specifies the cycles in which responses taken for a call are delivered.
+- Specifies the cycles in which responses taken for a call are delivered.
 
 ## CSVC-28
 
@@ -1845,13 +1845,13 @@ hgraph: planned
 
 hgraph: planned
 
-- Proposed: publishes each `requests` entry once on addition as `return` publishes to an endpoint.
+- Publishes each `requests` entry once on addition as `return` publishes to an endpoint.
 
 ## CSVC-33
 
 hgraph: planned
 
-- Proposed: retains one connection per parameterized channel holding the last value sent.
+- Retains a separate last-sent connection per instance of a channel with a parameter.
 
 ## CSVC-34
 
@@ -1869,34 +1869,28 @@ hgraph: planned
 
 hgraph: planned
 
-- Proposed: cancels outstanding non-due requests in the cycle their client is removed.
-
-## CSVC-37
-
-hgraph: planned
-
-- Proposed: defines delta offers, takes and `burst` elements for native adaptors.
+- Cancels outstanding non-due requests in the cycle their client is removed.
 
 ## CSVC-38
 
 hgraph: planned
 
-- Proposed: delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+- Delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
 
 ## CSVC-39
 
 hgraph: planned
 
-- Proposed: drops offers and HGL assignments to an instance named by no channel call.
+- Drops offers and HGL assignments to an instance named by no channel call.
 
 ## CSVC-40
 
 hgraph: planned
 
-- A terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
+- Two terminal `failed`s, the guard's and a native adaptor's own: a terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
 
 ## CSVC-42
 
 hgraph: planned
 
-- Proposed: specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
+- Specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.

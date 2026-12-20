@@ -1454,6 +1454,7 @@ impl<'a> Typer<'a> {
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 Some(Given::read(position, node, value))
             })

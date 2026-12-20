@@ -51,6 +51,17 @@ impl Cache {
         &self.root
     }
 
+    /// Checks that a cache name is one directory component (LIB-11).
+    /// The language check for a module name belongs to LIB-16 (#1933).
+    pub fn check_name(name: &str) -> Result<(), String> {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(format!(
+                "library `{name}`: a library's name in the cache is ASCII letters, digits and `_`"
+            ));
+        }
+        Ok(())
+    }
+
     /// The directory of the tree of library `name` at `commit`. It is used
     /// only for a lock entry of that name and that commit (LIB-11).
     pub fn tree(&self, name: &str, commit: &str) -> PathBuf {

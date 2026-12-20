@@ -591,6 +591,7 @@ impl Emitter<'_> {
                 ty: locals[local].ty.clone(),
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             arguments.push(self.expression(scope, &read));
         }
@@ -938,6 +939,7 @@ impl Emitter<'_> {
                 ty: locals[local].ty.clone(),
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             given.push(self.expression(scope, &read));
         }

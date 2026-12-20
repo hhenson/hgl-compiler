@@ -3,7 +3,10 @@
 use crate::common;
 
 use common::module;
-use hgl_analyser::hir::{Callee, ExprKind, Value, walk_statements};
+use hgl_analyser::call_inputs::{DefaultValue, LeftOut, left_out};
+use hgl_analyser::hir::{
+    BinaryOperator, Callee, DefaultExpr, Expr, ExprKind, Form, Stmt, Value, walk_statements,
+};
 
 /// UNIT-8 and ERR-9: reject a required failure, with the ordinary
 /// EXPR-6 evaluation order for an operand the left side skips.
@@ -279,8 +282,134 @@ fn an_omitted_default_checks_the_pack_arm_at_the_making_call() {
     );
 }
 
+/// Scalar value produced by the tiny HIR evaluator for pack-key default tests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EvalValue {
+    Int(i64),
+    Str(String),
+}
+
+/// Find the sole function call in `caller`'s body and return its callee and arguments.
+fn sole_call(
+    checked: &common::Checked,
+    caller: &str,
+) -> (Callee, Vec<hgl_analyser::hir::Argument>) {
+    let mut called = None;
+    walk_statements(&common::body(checked, caller).statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: callee @ Callee::Function { .. },
+            arguments,
+            ..
+        } = &value.kind
+        {
+            assert!(called.is_none(), "{caller} made more than one call");
+            called = Some((callee.clone(), arguments.clone()));
+        }
+    });
+    called.unwrap_or_else(|| panic!("{caller} did not call a function"))
+}
+
+/// Evaluate the small subset of HIR emitted by the pack-key loop defaults below.
+/// Panics on any unexpected node (including an unexpanded `DeferredPackKeyLoop`).
+fn eval_default(default: &DefaultExpr) -> EvalValue {
+    fn eval_expr(expr: &Expr, env: &mut [Option<EvalValue>]) -> EvalValue {
+        match &expr.kind {
+            ExprKind::Literal(Value::Int(n)) => EvalValue::Int(*n),
+            ExprKind::Literal(Value::Str(s)) => EvalValue::Str(s.clone()),
+            ExprKind::Local(id) => env[*id]
+                .clone()
+                .unwrap_or_else(|| panic!("local {id} read before initialization")),
+            ExprKind::Block { statements, value } => {
+                for stmt in statements {
+                    eval_stmt(stmt, env);
+                }
+                let result = value.as_ref().expect("block must produce a value");
+                eval_expr(result, env)
+            }
+            ExprKind::Call {
+                callee: Callee::Candidate { .. },
+                arguments,
+                form: Form::Binary(operator),
+                ..
+            } => {
+                let [left, right] = arguments.as_slice() else {
+                    panic!("expected two operands for {operator:?}, got {arguments:?}");
+                };
+                assert_eq!(left.parameter, Some(0));
+                assert_eq!(right.parameter, Some(1));
+                match (
+                    operator,
+                    eval_expr(&left.value, env),
+                    eval_expr(&right.value, env),
+                ) {
+                    (BinaryOperator::Add, EvalValue::Int(a), EvalValue::Int(b)) => {
+                        EvalValue::Int(a + b)
+                    }
+                    (BinaryOperator::Multiply, EvalValue::Int(a), EvalValue::Int(b)) => {
+                        EvalValue::Int(a * b)
+                    }
+                    (BinaryOperator::Add, EvalValue::Str(a), EvalValue::Str(b)) => {
+                        EvalValue::Str(format!("{a}{b}"))
+                    }
+                    (op, left, right) => {
+                        panic!("unsupported binary op {op:?} on {left:?}, {right:?}")
+                    }
+                }
+            }
+            other => panic!("unexpected expression in pack-key loop default: {other:?}"),
+        }
+    }
+
+    fn eval_stmt(stmt: &Stmt, env: &mut [Option<EvalValue>]) {
+        match stmt {
+            Stmt::Declare { local, value } => {
+                env[*local] = value.as_ref().map(|expr| eval_expr(expr, env));
+            }
+            Stmt::Assign {
+                local,
+                operator,
+                value,
+                ..
+            } => {
+                // HIR stores compound assignments (`+=`) as `name = name + rhs`.
+                if let Some(expected_op) = operator {
+                    assert!(
+                        matches!(
+                            &value.kind,
+                            ExprKind::Call {
+                                callee: Callee::Candidate { .. },
+                                form: Form::Binary(op),
+                                ..
+                            } if op == expected_op
+                        ),
+                        "compound assignment operator {expected_op:?} did not match {value:?}"
+                    );
+                }
+                env[*local] = Some(eval_expr(value, env));
+            }
+            Stmt::Expr(expr) => {
+                let ExprKind::Block { statements, value } = &expr.kind else {
+                    panic!("unexpected statement expression: {expr:?}");
+                };
+                for inner in statements {
+                    eval_stmt(inner, env);
+                }
+                assert!(
+                    value.is_none(),
+                    "statement block unexpectedly produced a value"
+                );
+            }
+            other => panic!("unexpected statement in pack-key loop default: {other:?}"),
+        }
+    }
+
+    let mut env = vec![None; default.locals.len()];
+    eval_expr(&default.value, &mut env)
+}
+
 /// UNIT-8 and GEN-7/17: an omitted default rereads its standalone pack-key
-/// loop with no keys and with the two keys supplied by the call.
+/// loop with no keys and with the two keys supplied by the call, both via
+/// direct specialization and through `call_inputs::left_out`.
 #[test]
 fn an_omitted_default_rereads_a_pack_key_loop() {
     let checked = module(concat!(
@@ -293,24 +422,27 @@ fn an_omitted_default_rereads_a_pack_key_loop() {
         "const fn two() -> i64 => count(10, 20)\n",
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
-    for (caller, expected) in [("zero", 0), ("two", 2)] {
-        let mut called = None;
-        walk_statements(&common::body(&checked, caller).statements, &mut |value| {
-            if let ExprKind::Call {
-                callee: callee @ Callee::Function { .. },
-                ..
-            } = &value.kind
-            {
-                called = Some(callee.clone());
-            }
-        });
-        let callee = called.unwrap();
+    for (caller, expected) in [("zero", 0_usize), ("two", 2)] {
+        let (callee, arguments) = sole_call(&checked, caller);
+        assert_eq!(
+            arguments.len(),
+            expected,
+            "{caller} supplied unexpected arguments: {arguments:?}"
+        );
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| argument.parameter == Some(1)),
+            "{caller} did not pass its arguments solely to `items`: {arguments:?}"
+        );
         let owner = callee.declaration().unwrap();
         let hgl_analyser::Detail::Callable(signature) =
             &checked.program.modules[owner.0].details[owner.1]
         else {
             unreachable!()
         };
+        assert_eq!(signature.parameters[0].name, "value");
+        assert_eq!(signature.parameters[1].name, "items");
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         let specialized = checked.program.specialize_parameter_default(
             checked.program.modules[owner.0].defaults[owner.1][0]
@@ -330,6 +462,85 @@ fn an_omitted_default_rereads_a_pack_key_loop() {
         assert_eq!(
             increments, expected,
             "{caller}: {callee:?}\n{specialized:?}"
+        );
+        let expected_value = EvalValue::Int(i64::try_from(expected).unwrap());
+        assert_eq!(
+            eval_default(&specialized),
+            expected_value,
+            "{caller}: direct specialization evaluated unexpectedly\n{specialized:?}"
+        );
+        let Some(LeftOut::Default(DefaultValue::Specialized(consumed))) =
+            left_out(&checked.program, &callee, 0, &signature.parameters[0])
+        else {
+            panic!("{caller}: `left_out` did not return a specialized default for {callee:?}");
+        };
+        assert_eq!(
+            eval_default(&consumed),
+            expected_value,
+            "{caller}: consumed default evaluated unexpectedly\n{consumed:?}"
+        );
+    }
+}
+
+/// UNIT-8, GEN-7 and GEN-17: the specialized default consumed through
+/// `call_inputs::left_out` observes pack keys in pack order, both for
+/// positional keys (`0`, `1`) and for named keys in written call order.
+#[test]
+fn an_omitted_default_keeps_pack_key_order() {
+    let checked = module(concat!(
+        "const fn positional<...Ps>{value: i64 = {\n",
+        "    var acc = 0\n",
+        "    for key in arg_keys(Ps) { acc = acc * 10 + key + 1 }\n",
+        "    acc\n",
+        "}}(items: ...Ps) -> i64 => value\n",
+        "const fn pos_zero() -> i64 => positional()\n",
+        "const fn pos_two() -> i64 => positional(10, 20)\n",
+        "const fn named<...Ps>{value: str = {\n",
+        "    var seen = \"\"\n",
+        "    for key in arg_keys(Ps) { seen += key }\n",
+        "    seen\n",
+        "}}(items: ...{Ps}) -> str => value\n",
+        "const fn named_zero() -> str => named()\n",
+        "const fn named_ab() -> str => named(alpha: 10, beta: 20)\n",
+        "const fn named_ba() -> str => named(beta: 20, alpha: 10)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, supplied, expected) in [
+        ("pos_zero", 0, EvalValue::Int(0)),
+        ("pos_two", 2, EvalValue::Int(12)),
+        ("named_zero", 0, EvalValue::Str(String::new())),
+        ("named_ab", 2, EvalValue::Str("alphabeta".to_string())),
+        ("named_ba", 2, EvalValue::Str("betaalpha".to_string())),
+    ] {
+        let (callee, arguments) = sole_call(&checked, caller);
+        assert_eq!(
+            arguments.len(),
+            supplied,
+            "{caller} supplied unexpected arguments: {arguments:?}"
+        );
+        assert!(
+            arguments
+                .iter()
+                .all(|argument| argument.parameter == Some(1)),
+            "{caller} did not pass its arguments solely to `items`: {arguments:?}"
+        );
+        let owner = callee.declaration().unwrap();
+        let hgl_analyser::Detail::Callable(signature) =
+            &checked.program.modules[owner.0].details[owner.1]
+        else {
+            unreachable!()
+        };
+        assert_eq!(signature.parameters[0].name, "value");
+        assert_eq!(signature.parameters[1].name, "items");
+        let Some(LeftOut::Default(DefaultValue::Specialized(consumed))) =
+            left_out(&checked.program, &callee, 0, &signature.parameters[0])
+        else {
+            panic!("{caller}: `left_out` did not return a specialized default for {callee:?}");
+        };
+        assert_eq!(
+            eval_default(&consumed),
+            expected,
+            "{caller}: {callee:?}\n{consumed:?}"
         );
     }
 }

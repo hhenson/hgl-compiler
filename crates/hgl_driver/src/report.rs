@@ -1,8 +1,9 @@
 //! Prints diagnostics and outcomes shared by CLI and target commands.
 
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
-use hgl_diagnostics::{Diagnostics, render};
+use hgl_diagnostics::{Diagnostic, Diagnostics, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
 
@@ -10,13 +11,43 @@ use crate::case_outcome::CaseOutcome;
 use crate::progress;
 use crate::{EXIT_FAILED, EXIT_REJECTED};
 
+/// Extra CLI advice for one diagnostic. Like the progress sink, it applies
+/// to the single command in this process, including its target driver.
+type Hint = fn(&SourceMap, &Diagnostic) -> Option<&'static str>;
+
+static HINT: OnceLock<Hint> = OnceLock::new();
+
+/// Installs advice for diagnostics of this invocation (LIB-14).
+pub fn install_hint(hint: Hint) {
+    let _ = HINT.set(hint);
+}
+
+/// The first applicable hint, with the index of its diagnostic. A
+/// repeated error needs the advice only once.
+pub fn hint(sources: &SourceMap, diagnostics: &Diagnostics) -> Option<(usize, &'static str)> {
+    let advise = HINT.get()?;
+    diagnostics
+        .as_slice()
+        .iter()
+        .enumerate()
+        .find_map(|(index, diagnostic)| advise(sources, diagnostic).map(|message| (index, message)))
+}
+
+fn print_diagnostics(sources: &SourceMap, diagnostics: &Diagnostics) -> std::io::Result<()> {
+    render::to_stderr(sources, diagnostics)?;
+    if let Some((_, message)) = hint(sources, diagnostics) {
+        eprintln!("hgl: {message}");
+    }
+    Ok(())
+}
+
 /// Prints the diagnostics, in source order, and gives the exit status
 /// they call for.
 pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
     // The stages report in their own order; show them in source order.
     diagnostics.sort_by_location();
     progress::diagnostics(diagnostics.as_slice().len());
-    if let Err(error) = render::to_stderr(sources, &diagnostics) {
+    if let Err(error) = print_diagnostics(sources, &diagnostics) {
         eprintln!("hgl: cannot write diagnostics: {error}");
         return ExitCode::from(EXIT_FAILED);
     }
@@ -57,7 +88,7 @@ pub fn print_problems(sources: &SourceMap, problems: &[Problem]) -> ExitCode {
 pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool) -> ExitCode {
     write_problems(sources, &report.problems);
     progress::diagnostics(report.surviving.as_slice().len());
-    if let Err(error) = render::to_stderr(sources, &report.surviving) {
+    if let Err(error) = print_diagnostics(sources, &report.surviving) {
         eprintln!("hgl: cannot write diagnostics: {error}");
         return ExitCode::from(EXIT_FAILED);
     }

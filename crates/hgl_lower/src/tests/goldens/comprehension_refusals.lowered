@@ -416,29 +416,49 @@
           [0] value:
             Expr {
               kind: If {
-                condition: Expr { kind: Local(2), ty: Scalar(Bool), at: @0:356..360, category: Value },
+                condition: Expr {
+                  kind: Local(2),
+                  ty: Scalar(Bool),
+                  at: @0:356..360,
+                  category: Value,
+                  widened: false,
+                },
                 then: Expr {
                   kind: Block {
                     statements: [],
                     value: Some(
-                      Expr { kind: Local(0), ty: Scalar(I64), at: @0:363..364, category: Connection },
+                      Expr {
+                        kind: Local(0),
+                        ty: Scalar(I64),
+                        at: @0:363..364,
+                        category: Connection,
+                        widened: false,
+                      },
                     ),
                   },
                   ty: Scalar(I64),
                   at: @0:361..366,
                   category: Connection,
+                  widened: false,
                 },
                 otherwise: Some(
                   Expr {
                     kind: Block {
                       statements: [],
                       value: Some(
-                        Expr { kind: Local(1), ty: Scalar(I64), at: @0:374..375, category: Connection },
+                        Expr {
+                          kind: Local(1),
+                          ty: Scalar(I64),
+                          at: @0:374..375,
+                          category: Connection,
+                          widened: false,
+                        },
                       ),
                     },
                     ty: Scalar(I64),
                     at: @0:372..377,
                     category: Connection,
+                    widened: false,
                   },
                 ),
                 inference: None,
@@ -446,6 +466,7 @@
               ty: Scalar(I64),
               at: @0:353..377,
               category: Connection,
+              widened: false,
             }
 --- m graph `copy` @0:381..385 line 10
   statement 0
@@ -473,13 +494,28 @@
                   Declare {
                     local: 1,
                     value: Some(
-                      Expr { kind: Local(0), ty: Scalar(I64), at: @0:454..455, category: Connection },
+                      Expr {
+                        kind: Local(0),
+                        ty: Scalar(I64),
+                        at: @0:454..455,
+                        category: Connection,
+                        widened: false,
+                      },
                     ),
                   },
                 ],
-                value: Some(Expr { kind: Local(1), ty: Scalar(I64), at: @0:460..461, category: Connection }),
+                value: Some(
+                  Expr {
+                    kind: Local(1),
+                    ty: Scalar(I64),
+                    at: @0:460..461,
+                    category: Connection,
+                    widened: false,
+                  },
+                ),
               },
               ty: Scalar(I64),
               at: @0:440..463,
               category: Connection,
+              widened: false,
             }

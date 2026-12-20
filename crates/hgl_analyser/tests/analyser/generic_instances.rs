@@ -2305,6 +2305,84 @@ fn graph_instances_reject_indexed_sets() {
     assert!(matches!(value.kind, ExprKind::Index { .. }));
 }
 
+/// EXPR-7, GEN-21, GEN-33 and GEN-7i: selection makes the list nullable
+/// for an ordinary condition and a connection for a temporal one. Both
+/// check the retained index at the call that supplies the missing facts.
+#[test]
+fn graph_instances_check_settled_fixed_list_indices() {
+    for statement in [
+        "let item = values[5]",
+        "let item = values[-4]",
+        "let item = values[END + 0]",
+        "values[5] = 1",
+        "let item = values[I]",
+        "let item = values[I + 1]",
+    ] {
+        let checked = module(&format!(
+            r#"const END: i64 = 3
+operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => true
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+fn pick<T, N, const I: i64>(const input: T, const xs: list<i64, N>) -> i64 {{
+    var values = if predicate(input) {{ xs }}
+    {statement}
+    return 0
+}}
+fn ordinary(const xs: list<i64, 3>) -> i64 => pick<str, 3, 3>("s", xs)
+fn temporal(const xs: list<i64, 3>) -> i64 => pick<i64, 3, 3>(1, xs)
+"#
+        ));
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:11:47 type/list.index EXPR-7",
+                "m.hgl:12:47 type/list.index EXPR-7",
+            ],
+            "{statement}: {}",
+            checked.report
+        );
+        for instance in ["pick<str, 3, 3>", "pick<i64, 3, 3>"] {
+            assert!(
+                checked
+                    .report
+                    .contains(&format!("this call makes the instance `{instance}`")),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// EXPR-7, GEN-7: check only previously unknown bounds. Negative
+/// endpoints and dynamic indices are valid through either selection.
+#[test]
+fn graph_instances_check_settled_list_bounds_only_once() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn access<T>(const input: T, const xs: list<i64, 3>, i: i64) -> i64 {\n",
+        "    let values = if predicate(input) { xs }\n",
+        "    let first = values[-3]\n",
+        "    let last = values[-1]\n",
+        "    return values[i]\n",
+        "}\n",
+        "fn ordinary(const xs: list<i64, 3>) -> i64 => access(\"s\", xs, 5)\n",
+        "fn temporal(const xs: list<i64, 3>) -> i64 => access(1, xs, 5)\n",
+        "fn known<T>(const input: T, xs: list<i64, 3>) -> i64 {\n",
+        "    let chosen = if predicate(input) { xs }\n",
+        "    return xs[3]\n",
+        "}\n",
+        "fn source_check_once(xs: list<i64, 3>) -> i64 => known(1, xs)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:15:15 type/list.index EXPR-7"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and EXPR-7: a tuple that settles in the instance takes a
 /// constant index within its bounds, and that position selects a type.
 #[test]
@@ -5662,4 +5740,68 @@ fn an_instance_where_a_nullable_collapses_narrows_no_read() {
     };
     assert_eq!(reads("plain"), ["local", "narrowed"]);
     assert_eq!(reads("collapsed"), ["local", "local"]);
+}
+
+/// TYPE-14, GEN-5: a `T` the generic body takes where a `T?` is, is marked
+/// widened. An instance that makes `T` a nullable itself has the same
+/// `T?` there, and the mark is gone.
+#[test]
+fn an_instance_where_a_nullable_collapses_widens_no_value() {
+    let checked = module(concat!(
+        "fn widen<T>(x: T) -> T? => x\n",
+        "fn plain() -> i64? => widen(1)\n",
+        "fn collapsed(x: tuple<i64, i64>?) -> tuple<i64, i64>? => widen<tuple<i64, i64>?>(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let marks = |caller: &str| -> Vec<bool> {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let mut found = Vec::new();
+        for statement in &instance.statements {
+            if let Stmt::Return {
+                value: Some(value), ..
+            } = statement
+            {
+                found.push(value.widened);
+            }
+        }
+        found
+    };
+    assert_eq!(marks("plain"), [true]);
+    assert_eq!(marks("collapsed"), [false]);
+}
+
+/// TYPE-14, CTRL-13: a conditional that settles after its generic
+/// instance is made marks the branch that is a `T` where it is a `T?`.
+#[test]
+fn a_settled_conditional_marks_the_branch_widened_to_it() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: f64) -> bool { when { return input > 0.0 } }\n",
+        "fn choose<T>(const input: T, b: bool, x: i64) -> i64? {\n",
+        "    let z = if b { if predicate(input) { 1 } } else { x }\n",
+        "    return z\n",
+        "}\n",
+        "fn chosen(b: bool, x: i64) -> i64? => choose(1, b, x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "chosen"));
+    let mut tails = Vec::new();
+    walk_statements(&instance.statements, &mut |expression: &Expr| {
+        if let ExprKind::If {
+            otherwise: Some(otherwise),
+            ..
+        } = &expression.kind
+        {
+            let mut tail: &Expr = otherwise;
+            while let ExprKind::Block {
+                value: Some(inner), ..
+            } = &tail.kind
+            {
+                tail = inner;
+            }
+            tails.push(tail.widened);
+        }
+    });
+    assert_eq!(tails, [true]);
 }

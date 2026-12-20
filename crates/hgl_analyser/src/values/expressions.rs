@@ -406,6 +406,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         // TIME-1: a read in a hook of a temporal input's child.
         if node.projection() {
@@ -621,6 +622,7 @@ impl<'a> Typer<'a> {
             ty: Type::Unknown,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         if let Some(local) = self.source_local(node) {
             if self.names_pack(local) {
@@ -657,6 +659,7 @@ impl<'a> Typer<'a> {
                     ty: ty.clone(),
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
             }
             let declared = &owner.declarations[declaration];
@@ -719,6 +722,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Scalar(scalar),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             });
         }
         if *kind != LocalKind::GenericParameter {
@@ -769,6 +773,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         }
     }
 
@@ -805,6 +810,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at: node.at(),
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         }
         self.expression(node, Some(&Type::Unknown))
@@ -872,6 +878,7 @@ impl<'a> Typer<'a> {
             ty: Type::Unknown,
             at: node.at(),
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         let Some(callee) = node.operand(Operand::Callee) else {
             return unread;
@@ -927,6 +934,7 @@ impl<'a> Typer<'a> {
                     ty: (**payload).clone(),
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 },
             );
             // ERR-12 refines the value read by this alias. Where the
@@ -941,6 +949,7 @@ impl<'a> Typer<'a> {
                     kind: ExprKind::PresentChild(Box::new(value)),
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
             }
             return value;
@@ -1057,6 +1066,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
         }
         if let Some((_, value)) = self
@@ -1095,6 +1105,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         }
     }
 

@@ -323,6 +323,7 @@ impl ForwardedKeys<'_> {
                                 ty: parameter.ty.clone(),
                                 at,
                                 category: ValueCategory::Value,
+                                widened: false,
                             }),
                         }
                     }),

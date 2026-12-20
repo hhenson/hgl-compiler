@@ -654,6 +654,12 @@ takes the payload from the optional the local holds where it reads one,
 and does not compare the read's type with the local's. It is a read of the
 local in every other way (`Expr::local_read`).
 
+A `T` taken where a `T?` is (TYPE-14) is marked `Expr::widened`, in `fit`
+and where a reduction's seed meets its accumulator
+(`OrderedReduction::seed_widened`). Lowering builds the view from the mark
+and does not compare the two types. The `?` of a temporal input that may be
+left out is no nullable, so a value given to it is not marked.
+
 What an `inject` binds is recorded on the local's kind
 (`LocalKind::Inject(Injectable)`: `out`, the timer, or another
 capability, TIME-8), so lowering and a transpiler read it there and not
@@ -796,9 +802,10 @@ its type, and a node wherever the source leaves a step unwritten, such
 as an `i64` taken as an `f64`. It names no target. It is what the stages
 after the analyser read; the syntax tree stays for the formatter.
 
-It is the module `values` (`crates/hgl_analyser/src/values.rs`): its
-`Typer` reads one body, and each part of what it reads is a module of
-`values/`: `statements`, `expressions`, `symbols`, `calls`,
+It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
+driver): its `Typer` reads one body. `values/typer` holds the reader's
+state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
 `fit`, `results`, `evals`, `node`, `endpoints`, `children`,

@@ -29,10 +29,20 @@ pub(super) fn write(
     diagnostics: &Diagnostics,
     expected: &[Expected],
 ) -> std::io::Result<()> {
+    let hint = hgl_driver::report::hint(sources, diagnostics);
     let mut entries: Vec<(Location, Value)> = diagnostics
         .as_slice()
         .iter()
-        .map(|diagnostic| (diagnostic.primary, entry(sources, diagnostic, None)))
+        .enumerate()
+        .map(|(index, diagnostic)| {
+            let value = match hint {
+                Some((at, message)) if index == at => {
+                    entry(sources, &diagnostic.clone().with_note(message), None)
+                }
+                _ => entry(sources, diagnostic, None),
+            };
+            (diagnostic.primary, value)
+        })
         .chain(expected.iter().map(|expected| {
             let diagnostic = &expected.diagnostic;
             (
