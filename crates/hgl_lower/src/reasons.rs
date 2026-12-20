@@ -379,6 +379,15 @@ pub const RECORD_INSTANCE: Reason = Reason {
     issue: None,
 };
 
+/// RUN-1: an application's run statement whose call is of no function,
+/// which the analyser rejects.
+pub const APPLICATION_RUN: Reason = Reason {
+    name: "APPLICATION_RUN",
+    text: "this application's run statement",
+    rule: Some("RUN-1"),
+    issue: None,
+};
+
 /// RUN-6: an entry of a run's configuration that names no field of `RunConfig`.
 pub const RUN_FIELD: Reason = Reason {
     name: "RUN_FIELD",
@@ -394,6 +403,7 @@ pub const RUNS: &[&Reason] = &[
     &EVAL_CORE,
     &REPLAY_INSTANCE,
     &RECORD_INSTANCE,
+    &APPLICATION_RUN,
     &RUN_FIELD,
 ];
 

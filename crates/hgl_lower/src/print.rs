@@ -18,7 +18,8 @@
 //!   module, declaration and suffix, with its key, suffix and signature
 //!   (GEN-2, FN-17); then every reader variant by declaration and
 //!   instance (ERR-12, ERR-15); then the plan of every eval's run by
-//!   module and test (`=== runs`, CEVAL-1, #1950).
+//!   module and test, and of every application's run statement by
+//!   module (`=== runs`, CEVAL-1, UNIT-14, #1950).
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -157,6 +158,20 @@ pub fn lowered(lowered: &Lowered) -> String {
         for (_, plan) in plans {
             out.push_str(&printer.plan(plan));
         }
+    }
+    // UNIT-14: each application's run statement, read with its own
+    // locals.
+    for (module, plan) in lowered.runs.applications() {
+        let unit = &program.modules[module];
+        let Some(run) = &unit.run_body else { continue };
+        // Headed as the typed dump heads the statement.
+        out.push_str(&hgl_analyser::dump_owner(
+            program, module, "run", "", run.at,
+        ));
+        let printer = Printer::new(program)
+            .with_instances(instances)
+            .with_locals(&run.locals);
+        out.push_str(&printer.plan(plan));
     }
     out
 }
