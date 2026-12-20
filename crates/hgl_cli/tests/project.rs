@@ -115,7 +115,7 @@ fn project_roots_are_relative_to_the_manifest_two_directories_up() {
     write(
         &project,
         "hgl.toml",
-        &format!("{SOURCE}tests = ['cases']\n"),
+        &format!("{SOURCE}tests = ['cases']\n[dependencies]\n[test-dependencies]\n"),
     );
     write(
         &project,
@@ -128,15 +128,21 @@ fn project_roots_are_relative_to_the_manifest_two_directories_up() {
     assert!(text(&test.stdout).contains("cases::included"), "{test:?}");
 }
 
-/// LIB-6: no implicit source directory or escaping the manifest's directory.
+/// LIB-6: source is required and both lists stay in the manifest's directory.
 #[test]
-fn source_is_required_and_stays_inside_the_project() {
+fn missing_source_and_invalid_roots_name_the_manifest_and_key() {
     let dir = tempdir().unwrap();
-    for manifest in ["", "source = ['../outside']", "source = ['/outside']"] {
+    for (manifest, key) in [
+        ("", "source"),
+        ("source = ['../outside']", "source"),
+        ("source = ['/outside']", "source"),
+        ("source = ['src']\ntests = ['one/../../outside']", "tests"),
+        ("source = ['src']\ntests = ['/outside']", "tests"),
+    ] {
         write(dir.path(), "hgl.toml", manifest);
         let error = text(&run(dir.path(), &["check"], 2).stderr);
         assert!(
-            error.contains("hgl.toml") && error.contains("source"),
+            error.contains("hgl.toml") && error.contains(&format!("`{key}`")),
             "{error}"
         );
     }
@@ -185,6 +191,8 @@ fn cached_source_is_selected_by_name_commit_and_test_mark() {
     write(dir, "src/app.hgl", "module app\nuse std.math::{value}\n");
     locked(dir, false);
     run(dir, &["check"], 0);
+    run(dir, &["emit", "--out", "out"], 0);
+    assert!(dir.join("out/modules/mod-std-math.cpp").is_file());
     locked(dir, true);
     write(dir, "src/app.hgl", "module app\n");
     write(
