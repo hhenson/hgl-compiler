@@ -202,7 +202,13 @@ fn newest(
             ));
         }
         let refuse = |message: String| Failure::Refused(format!("{from} at {release}: {message}"));
-        let bytes = git::manifest_blob(&repo, &commit).map_err(git_error)?;
+        let bytes = git::manifest_blob(&repo, &commit)
+            .map_err(git_error)?
+            .ok_or_else(|| {
+                refuse(format!(
+                    "expected a {MANIFEST_FILE} file at the repository root"
+                ))
+            })?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| refuse(format!("{MANIFEST_FILE} is not UTF-8")))?;
         let manifest = Manifest::parse(Path::new(MANIFEST_FILE), text)
@@ -211,16 +217,16 @@ fn newest(
         if manifest.needs_later_compiler(&compiler) {
             continue;
         }
-        if let Some(name) = expected {
-            manifest
-                .check_library_name(name)
-                .map_err(|e| refuse(e.to_string()))?;
-        }
         let library = manifest
             .library
+            .as_ref()
             .ok_or_else(|| refuse(format!("{MANIFEST_FILE} has no `[library]` table")))?;
+        // LIB-12: a release the resolver cannot use must not enter hgl.toml.
+        manifest
+            .check_library(expected.unwrap_or(&library.name))
+            .map_err(|e| refuse(e.to_string()))?;
         Cache::check_name(&library.name).map_err(Failure::Refused)?;
-        return Ok((library.name, release, commit));
+        return Ok((library.name.clone(), release, commit));
     }
     Err(Failure::Refused(format!(
         "{from} has no release compatible with compiler {compiler}"

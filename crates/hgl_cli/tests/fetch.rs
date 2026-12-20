@@ -1057,6 +1057,63 @@ fn no_compatible_release_leaves_the_manifest_and_lock_alone() {
     assert_eq!(world.lock_text(), before);
 }
 
+/// LIB-9, LIB-10, LIB-12: until #1928, the first compatible tag with
+/// dependencies must fail before publication, even with a usable older tag.
+#[test]
+fn unsupported_dependencies_refuse_the_selection_before_editing() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.commit(
+        &repo,
+        &format!("{}[dependencies]\nstd = '2026.1.1'\n", library("rates")),
+    );
+    world.git(&repo, &["tag", "2026.1.2"]);
+    assert_candidate_refused(&world, "libraries that use libraries are not supported yet");
+}
+
+/// LIB-2, LIB-8: a repository can be fetched successfully yet have no
+/// manifest file at the tagged root. A directory is not a manifest either.
+#[test]
+fn missing_or_non_blob_candidate_manifests_are_refused() {
+    for directory in [false, true] {
+        let world = World::new();
+        let (repo, _) = world.repository("rates", &library("rates"));
+        world.git(&repo, &["tag", "2026.1.1"]);
+        world.git(&repo, &["rm", "hgl.toml"]);
+        if directory {
+            fs::create_dir(repo.join("hgl.toml")).unwrap();
+            fs::write(repo.join("hgl.toml/child"), "child").unwrap();
+            world.git(&repo, &["add", "hgl.toml/child"]);
+        }
+        world.git(&repo, &["commit", "-m", "no root manifest file"]);
+        world.git(&repo, &["tag", "2026.1.2"]);
+        assert_candidate_refused(&world, "hgl.toml");
+    }
+}
+
+/// Neither command may publish the bad second release (LIB-10, LIB-12).
+fn assert_candidate_refused(world: &World, reason: &str) {
+    world.manifest("# keep\n");
+    for (command, args) in [("add", &["--git", "../rates"][..]), ("update", &[][..])] {
+        if command == "update" {
+            world.manifest("[dependencies]\nrates = { git = '../rates', release = '2026.1.1' }\n");
+            assert_status(&world.fetch(&[]), 0);
+        }
+        let manifest = world.manifest_text();
+        let lock = world.lock_text();
+        let output = world.run(command, args);
+        assert_status(&output, 1);
+        let message = stderr(&output);
+        assert!(
+            message.contains("2026.1.2") && message.contains(reason),
+            "{message}"
+        );
+        assert_eq!(world.manifest_text(), manifest);
+        assert_eq!(world.lock_text(), lock);
+    }
+}
+
 /// LIB-10, LIB-12: refuse a moved tag even when there is a newer release.
 #[test]
 fn update_refuses_a_moved_tag_even_with_a_warm_cache() {

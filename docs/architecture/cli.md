@@ -19,8 +19,8 @@ and all manifest checks (LIB-12). See the [generic stats example](../../examples
   `--ignore-library-compiler` is given (FND-12, LIB-13). Project refusals
   exit 2 and go to standard error even with `check --json`.
 - When the project omits `std`, an unresolved import of a `std` module
-  gets one hint to add the dependency (LIB-14). JSON reports carry it
-  in the diagnostic's notes. The `add` command remains open (#1927).
+  gets one hint to run `hgl add std` (LIB-14). JSON reports carry it
+  in the diagnostic's notes.
 
 ## Target commands
 
@@ -281,7 +281,8 @@ Only `hgl add` and `hgl update` choose releases by compiler version
 The commands list release tags with `git ls-remote`, order them numerically
 (LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
 the first library whose `compiler` is absent or at most the installed
-release (FND-12). A failed selection leaves both files alone. The manifest
+release (FND-12). A missing manifest file or a library with dependencies
+of its own (#1928) fails selection before either file changes. The manifest
 editor uses TOML source ranges to keep comments and order. It refuses
 to replace a symbolic link to a manifest. Fetch resolves the exact text
 checked after the edit, so a change of address cannot inherit a commit

@@ -141,9 +141,10 @@ fn release_tags(listed: &str) -> BTreeMap<Release, String> {
     tags
 }
 
-/// Reads the manifest bytes at an already verified commit (LIB-10, LIB-12).
-pub(crate) fn manifest_blob(git_dir: &Path, commit: &str) -> Result<Vec<u8>, String> {
-    run_bytes(
+/// Reads a verified commit's root manifest, or returns `None` if the tree
+/// has no blob there (LIB-2, LIB-8). Git failures remain errors.
+pub(crate) fn manifest_blob(git_dir: &Path, commit: &str) -> Result<Option<Vec<u8>>, String> {
+    let result = run_bytes(
         git_dir,
         &[
             "--git-dir",
@@ -152,7 +153,22 @@ pub(crate) fn manifest_blob(git_dir: &Path, commit: &str) -> Result<Vec<u8>, Str
             "blob",
             &format!("{commit}:hgl.toml"),
         ],
-    )
+    );
+    match result {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) => {
+            // Inspect the tree only on failure. Git's error text is localized.
+            let entry = run(
+                git_dir,
+                &["--git-dir", ".", "ls-tree", commit, "--", "hgl.toml"],
+            )?;
+            if entry.split_whitespace().nth(1) == Some("blob") {
+                Err(error)
+            } else {
+                Ok(None)
+            }
+        }
+    }
 }
 
 /// Fetches `want` from `address` alone, with no history, into the bare
