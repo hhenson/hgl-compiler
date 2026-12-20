@@ -56,11 +56,14 @@ pub fn lifted(
     result: Option<&Type>,
 ) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.lift(value, given, defaults, result, None)?;
-    Ok(Run {
-        steps: builder.steps,
-        result,
-    })
+    let run = builder
+        .lift(value, given, defaults, result, None)
+        .map(|result| Run {
+            steps: builder.steps,
+            result,
+        });
+    crate::check::debug_run(&run, site, given.len() + defaults.len());
+    run
 }
 
 impl Builder<'_, '_> {

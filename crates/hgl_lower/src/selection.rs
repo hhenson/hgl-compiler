@@ -276,6 +276,12 @@ struct Pending {
 /// What `statement`, a statement of a graph followed by `rest`, is: a
 /// selection, a composition loop, a form containing a return, or a HIR fallback.
 pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
+    let lowered = lower_statement(site, statement, rest);
+    crate::check::debug_lowered(&lowered, site);
+    lowered
+}
+
+fn lower_statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
     match statement {
         Stmt::For {
             names,
@@ -676,7 +682,9 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
 /// while the condition is false (CTRL-3)". `None` where `value` is no
 /// `if` over a connection.
 pub fn value(site: &Site, value: &Expr) -> Option<Result<Selection, Unwritten>> {
-    named_value(site, site.bound, value, Temp(0))
+    let selection = named_value(site, site.bound, value, Temp(0));
+    crate::check::debug_selection(&selection, site);
+    selection
 }
 
 /// A selection within an expression run takes its name and current bindings

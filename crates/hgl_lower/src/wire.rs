@@ -298,40 +298,55 @@ pub struct Held<'a> {
 /// A connection used without any further conversion.
 pub fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.port(expr)?;
-    Ok(Run {
+    let run = builder.port(expr).map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, 0);
+    run
 }
 
 /// A value or connection taken as a connection of the requested type (FN-3).
 pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.connection(expr, ty)?;
-    Ok(Run {
+    let run = builder.connection(expr, ty).map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, 0);
+    run
 }
 
 /// A call made by a harness or by a child with inputs held already.
 pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
+    let inputs = held.given.len() + held.defaults.len();
     let result = if let Some(result) = builder.mapping(expr, &held) {
-        result?
+        result
     } else {
-        builder.call(expr, held)?
+        builder.call(expr, held)
     };
-    Ok(Run {
+    let run = result.map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, inputs);
+    run
 }
 
 /// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return
 /// or call statement. Returns inside an ordinary expression belong to it.
 pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Statement>, Unwritten> {
+    let lowered = lower_statement(site, stmt, in_value);
+    crate::check::debug_statement(&lowered, site);
+    lowered
+}
+
+fn lower_statement(
+    site: &Site,
+    stmt: &Stmt,
+    in_value: bool,
+) -> Result<Option<Statement>, Unwritten> {
     let mut builder = Builder::new(site);
     let mut declares = None;
     let mut discarded = false;

@@ -93,7 +93,8 @@ nor stops a case (SDOC-6). Where that view rejects
 the surviving source and the command's own view does not, the command is
 not rejected by it: each case is still checked, and judged by its own
 errors, not by the surviving source's. The instrumentation commands
-`dump-typed-bodies` and `dump-body-tree` read annotations as comments.
+`dump-typed-bodies`, `dump-body-tree` and `dump-lowered` read annotations as
+comments.
 
 The runner knows no target. `hgl_runner::run` hands the selected tests,
 each named `module.path::name`, and the surviving source's analysed

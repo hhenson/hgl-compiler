@@ -1,0 +1,10 @@
+module m
+
+# ERR-12, ERR-7: a nullable connection given to a node that takes a
+# value. The node reads it, as its reader variant 0, inside the
+# capture's child.
+fn unread(main: i64, other: i64) -> i64 {
+    when modified(main) { return main }
+}
+fn node_error(main: i64, other: i64?) -> error =>
+    capture(unread, main, other).error

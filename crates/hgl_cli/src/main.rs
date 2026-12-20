@@ -136,6 +136,11 @@ enum Command {
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
     DumpTypedBodies(DumpArgs),
+    /// Test instrumentation (#1949): print what lowering gives a target,
+    /// its instances and reader variants, for `diff -u` between two
+    /// compiler revisions.
+    #[command(hide = true)]
+    DumpLowered(DumpArgs),
     /// Test instrumentation (#1437): print the analyser's body tree, the
     /// untyped core of each source owner with its origins.
     #[command(hide = true)]
@@ -481,6 +486,10 @@ fn main() -> ExitCode {
         Command::DumpTypedBodies(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || dump_typed_bodies(&arguments))
+        }
+        Command::DumpLowered(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || dump_lowered(&arguments))
         }
         Command::DumpBodyTree(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
@@ -840,6 +849,35 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     print!("{}", hgl_analyser::dump_typed_bodies(&program));
     if !diagnostics.has_errors() {
         print!("{}", concrete_instances(&program));
+    }
+    report(&sources, diagnostics)
+}
+
+/// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
+/// under the default target's limits (FN-17), and prints
+/// [`hgl_lower::print::lowered`] to standard output, the diagnostics to
+/// standard error, and exits as `check` does. A program with errors is
+/// not lowered. Graph bodies are not printed until lowering gives a
+/// whole graph (#1657).
+fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
+    let Parsed {
+        sources,
+        files: parsed,
+        mut diagnostics,
+        ..
+    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
+        Ok(program) => program,
+        Err(status) => return status,
+    };
+    let program = if arguments.production {
+        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+    } else {
+        hgl_analyser::analyse(&parsed, &mut diagnostics)
+    };
+    if !diagnostics.has_errors() {
+        let limits = Target::default().driver().callable_limits();
+        let lowered = hgl_lower::lower(&program, limits, &mut diagnostics);
+        print!("{}", hgl_lower::print::lowered(&lowered));
     }
     report(&sources, diagnostics)
 }
