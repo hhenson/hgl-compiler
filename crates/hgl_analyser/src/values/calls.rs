@@ -1993,7 +1993,17 @@ impl<'a> Typer<'a> {
         // typed could take a later member for the first match, so it waits
         // for the settled pack (`settle_function_call`).
         let pack_pending = known_packs.iter().any(|pack| pack.infer_from_arguments);
-        if !pack_pending {
+        let mut deferred: Vec<Location> = Vec::new();
+        if pack_pending {
+            let mut trial = found.clone();
+            super::quantifiers::bind(program, callee, generics, &known_packs, &mut trial);
+            deferred = generics
+                .iter()
+                .zip(found.iter().zip(&trial))
+                .filter(|(_, (now, bound))| now.is_none() && bound.is_some())
+                .map(|(generic, _)| generic.at)
+                .collect();
+        } else {
             super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
         }
         self.apply_law_defaults(
@@ -2083,6 +2093,7 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
+            .filter(|generic| !deferred.contains(&generic.at))
             .filter(|generic| {
                 !place_unknown
                     || !signature
@@ -2092,8 +2103,6 @@ impl<'a> Typer<'a> {
             })
             .map(|generic| generic.name.as_str())
             .collect();
-        // GEN-10b: what a pending pack may still bind is not yet unresolved.
-        let unresolved = if pack_pending { Vec::new() } else { unresolved };
         let judged = !faulty && self.results.diagnostics.len() == reported && !unknown;
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
@@ -2358,6 +2367,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         let mut found = Vec::new();
+        let pending = type_packs.iter().any(|pack| pack.infer_from_arguments);
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
         {
@@ -2368,7 +2378,9 @@ impl<'a> Typer<'a> {
                 // A pack's types are separate from its placeholder.
                 found.push(Some(argument.clone()));
             } else if matches!(argument, Argument::Type(Type::Unknown)) {
-                if parameter.kind != GenericKind::Type {
+                // GEN-10b: a requirement can bind a const generic from the
+                // settled pack.
+                if parameter.kind != GenericKind::Type && !pending {
                     return false;
                 }
                 found.push(None);
@@ -2486,33 +2498,13 @@ impl<'a> Typer<'a> {
         if found.iter().any(Option::is_none) {
             if was_pending
                 && !unfound.is_empty()
-                && !signature
-                    .generics
-                    .iter()
-                    .zip(&found)
-                    .any(|(generic, found)| {
-                        found.is_none() && matches!(generic.kind, GenericKind::Pack { .. })
-                    })
-            {
-                let names: Vec<String> = signature
-                    .generics
-                    .iter()
-                    .zip(&found)
-                    .filter(|(_, found)| found.is_none())
-                    .map(|(generic, _)| format!("`{}`", generic.name))
-                    .collect();
-                self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::GENERIC_UNRESOLVED,
+                && self.report_unresolved_after_pack(
                     call.at,
-                    format!(
-                        "this call of `{}` leaves {} unresolved: no argument and no expected \
-                         type says what it is",
-                        declared.name,
-                        names.join(", ")
-                    ),
-                    "GEN-8",
-                ));
+                    (*module, *declaration),
+                    &found,
+                    &packs,
+                )
+            {
                 call.kind = ExprKind::Unread;
                 return true;
             }
@@ -2577,6 +2569,9 @@ impl<'a> Typer<'a> {
         arguments.retain(written);
         let mut sources = sources.into_iter().peekable();
         let mut arguments_before = Vec::new();
+        let tuple_fed: Vec<bool> = (0..signature.generics.len())
+            .map(|index| tuple_supplies(signature, arguments, index))
+            .collect();
         for (position, argument) in arguments.iter_mut().enumerate() {
             let parameter =
                 &signature.parameters[argument.parameter.expect("the call binds each argument")];
@@ -2591,11 +2586,14 @@ impl<'a> Typer<'a> {
                     .count();
                 arguments_before.push(argument.parameter);
                 if was_pending
-                    && tuple_captures(signature, index)
+                    && tuple_fed[index]
                     && let Some(ty) = packs
                         .iter()
                         .find(|pack| pack.parameter == index)
                         .and_then(|pack| pack.types.get(at))
+                    && !matches!(ty, Type::Function(_))
+                    && !self.lifted_window(ty, listed, &argument.value, Takes::Parameters)
+                    && !self.lifted_atomic(ty, listed, &argument.value, Takes::Parameters)
                     && argument.value.ty != *ty
                 {
                     let place = format!("the parameter `{}`", parameter.name);
@@ -2843,15 +2841,25 @@ impl<'a> Typer<'a> {
         packs: &mut [hir::TypePackArgument],
         listed: bool,
     ) -> bool {
+        // GEN-2b: a pack already decided, as by the expected result.
+        let siblings: Vec<hir::TypePackArgument> = packs
+            .iter()
+            .filter(|pack| {
+                !pack.infer_from_arguments
+                    && pack.forwarded_from.is_none()
+                    && pack.types.iter().all(whole)
+            })
+            .cloned()
+            .collect();
         for pack in packs {
             if pack.infer_from_arguments {
                 // GEN-2, GEN-17: a tuple that captures the pack is its
                 // source, whether or not a value parameter shares it.
-                if self.settle_tuple_pack(signature, arguments, pack, listed) {
+                if tuple_supplies(signature, arguments, pack.parameter) {
+                    if !self.settle_tuple_pack(signature, arguments, pack, listed, &siblings) {
+                        return false;
+                    }
                     continue;
-                }
-                if tuple_captures(signature, pack.parameter) {
-                    return false;
                 }
                 let Some(slot) = signature.parameters.iter().position(|parameter| {
                     type_pack(parameter, &signature.generics) == Some(pack.parameter)
@@ -2882,6 +2890,49 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3, GEN-8, ERR-9: where a pack has settled and a generic is still
+    /// unresolved, a rejected `requires` is the one report, else the generic
+    /// is. A generic with no `requires` to bind it was reported where the call
+    /// was read. True where the call was reported.
+    fn report_unresolved_after_pack(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        found: &[Option<Argument>],
+        packs: &[hir::TypePackArgument],
+    ) -> bool {
+        let program = self.env.program;
+        let declared = &program.modules[callee.0].declarations[callee.1];
+        let Detail::Callable(signature) = &program.modules[callee.0].details[callee.1] else {
+            return false;
+        };
+        if declared.written_condition(program).is_none() {
+            return false;
+        }
+        if !self.pack_requires_rejects(at, callee, found, packs) {
+            let names: Vec<String> = signature
+                .generics
+                .iter()
+                .zip(found)
+                .filter(|(_, found)| found.is_none())
+                .map(|(generic, _)| format!("`{}`", generic.name))
+                .collect();
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::GENERIC_UNRESOLVED,
+                at,
+                format!(
+                    "this call of `{}` leaves {} unresolved: no argument and no expected \
+                     type says what it is",
+                    declared.name,
+                    names.join(", ")
+                ),
+                "GEN-8",
+            ));
+        }
+        true
+    }
+
     /// GEN-3, GEN-10: a pack that a tuple parameter captures, `tuple<...Ps>`,
     /// takes its types from the settled argument for that parameter. False
     /// where an argument is yet to settle or does not give the pack.
@@ -2891,8 +2942,15 @@ impl<'a> Typer<'a> {
         arguments: &[hir::Argument],
         pack: &mut hir::TypePackArgument,
         listed: bool,
+        siblings: &[hir::TypePackArgument],
     ) -> bool {
         let mut found = vec![None; signature.generics.len()];
+        for sibling in siblings
+            .iter()
+            .filter(|sibling| sibling.parameter != pack.parameter)
+        {
+            found[sibling.parameter] = Some(Argument::Type(Type::Tuple(sibling.types.clone())));
+        }
         // GEN-2b, GEN-12: the arguments are read in declaration order, as
         // the call first read them, and every tuple equation takes part:
         // one pack can only be split by the others (GEN-3).
@@ -3023,12 +3081,19 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// GEN-2, GEN-10: true where a tuple parameter of `signature` captures the
-/// pack `index`, as `tuple<...Ps>` does.
-fn tuple_captures(signature: &Signature, index: usize) -> bool {
+/// GEN-2, UNIT-8: true where an argument is given for a tuple parameter
+/// of `signature` that captures the pack `index`, as `tuple<...Ps>` does.
+/// An omitted tuple supplies no pack.
+fn tuple_supplies(signature: &Signature, arguments: &[hir::Argument], index: usize) -> bool {
     let at = signature.generics[index].at;
-    signature.parameters.iter().any(|parameter| {
-        has_tuple_equation(&parameter.ty, &signature.generics) && mentions(&parameter.ty, &[at])
+    arguments.iter().any(|argument| {
+        argument
+            .parameter
+            .and_then(|slot| signature.parameters.get(slot))
+            .is_some_and(|parameter| {
+                has_tuple_equation(&parameter.ty, &signature.generics)
+                    && mentions(&parameter.ty, &[at])
+            })
     })
 }
 

@@ -4558,6 +4558,117 @@ fn graph_instances_bind_from_the_settled_tuple_pack() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// Checks a program built from `LATE_PREAMBLE` and `rest`.
+fn late(rest: &str) -> common::Checked {
+    module(&format!("{LATE_PREAMBLE}{rest}"))
+}
+
+/// GEN-2b, GEN-3: a pack the expected result fixes is kept when the call
+/// settles, so the other tuple equation splits and the `requires` is judged.
+#[test]
+fn graph_instances_keep_the_sibling_pack_the_place_fixed() {
+    let checked = late(concat!(
+        "native const fn f<...As, ...Ps>(joined: tuple<...As, ...Ps>) -> tuple<...As>\n",
+        "    requires each T in types(Ps) { T == str }\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let x: tuple<i64> = f((1, chosen))\n",
+        "    return true\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-8, FN-8: an omitted tuple supplies no pack, so the values that
+/// are given settle it.
+#[test]
+fn graph_instances_settle_a_value_pack_when_the_tuple_is_omitted() {
+    let checked = late(concat!(
+        "const fn f<...Ps>(tag: tuple<...Ps>? = null, xs: ...{Ps}) -> bool\n",
+        "    requires each T in types(Ps) { T == str } => true\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f(item: chosen)\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-12, TYPE-11: a value that shares a pack with a tuple is fitted as an
+/// ordinary read fits it, so a rolling window is read as its list.
+#[test]
+fn graph_instances_lift_values_that_share_a_settled_tuple_pack() {
+    let checked = late(concat!(
+        "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool => true\n",
+        "fn wrapper<T>(const input: T, ys: list<i64>, w: rolling_window<i64, 3>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, ys), 1, w)\n",
+        "}\n",
+        "fn run_it(ys: list<i64>, w: rolling_window<i64, 3>) -> bool => wrapper(1, ys, w)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-8, GEN-10b: a const generic a requirement binds waits for the
+/// settled pack, and one nothing can bind is still reported.
+#[test]
+fn graph_instances_bind_const_generics_from_the_settled_tuple_pack() {
+    let checked = late(concat!(
+        "native const fn f<const N: i64, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<i64, N> }\n",
+        "native const fn g<const N: i64, ...Ps>(xs: ...Ps) -> bool\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, pair))\n",
+        "}\n",
+        "fn lost<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return g(chosen)\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+        "fn gone() -> bool => lost(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:14:12 type/generic.unresolved GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, ERR-9: a shape no member can match is `requires.unmet`, not an
+/// unresolved generic, once the pack settles.
+#[test]
+fn graph_instances_reject_a_requirement_before_an_unresolved_generic() {
+    let checked = late(concat!(
+        "native const fn f<U, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<U> }\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen,))\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-2 and GEN-2: inferred result bindings carry the types of both
 /// the success and the error after the generic argument types settle.
 #[test]
