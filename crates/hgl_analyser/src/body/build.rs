@@ -817,9 +817,6 @@ impl Lower<'_> {
         }
     }
 
-    /// A gap at `node`'s own origin holding its children, each lowered:
-    /// what an `Error` node and a node the builder has no reading for
-    /// give.
     /// A construct of the services chapter, which the analyser does not
     /// check yet (`crate::services`): a gap, with nothing under it
     /// lowered, so that no pass reads into what it holds.
@@ -835,6 +832,9 @@ impl Lower<'_> {
         Use { term: id, at: site }
     }
 
+    /// A gap at `node`'s own origin holding its children, each lowered:
+    /// what an `Error` node and a node the builder has no reading for
+    /// give.
     pub(super) fn gap(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);

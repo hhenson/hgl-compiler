@@ -146,7 +146,7 @@ fn analyse_store(
 ) -> Program {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     // Services, stage 1a: what the parser reads and no pass checks yet.
-    services::unsupported(store, diagnostics);
+    services::unsupported(store, omitted, diagnostics);
     for module in &mut program.modules {
         declare::declare(module, store, omitted, diagnostics);
     }

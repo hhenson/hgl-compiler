@@ -13,6 +13,18 @@ fn is_assignment_operator(kind: SyntaxKind) -> bool {
     )
 }
 
+/// What [`Parser::place`] read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// EXPR-3's `place`: a name, with any members and indexes.
+    Local,
+    /// The left side of an `output_assignment` or a `status_assignment`
+    /// whose root is a qualified name (SVC-10 item 5, SVC-49 item 1).
+    Qualified,
+    /// A qualified name with more than those take: no place.
+    Unassignable,
+}
+
 impl Parser<'_> {
     // ---- Blocks ----
 
@@ -326,8 +338,14 @@ impl Parser<'_> {
         // an assignment operator follows it.
         let assignment = self.choose(Choice::Assignment, |parser| {
             let errors = parser.errors;
-            parser.place();
-            let assigns = is_assignment_operator(parser.current()) && !parser.nl();
+            let assigns = match parser.place() {
+                Place::Local => is_assignment_operator(parser.current()),
+                // SVC-10 item 5, SVC-49 item 1: a qualified place takes
+                // `=` only.
+                Place::Qualified => parser.at(Eq),
+                // Anything else is no place (EXPR-3): an expression.
+                Place::Unassignable => false,
+            } && !parser.nl();
             if parser.errors == errors && assigns {
                 Verdict::Yes
             } else {
@@ -363,13 +381,18 @@ impl Parser<'_> {
     /// `assignment` by what `wire` does (SVC-10 item 5, SVC-49 item 1),
     /// which the analyser knows. A qualified name, `market::ticks = x`
     /// and `market::wire.status = link`, is read here as well, and is a
-    /// `NameExpr` holding a `QualifiedName`, as in an expression; that
-    /// EXPR-3 has no such place is the analyser's to report.
-    fn place(&mut self) {
+    /// `NameExpr` holding a `QualifiedName`, as in an expression. EXPR-3
+    /// has no qualified place, so a qualified root takes at most one
+    /// member and no index: `m::x[0]` and `m::x.y.z` are no place, and
+    /// the statement is an expression.
+    fn place(&mut self) -> Place {
         let mark = self.mark();
+        let qualified = self.nth(1) == ColonColon && !self.nl_at(1);
         self.start(NameExpr);
         self.name();
         self.finish();
+        let mut members = 0;
+        let mut indexed = false;
         loop {
             match self.current() {
                 // LEX-27: as in an expression.
@@ -377,13 +400,20 @@ impl Parser<'_> {
                     self.attached(Bracket::Index);
                     self.index_suffix();
                     self.wrap(mark, IndexExpr);
+                    indexed = true;
                 }
                 Dot if !self.nl() => {
                     self.member_suffix();
                     self.wrap(mark, MemberExpr);
+                    members += 1;
                 }
                 _ => break,
             }
+        }
+        match qualified {
+            false => Place::Local,
+            true if members <= 1 && !indexed => Place::Qualified,
+            true => Place::Unassignable,
         }
     }
 

@@ -38,7 +38,7 @@ hgraph: partial
 
 parser: done
 
-- A test's `bind` statements follow its declarations; one after another statement is read and reported (SVC-11).
+- A test's `bind` statements follow its declarations, each with a line break after it; one after another statement is read and reported (SVC-11).
 
 analyser: partial
 

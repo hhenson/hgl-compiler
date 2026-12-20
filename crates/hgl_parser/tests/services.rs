@@ -523,3 +523,139 @@ fn a_word_followed_by_no_name_begins_no_declaration() {
         "ExprStmt[NameExpr[\"bind\"]] ExprStmt[NameExpr[\"fix\"]]"
     );
 }
+
+#[test]
+fn a_declarations_word_and_name_stand_on_one_line() {
+    // LEX-10 and LEX-5: the word begins a declaration only where a name
+    // follows it on its line; after a line break each is a statement of
+    // its own, here of a test.
+    assert_eq!(
+        declarations("test t {\nlet adaptor = 1\nadaptor\nf()\n}"),
+        "TestDecl[\"test\" \"t\" Block[\"{\" LocalDecl[\"let\" \"adaptor\" \"=\" Literal[\"1\"]] \
+         ExprStmt[NameExpr[\"adaptor\"]] ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \")\"]]] \"}\"]]"
+    );
+    assert_eq!(
+        declarations("test t {\nlet feed = 1\nfeed\nf()\n}"),
+        "TestDecl[\"test\" \"t\" Block[\"{\" LocalDecl[\"let\" \"feed\" \"=\" Literal[\"1\"]] \
+         ExprStmt[NameExpr[\"feed\"]] ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \")\"]]] \"}\"]]"
+    );
+    // LEX-5: a blank line always separates, so `export` takes no word
+    // after one; a single line break is crossed, as for `export fn`.
+    assert_eq!(
+        rejected(Entry::Declarations, "export\n\nfeed ticks() -> i64"),
+        ["- 1:7: expected a declaration, found end of line"]
+    );
+    assert_eq!(
+        declarations("export\nfeed ticks() -> i64"),
+        "InterfaceDecl[\"export\" \"feed\" \"ticks\" ParamList[\"(\" \")\"] \
+         ReturnType[\"->\" ScalarType[\"i64\"]]]"
+    );
+    // `native` and `adaptor` stand on one line too.
+    assert_eq!(
+        rejected(Entry::Declarations, "native\nadaptor x serves y {\n}")[0],
+        "- 1:1: expected a declaration, found `native`"
+    );
+}
+
+#[test]
+fn a_qualified_place_takes_one_member_and_plain_assignment() {
+    // EXPR-3: `place = IDENTIFIER, { index_suffix | member_suffix }` has
+    // no qualified root. SVC-10 and SVC-49 add `qualified_name = ...` and
+    // `qualified_name, ".", member_name = ...` only, with `=`. Anything
+    // more is an expression, and the `=` after it stands alone (LEX-6).
+    for (text, at, found) in [
+        ("m::x[0] = v", "1:9", "`=`"),
+        ("m::x.y.z = v", "1:10", "`=`"),
+        ("m::x += v", "1:6", "`+=`"),
+        ("m::x.status -= v", "1:13", "`-=`"),
+    ] {
+        assert_eq!(
+            rejected(Entry::Statements, text),
+            [format!("LEX-6 {at}: expected a line break, found {found}")],
+            "`{text}`"
+        );
+    }
+    // An unqualified place keeps all of EXPR-3.
+    assert_eq!(
+        statements("x.y[0] += v"),
+        "AssignStmt[IndexExpr[MemberExpr[NameExpr[\"x\"] \".\" \"y\"] \"[\" Literal[\"0\"] \"]\"] \
+         \"+=\" NameExpr[\"v\"]]"
+    );
+}
+
+#[test]
+fn a_grouped_interface_reference_is_still_one() {
+    // EXPR-1: parentheses group, and `interface_reference` is a
+    // `primary_expr`, so SVC-3a item 3's argument may be grouped.
+    assert_eq!(
+        statements("map((quotes{path: \"b\"}), symbols)"),
+        "ExprStmt[CallExpr[NameExpr[\"map\"] ArgList[\"(\" Arg[ParenExpr[\"(\" \
+         InterfaceReference[\"quotes\" OperatorConfig[\"{\" ConfigArg[\"path\" \":\" \
+         Literal[\"\\\"b\\\"\"]] \"}\"]] \")\"]] \",\" Arg[NameExpr[\"symbols\"]] \")\"]]]"
+    );
+    assert_eq!(
+        statements("map(((q<i64>{a: 1})), s)"),
+        "ExprStmt[CallExpr[NameExpr[\"map\"] ArgList[\"(\" Arg[ParenExpr[\"(\" ParenExpr[\"(\" \
+         InterfaceReference[\"q\" GenericArgs[\"<\" ScalarType[\"i64\"] \">\"] OperatorConfig[\"{\" \
+         ConfigArg[\"a\" \":\" Literal[\"1\"]] \"}\"]] \")\"] \")\"]] \",\" Arg[NameExpr[\"s\"]] \")\"]]]"
+    );
+}
+
+#[test]
+fn a_tests_last_bind_is_followed_by_a_line_break() {
+    // TST-3: `test_block = "{", [ NL ], { test_declaration, NL },
+    // { bind_statement, NL }, ...`: the `}` does not follow a `bind` at
+    // once.
+    assert_eq!(
+        rejected(Entry::Declarations, "test t { bind echo }"),
+        ["TST-3 1:20: expected a line break after a test's `bind`, found `}`"]
+    );
+    assert_eq!(
+        rejected(Entry::Declarations, "test t {\n    bind echo }"),
+        ["TST-3 2:15: expected a line break after a test's `bind`, found `}`"]
+    );
+}
+
+#[test]
+fn a_call_of_bind_in_a_test_is_a_call() {
+    // LEX-10: "`bind{limit: 1}(x)` [is a call] of ordinary names", in a
+    // named test as in a statement (#1994 item 6); and so is
+    // `wire{reset: again}(x)`, a call with configuration.
+    assert_eq!(
+        declarations("test t {\n    bind{limit: 1}(x)\n    bind(x)\n    wire{reset: again}(x)\n}"),
+        "TestDecl[\"test\" \"t\" Block[\"{\" ExprStmt[CallExpr[NameExpr[\"bind\"] OperatorConfig[\"{\" \
+         ConfigArg[\"limit\" \":\" Literal[\"1\"]] \"}\"] ArgList[\"(\" Arg[NameExpr[\"x\"]] \")\"]]] \
+         ExprStmt[CallExpr[NameExpr[\"bind\"] ArgList[\"(\" Arg[NameExpr[\"x\"]] \")\"]]] \
+         ExprStmt[CallExpr[NameExpr[\"wire\"] OperatorConfig[\"{\" ConfigArg[\"reset\" \":\" \
+         NameExpr[\"again\"]] \"}\"] ArgList[\"(\" Arg[NameExpr[\"x\"]] \")\"]]] \"}\"]]"
+    );
+}
+
+#[test]
+fn a_services_declaration_takes_its_documentation() {
+    // SDOC-1: a documentation comment documents "an interface, an
+    // adaptor, a native adaptor (SVC-2, SVC-10, SVC-30)".
+    let outcome = run(
+        Entry::Declarations,
+        "/** Price. */\nfeed price() -> i64\n/** A. */\nadaptor a serves price {\n}\n\
+         /** N. */\nnative adaptor n serves price",
+    );
+    assert_eq!(outcome.findings, [], "{}", outcome.report);
+    let documented: Vec<_> = outcome
+        .tree
+        .children()
+        .map(|node| {
+            let first = node.first_token().expect("a token");
+            (node.kind(), first.kind())
+        })
+        .collect();
+    use hgl_parser::SyntaxKind as K;
+    assert_eq!(
+        documented,
+        [
+            (K::InterfaceDecl, K::DocComment),
+            (K::AdaptorDecl, K::DocComment),
+            (K::NativeAdaptorDecl, K::DocComment),
+        ]
+    );
+}

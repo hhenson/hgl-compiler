@@ -21,15 +21,28 @@ const INTERFACE_WORDS: [&str; 4] = ["feed", "subscribe", "request", "channel"];
 impl Parser<'_> {
     /// True when the token `n` places after the cursor is one of the
     /// four words that name an interface's kind, and a name follows it
-    /// (SVC-2 item 7, LEX-10).
+    /// on its line (SVC-2 item 7, LEX-10). After a line break the name
+    /// begins a statement of its own (LEX-5).
     pub(crate) fn at_interface_word(&self, n: usize) -> bool {
-        INTERFACE_WORDS.iter().any(|word| self.nth_word(n, word)) && self.nth(n + 1) == Ident
+        INTERFACE_WORDS.iter().any(|word| self.nth_word(n, word)) && self.named_at(n + 1)
     }
 
     /// True when the token `n` places after the cursor is `adaptor` and
-    /// a name follows it (SVC-2 item 7, LEX-10).
+    /// a name follows it on its line (SVC-2 item 7, LEX-10, LEX-5).
     pub(crate) fn at_adaptor_word(&self, n: usize) -> bool {
-        self.nth_word(n, "adaptor") && self.nth(n + 1) == Ident
+        self.nth_word(n, "adaptor") && self.named_at(n + 1)
+    }
+
+    /// True when `native adaptor name` begins `n` places after the
+    /// cursor, on one line (SVC-30, LEX-10, LEX-5).
+    pub(crate) fn at_native_adaptor_words(&self, n: usize) -> bool {
+        self.nth_word(n, "native") && !self.nl_at(n + 1) && self.at_adaptor_word(n + 1)
+    }
+
+    /// True when the token `n` places after the cursor is a name on the
+    /// line of the token before it.
+    fn named_at(&self, n: usize) -> bool {
+        self.nth(n) == Ident && !self.nl_at(n)
     }
 
     /// True at a `bind` that begins a `bind_statement`.
@@ -52,7 +65,7 @@ impl Parser<'_> {
                 for offset in 1.. {
                     match self.nth(offset) {
                         LBrace => depth += 1,
-                        RBrace if depth == 1 => return self.nth(offset + 1) == Ident,
+                        RBrace if depth == 1 => return self.named_at(offset + 1),
                         RBrace => depth -= 1,
                         Eof => break,
                         _ => {}

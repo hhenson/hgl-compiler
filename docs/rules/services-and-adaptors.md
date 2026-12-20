@@ -13,7 +13,7 @@ analyser: planned
 parser: partial
 
 - Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
-- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too, and a name follows; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
 - Left: the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
 
 analyser: planned
@@ -25,7 +25,7 @@ analyser: planned
 parser: done
 
 - A call's `{path: ...}` and `{timeout: ...}` are calls with configuration (EXPR-10); nothing new is parsed.
-- SVC-3a item 3: `quotes{path: "venue.b"}` given as an argument with no call is an `InterfaceReference`.
+- SVC-3a item 3: `quotes{path: "venue.b"}` given as an argument with no call is an `InterfaceReference`, grouped in parentheses too (EXPR-1).
 
 analyser: planned
 
@@ -84,7 +84,7 @@ analyser: planned
 parser: partial
 
 - Parses `adaptor name<...>{options} serves a, m::b, c<T> requires ... { ... }` (`AdaptorDecl`, `ServesClause`, `Served`).
-- `name = expr` and `m::name = expr` in the body are `AssignStmt`s; the place may be a qualified name.
+- `name = expr` and `m::name = expr` in the body are `AssignStmt`s. A qualified place takes `=` only, and no index (`m::x[0] = v`, `m::x += v` are rejected, EXPR-3).
 - Left: whether `name = expr` is an `output_assignment` or EXPR-3's assignment (item 5) is the analyser's (#1995).
 
 analyser: planned
@@ -96,7 +96,7 @@ analyser: planned
 parser: partial
 
 - Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its braces (LEX-10). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
-- A test's `bind` after its other statements is reported (TST-3).
+- A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
 - Left: a `bind` among a module's items is read as one for the analyser to reject (`application.statement`, #1996).
 
 analyser: planned
@@ -339,7 +339,7 @@ analyser: planned
 
 parser: partial
 
-- `wire.status = x` and `m::wire.status = x` are `AssignStmt`s whose place is a member of a name, qualified or not.
+- `wire.status = x` and `m::wire.status = x` are `AssignStmt`s whose place is a member of a name, qualified or not. A qualified place takes one member and `=` only (`m::x.y.z = v` is rejected).
 - Left: whether one is a `status_assignment` or EXPR-3's assignment (item 1) is the analyser's (#1996).
 
 analyser: planned

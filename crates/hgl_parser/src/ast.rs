@@ -112,6 +112,16 @@ ast_nodes! {
     TestDecl,
     /// `test { ... }`: an unnamed context holding helpers and tests
     TestContext,
+    /// `export feed ticks() -> Tick`: a `feed`, `subscribe`, `request`
+    /// or `channel` (SVC-2)
+    InterfaceDecl,
+    /// `adaptor fix{depth: i64 = 1} serves ticks { ... }` (SVC-10)
+    AdaptorDecl,
+    /// `native adaptor socket{host: str} serves wire`, with any contract
+    /// body (SVC-30)
+    NativeAdaptorDecl,
+    /// `bind{max_pending: 8} fix{depth: 2} at "venue.b"` (SVC-11)
+    BindStmt,
 }
 
 // ---- Reading a node's parts ----
@@ -320,6 +330,14 @@ pub enum Item {
     /// `put(global_state, "limit", 3)`: what an application gives its
     /// run's configuration as defaults and sets its run's store with
     Store(StoreStmt),
+    /// `feed`, `subscribe`, `request` or `channel`: an interface (SVC-2)
+    Interface(InterfaceDecl),
+    /// `adaptor` (SVC-10)
+    Adaptor(AdaptorDecl),
+    /// `native adaptor` (SVC-30)
+    NativeAdaptor(NativeAdaptorDecl),
+    /// `bind`: an application's, a module's or a test's (SVC-11)
+    Bind(BindStmt),
 }
 
 impl Item {
@@ -341,6 +359,12 @@ impl Item {
             SyntaxKind::TestContext => Item::TestContext(TestContext { syntax: node }),
             SyntaxKind::RunStmt => Item::Run(RunStmt { syntax: node }),
             SyntaxKind::StoreStmt => Item::Store(StoreStmt { syntax: node }),
+            SyntaxKind::InterfaceDecl => Item::Interface(InterfaceDecl { syntax: node }),
+            SyntaxKind::AdaptorDecl => Item::Adaptor(AdaptorDecl { syntax: node }),
+            SyntaxKind::NativeAdaptorDecl => {
+                Item::NativeAdaptor(NativeAdaptorDecl { syntax: node })
+            }
+            SyntaxKind::BindStmt => Item::Bind(BindStmt { syntax: node }),
             _ => return None,
         };
         Some(item)
@@ -363,6 +387,10 @@ impl Item {
             Item::TestContext(item) => item.syntax(),
             Item::Run(item) => item.syntax(),
             Item::Store(item) => item.syntax(),
+            Item::Interface(item) => item.syntax(),
+            Item::Adaptor(item) => item.syntax(),
+            Item::NativeAdaptor(item) => item.syntax(),
+            Item::Bind(item) => item.syntax(),
         }
     }
 }
@@ -498,8 +526,72 @@ impl NativeFnDecl {
     }
 }
 
+/// The `n`th identifier directly inside `parent`, from 0.
+fn nth_ident(parent: &SyntaxNode, n: usize) -> Option<SyntaxToken> {
+    tokens(parent)
+        .filter(|token| token.kind() == SyntaxKind::Ident)
+        .nth(n)
+}
+
+/// The `export` directly inside `parent`, when it has one.
+fn export_of(parent: &SyntaxNode) -> Option<SyntaxToken> {
+    tokens(parent).find(|token| token.kind() == SyntaxKind::KwExport)
+}
+
+impl InterfaceDecl {
+    /// The interface's kind, as written: `feed`, `subscribe`, `request`
+    /// or `channel`. The four are identifiers (LEX-10), so it is the
+    /// first.
+    pub fn word(&self) -> Option<SyntaxToken> {
+        nth_ident(&self.syntax, 0)
+    }
+
+    /// The interface's name: the identifier after its kind.
+    pub fn name(&self) -> Option<SyntaxToken> {
+        nth_ident(&self.syntax, 1)
+    }
+
+    /// The `export` before the interface, when it has one.
+    pub fn export(&self) -> Option<SyntaxToken> {
+        export_of(&self.syntax)
+    }
+}
+
+impl AdaptorDecl {
+    /// The adaptor's name: the identifier after `adaptor`, which is an
+    /// identifier too (LEX-10).
+    pub fn name(&self) -> Option<SyntaxToken> {
+        nth_ident(&self.syntax, 1)
+    }
+
+    /// The `export` before the adaptor, when it has one.
+    pub fn export(&self) -> Option<SyntaxToken> {
+        export_of(&self.syntax)
+    }
+}
+
+impl NativeAdaptorDecl {
+    /// The adaptor's name: the identifier after `native adaptor`, which
+    /// are identifiers too (LEX-10).
+    pub fn name(&self) -> Option<SyntaxToken> {
+        nth_ident(&self.syntax, 2)
+    }
+
+    /// The `export` before the declaration, when it has one.
+    pub fn export(&self) -> Option<SyntaxToken> {
+        export_of(&self.syntax)
+    }
+
+    /// The hooks of the part's implementation; `None` for the
+    /// declaration, which has none (SVC-30, NATIVE-1).
+    pub fn body(&self) -> Option<NativeContractBody> {
+        child(&self.syntax)
+    }
+}
+
 impl TestDecl {
     /// The private declarations before this test's statements (TST-1).
+    /// Its `bind` statements (TST-3) are none.
     pub fn declarations(&self) -> impl Iterator<Item = Item> {
         self.syntax
             .children()
@@ -507,6 +599,7 @@ impl TestDecl {
             .into_iter()
             .flat_map(|body| body.children())
             .filter_map(Item::cast)
+            .filter(|item| !matches!(item, Item::Bind(_)))
     }
 
     /// The named functions this test declares before its statements (TST-1).

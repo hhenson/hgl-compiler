@@ -232,11 +232,11 @@ impl Parser<'_> {
             // follows the word; `adaptor` after `native` as well.
             // Elsewhere each is a name: `fn feed()` declares a function,
             // and `feed(1)` is a call (a store statement, above).
-            Ident if self.at_interface_word(n) => Item::Interface,
-            Ident if self.at_adaptor_word(n) => Item::Adaptor,
-            Ident if self.nth_word(n, "native") && self.at_adaptor_word(n + 1) => {
-                Item::NativeAdaptor
-            }
+            // The word, and the name after it, stand on one line; no
+            // blank line parts the word from an `export` (LEX-5).
+            Ident if !self.cut_at(n) && self.at_interface_word(n) => Item::Interface,
+            Ident if !self.cut_at(n) && self.at_adaptor_word(n) => Item::Adaptor,
+            Ident if !self.cut_at(n) && self.at_native_adaptor_words(n) => Item::NativeAdaptor,
             // `native impl` begins a native candidate of an operator:
             // `impl` is a reserved word, so nothing else follows `native`
             // with it.
@@ -1344,7 +1344,13 @@ impl Parser<'_> {
         self.block_statements(|parser| {
             if parser.at_bind() {
                 let start = parser.position;
+                let errors = parser.errors;
                 parser.bind_statement();
+                // `{ bind_statement, NL }`: a line break follows every
+                // `bind`, the last too, so the `}` cannot follow at once.
+                if parser.errors == errors && parser.at(RBrace) && !parser.at_line_start() {
+                    parser.expected_rule("a line break after a test's `bind`", "TST-3");
+                }
                 if statements {
                     parser.error_behind(
                         start,
