@@ -172,7 +172,7 @@ hgraph: planned
 
 ## SVC-23
 
-analyser: planned
+lowering: planned
 
 - Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input; the result assigned for a served channel is not judged (item 2).
 
@@ -270,9 +270,9 @@ analyser: planned
 
 ## SVC-39
 
-analyser: planned
+lowering: planned
 
-- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed, including a cycle with a call of a `feed`, `subscribe` or `publish` (item 4).
+- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed. Separately, rejects any cycle of calls among adaptors containing a `feed`, `subscribe` or `publish` even when feedback breaks every connection cycle (item 4).
 
 ## SVC-40
 
@@ -370,7 +370,7 @@ hgraph: planned
 
 analyser: planned
 
-- Restricts a `publish`'s parameter to a temporal input type with no `signal` at any depth (outside a `delta` argument) and no `?`; a `rolling_window` is accepted.
+- Restricts a `publish`'s parameter to a temporal input type with no `signal` at any depth (outside a `delta` argument) and no `?` on the whole type (`list<i64?>` is allowed, `i64?` and `rolling_window<f64, 3>?` are not; `CSVC-44` item 1); a `rolling_window` is accepted.
 
 ## SVC-55
 
