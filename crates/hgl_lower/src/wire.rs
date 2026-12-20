@@ -539,7 +539,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Local(local) | ExprKind::Narrowed(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
                 let declared = &site.locals[*local].ty;
-                if matches!(declared, Type::Nullable(inner) if **inner == expr.ty) {
+                if expr.is_narrowed() {
                     return Ok(self.refined(expr, *local, declared));
                 }
                 Ok(Operand::Local { local: *local })

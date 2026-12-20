@@ -102,3 +102,32 @@ fn dump_typed_bodies_stays_bounded_on_rejected_growing_generic() {
     );
     assert!(stderr.contains(message), "{stderr}");
 }
+
+/// ERR-12: the dump shows a read a null test proved not null as
+/// `Narrowed`, and the read before the test, and a copy of the binding that
+/// no test narrowed, as `Local`.
+#[test]
+fn the_dump_shows_a_narrowed_read() {
+    let root = scratch("dump-narrowed");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "fn first(zero: i64?) -> i64? {\n",
+            "    if zero != null { return zero }\n",
+            "    return zero\n",
+            "}\n",
+        ),
+    );
+    let run = hgl(&["dump-typed-bodies", &argument(&root)]);
+    assert_eq!(text(&run.stderr), "");
+    assert_eq!(run.status.code(), Some(0));
+    let dump = text(&run.stdout);
+    let first = dump
+        .split("--- ")
+        .find(|section| section.starts_with("app declaration 0 `first`"))
+        .expect("first's section is listed");
+    assert_eq!(first.matches("kind: Narrowed(0)").count(), 1, "{first}");
+    assert!(first.matches("kind: Local(0)").count() >= 2, "{first}");
+}

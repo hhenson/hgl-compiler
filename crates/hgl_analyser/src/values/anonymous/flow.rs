@@ -102,7 +102,7 @@ fn remember_range_aliases(
             local,
             value:
                 Some(Expr {
-                    kind: ExprKind::Local(source),
+                    kind: ExprKind::Local(source) | ExprKind::Narrowed(source),
                     ..
                 }),
         }) = node

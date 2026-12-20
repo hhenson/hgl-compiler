@@ -717,6 +717,12 @@ impl Expr {
         self.category == ValueCategory::Connection
     }
 
+    /// True where the expression is a read a null test proved not null
+    /// ([`ExprKind::Narrowed`]).
+    pub fn is_narrowed(&self) -> bool {
+        matches!(self.kind, ExprKind::Narrowed(_))
+    }
+
     /// The local this expression reads, narrowed by a test or not
     /// ([`ExprKind::Local`] and [`ExprKind::Narrowed`]).
     pub fn local_read(&self) -> Option<LocalId> {

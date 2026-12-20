@@ -459,7 +459,7 @@ impl Family for Nullables {
         // payload, which the test has proved is there.
         if value.local_read().is_some() {
             let local = nullable_input(emitter, scope, value)?;
-            if matches!(value.ty, Type::Nullable(_)) {
+            if !value.is_narrowed() {
                 return None;
             }
             let view = scope.local(local);
@@ -476,11 +476,10 @@ impl Family for Nullables {
             ExprKind::Binary { .. } => {
                 let (tested, equal) = null_test(value)?;
                 let local = nullable_input(emitter, scope, tested)?;
-                let declared = &scope.body.locals[local];
                 scope.read = true;
                 scope.acted = true;
                 let read = emitter
-                    .reader_value(scope, local, &declared.ty, tested.at)
+                    .reader_value(scope, local, false, tested.at)
                     .unwrap_or_else(|| {
                         let view = scope.local(local);
                         format!("::{}::nullable_value({view})", runtime::NAMESPACE)

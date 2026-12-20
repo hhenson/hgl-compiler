@@ -262,7 +262,7 @@ impl Family for Endpoints {
                     scope.acted = true;
                     let declared = &locals[*local];
                     let view = scope.local(*local);
-                    if matches!(value.kind, ExprKind::Narrowed(_)) {
+                    if value.is_narrowed() {
                         return Some(
                             emitter.missing(value.at, "a read of an input narrowed by a test"),
                         );
@@ -280,7 +280,7 @@ impl Family for Endpoints {
                         &declared.ty,
                         &scope.local(*local),
                     );
-                    Some(if matches!(value.kind, ExprKind::Narrowed(_)) {
+                    Some(if value.is_narrowed() {
                         format!("(*{read})")
                     } else {
                         read
