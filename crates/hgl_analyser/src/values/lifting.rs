@@ -1279,12 +1279,7 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
                 })
                 .map(|entry| &entry.ty)
                 .collect();
-            // Another unsettled entry could change even the first known
-            // element's type (for instance by numeric widening).
-            if !typed.iter().all(|ty| whole(ty)) {
-                return None;
-            }
-            let inferred = sequence_element(&typed, matches!(**element, Type::Nullable(_)))?;
+            let inferred = settled_element(&typed, matches!(**element, Type::Nullable(_)))?;
             Type::List {
                 element: Box::new(inferred),
                 size: size.clone(),
@@ -1293,6 +1288,15 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
         _ => return None,
     };
     Some(inferred)
+}
+
+/// EXPR-9: join a collection's informative entries only when all
+/// are settled. A later entry can still cause numeric widening.
+pub(super) fn settled_element(typed: &[&Type], nullable: bool) -> Option<Type> {
+    if !typed.iter().all(|ty| whole(ty)) {
+        return None;
+    }
+    sequence_element(typed, nullable)
 }
 
 /// CTRL-10: nested blocks take their value and type from their tail.

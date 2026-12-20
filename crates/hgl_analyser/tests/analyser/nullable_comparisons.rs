@@ -2608,6 +2608,48 @@ fn an_operator_candidate_with_a_type_pack_checks_its_members() {
     }
 }
 
+/// GEN-10, GEN-16, OPS-2, #1779: a member of a tuple's pack that a graph
+/// settles late has its parts checked with the call: the crossed `Grade`
+/// of a `tuple<Grade, i64>` is reported once at the call, and with one
+/// equality the call is accepted. The `requires` rejection is separate
+/// (`a_type_pack_call_settled_in_a_graph_checks_its_parts`).
+#[test]
+fn a_late_tuple_pack_member_has_its_parts_checked() {
+    for crossed in [true, false] {
+        let equality = if crossed {
+            "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n\
+             impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n"
+        } else {
+            "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n"
+        };
+        let source = format!(
+            "struct Grade {{ rank: i64 }}\n\
+             {equality}\
+             operator predicate<T>(input: T) -> bool\n\
+             impl const fn predicate<T>(input: T) -> bool => true\n\
+             impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+             const fn splat<U, ...Ps>(a: U, b: U, tag: tuple<...Ps>) -> bool requires eq_(U, U) -> bool && each T in types(Ps) {{ eq_(T, T) -> bool }} => a == b\n\
+             fn wrapper<T>(const input: T) -> bool {{\n    \
+             let chosen = if predicate(input) {{ (Grade(rank: 1), 1) }}\n    \
+             return splat(1, 1, (chosen, 2))\n\
+             }}\n\
+             fn admitted() -> bool => wrapper(1)\n"
+        );
+        let checked = module(&source);
+        let expected: Vec<String> = if crossed {
+            vec!["m.hgl:13:26 operator/operator.no_candidate OPS-2, GEN-5".to_string()]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            without_ties(&checked),
+            expected,
+            "{source}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-5, FN-17, OPS-2: a direct call or comparison read in a lambda's
 /// body while the enclosing candidates are ranked waits for the selected
 /// reading, as a callback does: the crossed `Grade` of `a == a`,

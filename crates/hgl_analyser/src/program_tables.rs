@@ -290,7 +290,7 @@ pub(crate) enum Read {
     Projection,
     /// CTRL-16: the selected branch can replace a written argument.
     Branch,
-    /// TIME-8, FMT-3: a call checked again after graph inference.
+    /// TIME-8, TIME-12, FMT-3: a call checked again after graph inference.
     Checked,
     /// GEN-7: an operand of a graph symbol awaiting its candidate.
     Symbol,

@@ -170,7 +170,10 @@ pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violatio
 }
 
 /// Checks a run's plan, read in a body with `locals` locals: its call,
-/// whose inputs are the plan's `given`, each taken exactly once.
+/// whose inputs are the plan's `given`, each taken exactly once. A
+/// call lowering refuses, a native one with no provider's body
+/// (NATIVE-7), is a refusal in its place that takes nothing: there an
+/// input may go untaken, though none is taken twice.
 pub fn plan(plan: &RunPlan, locals: usize) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
     // The plan states its inputs once, in `given`: the call's scope is
@@ -181,8 +184,17 @@ pub fn plan(plan: &RunPlan, locals: usize) -> Result<(), Vec<Violation>> {
     };
     if let Ok(run) = &plan.call {
         checker.space("run", &run.steps, &[&run.result], scope, false);
+        let refused = run.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Wire(Wire {
+                    what: Wired::Alias { of: Err(_), .. },
+                    ..
+                })
+            )
+        });
         for (index, taken) in std::mem::take(&mut checker.taken).into_iter().enumerate() {
-            if taken != 1 {
+            if taken > 1 || (taken == 0 && !refused) {
                 checker.violations.push(Violation {
                     path: "run".to_string(),
                     step: run.steps.len(),

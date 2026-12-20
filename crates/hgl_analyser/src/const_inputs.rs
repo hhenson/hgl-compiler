@@ -183,7 +183,7 @@ impl Program {
         found && fixed
     }
 
-    /// TIME-8: HIR crossing the public boundary carries locations only.
+    /// TIME-12: HIR crossing the public boundary carries locations only.
     /// Recover the occurrence from the owner's site index before lookup.
     pub(crate) fn store_binding(&self, at: Location) -> Option<&Location> {
         let store = &self.body_tree;
@@ -296,7 +296,7 @@ impl Program {
                 if demand == Demand::StoreKey && !check_store {
                     return None;
                 }
-                // CAP-6/TIME-8: conditional discovery can supersede StoreKey
+                // CAP-6/TIME-12: conditional discovery can supersede StoreKey
                 // in the declaration's demand map. A candidate that does not
                 // read this value for formatting must still retain a separate
                 // fixed-store proof, using the store reader's staging rules.
@@ -346,7 +346,7 @@ impl Program {
                 let given = arguments
                     .iter()
                     .find(|argument| argument.parameter == Some(slot));
-                // TIME-8: a key a cycle changes is the run's, on this route.
+                // TIME-12: a key a cycle changes is the run's, on this route.
                 // An instance reifies the value as a literal without
                 // recording the route that made it, so withhold the fixed
                 // proof below even when the value must still be read.
@@ -409,7 +409,7 @@ impl Program {
                 {
                     return Err(ReaderLimit);
                 }
-                // TIME-8: an input the call's text fixes keeps its proof
+                // TIME-12: an input the call's text fixes keeps its proof
                 // even where no route proof was needed; one at a location
                 // a cycle changes is the run's on this route.
                 let store_fixed = !runtime_given
@@ -2352,7 +2352,7 @@ pub(crate) fn demands(
                     let Some(Detail::Callable(parameters)) = candidate.details.get(member) else {
                         continue;
                     };
-                    // TIME-8: a call an instance resolves reaches each
+                    // TIME-12: a call an instance resolves reaches each
                     // candidate it can select, so a cycle closed through
                     // the operator is a cycle.
                     if uses_store && (borrows_store(parameters) || is_graph((unit, member))) {
@@ -2541,7 +2541,7 @@ pub(crate) fn demands(
     // A recursive helper can calculate the actual key before using it.
     // A separate compile-time check can still need the initial input:
     // an instance made for it is given no key a cycle changes, at an
-    // operation or in the argument that hands it to a helper (TIME-8).
+    // operation or in the argument that hands it to a helper (TIME-12).
     //
     // A helper outside the cycle given such a key is the run's on that
     // route too: follow the argument supply edges back from the cycle's
@@ -2712,7 +2712,7 @@ impl Program {
 
 /// Retain only the entry's alias partition, never its string values. Each
 /// unproved input is a separate external port. Stable reads and primitive
-/// expressions can name one value before the first edge of a cycle (TIME-8).
+/// expressions can name one value before the first edge of a cycle (TIME-12).
 fn store_entry_arguments(
     program: &Program,
     signature: &Signature,
@@ -2904,7 +2904,7 @@ fn same_store_entry(
 }
 
 /// Compare both source-known entries with the same bounded reader (UNIT-13,
-/// TIME-8), without evaluating helpers. Unread values retain structural proof.
+/// TIME-12), without evaluating helpers. Unread values retain structural proof.
 fn same_known_store_entry(
     program: &Program,
     first: &Expr,
@@ -2957,7 +2957,7 @@ fn store_entry_root<'a>(
     None
 }
 
-/// TIME-8 follows the calls an instance makes, not all candidates of the
+/// TIME-12 follows the calls an instance makes, not all candidates of the
 /// operator it names. Keys stay symbolic here: this graph specializes types
 /// and forwarding shapes, never the values a recursive key can reach.
 fn resolved_store_changes(
@@ -3443,7 +3443,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
         true
     }
 
-    /// Recursive components of this call graph (TIME-8).
+    /// Recursive components of this call graph (TIME-12).
     fn components(&self) -> Vec<HashSet<N>> {
         let mut graph = DiGraph::<N, ()>::new();
         let mut nodes = HashMap::new();
@@ -3466,7 +3466,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
     }
 
     /// The slots of each cycle whose key can differ between its calls
-    /// (TIME-8): one the cycle's calls compute or give anew, one that
+    /// (TIME-12): one the cycle's calls compute or give anew, one that
     /// receives another parameter on the way round, and what such a slot
     /// is handed on to in the cycle. `observed` holds the slots a store
     /// operation's key reads.
@@ -3548,7 +3548,7 @@ fn follow_slots<S: Copy + Eq + Hash>(slots: &mut HashSet<S>, edges: &HashMap<S, 
 }
 
 /// Trace the inputs of a key back round a cycle, through the slots that
-/// hand it on unchanged (TIME-8: "where it is another `const` parameter,
+/// hand it on unchanged (TIME-12: "where it is another `const` parameter,
 /// as two exchanged on the way round are"). The key is exchanged where
 /// the trace reaches two non-aliased slots of one function, that of the
 /// key or any other on the way round, and where it reaches a slot of a function that

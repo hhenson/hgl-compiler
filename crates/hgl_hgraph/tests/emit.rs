@@ -7295,3 +7295,76 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
         "expected branch local and forwarded capture to keep distinct identities:\n{unit}"
     );
 }
+
+/// UNIT-14, RUN-6, #1950: the bounds of an application's run read the
+/// `run_config` its store binds, by the name the store gives it, here
+/// another than the run's own since a comprehension in the injection
+/// binds `run_config` first.
+#[test]
+fn an_applications_bounds_read_the_run_config_its_store_binds() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "application m\n",
+                "fn ticks() -> i64 {\n",
+                "    yield 1s: 1\n",
+                "}\n",
+                "inject run_config{length: [for run_config in 3..<5: run_config * 1s][0]}\n",
+                "eval ticks()\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let application = &emitted.output.applications[0];
+    assert!(application.blocked.is_none(), "{:?}", application.blocked);
+    let unit = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the application's module unit");
+    let text = &unit.text;
+    let declared = text
+        .lines()
+        .find_map(|line| {
+            let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
+            rest.split_once(' ').map(|(name, _)| name.to_string())
+        })
+        .expect("the store's run_config");
+    let bounds = text
+        .lines()
+        .find(|line| line.contains("bounds_ ="))
+        .expect("the run's bounds");
+    for field in ["start", "end", "length"] {
+        assert!(
+            bounds.contains(&format!(".{field} = {declared}.{field}()")),
+            "{bounds}\n{text}"
+        );
+    }
+}
+
+/// RUN-1, NATIVE-1, NATIVE-7, #1950: an application's entry is a temporal
+/// function, native or not: its call is wired as one, whose native body
+/// the target reports where it is not provided, never lifted as value
+/// code; with its arguments held where each may fail (EXPR-2).
+#[test]
+fn an_applications_native_entry_is_wired_as_a_temporal_call() {
+    for (declared, call) in [
+        ("native fn source() -> i64\n", "eval source()\n"),
+        (
+            "native fn source(const a: i64, const b: i64) -> i64\n",
+            "eval source(a: 6 // divisor, b: 7 // divisor)\n",
+        ),
+    ] {
+        let source = format!("application m\nconst divisor: i64 = 2\n{declared}{call}");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let application = &emitted.output.applications[0];
+        let blocked = application.blocked.as_ref().expect("it is blocked");
+        assert_eq!(
+            blocked.message, "the hgraph target does not write this call of connections yet",
+            "{call}"
+        );
+    }
+}
