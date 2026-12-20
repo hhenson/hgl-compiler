@@ -44,6 +44,14 @@ use crate::types::{
 };
 use crate::{codes, error, local_error};
 
+/// GEN-13: sources of value arguments that must be checked once
+/// their parameter types settle in a graph instance.
+struct DependentValues {
+    name: TokenSite,
+    supplied: Vec<(usize, SourceUse)>,
+    defaults: Vec<usize>,
+}
+
 /// Maximum cached scope variants per pair call site.
 const PAIR_SCOPE_CACHE_LIMIT: usize = 16;
 
@@ -2446,19 +2454,19 @@ impl<'a> Typer<'a> {
             .iter()
             .filter(|argument| written(argument))
             .enumerate()
-            .filter(|(position, _)| {
-                contextual
-                    .binary_search_by_key(position, |argument| argument.position)
-                    .is_err()
+            .map(|(position, argument)| {
+                let replay = contextual
+                    .binary_search_by_key(&position, |source| source.position)
+                    .is_ok();
+                Some((argument.parameter?, &argument.value, replay))
             })
-            .map(|(_, argument)| Some((argument.parameter?, &argument.value)))
             .collect::<Option<Vec<_>>>()
         else {
             return false;
         };
         // Use declaration order for inference, leaving the HIR itself
         // in written order for evaluation (GEN-12, EXPR-13).
-        supplied.sort_by_key(|(slot, _)| *slot);
+        supplied.sort_by_key(|(slot, ..)| *slot);
         let declared = &owner.declarations[*declaration];
         let listed = declared.kind.role() == Some(Role::Value);
         let unfound: Vec<_> = signature
@@ -2467,9 +2475,8 @@ impl<'a> Typer<'a> {
             .zip(&found)
             .filter_map(|(generic, found)| found.is_none().then_some(generic.at))
             .collect();
-        // GEN-13: a contextual input can wait even when the pack was
-        // known and its dependent defaults are still provisional. Check
-        // omission for those values. Slots left open by wait_for_pack
+        // GEN-13: retain the written value or recover the default
+        // whose type is still provisional. Slots left open for a pack
         // are handled by complete_pack_bindings below.
         let dependent: Vec<_> = signature
             .generics
@@ -2481,18 +2488,15 @@ impl<'a> Typer<'a> {
                 .then_some(index)
             })
             .collect();
-        let default_site = if dependent.is_empty() {
+        let values = if dependent.is_empty() {
             None
         } else {
-            let Some((name, defaulted)) =
-                self.omitted_function_defaults(call.at, (*module, *declaration), signature)
+            let Some(values) =
+                self.dependent_values(call.at, (*module, *declaration), signature, &dependent)
             else {
                 return false;
             };
-            if !dependent.iter().all(|index| defaulted.contains(index)) {
-                return false;
-            }
-            Some(name)
+            Some(values)
         };
         let mut packs = type_packs.clone();
         if !self.settle_inputs(
@@ -2554,18 +2558,18 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        if let Some(name) = default_site {
+        if let Some(values) = values {
             // GEN-2d: another omitted parameter may already have been
             // inferred. Only revisit the dependent defaults.
-            for &index in &dependent {
+            for &index in &values.defaults {
                 found[index] = None;
             }
             let before = self.results.diagnostics.len();
             self.generic_values(
-                &name,
+                &values.name,
                 declared,
                 &signature.generics,
-                (&[], &dependent),
+                (&values.supplied, &values.defaults),
                 &mut found,
             );
             if self.results.diagnostics.len() != before {
@@ -2862,7 +2866,7 @@ impl<'a> Typer<'a> {
     fn settle_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<(usize, &Expr)>,
+        supplied: Vec<(usize, &Expr, bool)>,
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
@@ -2875,55 +2879,9 @@ impl<'a> Typer<'a> {
                 found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
             }
         }
-        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
-        let mut evidence = Vec::new();
-        for (slot, value) in supplied {
-            let Some(parameter) = signature.parameters.get(slot) else {
-                return false;
-            };
-            if !whole(&value.ty) || self.category(value) == ValueCategory::Unsettled {
-                return false;
-            }
-            let widenable = bare_parameter(&parameter.ty, &signature.generics).filter(|&index| {
-                inferred_here[index]
-                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
-            });
-            let tuple = has_tuple_equation(&parameter.ty, &signature.generics);
-            if !tuple
-                && widenable.is_none()
-                && !signature
-                    .generics
-                    .iter()
-                    .zip(found.iter())
-                    .any(|(generic, value)| {
-                        value.is_none() && mentions(&parameter.ty, &[generic.at])
-                    })
-            {
-                continue;
-            }
-            let actual = self.inferred_from(listed, value, Takes::Parameters);
-            let actual =
-                self.inference_input(&parameter.ty, &actual, &signature.generics, found, None);
-            // GEN-2: a later abstract parent can widen a bare
-            // parameter inferred from an earlier argument.
-            if let Some(index) = widenable {
-                if let Some(Argument::Type(decided)) = &found[index]
-                    && self.widens(decided, actual)
-                {
-                    found[index] = Some(Argument::Type(actual.clone()));
-                }
-                continue;
-            }
-            infer(&parameter.ty, actual, &signature.generics, found);
-            if tuple {
-                evidence.push((&parameter.ty, actual.clone()));
-            }
+        if !self.infer_settled_inputs(signature, supplied, listed, found) {
+            return false;
         }
-        let inputs: Vec<_> = evidence
-            .iter()
-            .map(|(pattern, actual)| (*pattern, actual))
-            .collect();
-        settle_tuple_inputs(&inputs, &signature.generics, found);
         let captured =
             tuple_pack_bindings(&signature.generics, found, &self.env.signature.generics);
         // GEN-10, FN-8: a supplied tuple decides a shared pack. Without
@@ -2978,6 +2936,99 @@ impl<'a> Typer<'a> {
                 packs.push(binding);
             }
         }
+        true
+    }
+
+    /// GEN-2b, GEN-12: use the settled inputs in parameter order.
+    /// Contextual leaves can wait, but graph values must be ready.
+    fn infer_settled_inputs(
+        &self,
+        signature: &Signature,
+        supplied: Vec<(usize, &Expr, bool)>,
+        listed: bool,
+        found: &mut [Option<Argument>],
+    ) -> bool {
+        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
+        let mut evidence = Vec::new();
+        for (slot, value, replay) in supplied {
+            // EXPR-8, EXPR-9: an aggregate waiting for its place can
+            // still give evidence from the entries that have settled.
+            if replay
+                && !matches!(
+                    value.kind,
+                    ExprKind::Tuple(_)
+                        | ExprKind::Sequence(_)
+                        | ExprKind::Pairs(_)
+                        | ExprKind::Construct { .. }
+                        | ExprKind::Tagged { .. }
+                )
+            {
+                continue;
+            }
+            let Some(parameter) = signature.parameters.get(slot) else {
+                return false;
+            };
+            if self.category(value) == ValueCategory::Unsettled
+                || !whole(&value.ty)
+                    && (!replay
+                        || waiting_for_input(value)
+                        || super::lifting::contextual_type_is_pending(self, value))
+            {
+                return false;
+            }
+            let widenable = bare_parameter(&parameter.ty, &signature.generics).filter(|&index| {
+                inferred_here[index]
+                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
+            });
+            let tuple = has_tuple_equation(&parameter.ty, &signature.generics);
+            if !tuple
+                && widenable.is_none()
+                && !signature
+                    .generics
+                    .iter()
+                    .zip(found.iter())
+                    .any(|(generic, value)| {
+                        value.is_none() && mentions(&parameter.ty, &[generic.at])
+                    })
+            {
+                continue;
+            }
+            let actual = self.inferred_from(listed, value, Takes::Parameters);
+            let actual =
+                self.inference_input(&parameter.ty, &actual, &signature.generics, found, None);
+            // GEN-2: a later abstract parent can widen a bare
+            // parameter inferred from an earlier argument.
+            if let Some(index) = widenable {
+                if let Some(Argument::Type(decided)) = &found[index]
+                    && self.widens(decided, actual)
+                {
+                    found[index] = Some(Argument::Type(actual.clone()));
+                }
+                continue;
+            }
+            if replay && !whole(actual) {
+                // GEN-2b: (null, 1) cannot decide the pack ahead of
+                // a whole tuple. Keep independent, complete bindings.
+                let mut trial = found.to_vec();
+                infer(&parameter.ty, actual, &signature.generics, &mut trial);
+                for (slot, binding) in found.iter_mut().zip(trial) {
+                    if slot.is_none() && !matches!(&binding, Some(Argument::Type(ty)) if !whole(ty))
+                    {
+                        *slot = binding;
+                    }
+                }
+                continue;
+            }
+            infer(&parameter.ty, actual, &signature.generics, found);
+            if tuple {
+                evidence.push((&parameter.ty, actual.clone()));
+            }
+        }
+        let inputs: Vec<_> = evidence
+            .iter()
+            .map(|(pattern, actual)| (*pattern, actual))
+            .collect();
+        settle_tuple_inputs(&inputs, &signature.generics, found);
         true
     }
 
@@ -3128,12 +3179,24 @@ impl<'a> Typer<'a> {
     ) {
         let declared = &self.env.program.modules[callee.0].declarations[callee.1];
         if !self.pack_requires_rejects(at, callee, found, packs) {
-            let names: Vec<String> = signature
+            // GEN-2d, GEN-8: a default waiting only for its type
+            // needs no further input from the caller.
+            let missing: Vec<_> = signature
                 .generics
                 .iter()
                 .zip(found)
-                .filter(|(_, found)| found.is_none())
-                .map(|(generic, _)| format!("`{}`", generic.name))
+                .filter_map(|(generic, value)| value.is_none().then_some(generic.at))
+                .collect();
+            let names: Vec<String> = signature
+                .generics
+                .iter()
+                .filter(|generic| missing.contains(&generic.at))
+                .filter(|generic| {
+                    !matches!(&generic.kind, GenericKind::Value(ty)
+                    if mentions(ty, &missing)
+                    && generic_default(self.env.program, declared, generic).is_some())
+                })
+                .map(|generic| format!("`{}`", generic.name))
                 .collect();
             self.results.diagnostics.emit(error(
                 Category::Type,
@@ -3150,20 +3213,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// Defaults omitted from the original named call (GEN-8). A written
-    /// generic option would need its own source to be read in context.
-    fn omitted_function_defaults(
+    /// GEN-8, GEN-13: recover both generic-list and named arguments
+    /// from the same retained call. Only an omitted value uses a default.
+    fn dependent_values(
         &self,
         at: Location,
         (module, declaration): (usize, usize),
         signature: &Signature,
-    ) -> Option<(TokenSite, Vec<usize>)> {
+        dependent: &[usize],
+    ) -> Option<DependentValues> {
         let call = self.retained_operand(Read::Defaults, at)?.retain();
-        let callee = call.callee()?;
-        if !callee.is_name() {
-            return None;
-        }
-        let name = callee.name()?;
+        let callee = call.callee().or_else(|| {
+            crate::body::walk::written_callee(call.body(), call.used).map(|used| call.to(used))
+        })?;
         if !matches!(self.binding(&callee), Some(Binding::Declarations {
             module: bound_module,
             declarations,
@@ -3171,26 +3233,32 @@ impl<'a> Typer<'a> {
         {
             return None;
         }
-        let list = call;
-        let entries = self.call_entries(&list);
+        let mut values = DependentValues {
+            name: callee.name()?,
+            supplied: Vec::new(),
+            defaults: Vec::new(),
+        };
+        let positional = crate::read::generic_entries(call.body(), call.used);
+        let entries = self.call_entries(&call);
         let owner = &self.env.program.modules[module];
         let braces_only = dependent_slot(owner, signature).is_some();
         let declared = &owner.declarations[declaration];
-        let mut defaulted = Vec::new();
-        for (index, generic) in signature.generics.iter().enumerate() {
-            if matches!(generic.kind, GenericKind::Value(_))
-                && generic_default(self.env.program, declared, generic).is_some()
-                && !entries.iter().any(|(brace, name, _)| {
-                    (*brace || !braces_only)
-                        && name
-                            .as_ref()
-                            .is_some_and(|name| name.text.as_ref() == generic.name)
-                })
-            {
-                defaulted.push(index);
+        for &index in dependent {
+            let generic = &signature.generics[index];
+            if let Some(&used) = positional.get(index) {
+                values.supplied.push((index, call.to(used)));
+            } else if let Some((_, _, source)) = entries.iter().find(|(brace, name, _)| {
+                (*brace || !braces_only)
+                    && name
+                        .as_ref()
+                        .is_some_and(|name| name.text.as_ref() == generic.name)
+            }) {
+                values.supplied.push((index, source.clone()));
+            } else if generic_default(self.env.program, declared, generic).is_some() {
+                values.defaults.push(index);
             }
         }
-        Some((name, defaulted))
+        Some(values)
     }
 
     /// The member an enum's construction from `argument` names, where
@@ -3232,10 +3300,25 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// GEN-2, UNIT-8: true where an argument is given for a tuple parameter
-/// of `signature` that captures the pack `index`, as `tuple<...Ps>` does.
-/// A contextual argument takes its type from the pack and gives it
-/// no evidence (EXPR-9, TYPE-14).
+/// GEN-7: a contextual leaf can wait for its place. A graph input
+/// inside the same aggregate must supply its own type first.
+fn waiting_for_input(value: &Expr) -> bool {
+    let mut waiting = false;
+    value.walk(&mut |part| {
+        waiting |= !whole(&part.ty)
+            && matches!(
+                part.kind,
+                ExprKind::Local(_)
+                    | ExprKind::Narrowed(_)
+                    | ExprKind::Call { .. }
+                    | ExprKind::If { .. }
+            );
+    });
+    waiting
+}
+
+/// GEN-2, UNIT-8: true where an argument supplies a tuple that can
+/// capture the pack, even when another part of it needs context.
 fn tuple_supplies(
     signature: &Signature,
     arguments: &[hir::Argument],
@@ -3244,18 +3327,68 @@ fn tuple_supplies(
 ) -> bool {
     let at = signature.generics[index].at;
     arguments.iter().enumerate().any(|(position, argument)| {
-        contextual
+        let Some(parameter) = argument
+            .parameter
+            .and_then(|slot| signature.parameters.get(slot))
+        else {
+            return false;
+        };
+        let pattern = &parameter.ty;
+        if !has_tuple_equation(pattern, &signature.generics)
+            || !mentions(pattern, &[at])
+            || matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
+        {
+            return false;
+        }
+        if contextual
             .binary_search_by_key(&position, |source| source.position)
             .is_err()
-            && !matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
-            && argument
-                .parameter
-                .and_then(|slot| signature.parameters.get(slot))
-                .is_some_and(|parameter| {
-                    has_tuple_equation(&parameter.ty, &signature.generics)
-                        && mentions(&parameter.ty, &[at])
-                })
+        {
+            return true;
+        }
+        contextual_tuple_input(pattern, &argument.value, signature, index)
     })
+}
+
+/// GEN-10, EXPR-9: follow the positions that can supply this pack.
+/// A nested graph input may still be waiting for its entire type.
+fn contextual_tuple_input(
+    pattern: &Type,
+    value: &Expr,
+    signature: &Signature,
+    index: usize,
+) -> bool {
+    if !mentions(pattern, &[signature.generics[index].at]) {
+        return false;
+    }
+    let supplies = |ty: &Type, entry: &Expr| contextual_tuple_input(ty, entry, signature, index);
+    match (pattern, &value.kind) {
+        (_, ExprKind::Literal(hir::Value::Null) | ExprKind::Unread) => false,
+        (Type::Nullable(inner), _) => supplies(inner, value),
+        (Type::List { element, .. }, ExprKind::Sequence(entries)) => {
+            entries.iter().any(|entry| supplies(element, entry))
+        }
+        (Type::Dict { value: element, .. }, ExprKind::Pairs(entries)) => {
+            entries.iter().any(|(_, entry)| supplies(element, entry))
+        }
+        (Type::Tuple(types), ExprKind::Tuple(entries))
+            if types.len() == entries.len()
+                && types
+                    .iter()
+                    .any(|ty| has_tuple_equation(ty, &signature.generics)) =>
+        {
+            types
+                .iter()
+                .zip(entries)
+                .any(|(ty, entry)| supplies(ty, entry))
+        }
+        _ => {
+            let mut trial = vec![None; signature.generics.len()];
+            infer(pattern, &value.ty, &signature.generics, &mut trial);
+            matches!(&trial[index], Some(Argument::Type(Type::Tuple(types))) if types.iter().all(whole))
+                || has_tuple_equation(pattern, &signature.generics) && waiting_for_input(value)
+        }
+    }
 }
 
 fn unread_call_kind(arguments: Vec<hir::Argument>) -> ExprKind {

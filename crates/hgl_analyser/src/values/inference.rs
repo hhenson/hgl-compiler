@@ -4,6 +4,7 @@
 //! ([`super`]).
 
 use crate::body::TokenSite;
+use crate::body::terms::{CollectionMode, Predicate};
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
 
@@ -1480,7 +1481,7 @@ impl<'a> Typer<'a> {
                     }
                     let generic = &generics[index];
                     if late.contains(&generic.at)
-                        && generic.kind == GenericKind::Type
+                        && matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
                         && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at]))
                     {
                         // GEN-2 and GEN-12: the earlier unresolved
@@ -1753,8 +1754,20 @@ impl<'a> Typer<'a> {
         // GEN-3: later tuple evidence can determine a partition that an
         // earlier argument could not yet split. Reuse settled input types;
         // do not reread literals or change GEN-2 argument precedence.
+        // GEN-12: an earlier whole tuple may still decide the width
+        // and types. Replay its equations in the instance, in order.
+        let deferred: Vec<_> = generics
+            .iter()
+            .filter_map(|generic| {
+                (matches!(generic.kind, GenericKind::Pack { .. })
+                    && late.contains(&generic.at)
+                    && !source_contexts.iter().any(|ty| mentions(ty, &[generic.at])))
+                .then_some(generic.at)
+            })
+            .collect();
         let tuple_inputs = tuple_evidence
             .iter()
+            .filter(|(pattern, _)| !mentions(pattern, &deferred))
             .map(|(pattern, actual)| (pattern, actual))
             .collect::<Vec<_>>();
         settle_tuple_inputs(&tuple_inputs, generics, &mut found);
@@ -1921,7 +1934,7 @@ impl<'a> Typer<'a> {
         // give another entry in the same value pack its type (GEN-8).
         let generic_body = !self.env.signature.generics.is_empty();
         let program = self.env.program;
-        let empty_has_context = |pattern: &Type, value_pack: Option<usize>| {
+        let pack_supplies_context = |pattern: &Type, value_pack: Option<usize>| {
             let Some((module, declaration, _)) = *callable else {
                 return false;
             };
@@ -1952,6 +1965,7 @@ impl<'a> Typer<'a> {
                         &program.modules[module].declarations[declaration],
                         pattern,
                         &unfound,
+                        &evidence,
                     ))
         };
         let mut contextual = Vec::new();
@@ -2084,8 +2098,8 @@ impl<'a> Typer<'a> {
                         && {
                             let leaf = node.ungrouped();
                             takes_its_type(&leaf)
-                                || leaf.empty_collection()
-                                    && empty_has_context(pattern, slot.type_pack)
+                                || contains_contextual_leaf(program, &leaf)
+                                    && pack_supplies_context(pattern, slot.type_pack)
                         };
                 // A place whose type names a parameter nothing resolved
                 // is not known, and where the call is settled it never
@@ -2409,43 +2423,104 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// GEN-3, GEN-10b: a positive binding can supply a contextual type
-/// indirectly. An unrelated requirement gives an empty collection no
-/// place (EXPR-9). Test only for potential bindings, leaving the actual
-/// choice of witness to `quantifiers::bind` once the pack settles.
+/// EXPR-8, EXPR-9, TYPE-5: an aggregate or constructor may need
+/// its place only for a nested leaf. Stop at independent expressions.
+fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
+    let mut needed = false;
+    node.visit(|part| {
+        let part = part.ungrouped();
+        needed |= takes_its_type(&part) || part.empty_collection();
+        if needed || part.view().aggregate().is_some() {
+            return !needed;
+        }
+        let Some(callee) = part.callee() else {
+            return false;
+        };
+        matches!(program.binding_of(callee.owner, callee.used),
+            Some(Binding::Declarations { module, declarations }) if declarations.iter().any(|index|
+                matches!(program.modules[*module].declarations[*index].kind, DeclarationKind::Struct)))
+    });
+    needed
+}
+
+/// GEN-3, GEN-10b: follow only positive bindings from a pack with
+/// evidence. Each equality can supply a single missing parameter.
+/// The actual witness is still chosen by `quantifiers::bind`.
 fn pack_can_bind(
     program: &Program,
     declaration: &Declaration,
     pattern: &Type,
     unfound: &[Location],
+    evidence: &[Location],
 ) -> bool {
     let Some(condition) = declaration.written_condition(program) else {
         return false;
     };
     let mut conjuncts = Vec::new();
     super::quantifiers::positive(&condition, &mut conjuncts);
-    let missing: Vec<_> = unfound
-        .iter()
-        .copied()
-        .filter(|at| mentions(pattern, &[*at]))
-        .collect();
-    let needed = |operand: &SourceUse| {
-        program
-            .written_of(operand.owner, operand.used)
-            .is_some_and(|written| mentions(&written.ty, &missing))
-    };
-    conjuncts.iter().any(|term| {
-        let relation = term
-            .iteration_body()
-            .unwrap_or_else(|| term.clone())
-            .condition_term();
-        let Some((left, right)) = relation.predicate_pair() else {
+    let mut reachable = evidence.to_vec();
+    loop {
+        let before = reachable.len();
+        for term in &conjuncts {
+            let any = term.quantifier() == Some(CollectionMode::Any);
+            let relation = if any {
+                let Some((_, pack)) = term
+                    .iteration_domain()
+                    .and_then(super::requirements::pack_view)
+                else {
+                    continue;
+                };
+                if !matches!(program.binding_of(pack.owner, pack.used),
+                    Some(Binding::Local { at, .. }) if evidence.contains(at))
+                {
+                    continue;
+                }
+                let Some(body) = term.iteration_body() else {
+                    continue;
+                };
+                body.condition_term()
+            } else {
+                term.condition_term()
+            };
+            let Some((left, right)) = relation.predicate_pair() else {
+                continue;
+            };
+            let alternatives = match relation.predicate() {
+                Some(Predicate::Equal) => vec![right],
+                Some(Predicate::Membership) if any && right.constraint_set() => {
+                    right.parts().collect()
+                }
+                _ => continue,
+            };
+            for right in alternatives {
+                let reads = |locations: &[Location]| {
+                    [&left, &right].iter().any(|operand| {
+                        program
+                            .written_of(operand.owner, operand.used)
+                            .is_some_and(|written| mentions(&written.ty, locations))
+                    })
+                };
+                if !any && !reads(&reachable) {
+                    continue;
+                }
+                let mut missing = unfound
+                    .iter()
+                    .copied()
+                    .filter(|at| !reachable.contains(at) && reads(&[*at]));
+                if let Some(at) = missing.next()
+                    && missing.next().is_none()
+                {
+                    if mentions(pattern, &[at]) {
+                        return true;
+                    }
+                    reachable.push(at);
+                }
+            }
+        }
+        if reachable.len() == before {
             return false;
-        };
-        needed(&left)
-            || needed(&right)
-            || right.constraint_set() && right.parts().any(|part| needed(&part))
-    })
+        }
+    }
 }
 
 /// Whether an argument has no complete type without its expected place.
