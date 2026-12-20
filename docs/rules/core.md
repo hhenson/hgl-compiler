@@ -911,9 +911,14 @@ transpiler: done
   length and defaults, and refuses simultaneous end and length before graph
   construction.
 
-runner: planned
+runner: partial
 
 - `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode
+  are tested in `testing_tests.cpp`.
+- A host's stop of a real-time run, with an `end` or a `length`, a failing node `stop` and an
+  entry with no result, is tested in `application_tests.cpp` (the length form only; the `end`
+  form shares the same resolution). Core has no conformance case for these sentences
+  (hgl_core#258 follow-up, #1305), so they are not conformance-checked.
 
 ## CRUN-3
 

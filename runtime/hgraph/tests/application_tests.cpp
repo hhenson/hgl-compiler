@@ -194,6 +194,38 @@ Output endless_and_slow_to_stop() {
     return hglrt::application::run<i64>(nothing_stored(), entry, {}, Mode::real_time);
 }
 
+/// A run in real time with a length, which counts its replay: the host stops
+/// it long before the length has passed.
+Output bounded_by_length_in_real_time() {
+    return hglrt::application::run<i64>(nothing_stored(),
+                                        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7, 7}),
+                                        {.length = 3600s}, Mode::real_time);
+}
+
+/// A node whose `stop` fails.
+struct FailingToStop {
+    static constexpr auto name = "test::failing_to_stop";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
+
+    static void stop() { hglrt::fail_uncoded("a node's stop fails"); }
+};
+
+Output endless_and_failing_to_stop() {
+    hglrt::testing::Entry entry = [](hgraph::Wiring& wiring, datetime at) {
+        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7})(wiring, at);
+        hgraph::wire<FailingToStop>(wiring, hglrt::constant(wiring, i64{1}));
+    };
+    return hglrt::application::run<i64>(nothing_stored(), entry, {}, Mode::real_time);
+}
+
+/// An endless run in real time whose entry has no result.
+Output endless_without_result() {
+    return hglrt::application::run(nothing_stored(),
+                                   hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}), {},
+                                   Mode::real_time);
+}
+
 Output endless_simulation() {
     hglrt::testing::Entry entry = [](hgraph::Wiring& wiring, datetime at) {
         hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7})(wiring, at);
@@ -311,6 +343,47 @@ TEST_CASE("the host stops a run in real time as it does at its end (RUN-3, CRUN-
     CHECK(bounded_lines[1].ends_with("Z 1"));
     CHECK(bounded_lines[2].ends_with("Z 2"));
     CHECK(bounded_lines[3] == "stopped");
+}
+
+// The three rows of CRUN-2's host stop of a real-time run (hgl_core#258). Each
+// is asked down standard input at once, with no wait for the run to start: a
+// stop asked before the start holds across it (StopAtStart), so the outcome
+// is the same either way and the tests wait on no time.
+
+TEST_CASE("a run in real time with a length, stopped by its host before that, gives the publications recorded "
+          "by then and stops (CRUN-2, RUN-3)") {
+    const auto [status, lines] = hosted(true, &bounded_by_length_in_real_time, [](pid_t, Requests& requests) {
+        requests.say("stop\n");
+    });
+    CHECK(status == 0);
+    REQUIRE(lines.size() >= 3);
+    CHECK(lines.front() == "start");
+    CHECK(lines[1] == "host");
+    CHECK(lines.back() == "stopped");
+    // However many were recorded by the stop, each is a publication.
+    for (std::size_t i = 2; i + 1 < lines.size(); ++i) {
+        CHECK(lines[i].starts_with("published "));
+    }
+}
+
+TEST_CASE("a node whose stop fails, in a run its host stops, fails the run, with no output (CRUN-2, CRUN-6)") {
+    const auto [status, lines] = hosted(true, &endless_and_failing_to_stop, [](pid_t, Requests& requests) {
+        requests.say("stop\n");
+    });
+    CHECK(status == 1);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "start");
+    CHECK(lines[1] == "host");
+    CHECK(lines[2].starts_with("failed "));
+}
+
+TEST_CASE("an entry with no result, stopped by its host, gives no publication (CRUN-2, CRUN-8)") {
+    // The host writes `stopped none` for an entry with no result (application_host.h).
+    const auto [status, lines] = hosted(true, &endless_without_result, [](pid_t, Requests& requests) {
+        requests.say("stop\n");
+    });
+    CHECK(status == 0);
+    CHECK(lines == std::vector<std::string>{"start", "host", "stopped none"});
 }
 
 TEST_CASE("a simulation asked to stop ends at once, with no output (RUN-3)") {
