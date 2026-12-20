@@ -219,11 +219,23 @@ Output endless_and_failing_to_stop() {
     return hglrt::application::run<i64>(nothing_stored(), entry, {}, Mode::real_time);
 }
 
-/// An endless run in real time whose entry has no result.
+/// A node that takes a value and keeps it nowhere: how an entry with no
+/// result uses what it computes, with no `record` of it.
+struct Discarded {
+    static constexpr auto name = "test::discarded";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
+};
+
+/// An endless run in real time whose entry has no result: no `record` is
+/// wired, as the compiler writes an entry with no result (apps.rs).
 Output endless_without_result() {
-    return hglrt::application::run(nothing_stored(),
-                                   hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}), {},
-                                   Mode::real_time);
+    hglrt::testing::Entry entry = [](hgraph::Wiring& wiring, datetime at) {
+        auto replayed =
+            hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(Dense<i64>{7}, at));
+        hgraph::wire<Discarded>(wiring, hgraph::wire<hglrt_test::Counted>(wiring, replayed));
+    };
+    return hglrt::application::run(nothing_stored(), entry, {}, Mode::real_time);
 }
 
 Output endless_simulation() {
@@ -357,12 +369,16 @@ TEST_CASE("a run in real time with a length, stopped by its host before that, gi
     });
     CHECK(status == 0);
     REQUIRE(lines.size() >= 3);
+    REQUIRE(lines.size() <= 4);
     CHECK(lines.front() == "start");
     CHECK(lines[1] == "host");
     CHECK(lines.back() == "stopped");
-    // However many were recorded by the stop, each is a publication.
+    // Counted publishes 1, then 2, for the two ticks of the replay. The stop
+    // may come after none, one or both: whichever, they are those values in
+    // order, whatever the time.
     for (std::size_t i = 2; i + 1 < lines.size(); ++i) {
         CHECK(lines[i].starts_with("published "));
+        CHECK(lines[i].ends_with("Z " + std::to_string(i - 1)));
     }
 }
 
@@ -375,6 +391,8 @@ TEST_CASE("a node whose stop fails, in a run its host stops, fails the run, with
     CHECK(lines[0] == "start");
     CHECK(lines[1] == "host");
     CHECK(lines[2].starts_with("failed "));
+    // The failure is the node's stop, not some other failure of the teardown.
+    CHECK(lines[2].find("a node's stop fails") != std::string::npos);
 }
 
 TEST_CASE("an entry with no result, stopped by its host, gives no publication (CRUN-2, CRUN-8)") {

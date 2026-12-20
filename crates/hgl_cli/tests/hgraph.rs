@@ -317,7 +317,8 @@ const LIVE: &str = concat!(
     "run counted(every: 50ms)\n",
 );
 
-/// RUN-3: `run`, in real time, with no end: until its host stops it. Only
+/// RUN-3 (`run`, in real time) and CRUN-2: with no end, until its host stops
+/// it. Only
 /// the Unix-only interrupt test uses it.
 #[cfg(unix)]
 const ENDLESS: &str = concat!(
