@@ -11,6 +11,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use crate::program_tables::{StoredTypes, TypeStorage};
 use crate::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program,
     Type,
@@ -302,14 +303,6 @@ pub(crate) fn instance_deltas(
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct StoredTypes {
-    type_value: bool,
-    parameters: HashSet<Location>,
-    indexed: bool,
-    keys: HashSet<Location>,
-}
-
 impl StoredTypes {
     fn include(&mut self, other: Self) {
         self.type_value |= other.type_value;
@@ -402,14 +395,6 @@ impl StoredTypes {
         }
         result
     }
-}
-
-/// One immutable summary of the struct fields resolved by the declaration pass.
-/// Compute even generic-only storage: `Box<Type>` can hold a Type although
-/// no declared field directly names Type (TYPE-18, Proposed).
-#[derive(Debug, Clone)]
-pub(crate) struct TypeStorage {
-    structs: HashMap<(usize, usize), StoredTypes>,
 }
 
 impl TypeStorage {

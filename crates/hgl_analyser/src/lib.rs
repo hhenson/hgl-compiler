@@ -107,6 +107,7 @@ pub mod pack_slots;
 mod phases;
 mod pipeline;
 mod program;
+mod program_tables;
 mod read;
 mod resolve;
 pub mod selections;
