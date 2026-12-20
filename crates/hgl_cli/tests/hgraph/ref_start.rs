@@ -148,6 +148,33 @@ fn with_designated(ref x: i64, y: i64, permit: i64) -> ref i64
 fn observed_designated(sel: i64, a: i64, y: i64, permit: i64) -> i64 =>
     follow_i64(with_designated(pick(sel, a), y, permit))
 
+fn gate(ref x: i64, xs: list<i64>, permit: i64) -> bool
+    expect permit == 1 raises "review.closed"
+{
+    when modified(x, xs) && valid(permit) { return true }
+}
+
+fn selected(sel: i64, xs: list<i64>, permit: i64) -> bool =>
+    gate(pick(sel, 7), xs, permit)
+
+fn selected_in_branch(open: bool, sel: i64, xs: list<i64>, permit: i64) -> bool {
+    if open { selected(sel, xs, permit) }
+}
+
+fn late_reader(ref x: i64, v: i64, permit: i64) -> bool
+    expect permit == 1 raises "review.closed"
+{
+    when modified(x, v) && valid(permit) { return true }
+}
+
+fn observe_late_reader(sel: i64, a: i64, other: i64, permit: i64) -> bool =>
+    late_reader(pick(sel, a), pick(other, a), permit)
+
+operator read_ref<T>(value: T) -> i64
+impl fn read_ref(ref value: i64) -> i64 { when valid([]) { return 1 } }
+impl fn read_ref(ref value: bool) -> i64 { when valid([]) { return 2 } }
+fn both_candidates(a: i64, b: bool) -> i64 => read_ref(a) + read_ref(b)
+
 test first_late {
     assert eval observed(sel: [0,1,2,2,1,0], a: [7,_,_,_,_,_]) == [_,true,false,_,true,_]
 }
@@ -243,6 +270,38 @@ test designated_fails_on_withdraw {
         eval observed_designated(sel: [0,1,2], a: [7,_,_], y: [55,66,77], permit: [0,1,0])
     }
 }
+
+test delayed_loss {
+    assert raises("review.closed") {
+        let trace = eval selected(sel: [0,_], xs: [[1],delta<list<i64>>(removed: {0,})], permit: [_,0])
+    }
+}
+
+test delayed_loss_control {
+    assert raises("review.closed") {
+        let trace = eval selected(sel: [0,_], xs: [[1],delta<list<i64>>(removed: {0,})], permit: [1,0])
+    }
+}
+
+test delayed_loss_silent_if_permitted {
+    assert eval selected(sel: [0,_], xs: [[1],delta<list<i64>>(removed: {0,})], permit: [_,1]) == [_,_]
+}
+
+test delayed_loss_in_branch {
+    assert raises("review.closed") {
+        let trace = eval selected_in_branch(open: [false,true,_], sel: [0,0,_], xs: [_,[1],delta<list<i64>>(removed: {0,})], permit: [_,_,0])
+    }
+}
+
+test delayed_ref_reader_loss {
+    assert raises("review.closed") {
+        let trace = eval observe_late_reader(sel: [0,0], a: [7,_], other: [1,2], permit: [_,0])
+    }
+}
+
+test operator_candidates_register_distinct_state {
+    assert eval both_candidates(a: [7], b: [true]) == [3]
+}
 "#;
 
 /// TIME-3, TIME-10, FN-20: active `ref` followers stay silent on the initial
@@ -260,7 +319,7 @@ fn active_ref_startup_callback_is_filtered_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 27 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -75,7 +75,15 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         "{permitted}"
     );
     assert!(
+        permitted.contains("::hgraph::DateTime ref_start_time_{};"),
+        "{permitted}"
+    );
+    assert!(
         permitted.contains("state_.set(state_type_{});"),
+        "{permitted}"
+    );
+    assert!(
+        permitted.contains("state_.modify().ref_start_time_ = ref_start_now_;"),
         "{permitted}"
     );
     let filter_pos = permitted
@@ -85,7 +93,11 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     assert!(filter_pos < expect_pos, "{permitted}");
     let filter = &permitted[filter_pos..expect_pos];
     assert!(
-        filter.contains("state_.modify().ref_start_pending_ = false;"),
+        filter.contains("ref_start_.ref_start_pending_ = false;"),
+        "{filter}"
+    );
+    assert!(
+        filter.contains("ref_start_now_ == ref_start_.ref_start_time_"),
         "{filter}"
     );
     assert!(
@@ -104,11 +116,19 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
 
     let stateful = between(unit, "namespace n_::with_state_hgl", "namespace w_");
     assert!(
+        stateful.contains("kept_.ref_start_time_ = ref_start_now_;"),
+        "{stateful}"
+    );
+    assert!(
         stateful.contains("if (kept_.ref_start_pending_)"),
         "{stateful}"
     );
     assert!(
         stateful.contains("kept_.ref_start_pending_ = false;"),
+        "{stateful}"
+    );
+    assert!(
+        stateful.contains("ref_start_now_ == kept_.ref_start_time_"),
         "{stateful}"
     );
     assert!(
@@ -130,14 +150,26 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     assert!(des_filter < des_prologue, "{designated}");
 }
 
-/// TIME-3, TIME-10: test-local nodes with the same name that gain state only
-/// for `ref_start_pending_` keep distinct state registrations.
+/// Extract the quoted `TypeRegistry` scalar name from a `register_scalar` line.
+fn registry_name(line: &str) -> &str {
+    let start = line.find("(\"").expect("opening quote") + 2;
+    let end = line[start..].find("\");").expect("closing quote");
+    &line[start..start + end]
+}
+
+/// TIME-3, TIME-10: test-local nodes and module-level operator candidates with
+/// the same display name that gain state only for `ref_start_pending_` keep
+/// distinct quoted `TypeRegistry` names.
 #[test]
-fn test_local_active_ref_nodes_register_distinct_state_names() {
+fn shared_display_name_active_ref_nodes_register_distinct_state_names() {
     let emitted = emit(&[(
         "demo.ref_start.hgl",
         concat!(
             "module demo.ref_start\n",
+            "operator read_ref<T>(value: T) -> i64\n",
+            "impl fn read_ref(ref value: i64) -> i64 { when valid([]) { return 1 } }\n",
+            "impl fn read_ref(ref value: bool) -> i64 { when valid([]) { return 2 } }\n",
+            "fn both_candidates(a: i64, b: bool) -> i64 => read_ref(a) + read_ref(b)\n",
             "test first {\n",
             "    fn awake(ref x: i64) -> bool {\n",
             "        when valid([]) { return modified(x) }\n",
@@ -150,14 +182,29 @@ fn test_local_active_ref_nodes_register_distinct_state_names() {
             "    }\n",
             "    assert eval awake(x: [2]) == [true]\n",
             "}\n",
+            "test candidates {\n",
+            "    assert eval both_candidates(a: [1], b: [true]) == [3]\n",
+            "}\n",
         ),
     )]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     let unit = unit(&emitted);
-    let registrations: Vec<&str> = unit
+    let test_names: Vec<&str> = unit
         .lines()
         .filter(|line| line.contains("register_scalar<") && line.contains("awake_hgl"))
+        .map(registry_name)
         .collect();
-    assert_eq!(registrations.len(), 2, "{registrations:?}");
-    assert_ne!(registrations[0], registrations[1], "{registrations:?}");
+    assert_eq!(test_names.len(), 2, "{test_names:?}");
+    assert_ne!(test_names[0], test_names[1], "{test_names:?}");
+
+    let candidate_names: Vec<&str> = unit
+        .lines()
+        .filter(|line| line.contains("register_scalar<") && line.contains("read_ref"))
+        .map(registry_name)
+        .collect();
+    assert_eq!(candidate_names.len(), 2, "{candidate_names:?}");
+    assert_ne!(
+        candidate_names[0], candidate_names[1],
+        "{candidate_names:?}"
+    );
 }

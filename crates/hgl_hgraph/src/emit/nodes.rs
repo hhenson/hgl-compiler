@@ -69,6 +69,14 @@ const KEPT: &str = "kept_";
 /// The state member tracking the first evaluation after `start()` for a
 /// node with an active `ref` parameter (TIME-3, TIME-10).
 const REF_START_PENDING: &str = "ref_start_pending_";
+/// The state member holding the evaluation time of the cycle in which this
+/// node started, scoping [`REF_START_PENDING`] to that cycle so a delayed
+/// first evaluation still checks `expect` guards and handlers (TIME-3,
+/// TIME-10, FN-20).
+const REF_START_TIME: &str = "ref_start_time_";
+/// The `::hgraph::DateTime` hook parameter carrying the current cycle's
+/// evaluation time into `start()` and `eval()` for [`REF_START_TIME`].
+const REF_START_NOW: &str = "ref_start_now_";
 
 /// What the code being written is part of, where it is temporal: the
 /// emitter holds one while it writes a node's hook, a source's body, a
@@ -715,8 +723,9 @@ impl Emitter<'_> {
         members.push_str(&designated.members());
         if filters_ref_start {
             members.push_str(&format!(
-                "{indent}// TIME-3, TIME-10: true until the first evaluation after `start()`.\n\
-                 {indent}bool {REF_START_PENDING}{{true}};\n"
+                "{indent}// TIME-3, TIME-10: true until the first evaluation in the start cycle.\n\
+                 {indent}bool {REF_START_PENDING}{{true}};\n\
+                 {indent}::hgraph::DateTime {REF_START_TIME}{{}};\n"
             ));
         }
         if tracks_drops {
@@ -764,6 +773,15 @@ impl Emitter<'_> {
                 written.push_str(&format!("{INDENT}{INDENT}{STATE}.set(state_type_{{}});\n"));
             }
             written.push_str(&prologue(body, &local_names, &states));
+            if filters_ref_start {
+                hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
+                let target = if !states.is_empty() {
+                    format!("{KEPT}.{REF_START_TIME}")
+                } else {
+                    format!("{STATE}.modify().{REF_START_TIME}")
+                };
+                written.push_str(&format!("{INDENT}{INDENT}{target} = {REF_START_NOW};\n"));
+            }
             // TIME-6: "Cache is reconstructible node-local value data,
             // initialized on every start"; a `state` is given its first
             // value as the node starts too, since no state is restored.
@@ -859,6 +877,7 @@ impl Emitter<'_> {
         written.push_str(&made);
         written.push_str(&super::scheduling::woken(&context, body, &inputs));
         if filters_ref_start {
+            hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
             written.push_str(&ref_start_filter(
                 &inputs,
                 &active,
@@ -1072,10 +1091,13 @@ impl Emitter<'_> {
         if held {
             let module = &program.modules[self.module];
             let registered = if (tracks_drops || filters_ref_start)
-                && module.declarations[index].test_owner.is_some()
-            {
-                // Test-local nodes of the same name share a display name.
-                // Their emitted helper namespaces keep the timer state distinct.
+                && (module.declarations[index].test_owner.is_some()
+                    || matches!(
+                        module.declarations[index].kind,
+                        hgl_analyser::DeclarationKind::Implementation(..)
+                    )) {
+                // Test-local nodes and operator candidates share a display name.
+                // Their emitted helper namespaces keep the state distinct.
                 format!("{}::{}.state", module.path, placed.structs)
             } else {
                 match readers {
@@ -1746,12 +1768,14 @@ fn prologue(
     text
 }
 
-/// Guard the first evaluation after `start()` for a node with an active `ref`
-/// parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial designations
-/// (including ordinary connections with no payload), active input ticks
-/// (including sampled inputs on branch entry), and due timers. Passive ticks
-/// alone do not qualify. Clearing the flag immediately keeps later active
-/// withdrawals.
+/// Guard the first evaluation in the node's start cycle for a node with an
+/// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
+/// designations (including ordinary connections with no payload), active input
+/// ticks (including sampled inputs on branch entry), and due timers. Passive
+/// ticks alone do not qualify. Scoping to `REF_START_TIME` keeps a delayed
+/// first evaluation (for example when node-wide validity blocked entry at
+/// start) from being suppressed, and clearing the flag immediately keeps later
+/// active withdrawals.
 fn ref_start_filter(
     inputs: &[usize],
     active: &[usize],
@@ -1782,24 +1806,30 @@ fn ref_start_filter(
     }
     let indent = INDENT.repeat(2);
     let inner = INDENT.repeat(3);
-    let (check, clear) = if has_kept {
+    let woke = wakes.join(" || ");
+    let (check, body_lines) = if has_kept {
         (
             format!("{KEPT}.{REF_START_PENDING}"),
-            format!("{KEPT}.{REF_START_PENDING} = false;"),
+            format!(
+                "{inner}{KEPT}.{REF_START_PENDING} = false;\n\
+                 {inner}if ({REF_START_NOW} == {KEPT}.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+            ),
         )
     } else {
         (
             format!("{STATE}.ref().{REF_START_PENDING}"),
-            format!("{STATE}.modify().{REF_START_PENDING} = false;"),
+            format!(
+                "{inner}state_type_& ref_start_ = {STATE}.modify();\n\
+                 {inner}ref_start_.{REF_START_PENDING} = false;\n\
+                 {inner}if ({REF_START_NOW} == ref_start_.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+            ),
         )
     };
     format!(
-        "{indent}// TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback.\n\
+        "{indent}// TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback in the start cycle.\n\
          {indent}if ({check})\n{indent}{{\n\
-         {inner}{clear}\n\
-         {inner}if (!({}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n\
-         {indent}}}\n",
-        wakes.join(" || ")
+         {body_lines}\
+         {indent}}}\n"
     )
 }
 
