@@ -1,5 +1,27 @@
 # CLI
 
+## Project roots
+
+With no roots, `check`, `test`, `build`, `run`, `doc` and `emit` search upward
+for the nearest `hgl.toml`. Giving a file or directory bypasses the search
+and all manifest checks (LIB-12). See the [generic stats example](../../examples/generic-stats/README.md).
+
+- Each manifest supplies its own `source` directories (LIB-6). Only `test`
+  adds the project's `tests` and libraries marked `test` in the lock.
+  A library contributes only its `source`.
+- Before source discovery, the CLI checks `hgl.lock` against both project
+  tables and each path library's dependencies (LIB-10). Projects with no
+  dependencies can omit the lock. A path entry uses the local directory.
+  Other entries use the locked commit in the library cache (LIB-11).
+  A stale or required but missing lock, or a missing tree, calls for
+  `hgl fetch`. Automatic fetching remains open (#1929).
+- A library requiring a later compiler stops the command unless
+  `--ignore-library-compiler` is given (FND-12, LIB-13). Project refusals
+  exit 2 and go to standard error even with `check --json`.
+- When the project omits `std`, an unresolved import of a `std` module
+  gets one hint to add the dependency (LIB-14). JSON reports carry it
+  in the diagnostic's notes. The `add` command remains open (#1927).
+
 ## Target commands
 
 The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `build`,

@@ -54,28 +54,7 @@ where
 /// entry gives it, and, in this slice, no `[dependencies]` of its own.
 fn check_tree(name: &str, tree: &Tree) -> Result<(), Error> {
     let manifest = &tree.manifest;
-    match &manifest.library {
-        None => {
-            return Err(Error::new(
-                &manifest.file,
-                Some("library"),
-                format!(
-                    "is missing: a library's manifest has a `[library]` table, and `{name}` is named"
-                ),
-            ));
-        }
-        Some(table) if table.name != name => {
-            return Err(Error::new(
-                &manifest.file,
-                Some("library.name"),
-                format!(
-                    "is `{}`, but it is named `{name}` where it is listed",
-                    table.name
-                ),
-            ));
-        }
-        Some(_) => {}
-    }
+    manifest.check_library_name(name)?;
     if !manifest.dependencies.is_empty() {
         return Err(Error::new(
             &manifest.file,
@@ -84,6 +63,35 @@ fn check_tree(name: &str, tree: &Tree) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+impl Manifest {
+    /// Checks the library's own name against its entry (LIB-2, LIB-7).
+    pub fn check_library_name(&self, name: &str) -> Result<(), Error> {
+        match &self.library {
+            None => {
+                return Err(Error::new(
+                    &self.file,
+                    Some("library"),
+                    format!(
+                        "is missing: a library's manifest has a `[library]` table, and `{name}` is named"
+                    ),
+                ));
+            }
+            Some(table) if table.name != name => {
+                return Err(Error::new(
+                    &self.file,
+                    Some("library.name"),
+                    format!(
+                        "is `{}`, but it is named `{name}` where it is listed",
+                        table.name
+                    ),
+                ));
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
 }
 
 /// The lock's source for one library.
