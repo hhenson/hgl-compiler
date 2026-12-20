@@ -30,7 +30,8 @@ use rowan::WalkEvent;
 use super::BodyStore;
 use super::origin::{Origin, OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{
-    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner,
+    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole,
+    ServiceConstruct, ServiceKind, SourceOwner,
 };
 use super::sites::{Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
@@ -110,6 +111,7 @@ impl Builder {
             fence_root: None,
             origins: Vec::new(),
             comments: Vec::new(),
+            services: Vec::new(),
         };
         self.files.push(header);
         self.owner_nodes.clear();
@@ -204,6 +206,7 @@ impl Builder {
         for event in root.preorder() {
             match event {
                 WalkEvent::Enter(node) => {
+                    self.note_service(file, &node);
                     // A copy of what the walk needs of the parent frame,
                     // so that the stack can change below.
                     let parent = stack
@@ -496,6 +499,59 @@ impl Builder {
     }
 }
 
+impl Builder {
+    /// Records `node` in its file's [`FileHeader::services`] when it is a
+    /// construct of the services chapter and stands in none recorded
+    /// before it: the walk is in preorder, so one that encloses it was.
+    fn note_service(&mut self, file: u32, node: &SyntaxNode) {
+        let Some(kind) = service_kind(node) else {
+            return;
+        };
+        let span = node.span();
+        let services = &mut self.files[file as usize].services;
+        let nested = services
+            .last()
+            .is_some_and(|outer| outer.span.start <= span.start && span.end <= outer.span.end);
+        if !nested {
+            services.push(ServiceConstruct { kind, span });
+        }
+    }
+}
+
+/// What `node` is of the services chapter's syntax, or `None`.
+fn service_kind(node: &SyntaxNode) -> Option<ServiceKind> {
+    use SyntaxKind as K;
+    Some(match node.kind() {
+        K::InterfaceDecl => ServiceKind::Interface,
+        K::AdaptorDecl => ServiceKind::Adaptor,
+        K::NativeAdaptorDecl => ServiceKind::NativeAdaptor,
+        K::BindStmt => ServiceKind::Bind,
+        K::InterfaceReference => ServiceKind::InterfaceReference,
+        K::AssignStmt if qualified_place(node) => ServiceKind::QualifiedAssignment,
+        _ => return None,
+    })
+}
+
+/// True when the place an assignment writes to begins with a qualified
+/// name: `market::ticks` and `market::wire.status`. EXPR-3's place has
+/// none; the parser reads one for an adaptor's `output_assignment` and
+/// `status_assignment` (SVC-10, SVC-49).
+fn qualified_place(assignment: &SyntaxNode) -> bool {
+    let mut place = assignment.first_child();
+    while let Some(node) = place {
+        match node.kind() {
+            SyntaxKind::MemberExpr | SyntaxKind::IndexExpr => place = node.first_child(),
+            SyntaxKind::NameExpr => {
+                return node
+                    .children()
+                    .any(|kid| kid.kind() == SyntaxKind::QualifiedName);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// The bytes of a node's first token, whatever its kind: the keyword a
 /// declaration starts with, or the documentation comment before it. An
 /// empty span at the node's start when it has no token.
@@ -764,6 +820,21 @@ impl Lower<'_> {
     /// A gap at `node`'s own origin holding its children, each lowered:
     /// what an `Error` node and a node the builder has no reading for
     /// give.
+    /// A construct of the services chapter, which the analyser does not
+    /// check yet (`crate::services`): a gap, with nothing under it
+    /// lowered, so that no pass reads into what it holds.
+    pub(super) fn unsupported(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        self.set(
+            id,
+            Term::Gap {
+                surviving: Vec::new(),
+            },
+        );
+        Use { term: id, at: site }
+    }
+
     pub(super) fn gap(&mut self, node: &SyntaxNode) -> Use {
         let site = self.origin(node);
         let id = self.reserve(site);

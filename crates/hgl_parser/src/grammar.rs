@@ -9,7 +9,8 @@
 //! * `types`: types;
 //! * `generics`: generic parameters and arguments, `requires` clauses;
 //! * `expressions`: expressions;
-//! * `statements`: blocks and statements.
+//! * `statements`: blocks and statements;
+//! * `services`: interfaces, adaptors and `bind`.
 //!
 //! Three habits are common to all of them:
 //!
@@ -27,6 +28,7 @@
 pub(crate) mod expressions;
 mod generics;
 mod items;
+mod services;
 mod statements;
 mod types;
 

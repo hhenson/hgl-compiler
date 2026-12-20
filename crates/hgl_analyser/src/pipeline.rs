@@ -17,7 +17,8 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, cycles, declare, declared, documentation, error_codes, forms, imports,
-    key_types, phases, read, resolve, selections, signatures, store_keys, test_candidates, values,
+    key_types, phases, read, resolve, selections, services, signatures, store_keys,
+    test_candidates, values,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -144,6 +145,8 @@ fn analyse_store(
     reports: Option<&values::Reports>,
 ) -> Program {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
+    // Services, stage 1a: what the parser reads and no pass checks yet.
+    services::unsupported(store, diagnostics);
     for module in &mut program.modules {
         declare::declare(module, store, omitted, diagnostics);
     }

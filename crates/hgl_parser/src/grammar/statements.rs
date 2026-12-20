@@ -346,12 +346,30 @@ impl Parser<'_> {
         }
     }
 
-    /// `place = IDENTIFIER, { index_suffix | member_suffix } ;`
+    /// `place = IDENTIFIER, { index_suffix | member_suffix } ;`, and the
+    /// left sides of an adaptor's `output_assignment` and
+    /// `status_assignment`:
     ///
-    /// Built from the same nodes as the expression it also is.
+    /// ```text
+    /// output_assignment = ( IDENTIFIER | qualified_name ), "=", expression ;
+    /// status_assignment = ( IDENTIFIER | qualified_name ), ".", member_name,
+    ///                     "=", expression ;
+    /// ```
+    ///
+    /// Built from the same nodes as the expression it also is. The three
+    /// share one tree, an `AssignStmt`: `ticks = x` is an
+    /// `output_assignment` or EXPR-3's `assignment` by what `ticks`
+    /// resolves to, and `wire.status = link` a `status_assignment` or an
+    /// `assignment` by what `wire` does (SVC-10 item 5, SVC-49 item 1),
+    /// which the analyser knows. A qualified name, `market::ticks = x`
+    /// and `market::wire.status = link`, is read here as well, and is a
+    /// `NameExpr` holding a `QualifiedName`, as in an expression; that
+    /// EXPR-3 has no such place is the analyser's to report.
     fn place(&mut self) {
         let mark = self.mark();
-        self.leaf(NameExpr);
+        self.start(NameExpr);
+        self.name();
+        self.finish();
         loop {
             match self.current() {
                 // LEX-27: as in an expression.

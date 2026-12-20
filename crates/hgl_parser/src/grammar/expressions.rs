@@ -979,7 +979,10 @@ impl Parser<'_> {
                 } else if mode == ArgMode::Delta {
                     parser.expected("a named argument");
                 }
-                if mode != ArgMode::Call || !parser.function_reference(RParen) {
+                // SVC-3a item 3: `map(quotes{path: "venue.b"}, symbols)`.
+                if mode != ArgMode::Call
+                    || !(parser.interface_reference(RParen) || parser.function_reference(RParen))
+                {
                     parser.expression();
                 }
                 parser.finish();

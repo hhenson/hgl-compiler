@@ -7,7 +7,7 @@
 parser: done
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators and candidates before its statements. Imports, native declarations, exports and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them), exports and declarations after statements reject.
 
 analyser: done
 
@@ -35,6 +35,10 @@ hgraph: partial
   return in a test.
 
 ## TST-3
+
+parser: done
+
+- A test's `bind` statements follow its declarations; one after another statement is read and reported (SVC-11).
 
 analyser: partial
 

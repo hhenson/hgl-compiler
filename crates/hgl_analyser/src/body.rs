@@ -60,7 +60,8 @@ pub mod written;
 
 pub(crate) use origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 pub(crate) use owner::{
-    Documented, FileHeader, ForbiddenWord, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
+    Documented, FileHeader, ForbiddenWord, ImportDescriptor, OwnerBody, OwnerId, OwnerRole,
+    ServiceKind, Slot,
 };
 pub(crate) use sites::{Site, TermKey};
 pub(crate) use terms::{Policy, Term, TermId, Use};
