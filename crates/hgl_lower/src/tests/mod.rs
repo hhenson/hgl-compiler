@@ -18,11 +18,12 @@ mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.
 ///
-/// Every file's line breaks are made `\n` first. Core's files come from the
-/// `spec/hgl_core` submodule, which this repository's `.gitattributes` does
-/// not reach, so a Windows checkout may hold them with CRLF. The goldens keep
-/// byte offsets and line numbers into those files, and a CRLF would shift
-/// every one of them (#2044).
+/// Every file's CRLF pairs are made `\n` first (a lone CR stays). Core's files
+/// come from the `spec/hgl_core` submodule, which this repository's
+/// `.gitattributes` does not reach, so a Windows checkout may hold them with
+/// CRLF. LEX-15 counts a CRLF as one line break, so line numbers hold, but the
+/// goldens keep byte offsets into those files and each CRLF would shift every
+/// later offset by a byte (#2044).
 fn program(files: &[(&str, &str)]) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
