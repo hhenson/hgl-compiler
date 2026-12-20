@@ -365,8 +365,12 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) 
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
     progress::begin(Phase::Lowering);
-    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
-    let output = hgl_hgraph::transpile(&lowered, &file_name, &mut unwritten);
+    // The lowered program holds every specialised body; it is dropped once
+    // transpiled, before the native build starts.
+    let output = {
+        let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
+        hgl_hgraph::transpile(&lowered, &file_name, &mut unwritten)
+    };
     let program = plan::Program::new(&output, Some(&prepared.report), &sources);
     let cases = program.tests.as_deref().unwrap_or_default();
     let chosen = match select_tests(cases, selection) {

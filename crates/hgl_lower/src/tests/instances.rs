@@ -872,3 +872,32 @@ test calls {
         alone.declared(module, identity).len()
     );
 }
+
+/// FN-17: [`crate::lower`] applies the limits it is given. A call that
+/// passes a function makes an instance under generous limits and none
+/// under tight ones, which decline it.
+#[test]
+fn lower_applies_the_limits_it_is_given() {
+    let program = crate::tests::program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => outer(identity, 1)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let outer = declaration(&program.modules[module], "outer");
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let generous = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let lowered = crate::lower(&program, generous, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(lowered.instances.declared(module, outer).len(), 1);
+    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, &mut diagnostics);
+    assert!(lowered.instances.declared(module, outer).is_empty());
+}

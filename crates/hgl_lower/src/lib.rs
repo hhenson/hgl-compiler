@@ -85,8 +85,13 @@ pub struct Lowered<'a> {
 /// Lowers `program` under a target's `limits` (FN-17).
 ///
 /// The analyser's monomorphisation pass makes the instances first and
-/// reports what it refuses to `diagnostics` (GEN-2); lowering then names
-/// them and collects the readers each needs.
+/// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
+/// lowering then names them and collects the readers each needs.
+///
+/// A request the limits decline (FN-17) is not in `diagnostics`: the
+/// instance is simply absent, and the target asks
+/// [`Instances::callable_limit`] which limit declined it where a call
+/// finds none, and reports it in its own terms.
 pub fn lower<'a>(
     program: &'a Program,
     limits: CallableLimits,
