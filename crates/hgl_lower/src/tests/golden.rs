@@ -5,7 +5,8 @@
 //! [`print::lowered`] writes it, then each statement of each graph of
 //! module `m`, lowered where it stands as a target's walk asks for it:
 //! [`selection::statement`] first, and [`wire::statement`] where that
-//! gives no step. The walk stops after a statement whose step takes
+//! gives no step. Each statement then binds what it binds on every path
+//! (`selection::bind_statement`, CTRL-10, CTRL-14). The walk stops after a statement whose step takes
 //! the statements after it. Lowering's checker runs on each of them
 //! ([`crate::check`]).
 //!
@@ -21,7 +22,7 @@
 use std::fmt::Write;
 use std::path::PathBuf;
 
-use hgl_analyser::hir::{Stmt, ValueCategory};
+use hgl_analyser::hir::ValueCategory;
 use hgl_analyser::{Detail, LocalKind, Phase, Program};
 use hgl_diagnostics::Diagnostics;
 
@@ -41,7 +42,12 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 6] = [
+const FIXTURES: [(&str, &str, &str); 7] = [
+    (
+        "bindings/m.hgl",
+        include_str!("fixtures/bindings/m.hgl"),
+        "bindings",
+    ),
     (
         "children/m.hgl",
         include_str!("fixtures/children/m.hgl"),
@@ -103,7 +109,7 @@ fn golden_of_each_fixture() {
 /// address or a hash order.
 #[test]
 fn the_printed_form_is_stable() {
-    let (path, text, _) = FIXTURES[4];
+    let (path, text, _) = FIXTURES[5];
     assert_eq!(printed(path, text), printed(path, text));
 }
 
@@ -209,15 +215,9 @@ fn places(
         if ends {
             break;
         }
-        if let Stmt::Declare {
-            local,
-            value: Some(_),
-        }
-        | Stmt::Assign { local, .. }
-        | Stmt::Inject { local, .. } = statement
-        {
-            bound.push(*local);
-        }
+        // CTRL-10, CTRL-14: what the statement binds on every path,
+        // including a first binding on each arm of a selection.
+        selection::bind_statement(program, &mut bound, statement);
     }
 }
 

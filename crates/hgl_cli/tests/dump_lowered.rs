@@ -50,3 +50,51 @@ fn a_rejected_program_is_not_lowered() {
     assert_eq!(text(&dumped.stdout), "");
     assert_ne!(dumped.status.code(), Some(0));
 }
+
+/// GEN-7: a program the analyser accepts and lowering rejects, for an
+/// instance only the target's pass finds faulty, prints nothing.
+#[test]
+fn a_program_lowering_rejects_prints_nothing() {
+    let root = scratch("lowered-instance-rejected");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors { \"order.floor\" }\n",
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
+            "const fn guard(x: Money) -> Money\n",
+            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "=> x\n",
+            "test guards_it {\n",
+            "    assert guard(Money(cents: 1)).cents == 1\n",
+            "}\n",
+        ),
+    );
+    // The analyser accepts it, as `hgl check` and the typed dump do.
+    let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
+    assert_eq!(text(&typed.stderr), "");
+    assert_eq!(typed.status.code(), Some(0));
+    // Lowering makes `summed<Money>`, whose body rejects (GEN-7, OPS-2).
+    let dumped = hgl(&["dump-lowered", &argument(&root)]);
+    let errors = text(&dumped.stderr);
+    assert!(
+        errors.contains("operator/operator.no_candidate"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("the instance's body rejects here"),
+        "{errors}"
+    );
+    assert_eq!(text(&dumped.stdout), "");
+    assert_ne!(dumped.status.code(), Some(0));
+}

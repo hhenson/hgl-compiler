@@ -867,8 +867,8 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 /// under the default target's limits (FN-17), and prints
 /// [`hgl_lower::print::lowered`] to standard output, the diagnostics to
 /// standard error, and exits as `check` does. A program with errors is
-/// not lowered. Graph bodies are not printed until lowering gives a
-/// whole graph (#1657).
+/// not lowered, and one lowering rejects (GEN-7) prints nothing. Graph
+/// bodies are not printed until lowering gives a whole graph (#1657).
 fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
     let Parsed {
         sources,
@@ -887,7 +887,9 @@ fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
     if !diagnostics.has_errors() {
         let limits = Target::default().driver().callable_limits();
         let lowered = hgl_lower::lower(&program, limits, &mut diagnostics);
-        print!("{}", hgl_lower::print::lowered(&lowered));
+        if !diagnostics.has_errors() {
+            print!("{}", hgl_lower::print::lowered(&lowered));
+        }
     }
     report(&sources, diagnostics)
 }

@@ -14,11 +14,18 @@
 //! * **One reader** (#1042 rule 3): a temp is taken exactly once, by a
 //!   later step of the same space or by the run's result.
 //! * **Operands exist**: a local is one of the body's, a temp was given
-//!   by an earlier step, and a held input is one of those supplied.
-//! * **Typed tree where #1657 leaves it**: [`Step::Hir`] stands only in
-//!   a selection's branch, a composition pass, or as the whole statement
-//!   [`selection::statement`] gives; [`Operand::Hir`] is only an
-//!   ordinary `if` or a block with statements awaiting the graph walk.
+//!   by an earlier step, and a held input is one of those supplied: the
+//!   caller's held inputs, or a child's, one for each input its parent
+//!   gives it (a capture's inputs, a map's callback slots, a
+//!   reduction's accumulator, member and captures). A child's boundary
+//!   numbers each of those once.
+//! * **Typed tree where #1657 leaves it**: [`Step::Hir`] stands only
+//!   before the lowered steps of a selection's branch or a composition
+//!   pass, or as a `for` that [`selection::statement`] leaves whole;
+//!   [`Operand::Hir`] is only an ordinary `if` or a block with
+//!   statements, awaiting the graph walk, that gives a connection.
+//! * **A selection's value**: one [`selection::value`] gives is `%0`,
+//!   taken once by the run around it.
 //!
 //! Lowering's entries call [`debug_run`] and its siblings, which check
 //! every run and child they give in a debug build and panic on a
@@ -27,13 +34,13 @@
 
 use std::fmt;
 
-use hgl_analyser::hir::ExprKind;
+use hgl_analyser::hir::{ExprKind, Stmt};
 
 use crate::each::{Each, Over};
 use crate::selection::{self, Graph, Output, Selection, Site, Step};
 use crate::wire::{
     self, Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Reduction, Run,
-    Selector, Unwritten, Wire, Wired,
+    Selector, Temp, Unwritten, Wire, Wired,
 };
 
 /// What a temp space may name, beyond the temps of its own steps.
@@ -75,6 +82,9 @@ pub enum Rule {
     NoLocal(usize),
     /// An operand names an input the caller does not supply.
     NoInput(usize),
+    /// A child graph's boundary does not number each input its parent
+    /// supplies exactly once ([`Captures`](crate::selection::Captures)).
+    Boundary,
     /// A typed-tree statement stands where a step is drawn (#1657).
     HirStep,
     /// A typed-tree operand is no form #1657 still leaves to the walk.
@@ -91,6 +101,7 @@ impl fmt::Display for Violation {
             Rule::NoTemp(temp) => format!("takes %{temp}, which no earlier step gives"),
             Rule::NoLocal(local) => format!("names local #{local}, which the body lacks"),
             Rule::NoInput(index) => format!("takes in#{index}, which is not supplied"),
+            Rule::Boundary => "has a child whose boundary is not its parent's inputs".to_string(),
             Rule::HirStep => "is a typed-tree statement where a step is drawn".to_string(),
             Rule::HirOperand => "is a typed-tree operand of no form left to the walk".to_string(),
         };
@@ -115,20 +126,35 @@ pub fn statement(statement: &wire::Statement, scope: Scope) -> Result<(), Vec<Vi
 }
 
 /// Checks a statement [`selection::statement`] gives. Its one step may
-/// be the typed-tree statement itself, for the walk to write.
+/// be a `for` statement of the typed tree, a loop lowering does not
+/// compose by passes (CTRL-7, CTRL-15; #1290), for the walk to write.
 pub fn lowered(lowered: &selection::Lowered, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
     if let selection::Lowered::Step { step, .. } = lowered {
-        let whole = matches!(step, Step::Hir(_));
-        checker.space("statement", std::slice::from_ref(step), &[], scope, whole);
+        let walked = matches!(step, Step::Hir(Stmt::For { .. }));
+        checker.space("statement", std::slice::from_ref(step), &[], scope, walked);
     }
     checker.finish()
 }
 
-/// Checks a selection [`selection::value`] gives: each branch's graph.
+/// Checks a selection [`selection::value`] gives: the one step of a
+/// run whose result is its `%0`, beside any locals it rebinds (CTRL-4),
+/// and each branch's graph.
 pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
+    checker.path.push("selection".to_string());
+    let mut space = Space {
+        scope,
+        written: vec![false],
+        reads: vec![0],
+        step: 0,
+    };
     checker.selection(selection, scope);
+    checker.give(&mut space, &selection.gives);
+    space.step = 1;
+    checker.operand(&mut space, &Operand::Temp { name: Temp(0) });
+    checker.unread(&space);
+    checker.path.pop();
     checker.finish()
 }
 
@@ -240,7 +266,8 @@ impl Checker {
     }
 
     /// Checks `steps` as one temp space whose `tail` operands take what
-    /// they give after the last step. `hir` allows [`Step::Hir`].
+    /// they give after the last step. `hir` allows [`Step::Hir`] before
+    /// the first lowered step, where the walk writes it first.
     fn space(&mut self, label: &str, steps: &[Step], tail: &[&Operand], scope: Scope, hir: bool) {
         self.path.push(label.to_string());
         let mut space = Space {
@@ -249,37 +276,55 @@ impl Checker {
             reads: vec![0; steps.len()],
             step: 0,
         };
+        // The walk writes only the typed-tree statements that lead a
+        // pass or a branch (`emit/graphs.rs`), so none may follow a step.
+        let mut leading = hir;
         for (index, step) in steps.iter().enumerate() {
             space.step = index;
-            if matches!(step, Step::Hir(_)) && !hir {
-                self.report(index, Rule::HirStep);
+            if matches!(step, Step::Hir(_)) {
+                if !leading {
+                    self.report(index, Rule::HirStep);
+                }
+            } else {
+                leading = false;
             }
             self.step(&mut space, step);
-            for output in outputs(step) {
-                let Output::Value { name, .. } = output else {
-                    continue;
-                };
-                let temp = name.0;
-                if temp as usize != index {
-                    self.report(index, Rule::Misnumbered(temp));
-                } else if space.written[index] {
-                    self.report(index, Rule::TwoWriters(temp));
-                } else {
-                    space.written[index] = true;
-                }
-            }
+            self.give(&mut space, outputs(step));
         }
         space.step = steps.len();
         for operand in tail {
             self.operand(&mut space, operand);
         }
-        for (temp, written) in space.written.iter().enumerate() {
-            if *written && space.reads[temp] == 0 {
-                let temp = u32::try_from(temp).expect("a run fits in a source file");
-                self.report(steps.len(), Rule::Unread(temp));
+        self.unread(&space);
+        self.path.pop();
+    }
+
+    /// The temps the step at `space.step` gives (#1042 rule 3).
+    fn give(&mut self, space: &mut Space, outputs: &[Output]) {
+        let index = space.step;
+        for output in outputs {
+            let Output::Value { name, .. } = output else {
+                continue;
+            };
+            let temp = name.0;
+            if temp as usize != index {
+                self.report(index, Rule::Misnumbered(temp));
+            } else if space.written[index] {
+                self.report(index, Rule::TwoWriters(temp));
+            } else {
+                space.written[index] = true;
             }
         }
-        self.path.pop();
+    }
+
+    /// Each temp of `space` given and never taken, blamed on its writer.
+    fn unread(&mut self, space: &Space) {
+        for (temp, written) in space.written.iter().enumerate() {
+            if *written && space.reads[temp] == 0 {
+                let name = u32::try_from(temp).expect("a run fits in a source file");
+                self.report(temp, Rule::Unread(name));
+            }
+        }
     }
 
     fn step(&mut self, space: &mut Space, step: &Step) {
@@ -336,9 +381,8 @@ impl Checker {
                 for input in &capture.inputs {
                     self.result(space, &input.from);
                 }
-                let inputs =
-                    capture.child.captures.inputs.len() + capture.child.captures.configured.len();
-                self.child(space, "child", &capture.child, inputs, false);
+                // ERR-7: the child takes each input that crosses the boundary.
+                self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
             Wired::Alias { of } | Wired::View { of, .. } => self.result(space, of),
@@ -368,8 +412,8 @@ impl Checker {
                 MapSource::Captured(from) => self.result(space, from),
             }
         }
-        let inputs = map.child.captures.inputs.len() + map.child.captures.configured.len();
-        self.child(space, "child", &map.child, inputs, false);
+        // MAP-9: the child takes one input for each callback slot.
+        self.child(space, "child", &map.child, map.inputs.len());
     }
 
     fn reduction(&mut self, space: &mut Space, reduction: &Reduction) {
@@ -378,9 +422,9 @@ impl Checker {
         for binding in &reduction.captures {
             self.binding(space, binding);
         }
-        let child = &reduction.child;
-        let inputs = child.captures.inputs.len() + child.captures.configured.len();
-        self.child(space, "child", child, inputs, false);
+        // RED-5, FN-14: the accumulator, the member, then each capture.
+        let inputs = 2 + reduction.captures.len();
+        self.child(space, "child", &reduction.child, inputs);
     }
 
     fn selection(&mut self, selection: &Selection, scope: Scope) {
@@ -405,14 +449,27 @@ impl Checker {
         self.path.pop();
     }
 
-    /// A child graph of the step at `space.step`, with its own temps.
-    fn child(&mut self, space: &Space, label: &str, graph: &Graph, inputs: usize, hir: bool) {
+    /// A child graph of the step at `space.step`, with its own temps,
+    /// given the `inputs` its parent supplies. Its boundary numbers each
+    /// of them once, as a connection or as configuration.
+    fn child(&mut self, space: &Space, label: &str, graph: &Graph, inputs: usize) {
+        let mut numbered: Vec<usize> = graph
+            .captures
+            .inputs
+            .iter()
+            .chain(&graph.captures.configured)
+            .copied()
+            .collect();
+        numbered.sort_unstable();
+        if !numbered.iter().copied().eq(0..inputs) {
+            self.report(space.step, Rule::Boundary);
+        }
         self.path.push(format!("step {}", space.step));
         let scope = Scope {
             inputs,
             ..space.scope
         };
-        self.graph(label, graph, scope, hir);
+        self.graph(label, graph, scope, false);
         self.path.pop();
     }
 
@@ -456,12 +513,14 @@ impl Checker {
                 self.report(at, Rule::NoInput(*index));
             }
             Operand::Hir { value } => {
-                // CTRL-1, CTRL-10: only these two forms await the graph walk.
-                let walked = match &value.kind {
-                    ExprKind::If { condition, .. } => !condition.is_connection(),
-                    ExprKind::Block { statements, .. } => !statements.is_empty(),
-                    _ => false,
-                };
+                // CTRL-1, CTRL-10: only these two forms await the graph
+                // walk, and only where they give a connection (FN-3).
+                let walked = value.is_connection()
+                    && match &value.kind {
+                        ExprKind::If { condition, .. } => !condition.is_connection(),
+                        ExprKind::Block { statements, .. } => !statements.is_empty(),
+                        _ => false,
+                    };
                 if !walked {
                     self.report(at, Rule::HirOperand);
                 }

@@ -2,12 +2,12 @@
 //! made wrong in one way breaks the rule for it (#1042, "What holds of
 //! them", rule 3; #1657).
 
-use hgl_analyser::hir::{Body, ValueCategory};
+use hgl_analyser::hir::{Body, ExprKind, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
-use crate::check::{self, Rule, Scope};
+use crate::check::{self, Rule, Scope, Violation};
 use crate::instances::{CallableLimits, Instances};
-use crate::selection::{Output, Site, Step};
+use crate::selection::{self, Output, Site, Step};
 use crate::wire::{self, Operand, Run, Temp, Wired, readers::Readers};
 
 use super::{body, program, returned, signature};
@@ -15,13 +15,16 @@ use super::{body, program, returned, signature};
 const SOURCE: &str = r#"module m
 fn echo(x: i64) -> i64 => x
 fn nested(a: i64, flag: bool) -> i64 => echo(if flag { a } else { a })
+fn ordinary(const flag: bool) -> i64 => echo(if flag { 1 } else { 2 })
 "#;
+const MAPPING: &str = include_str!("fixtures/mapping/m.hgl");
+const COMPREHENSION: &str = include_str!("fixtures/comprehension/m.hgl");
 
-/// The run of `nested`'s result, its site's scope and its body: a
-/// selection (`%0`) and the call that takes it (`%1`).
-fn lowered(program: &Program) -> (Run, Scope, &Body) {
-    let body = body(program, "m", "nested");
-    let signature = signature(program, "m", "nested");
+/// Calls `then` with the site of graph `name`'s body in module `m`,
+/// where a target's walk would lower its result, and that body.
+fn at<R>(program: &Program, name: &str, then: impl FnOnce(&Site, &Body) -> R) -> R {
+    let body = body(program, "m", name);
+    let signature = signature(program, "m", name);
     let instances = super::typed(
         program,
         CallableLimits {
@@ -39,12 +42,7 @@ fn lowered(program: &Program) -> (Run, Scope, &Body) {
             || body.locals[local].category == ValueCategory::Connection
     };
     let site = site(program, &instances, body, &bound, &is_connection, &readers);
-    let run = wire::value(&site, returned(body)).expect("the fixture lowers");
-    let scope = Scope {
-        locals: body.locals.len(),
-        inputs: 0,
-    };
-    (run, scope, body)
+    then(&site, body)
 }
 
 fn site<'a>(
@@ -67,7 +65,27 @@ fn site<'a>(
     }
 }
 
-/// The call's one input, which takes the selection's `%0`.
+/// The run of graph `name`'s result and the scope it was lowered in.
+fn lowered(program: &Program, name: &str) -> (Run, Scope) {
+    at(program, name, |site, body| {
+        let run = wire::value(site, returned(body)).expect("the fixture lowers");
+        let scope = Scope {
+            locals: body.locals.len(),
+            inputs: 0,
+        };
+        (run, scope)
+    })
+}
+
+/// The argument `echo` takes in a graph's `body`.
+fn argument(body: &Body) -> &hgl_analyser::hir::Expr {
+    let ExprKind::Call { arguments, .. } = &returned(body).kind else {
+        panic!("the graph returns a call");
+    };
+    &arguments[0].value
+}
+
+/// `nested`'s call of `echo`, whose one input takes the selection's `%0`.
 fn input(run: &mut Run) -> &mut Result<Operand, wire::Unwritten> {
     let Step::Wire(wire) = &mut run.steps[1] else {
         panic!("the call is a wire");
@@ -78,21 +96,29 @@ fn input(run: &mut Run) -> &mut Result<Operand, wire::Unwritten> {
     &mut call.inputs[0].from
 }
 
-/// The rules `run` breaks.
-fn broken(run: &Run, scope: Scope) -> Vec<Rule> {
-    check::run(run, scope)
+/// The rules broken, each with the path and step it is reported at.
+fn broken(checked: Result<(), Vec<Violation>>) -> Vec<(String, usize, Rule)> {
+    checked
         .err()
         .unwrap_or_default()
         .into_iter()
-        .map(|violation| violation.rule)
+        .map(|violation| (violation.path, violation.step, violation.rule))
         .collect()
+}
+
+fn run_broken(run: &Run, scope: Scope) -> Vec<(String, usize, Rule)> {
+    broken(check::run(run, scope))
+}
+
+fn located(path: &str, step: usize, rule: Rule) -> (String, usize, Rule) {
+    (path.to_string(), step, rule)
 }
 
 /// The run as lowering gives it breaks no rule.
 #[test]
 fn a_lowered_run_passes() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (run, scope, _) = lowered(&program);
+    let (run, scope) = lowered(&program, "nested");
     assert!(matches!(run.steps[..], [Step::Selection(_), Step::Wire(_)]));
     assert_eq!(check::run(&run, scope), Ok(()));
 }
@@ -101,7 +127,7 @@ fn a_lowered_run_passes() {
 #[test]
 fn a_temp_numbered_off_its_writer_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     let Step::Selection(selection) = &mut run.steps[0] else {
         panic!("a selection first");
     };
@@ -109,73 +135,185 @@ fn a_temp_numbered_off_its_writer_fails() {
         panic!("the selection gives a temp");
     };
     *name = Temp(1);
-    let rules = broken(&run, scope);
-    assert!(rules.contains(&Rule::Misnumbered(1)), "{rules:?}");
-    assert!(rules.contains(&Rule::NoTemp(0)), "{rules:?}");
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 0, Rule::Misnumbered(1)),
+            located("run", 1, Rule::NoTemp(0)),
+        ]
+    );
 }
 
 /// #1042 rule 3: one writer of a temp.
 #[test]
 fn a_temp_given_twice_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     let Step::Selection(selection) = &mut run.steps[0] else {
         panic!("a selection first");
     };
     let again = selection.gives[0].clone();
     selection.gives.push(again);
-    assert_eq!(broken(&run, scope), [Rule::TwoWriters(0)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [located("run", 0, Rule::TwoWriters(0))]
+    );
 }
 
-/// #1042 rule 3: a temp given is taken.
+/// #1042 rule 3: a temp given is taken. Its writer is blamed.
 #[test]
 fn a_temp_nothing_takes_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     run.result = Operand::Local { local: 0 };
-    assert_eq!(broken(&run, scope), [Rule::Unread(1)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [located("run", 1, Rule::Unread(1))]
+    );
 }
 
 /// #1042 rule 3: one reader of a temp.
 #[test]
 fn a_temp_taken_twice_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     run.result = Operand::Temp { name: Temp(0) };
-    assert_eq!(broken(&run, scope), [Rule::ReadTwice(0), Rule::Unread(1)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 2, Rule::ReadTwice(0)),
+            located("run", 1, Rule::Unread(1)),
+        ]
+    );
 }
 
 /// An operand names a temp an earlier step of its run gives.
 #[test]
 fn a_temp_no_earlier_step_gives_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     *input(&mut run) = Ok(Operand::Temp { name: Temp(1) });
-    assert_eq!(broken(&run, scope), [Rule::NoTemp(1), Rule::Unread(0)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 1, Rule::NoTemp(1)),
+            located("run", 0, Rule::Unread(0)),
+        ]
+    );
 }
 
 /// An operand names a local the body has.
 #[test]
 fn a_local_the_body_lacks_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     *input(&mut run) = Ok(Operand::Local {
         local: scope.locals,
     });
-    let rules = broken(&run, scope);
-    assert_eq!(rules, [Rule::NoLocal(scope.locals), Rule::Unread(0)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 1, Rule::NoLocal(scope.locals)),
+            located("run", 0, Rule::Unread(0)),
+        ]
+    );
 }
 
 /// An operand names an input its caller supplies (CEVAL-1, CRUN-8).
 #[test]
 fn an_input_not_supplied_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, _) = lowered(&program);
+    let (mut run, scope) = lowered(&program, "nested");
     *input(&mut run) = Ok(Operand::Input { index: 0 });
-    assert_eq!(broken(&run, scope), [Rule::NoInput(0), Rule::Unread(0)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 1, Rule::NoInput(0)),
+            located("run", 0, Rule::Unread(0)),
+        ]
+    );
     // The same run, called with one input held, names one that exists.
     let held = Scope { inputs: 1, ..scope };
-    assert_eq!(broken(&run, held), [Rule::Unread(0)]);
+    assert_eq!(run_broken(&run, held), [located("run", 0, Rule::Unread(0))]);
+}
+
+/// MAP-9: a map's child takes one input for each callback slot its
+/// parent supplies, and its boundary numbers each once. With the last
+/// slot gone, the child's `in#3` names nothing.
+#[test]
+fn a_child_input_its_parent_does_not_supply_fails() {
+    let program = program(&[("m.hgl", MAPPING)]);
+    let (mut run, scope) = lowered(&program, "chosen");
+    assert_eq!(check::run(&run, scope), Ok(()));
+    let Step::KeyedMap(map) = &mut run.steps[0] else {
+        panic!("a keyed map");
+    };
+    assert_eq!(map.inputs.len(), 4);
+    map.inputs.pop();
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 0, Rule::Boundary),
+            located("run/step 0/child", 0, Rule::NoInput(3)),
+        ]
+    );
+}
+
+/// RED-5, FN-14: a reduction's child takes the accumulator, the member
+/// and each capture; its boundary numbers exactly those.
+#[test]
+fn a_child_boundary_off_its_inputs_fails() {
+    let program = program(&[("m.hgl", MAPPING)]);
+    let (mut run, scope) = lowered(&program, "folded");
+    assert_eq!(check::run(&run, scope), Ok(()));
+    let reduction = run
+        .steps
+        .iter_mut()
+        .find_map(|step| match step {
+            Step::Reduction(reduction) => Some(reduction),
+            _ => None,
+        })
+        .expect("a reduction");
+    let mut captures = (*reduction.child.captures).clone();
+    captures.configured.push(captures.inputs[0]);
+    reduction.child.captures = std::rc::Rc::new(captures);
+    let rules: Vec<_> = run_broken(&run, scope).into_iter().map(|v| v.2).collect();
+    assert_eq!(rules, [Rule::Boundary]);
+}
+
+/// A selection [`selection::value`] gives is `%0`, given once, and the
+/// run around it takes it.
+#[test]
+fn a_selection_value_not_its_runs_one_temp_fails() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    at(&program, "nested", |site, body| {
+        let given = selection::value(site, argument(body))
+            .expect("an if over a connection")
+            .expect("it lowers");
+        let scope = Scope {
+            locals: body.locals.len(),
+            inputs: 0,
+        };
+        assert_eq!(check::selection(&given, scope), Ok(()));
+        let mut twice = given.clone();
+        twice.gives.push(twice.gives[0].clone());
+        assert_eq!(
+            broken(check::selection(&twice, scope)),
+            [located("selection", 0, Rule::TwoWriters(0))]
+        );
+        let mut renamed = given;
+        renamed.gives[0] = Output::Value {
+            name: Temp(1),
+            ty: renamed.gives[0].ty(&body.locals).clone(),
+        };
+        assert_eq!(
+            broken(check::selection(&renamed, scope)),
+            [
+                located("selection", 0, Rule::Misnumbered(1)),
+                located("selection", 1, Rule::NoTemp(0)),
+            ]
+        );
+    });
 }
 
 /// #1657: a typed-tree statement stands only where the walk still
@@ -183,9 +321,52 @@ fn an_input_not_supplied_fails() {
 #[test]
 fn a_typed_tree_step_in_a_run_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, body) = lowered(&program);
-    run.steps.push(Step::Hir(body.statements[0].clone()));
-    assert_eq!(broken(&run, scope), [Rule::HirStep]);
+    let (mut run, scope) = lowered(&program, "nested");
+    let statement = body(&program, "m", "nested").statements[0].clone();
+    run.steps.push(Step::Hir(statement));
+    assert_eq!(run_broken(&run, scope), [located("run", 2, Rule::HirStep)]);
+}
+
+/// #1657, EXPR-17: the walk writes a pass's typed-tree statements
+/// before its lowered steps, so one after them is lost.
+#[test]
+fn a_typed_tree_step_after_a_lowered_one_fails() {
+    let program = program(&[("m.hgl", COMPREHENSION)]);
+    let (mut run, scope) = lowered(&program, "constants");
+    assert_eq!(check::run(&run, scope), Ok(()));
+    let statement = body(&program, "m", "nested").statements[0].clone();
+    let Step::Each(each) = &mut run.steps[0] else {
+        panic!("the comprehension's passes");
+    };
+    assert!(!each.pass.is_empty());
+    each.pass.push(Step::Hir(statement));
+    let after = each.pass.len() - 1;
+    assert_eq!(
+        run_broken(&run, scope),
+        [located("run/step 0/pass", after, Rule::HirStep)]
+    );
+}
+
+/// #1290: the one statement [`selection::statement`] leaves whole is a
+/// `for` it does not compose by passes; any other fails.
+#[test]
+fn a_whole_typed_tree_statement_other_than_for_fails() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let body = body(&program, "m", "nested");
+    let statement = body.statements[0].clone();
+    assert!(!matches!(statement, Stmt::For { .. }));
+    let lowered = selection::Lowered::Step {
+        step: Step::Hir(statement),
+        ends: false,
+    };
+    let scope = Scope {
+        locals: body.locals.len(),
+        inputs: 0,
+    };
+    assert_eq!(
+        broken(check::lowered(&lowered, scope)),
+        [located("statement", 0, Rule::HirStep)]
+    );
 }
 
 /// #1657, CTRL-1, CTRL-10: a typed-tree operand is only an ordinary
@@ -193,21 +374,63 @@ fn a_typed_tree_step_in_a_run_fails() {
 #[test]
 fn a_typed_tree_operand_of_another_form_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, scope, body) = lowered(&program);
-    let value = returned(body).clone();
+    let (mut run, scope) = lowered(&program, "nested");
+    let value = returned(body(&program, "m", "nested")).clone();
     *input(&mut run) = Ok(Operand::Hir {
         value: Box::new(value),
     });
-    assert_eq!(broken(&run, scope), [Rule::HirOperand, Rule::Unread(0)]);
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 1, Rule::HirOperand),
+            located("run", 0, Rule::Unread(0)),
+        ]
+    );
 }
 
-/// In a debug build lowering's entries panic on a run that breaks a rule.
+/// #1657, FN-3: the walk is left an ordinary `if` only where it gives a
+/// connection; one that gives an ordinary value is a constant's.
 #[test]
-#[should_panic(expected = "lowering broke a rule of its values")]
+fn a_typed_tree_operand_giving_an_ordinary_value_fails() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let ordinary = argument(body(&program, "m", "ordinary")).clone();
+    assert!(matches!(ordinary.kind, ExprKind::If { .. }));
+    assert_eq!(ordinary.category, ValueCategory::Value);
+    let (mut run, scope) = lowered(&program, "nested");
+    *input(&mut run) = Ok(Operand::Hir {
+        value: Box::new(ordinary.clone()),
+    });
+    assert_eq!(
+        run_broken(&run, scope),
+        [
+            located("run", 1, Rule::HirOperand),
+            located("run", 0, Rule::Unread(0)),
+        ]
+    );
+    // The same `if`, giving a connection, is the walk's.
+    let mut connection = ordinary;
+    connection.category = ValueCategory::Connection;
+    *input(&mut run) = Ok(Operand::Hir {
+        value: Box::new(connection),
+    });
+    assert_eq!(
+        run_broken(&run, scope),
+        [located("run", 0, Rule::Unread(0))]
+    );
+}
+
+/// In a debug build lowering's entries panic on a run that breaks a
+/// rule. A release build checks nothing, so the call returns.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "lowering broke a rule of its values")
+)]
 fn the_debug_check_panics_on_a_broken_run() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let (mut run, _, body) = lowered(&program);
+    let (mut run, _) = lowered(&program, "nested");
     run.result = Operand::Local { local: 0 };
+    let body = body(&program, "m", "nested");
     let instances = Instances::default();
     let readers = Readers::default();
     let site = site(&program, &instances, body, &[], &|_| false, &readers);
