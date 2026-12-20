@@ -32,7 +32,12 @@ analyser: partial
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - Left: packs; temporal bodies
 
-transpiler: partial
+lowering: partial
+
+- Reads each instance the analyser made by its position and gives a target its name (`Instance::suffix`); a piece reaches the instances it calls (`hgl_lower::pieces`).
+- Left: a call, or a lifted call, of an instance that is not written is reported (`WIRE_INSTANCE`, `LIFT_INSTANCE`).
+
+hgraph: partial
 
 - Writes each demanded concrete value or temporal function instance and ordinary generic
   struct templates. Keeps references to instances in the declaring module.
@@ -88,7 +93,7 @@ analyser: partial
 - A private operator is used only in its own module. Importing one rejects with `import.private` (UNIT-3). A candidate in another module needs a binding to an exported operator or reports `impl.unknown_operator`.
 - A symbol call whose core identity is private rejects outside core with `operator.no_candidate`.
 
-transpiler: done
+hgraph: done
 
 - An HGL candidate has a separate name in its declaring module, using its declared parameter types and declaration identity (`emit::names::placed`). Its generic instances are named below that candidate's own namespace.
 
@@ -119,7 +124,7 @@ analyser: partial
 - Candidates take "the same parameter types" where each parameter the operator declares, supplied or omitted, and each pack's element types at the bound cardinality, an empty pack included, are the same, so the phase preference above applies to them, those that each declare their own generic pack too. An option only candidates declare, one two share by name included, is no parameter of the operator and is not compared (#434).
 - Left: an argument that is itself a call only its requested output selects
 
-transpiler: done
+hgraph: done
 
 - Named and symbol calls use the selected candidate's module, declaration and instance to name its value function or temporal wiring. C++ sees the selected candidate's own name (`emit::names::placed`).
 
@@ -247,7 +252,12 @@ analyser: partial
 - One projection (`specialized_members`) gives a struct with a pack its fields' types with the pack's in place, as `field_types(S)` has them: `Row<str, i64>`'s `tuple<str, ...Ts>` is `tuple<str, str, i64>`. A field read, a construction that writes the arguments (TYPE-5), a field left out, and a delta's construction and properties (TYPE-16) use it (#1689). A pack whose arguments a construction has not settled (`Row(cells: ...)`) has no known arity, so the fields that name it stay unknown and the others keep their types (EXPR-5); each tuple that names the pack is charged the sequence's combined weight against the type-size bound (GEN-10).
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
-transpiler: partial
+lowering: partial
+
+- Identifies a packed instance by its captured types and keys (`hgl_lower::instances`).
+- Left: an argument given to a pack that lowering cannot wire is reported (`WIRE_PACK`).
+
+hgraph: partial
 
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
@@ -346,11 +356,15 @@ analyser: partial
 - A rejection whose test left a candidate out as a repeat names the candidate and the requirements from its `requires` back to it, in order (`operator.no_candidate`, `requires.unmet`, each citing GEN-16 beside its own rule): `same(P(x: 1), P(x: 1))` names `same<T>` requiring `differ(P, P)`, whose candidate requires `same(P, P)`; `show([1, 2])` names `show<T>` requiring `show(list<i64>)`; `two(1)` names the three requirements in order. One with no repeat in its test gains no note, and a repeat through a `field_types` view, which counts, is not named
 - Left: a predicate, and the arrow rejected on one; a requirement checked where it is declared
 
-transpiler: partial
+lowering: partial
 
 - Lowers a generic instance's supplied answer to a named operator requirement to its
   resolved candidate. Instances with test-local answers are kept distinct even
   when the generic arguments are identical (TST-1).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
+
 - Left: An operator requirement left without an executable answer is reported. Function
   law predicates are settled by the analyser (GEN-18).
 
@@ -412,7 +426,11 @@ analyser: planned
 
 - Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
-transpiler: partial
+lowering: partial
+
+- A followed child at a known nonnegative position is independent of the list's length (`hgl_lower::wire::children`).
+
+hgraph: partial
 
 - For graph assignments to fields and tuple positions, the generated C++
   saves each parent once and writes back innermost first (GEN-21e.2–3, Core IDX-7).

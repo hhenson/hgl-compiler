@@ -14,7 +14,7 @@ optimiser: done
 
 - Splits a string append's `+` chain into ordered pieces where their reads are independent of the destination and evaluation order is preserved (EXPR-3).
 
-transpiler: partial
+hgraph: partial
 
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
@@ -35,7 +35,7 @@ analyser: partial
 - Left: The cold reader can leave a date computed through a call unevaluated.
   Calendar arithmetic checks its result's domain when it executes (#240).
 
-transpiler: partial
+hgraph: partial
 
 - Writes temporal scalar domains as distinct SDK value types, including civil time and
   zoned values, with provider-backed zone lookup. A supplied `timezone` or
@@ -50,7 +50,7 @@ analyser: partial
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
 
-transpiler: partial
+hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
   generic arguments, a last type pack among them (`template <class... Ts_>`, #1689).
@@ -82,7 +82,7 @@ analyser: partial
 - Once an inferred graph construction has concrete field types, its implied enum members, empty collections and null literals use those types, including in block tails (GEN-2, CTRL-10, TYPE-7, TYPE-14, EXPR-9).
 - A connection of `signal` or `signal?` given to a field of `T` or `T?` whose parameter it would decide, `Box(value: tick)`, rejects at that connection with `signal.position` (TYPE-12), in a keyed literal too; the parameter is then not known, and no other field is judged against it. Where the written generic arguments, the expected type or an earlier field decide the parameter, the signal is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance of a generic declaration that binds a parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
-transpiler: partial
+hgraph: partial
 
 - Constructs concrete structs by name and in argument order, using inherited defaults
   and implicit nulls.
@@ -99,7 +99,7 @@ analyser: partial
 
 - No struct inherits from itself; a struct holds itself only through a field that is optional, `Node?`, `atomic<Node?>` or `atomic<Node>?`, or that holds it only as elements of a collection that may be empty; the field's default is `null` or `[]`, and the structs below keep a null one; the field passes each generic parameter on whole, type and constant arguments alike (`Link<N>`, not `Link<N + 1>`); an abstract-typed field holds each descendant; a collection is admitted inside an `atomic<...>` only
 
-transpiler: partial
+hgraph: partial
 
 - Emits abstract parent values and accesses inherited fields through the concrete
   struct's generated implementation.
@@ -133,7 +133,7 @@ analyser: done
 - A construction from a constant that names a member is read as that member: a `switch` label, a `const` argument and a generic value argument take it as they take `Side.buy`
 - Core's `convert` candidates select explicit conversions to a member's name or number and from its number (OPS-4, OPS-7).
 
-transpiler: done
+hgraph: done
 
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
@@ -150,7 +150,7 @@ analyser: planned
 
 - Typing of `any`
 
-transpiler: planned
+hgraph: planned
 
 - The value representation for boxed `any` is pending.
 
@@ -168,7 +168,12 @@ analyser: partial
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.
 
-transpiler: partial
+lowering: partial
+
+- A struct field or a tuple position of a connection is a child step (`hgl_lower::wire::children`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Writes structural temporal lists, tuples, structs, sets and dictionaries, including
   atomic struct connections, and maps supported children to endpoints. An atomic
@@ -251,7 +256,12 @@ analyser: partial
   (#1046). A live
   local list extent can pass source checking (#929).
 
-transpiler: partial
+lowering: partial
+
+- A fixed list given to an unsized ordinary parameter gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Writes growing lists (`list<T>` and `list<T, unbounded>`) and fixed-size
   lists from size zero up, in value code and as connections. A zero-size fixed
@@ -279,7 +289,7 @@ analyser: partial
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
-transpiler: partial
+hgraph: partial
 
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
   with their analysed maximum and minimum, and emits their arrivals, reads and
@@ -320,7 +330,12 @@ analyser: done
 - A borrowed endpoint default is checked as an endpoint binding and rejects an ordinary value (TIME-9, UNIT-8).
 - A `signal` takes no default but `null` (`type.mismatch`). A hook gives it to an endpoint operation and reads its payload nowhere (`type.not_ordinary`), including from a constant-key pack entry whose type is supplied by an instance.
 
-transpiler: partial
+lowering: partial
+
+- A connection seen as a `signal` is a view step of the same publications (`hgl_lower::wire`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Maps a mode-marked node parameter or result to reference wiring while preserving the
   parameter's payload type in ordinary code. Endpoint arguments are borrowed by
@@ -353,7 +368,12 @@ analyser: partial
 - A conditional combines a null branch with an ordinary result to give `T?`,
   including when the binding leaves its type unwritten (CTRL-10).
 
-transpiler: partial
+lowering: partial
+
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::inputs`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Uses optionals for ordinary `T?`, preserves null in admitted collection types and
   compares a nullable value with its T. Writes nullable scalar and enum connections and
@@ -406,7 +426,7 @@ analyser: partial
 - A published scalar null takes the null branch. Invalidation and silence in
   `demo.nullable_branches` exercise separate observations (TIME-1, ERR-12).
 
-transpiler: partial
+hgraph: partial
 
 - Keeps null distinct from invalidity and silence in nullable scalar and enum
   connections. A supported bundle's absent optional field reads as null.
@@ -443,7 +463,7 @@ analyser: partial
 - A tuple's delta is written as a tuple of nullable entries. Even an empty
   constructor for that delta rejects with `delta.argument_name`.
 
-transpiler: partial
+hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
@@ -462,7 +482,7 @@ analyser: done
 - `tenor` is a scalar type of its own, and a tenor literal is one: its count of months and of days, or of business days, so `1Y` and `12M` are one value
 - Its operators are core's (TEN-1)
 
-transpiler: done
+hgraph: done
 
 - Uses the shared SDK tenor scalar and preserves its two forms and checked counts in
   emitted values.
@@ -494,7 +514,7 @@ analyser: partial
 - A cold query that reads a member of a constant, `type(L.items)`, also depends on the constants written in the type of each field it selects, through nested members and a parent's fields (TYPE-4), so a cycle through that field type rejects with `constant.cycle`. A list, dictionary or literal tuple index on the way selects the element type, so `type(L.boxes[0].items)` reads the type of `items` too (#1424). `type(L)` reads no field type (UNIT-13, #1415).
 - Left: Type-containing connections lack the proposed source rejection (#907); nested forbidden-delta diagnostics may duplicate or cascade (#908).
 
-transpiler: partial
+hgraph: partial
 
 - Emits ordinary Type values, equality, inequality, set elements and dictionary keys. Core's native conversion returns canonical diagnostic spelling (FMT-5). Queries in constants, parameter and field defaults, generic functions, node handlers and graph composition execute without evaluating the operand.
 - Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). Limits: a `str` is written with Rust's `Debug` escapes, which are not HGL's literal writer (U+0000 is `\0`, #1667), in the key and in the text.

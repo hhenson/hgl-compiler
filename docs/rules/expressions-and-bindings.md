@@ -22,7 +22,11 @@ analyser: partial
   calls use their fitted parameter types. FN-17 and GEN-7 record remaining callback
   and forwarded type-evidence limits.
 
-transpiler: partial
+lowering: partial
+
+- Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+
+hgraph: partial
 
 - Materializes arguments that can change state or fail in written order, before filling
   omitted defaults. Applies this to calls, constructors, lifted operands and entry
@@ -51,7 +55,12 @@ optimiser: done
 
 - Plans an in-place append for a local `str` variable with the built-in `+=` and splits independent string concatenation pieces (TYPE-1). An expression that can write the destination retains the compound assignment so the old place is read first.
 
-transpiler: partial
+lowering: partial
+
+- The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Emits immutable and mutable bindings, assignments to supported places, and copy-
   before-write where later mutation would otherwise change a held value.
@@ -102,14 +111,15 @@ analyser: partial
 - In a handler with manual validity, a leading `valid(input)` guards a read of
   that input on the right of `&&`. The reversed order reports `payload.unguarded`.
 
-transpiler: partial
+lowering: partial
+
+- Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
+
+hgraph: partial
 
 - Value code and hooks use short-circuit Boolean expressions in operand order, including
   guarding a payload read.
 - A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
-- The hgraph target declines a composed Boolean guard followed by an independent read
-  of that same nullable connection, including chains grouped with the same connective
-  (ERR-12). A temporal `if` supplies separate branches.
 
 ## EXPR-7
 
@@ -125,16 +135,8 @@ analyser: partial
 - Left: A bare type parameter can still be indexed without a requirement
   establishing a valid bracket base (GEN-7).
 
-transpiler: partial
+lowering: partial
 
-- Writes ordinary checked list and dictionary indexing, tuple and struct projection,
-  temporal child access, atomic struct projection, and keyed graph references.
-- Ordinary list reads and fixed-list child selections count a negative index
-  from the end. An ordinary list read or a live fixed-list index outside its
-  bounds fails with `value.index_out_of_range`.
-- A hook can read a guarded field or tuple position of a fixed-list child, and
-  a guarded nested dictionary entry through its selected child's endpoint.
-  The emitter reports an unresolved tuple position defensively.
 - A child of a fixed list at a connection-valued index in a graph is a node
   of its own that designates the child, which its reader follows as the index
   ticks (TIME-10).
@@ -146,6 +148,18 @@ transpiler: partial
   The emitted node counts negative positions from the current end and follows
   the child as the list changes. It designates no child while the list does
   not reach the position (GEN-21, TIME-10, TIME-1).
+- Left: another child of a connection is reported (`WIRE_CHILD`).
+
+hgraph: partial
+
+- Writes ordinary checked list and dictionary indexing, tuple and struct projection,
+  temporal child access, atomic struct projection, and keyed graph references.
+- Ordinary list reads and fixed-list child selections count a negative index
+  from the end. An ordinary list read or a live fixed-list index outside its
+  bounds fails with `value.index_out_of_range`.
+- A hook can read a guarded field or tuple position of a fixed-list child, and
+  a guarded nested dictionary entry through its selected child's endpoint.
+  The emitter reports an unresolved tuple position defensively.
 - Left: Reports a child of a growing list at a connection-valued index in a
   graph and other unsupported endpoint operations and projection forms.
   Compile-time rejection of an out-of-range constant fixed-list index is
@@ -161,7 +175,7 @@ analyser: done
 
 - A connection of `signal` or `signal?` as an entry of a tuple of which no type is expected, `(tick, bid)`, rejects at that entry with `signal.position` (TYPE-12); where a `tuple<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
-transpiler: partial
+hgraph: partial
 
 - Writes `()` and `tuple<>` as `std::tuple<>`, an hgraph `UnNamedTSB` of no fields, in values, collections, fields, nullables and call results.
 - Left: a trace or constant connection of `tuple<>` ([#1173](https://github.com/hhenson/hgl-compiler/issues/1173)).
@@ -187,11 +201,14 @@ analyser: partial
   trace and rejected in a timed trace or ordinary sequence (EXPR-8, TST-7).
 - A connection of `signal` or `signal?` as an entry of a list of which no element type is expected, `[tick, tick]`, rejects at each such entry with `signal.position` (TYPE-12), and the entries are not judged against one another; where a `list<...>` is expected it is `type.mismatch` (EXPR-5). From hgl_spec#359, ahead of the pin. Left: an instance that binds an entry's type parameter to `signal` (GEN-7, I11, [#1329](https://github.com/hhenson/hgl-compiler/issues/1329)).
 
-transpiler: done
+lowering: done
+
+- A fixed list literal of connections wires each entry in order to its own list position.
+
+hgraph: done
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
-- A fixed list literal of connections wires each entry in order to its own list position.
 - A set retains a member once if two value-dependent entries turn out to be equal.
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
@@ -228,7 +245,7 @@ analyser: partial
 
 ## EXPR-13
 
-transpiler: done
+hgraph: done
 
 - Preserves the order of operator operands and configuration when hoisting evaluations,
   and of eval configuration before target arguments and defaults.
@@ -241,7 +258,7 @@ analyser: done
 - An ordinary slot can receive a lifted input, including through a symbol's braces (FN-6). The selected declaration decides when candidates use the same option name in different slots.
 - An instance checks a configuration argument again if its category was unsettled at declaration (GEN-7). In a value function or hook it is a value of the invocation.
 
-transpiler: done
+hgraph: done
 
 - Holds numeric tolerances at graph construction. Lifts an ordinary connection such as `calendar` or `utc` as an input. Value and hook calls evaluate their configuration at invocation.
 
@@ -251,7 +268,12 @@ analyser: done
 
 - In a graph an assignment into a place of a `var` is read as one elsewhere is (EXPR-3), and is an assignment to the `var`: a connection stays one whatever its place is given, an ordinary value given a connection, indexed by one, or assigned in a branch selected at runtime is rejected (`binding.category`), and so is a `var` declared outside a loop that makes one child for each member (local `loop.carried`, #373)
 
-transpiler: partial
+lowering: partial
+
+- A declaration introduces storage and an assignment reuses it; assigning a field or a constant position keeps every other member of the previous connection (`hgl_lower::wire`, `wire::children`).
+- Left: an assignment to another part of a connection is reported (`WIRE_PLACE`).
+
+hgraph: partial
 
 - C++: a field of a struct or a constant position of a tuple of a `var`
   connection, at any depth, rebinds the `var` to a structural port of its other
@@ -271,7 +293,11 @@ analyser: done
 
 - A range binds one `i64` in each pass. A live connection cannot supply a bound in composition.
 
-transpiler: done
+lowering: done
+
+- A composition loop's passes over an ordinary half-open range (`hgl_lower::each`).
+
+hgraph: done
 
 - Evaluates both bounds once in order and visits the increasing values before the exclusive end. A graph composes its passes while it is built.
 
@@ -295,15 +321,20 @@ analyser: partial
 - Over a connection of `list<T>` the loop keeps `list.size` until CTRL-15's `for.sequence` (`#1290`).
 - Left: a range whose bounds are known only when building the graph keeps `list.size`; EXPR-17 lists only collections and calls among such iterables. Constants the constant reader cannot evaluate also keep `list.size`.
 
-transpiler: partial
+lowering: partial
 
 - Builds growing and fixed ordinary lists. Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
-- Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
 - Left: the connected `list<T>` a loop gives over a count known only when building the graph. It is not written yet, with the text of a `list<T>` written out of connections (EXPR-9, `#1327`).
+- Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
+
+hgraph: partial
+
+- Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
 - Cold constant initializers and field defaults keep their comprehension bindings. The target visits the source's extent and checks the count before constructing a fixed result.
 - At zero passes a constant publishes the empty temporal list once (TIME-7).
+- Left: the forms the `lowering` entry reports.
 
 ## EXPR-18
 
@@ -316,7 +347,11 @@ analyser: partial
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
 - Left: compound assignment operator identity binding, `var` endpoint calls, and evaluation order (`#1051`).
 
-transpiler: partial
+lowering: partial
+
+- The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
+
+hgraph: partial
 
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
@@ -392,19 +427,19 @@ analyser: planned
 
 - Proposed: checks key, member and position types in delta constructors at compile time.
 
-transpiler: planned
+hgraph: planned
 
 - Proposed: resolves duplicate keys or members at publication as EXPR-9 does, without checking at publication.
 
 ## EXPR-30
 
-transpiler: planned
+hgraph: planned
 
 - Proposed: evaluates delta constructor construction and payload in written order.
 
 ## EXPR-31
 
-transpiler: planned
+hgraph: planned
 
 - Proposed: delta constructor construction and payload evaluation retain independent values.
 
@@ -420,6 +455,6 @@ analyser: planned
 
 - Lowers a set or dictionary literal with a connection entry or key to a call of core's `make_set_` or `make_dict_` (#1597).
 
-transpiler: planned
+hgraph: planned
 
 - Emits lifted set and dictionary construction through `make_set_` and `make_dict_` (#1597).

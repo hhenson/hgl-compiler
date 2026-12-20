@@ -84,7 +84,11 @@ lexer: done
 
 - Zone name source form
 
-transpiler: done
+lowering: done
+
+- Says where building a graph can check a literal that can fail, so that its child graph is composed where it is selected (`hgl_lower::graphs`).
+
+hgraph: done
 
 - Emits a literal's exact zone name for provider lookup. A zoned datetime with a written
   offset checks it against the zone at that instant.
