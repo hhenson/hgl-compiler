@@ -397,7 +397,7 @@ pub(crate) struct Index(pub(crate) Vec<(OwnerId, u32, usize)>);
 
 /// A call of an operator, in the body of a generic declaration, that
 /// an applicable generic candidate or a stated membership authorises.
-/// Each instance selects its own with its types ([`Typer::select_per_instance`];
+/// Each instance selects its own with its types (`values::Typer::select_per_instance`;
 /// GEN-3, GEN-7: "Each instance then selects its own candidate").
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Selecting {
@@ -416,13 +416,13 @@ pub(crate) struct Selecting {
     /// one, and the value the generic body reads it as.
     pub(crate) arguments: Vec<Given>,
     /// The output the call asks of a candidate in the generic body
-    /// ([`Wanted::place`]).
+    /// (`values::candidates::Wanted::place`).
     pub(crate) place: Option<Type>,
     /// What the operator's own requirement admits for its result there
-    /// ([`Wanted::among`]).
+    /// (`values::candidates::Wanted::among`).
     pub(crate) among: Option<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result ([`Wanted::explicit_result`]).
+    /// result (`values::candidates::Wanted::explicit_result`).
     pub(crate) explicit_result: bool,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).
@@ -470,7 +470,7 @@ pub(crate) struct Given {
     /// GEN-6: a synthetic tie witness has no written argument.
     pub(crate) node: Option<SourceUse>,
     /// True when it is read as the type of the parameter it is given
-    /// to: see [`typed_by_place`].
+    /// to: see `values::candidates::typed_by_place`.
     pub(crate) by_place: bool,
     /// FN-17: read this static argument against the candidate's template.
     pub(crate) by_function: bool,
