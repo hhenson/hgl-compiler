@@ -7,6 +7,11 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
+The one entry is `lower(program, limits, diagnostics) -> Lowered`. The
+limits are the target's (FN-17); a target's driver supplies them. `Lowered`
+(`#[non_exhaustive]`) holds the program, its `Instances` and its `Readers`.
+A transpiler takes a `&Lowered` and makes neither itself.
+
 | Module | What it decides | Rules |
 | --- | --- | --- |
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
