@@ -112,7 +112,8 @@ impl Emitter<'_> {
         // integration test's `run` gives its mode.
         let configured_run = plan.bounds.configured();
         let mut bounds = if configured_run {
-            self.run_bounds(scope, &plan.bounds, plan.at)
+            let inherited = plan.bounds.inherited.map(|local| scope.local(local));
+            self.run_bounds(scope, &plan.bounds, inherited, plan.at)
         } else {
             "{}".to_string()
         };

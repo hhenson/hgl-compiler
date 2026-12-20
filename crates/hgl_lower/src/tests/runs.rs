@@ -12,8 +12,9 @@ use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
 use crate::runs::{Given, Mode, RunPlan, Runs};
+use crate::selection::Step;
 use crate::wire::readers::Readers;
-use crate::wire::{Operand, Unwritten};
+use crate::wire::{Operand, Unwritten, Wire, Wired};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
@@ -197,6 +198,52 @@ fn an_application_has_the_plan_of_its_run_statement() {
     // A module with no run statement has no application's plan.
     let core = program.core().expect("core");
     assert!(lowered.runs.application(core).is_none());
+}
+
+/// RUN-1, NATIVE-1, NATIVE-7: an application's native entry is wired as
+/// a temporal call, never lifted: with no provider's body it is refused
+/// in its place (`WIRE_NATIVE`), after its arguments are held, each of
+/// which may fail (EXPR-2). Its inputs go untaken, which the checker
+/// allows of a refused call.
+#[test]
+fn an_applications_native_entry_is_a_held_call() {
+    let source = concat!(
+        "application m\n",
+        "const divisor: i64 = 2\n",
+        "native fn source(const a: i64, const b: i64) -> i64\n",
+        "eval source(a: 6 // divisor, b: 7 // divisor)\n",
+    );
+    let program = program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let (module, unit) = program
+        .modules
+        .iter()
+        .enumerate()
+        .find(|(_, unit)| unit.path == "m")
+        .expect("module m");
+    let run = unit.run_body.as_ref().expect("a run statement");
+    let plan = lowered
+        .runs
+        .application(module)
+        .expect("a plan")
+        .as_ref()
+        .expect("a run");
+    assert!(plan.sequenced);
+    assert_eq!(plan.given.len(), 2);
+    let call = plan.call.as_ref().expect("a run");
+    assert!(
+        matches!(
+            call.steps.as_slice(),
+            [Step::Wire(Wire {
+                what: Wired::Alias { of: Err(refused), .. },
+                ..
+            })] if refused.reason.name == reasons::WIRE_NATIVE.name
+        ),
+        "{}",
+        Printer::new(&program).plan(&Ok(plan.clone()))
+    );
+    assert!(check::plan(plan, run.locals.len()).is_ok());
 }
 
 /// The plan of the first eval of the fixture's test `written`.

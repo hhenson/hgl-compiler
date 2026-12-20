@@ -355,6 +355,7 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
             inputs: &wiring.inputs,
             result: wiring.result,
             compared: true,
+            temporal: false,
         },
     )
 }
@@ -384,6 +385,9 @@ fn application(site: &Site, run: &hgl_analyser::hir::Run) -> Result<RunPlan, Unw
             inputs: &[],
             result: run_result(site.program, run),
             compared: false,
+            // RUN-1: "a run statement's call is of an entry", a temporal
+            // function, native or not: its call is held, never lifted.
+            temporal: true,
         },
     )
 }
@@ -406,6 +410,11 @@ struct Part<'a> {
     result: Option<Type>,
     /// True where the result is compared with a trace (TST-5).
     compared: bool,
+    /// True where the target is known to be temporal whatever its
+    /// declaration: an application's entry (RUN-1), a native one
+    /// among them (NATIVE-1). Else only a temporal `fn` is wired as a
+    /// held call, and a value function is lifted (TST-5).
+    temporal: bool,
 }
 
 /// The plan of the run `part` describes, at `site`.
@@ -420,6 +429,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         inputs,
         result,
         compared,
+        temporal: entry,
     } = part;
     let ExprKind::Call {
         callee, arguments, ..
@@ -433,10 +443,11 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             _ => None,
         }
     });
-    let temporal = callee.declaration().is_some_and(|(module, declaration)| {
-        program.modules[module].declarations[declaration].kind
-            == DeclarationKind::Function(Role::Temporal)
-    });
+    let temporal = entry
+        || callee.declaration().is_some_and(|(module, declaration)| {
+            program.modules[module].declarations[declaration].kind
+                == DeclarationKind::Function(Role::Temporal)
+        });
     // The defaults of the `const` parameters the call leaves out, which
     // are evaluated after the arguments written (EXPR-2); of a value
     // function, which is lifted, of every parameter it leaves out, which

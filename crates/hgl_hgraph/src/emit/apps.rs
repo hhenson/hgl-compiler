@@ -86,6 +86,9 @@ impl Emitter<'_> {
         // the order written, by value code "read as a constant's is ...
         // with no parameter in scope".
         let mut text = format!("{INDENT}::{library}::application::Store {SET};\n");
+        // The C++ name of the application's `run_config`, where it
+        // injects one, as the store's statements bind it.
+        let mut configured: Option<String> = None;
         if let Some(store) = &declared.store_body {
             let mut setting = Scope::cold(program, store);
             for statement in &store.statements {
@@ -110,6 +113,7 @@ impl Emitter<'_> {
                             Some(directive) => text.push_str(&super::stamped(&directive, &held)),
                             None => text.push_str(&held),
                         }
+                        configured = Some(name);
                     }
                     Stmt::Inject { local, .. } => text.push_str(&format!(
                         "{INDENT}[[maybe_unused]] const ::{library}::GlobalState {}{{{SET}.view()}};\n",
@@ -203,7 +207,15 @@ impl Emitter<'_> {
         // RUN-6, CRUN-2: the bounds of the configuration supplied, every
         // field of the application's `run_config` (`lifecycle`).
         let bounds = if plan.bounds.configured() {
-            self.run_bounds(&mut scope, &plan.bounds, plan.at)
+            // The plan names the run statement's own `run_config` local;
+            // its C++ binding is the store's, named where the store's
+            // statements bind it (a comprehension there may bind the name
+            // first, and the store's name is then another).
+            let inherited = plan
+                .bounds
+                .inherited
+                .map(|local| configured.clone().unwrap_or_else(|| scope.local(local)));
+            self.run_bounds(&mut scope, &plan.bounds, inherited, plan.at)
         } else {
             format!("{testing}::Bounds{{}}")
         };
