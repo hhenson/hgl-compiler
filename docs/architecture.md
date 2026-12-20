@@ -19,8 +19,8 @@ syntax tree ---------> formatter (planned) ---------> source text
 analysed program ----> error reporting (`check`)
     |            ----> hgl_doc ----> HTML reference or JSON model (`doc`)
     |  hgl_lower (lowering and optimisation)
-analysed program, lowering facts, and optimisation plans
-    |  one transpiler per target (`hgl_hgraph`)
+`Lowered`: the analysed program, its instances, and the facts of lowering
+    |  one transpiler per target (`hgl_hgraph`), which takes the `Lowered`
 target output
 ```
 
@@ -50,7 +50,7 @@ Rules for every stage:
 | `hgl_build_tool` | Workspace commands for the Core conformance gate, release packaging and checks | implemented |
 | formatter | Syntax tree to source text | planned |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
-| `hgl_lower` | Lowering and optimisation of the analysed program | see [Lowering](architecture/lowering.md) |
+| `hgl_lower` | Lowering and optimisation of the analysed program into one `Lowered` value | see [Lowering](architecture/lowering.md) |
 | `hgl_hgraph` | The hgraph target emits C++ against hgraph's C++ API | in part: core's cases except those its list names; see [hgraph](architecture/hgraph.md) |
 | `hgl_hgraph_driver` | Drives the emitter and owns the SDK, native builds, cleanup, and execution | see [The build driver](architecture/hgraph.md#the-build-driver) |
 
@@ -125,6 +125,12 @@ none. `--target` takes no other value. `--target unknown` is a usage
 error, `error: invalid value 'unknown'
 for '--target <TARGET>'` with the values it takes, status 2, and nothing
 is read.
+
+`hgl_lower::lower(program, limits, diagnostics)` makes one `Lowered` from
+the analysed program under the target's callable limits (FN-17), and a
+transpiler takes it in place of the program. A target's driver makes it
+and hands it over; the transpiler does not make instances or readers
+itself.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category

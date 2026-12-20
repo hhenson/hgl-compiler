@@ -16,6 +16,9 @@
 //! It reads only the analysed program (`hgl_analyser`) and the
 //! diagnostics model (`hgl_diagnostics`), and depends on no target.
 //!
+//! [`lower`] is the one entry: it makes a [`Lowered`], which a
+//! transpiler takes in place of the analysed program.
+//!
 //! * [`copies`]: where a value is copied, and which structs are values
 //!   (the owner's rule on the compiler's issue 151; FN-13, FN-15);
 //! * [`instances`]: which instances of generic declarations a program
@@ -52,6 +55,52 @@ pub mod reasons;
 pub mod selection;
 pub mod types;
 pub mod wire;
+
+use hgl_analyser::{CallableLimits, Program};
+use hgl_diagnostics::Diagnostics;
+
+use crate::instances::Instances;
+use crate::wire::readers::Readers;
+
+/// What lowering makes of an analysed program: the one value a
+/// transpiler takes (#1942).
+///
+/// It holds the program, the instances the program asks for under a
+/// target's limits, and the input variants its nodes are read with. A
+/// transpiler reads them and asks the other [`hgl_lower`](crate) passes
+/// what it needs; it does not make them itself.
+///
+/// The struct is `#[non_exhaustive]`: only [`lower`] makes one, and a
+/// field added later breaks no reader.
+#[non_exhaustive]
+pub struct Lowered<'a> {
+    /// The analysed program, as the analyser handed it over.
+    pub program: &'a Program,
+    /// The instances of generic declarations the program asks for (GEN-2).
+    pub instances: Instances,
+    /// The input variants the program's nodes are read with (ERR-12, ERR-15).
+    pub readers: Readers,
+}
+
+/// Lowers `program` under a target's `limits` (FN-17).
+///
+/// The analyser's monomorphisation pass makes the instances first and
+/// reports what it refuses to `diagnostics` (GEN-2); lowering then names
+/// them and collects the readers each needs.
+pub fn lower<'a>(
+    program: &'a Program,
+    limits: CallableLimits,
+    diagnostics: &mut Diagnostics,
+) -> Lowered<'a> {
+    let made = hgl_analyser::monomorphise(program, limits, diagnostics);
+    let instances = Instances::of(program, made);
+    let readers = Readers::of(program, &instances);
+    Lowered {
+        program,
+        instances,
+        readers,
+    }
+}
 
 #[cfg(test)]
 mod tests;

@@ -483,6 +483,7 @@ dependencies = [
  "hgl_diagnostics",
  "hgl_driver",
  "hgl_hgraph",
+ "hgl_lower",
  "hgl_runner",
  "hgl_source",
  "nix",

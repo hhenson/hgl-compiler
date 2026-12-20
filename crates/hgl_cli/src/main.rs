@@ -868,8 +868,8 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
 fn concrete_instances(program: &Program) -> String {
     let mut reports = Diagnostics::new();
     let limits = Target::default().driver().callable_limits();
-    let made = hgl_analyser::monomorphise(program, limits, &mut reports);
-    let instances = hgl_lower::instances::Instances::of(program, made);
+    let lowered = hgl_lower::lower(program, limits, &mut reports);
+    let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
         let mut number = 0;
