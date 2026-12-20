@@ -14,7 +14,7 @@ analyser: done
 - It gives no configuration (RUN-6)
 - The typed statement is `Module::run_body`
 
-transpiler: partial
+hgraph: partial
 
 - Emits an application entry calling its temporal target, binding ordinary arguments and
   recording its result.
@@ -39,14 +39,14 @@ analyser: done
 - Placement is judged where the typer does not read the form: a local's initializer when the parser left the local unnamed, and what a rejected `eval` or `run` holds, each at its word. A test's own blocks keep their forms; an anonymous function in either is outside them
 - A run statement in a module is UNIT-14's
 
-transpiler: done
+hgraph: done
 
 - Chooses simulation or real-time execution as written, records the result and supports
   stopping a real-time application through its host.
 
 ## RUN-4
 
-transpiler: done
+hgraph: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
   Construction, start, evaluation and stop failures retain their phase, and
@@ -58,7 +58,7 @@ optimiser: planned
 
 - No pass changes an observable trace, effect, failure or cleanup
 
-transpiler: planned
+hgraph: planned
 
 - Comparison with another execution strategy awaits a second target.
 
@@ -82,7 +82,7 @@ driver: done
 - `hgl run --config FIELD=VALUE` is what starts an application: a field it gives takes the place of the application's default, an `end` takes out a default `length` and a `length` a default `end` (RUN-2)
 - `hgl test` supplies nothing to an integration test's `run_config`: its defaults stand
 
-transpiler: done
+hgraph: done
 
 - Emits supplied and inherited `run_config` fields for evals, integration tests and
   applications in source order. Unknown configuration fields have a defensive report.
