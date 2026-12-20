@@ -1,5 +1,5 @@
 # The SDK stamps every reader of an SDK's hgl-sdk.txt is tested against
-# (hgl-compiler#1775, #1801, #1802): the runtime library's CMake, the
+# (hgl-compiler#1775, #1801, #1802, #1803): the runtime library's CMake, the
 # packaging guard and provisioning reuse of scripts/hgraph-dependencies.sh,
 # the release audit, and hgl's SDK selection.
 #
@@ -64,6 +64,7 @@ arrow      | Release | arrow-blank-later        | tag={tag}\ncommit={commit}\nar
 arrow      | Release | no-arrow                 | tag={tag}\ncommit={commit}\n
 
 build-type | Debug   | release-as-debug         | tag={tag}\ncommit={commit}\narrow=off\n
+build-type | Release | explicit-release         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Release\n
 build-type | Release | debug-as-release         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\n
 build-type | Debug   | build-type-twice         | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\nbuild-type=Release\n
 build-type | Debug   | build-type-blank-later   | tag={tag}\ncommit={commit}\narrow=off\nbuild-type=Debug\nbuild-type=\n

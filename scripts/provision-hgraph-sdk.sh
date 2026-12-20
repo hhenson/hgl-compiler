@@ -174,9 +174,6 @@ main() {
         Release | Debug) ;;
         *) fail "HGL_HGRAPH_BUILD_TYPE is $build_type: it is Release or Debug" ;;
     esac
-    # A Release build's stamp has no such line, as before there was a choice.
-    local build_stamp=
-    [[ $build_type == Release ]] || build_stamp="build-type=$build_type"
 
     # The commit the tag is locked to, and the git tree of its files, where
     # this checkout pins the tag.
@@ -213,7 +210,7 @@ main() {
         [[ $(stamp_field "$stamp" arrow || true) == "${CONFIGURATION#arrow=}" ]] &&
         [[ $(stamp_field "$stamp" dependencies || true) == "$deps" ]] &&
         [[ $(sed -n '/^install-rpath=/p' "$stamp") == "$rpath_stamp" ]] &&
-        [[ $(sed -n '/^build-type=/p' "$stamp") == "$build_stamp" ]]; then
+        stamp_matches_build "$stamp" "$build_type"; then
         say "$dir already holds hgraph $tag's SDK"
         return 0
     fi
@@ -392,8 +389,8 @@ main() {
     if [[ -n ${HGL_HGRAPH_INSTALL_RPATH:-} ]]; then
         printf 'install-rpath=%s\n' "$HGL_HGRAPH_INSTALL_RPATH" >>"$stamp"
     fi
-    if [[ -n $build_stamp ]]; then
-        printf '%s\n' "$build_stamp" >>"$stamp"
+    if [[ $build_type != Release ]]; then
+        printf 'build-type=%s\n' "$build_type" >>"$stamp"
     fi
     say "installed hgraph $tag's SDK into $dir in $((SECONDS - started)) s"
 }

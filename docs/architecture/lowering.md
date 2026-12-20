@@ -47,3 +47,54 @@ requires is the call of its candidate and what it gives is settled.
 A lifted call's arguments that are connections are its node's inputs,
 and the rest its configuration. The targets read them (compiler issue
 270).
+
+## Printed form, checker and goldens
+
+Two more modules decide nothing. They let a test, or a second emitter, read
+what lowering gives without a target (#1949, #1942 stage 1).
+
+- `print` writes deterministic text. `print::lowered` writes each
+  instance by module, declaration and suffix, with its key, suffix and
+  signature, then each reader variant. `print::Printer` writes a `Run`,
+  a statement, a `Selection` and the steps inside them, one line per
+  step. A temp is `%n`, a local is `name#n` and a held input is `in#n`.
+  A value of the typed tree is `[k]` on the line, and its text follows
+  the line as `hgl_analyser::dump_payload` lays it out. Nothing printed
+  is an address or a hash order.
+- `check` checks what #1042 says holds of these values, in each temp
+  space (a run, a child graph, a pass). A temp's number is its writer's
+  position, and one later step or the run's result takes it. A local,
+  temp or held input an operand names exists. A child's inputs are
+  those its parent gives: a capture's inputs, a map's callback slots, or
+  a reduction's accumulator, member and captures. The child's boundary
+  numbers each of them once. A selection `selection::value` gives is
+  `%0`, which the run around it takes. `Step::Hir` stands only before
+  the lowered steps of a selection's branch or a composition pass, or
+  as a `for` that `selection::statement` leaves whole. `Operand::Hir`
+  is only an ordinary `if` or a block with statements that gives a
+  connection (#1657). In a debug build `wire::value`,
+  `wire::connection`, `wire::held_call`, `wire::statement`,
+  `wire::lifted`, `selection::statement` and `selection::value` check
+  what they give, and panic on a broken rule. So `cargo test
+  --workspace` checks every run that its fixtures and goldens lower. A
+  release build checks nothing. `tests/check.rs` breaks each rule once.
+
+The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
+program, lowered under the default target's limits. It prints nothing
+where analysis or lowering reports an error, and no graph body. Until #1657 gives an entry for a whole `Graph`, lowering answers
+for one place at a time, so the goldens print each place.
+
+Each fixture under `crates/hgl_lower/src/tests/fixtures/` has a golden
+in `crates/hgl_lower/src/tests/goldens/`. A golden holds the fixture's
+`Lowered`, then each statement of each graph of module `m`, lowered
+where it stands: `selection::statement`, then `wire::statement` where
+that gives no step. The walk binds what each statement binds on every
+path (`selection::bind_statement`). Renew them with
+
+```sh
+HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden
+```
+
+and read the diff. Each changed line changes what lowering gives a
+target. The goldens hold core's instances and locations, so a pin
+update of `hgl_core` renews them too.
