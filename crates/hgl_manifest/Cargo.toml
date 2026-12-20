@@ -1,0 +1,17 @@
+[package]
+name = "hgl_manifest"
+description = "Reads hgl.toml and hgl.lock: the entries, the release order and the lock rules."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

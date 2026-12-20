@@ -514,6 +514,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_manifest"
+version = "2026.12.7"
+dependencies = [
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "hgl_parser"
 version = "2026.12.7"
 dependencies = [
