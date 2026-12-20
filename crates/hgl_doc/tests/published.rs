@@ -130,3 +130,39 @@ fn the_word_that_opens_a_line_links_to_nothing() {
         "{page}"
     );
 }
+
+/// #1521, SDOC-4: the JSON path builds no signature projection, which only
+/// the HTML site reads, and JSON is byte for byte what it is with one.
+/// Defaults, initializers and members stay in the JSON.
+#[test]
+fn json_skips_signature_projection_and_keeps_every_field() {
+    let (program, sources) = checked(concat!(
+        "module m\n",
+        "export const n: i64 = 7\n",
+        "export const anonymous: i64 = (fn(n: i64) => n)(n) + n\n",
+        "export const fn with_default(value: i64 = (fn(n: i64) => n)(n)) -> i64 => value\n",
+        "export struct Pair {\n    first: i64 = n\n    second: i64\n}\n",
+        "export enum Color {\n    Red = 1,\n    Green = 2,\n}\n",
+        "test works { assert true }\n",
+    ));
+    let json = |project| {
+        hgl_doc::json_with_signatures(&program, &sources, |_| "m.hgl".into(), true, project)
+            .unwrap()
+    };
+    let (skipped, skipped_parts) = json(false);
+    let (projected, projected_parts) = json(true);
+    assert_eq!(skipped_parts, 0, "the JSON path projects no signature");
+    assert!(projected_parts > 0, "the HTML projection still builds");
+    assert_eq!(skipped, projected);
+    let mut written = Vec::new();
+    hgl_doc::write_json(&mut written, &program, &sources, |_| "m.hgl".into(), true).unwrap();
+    assert_eq!(written, skipped);
+    let text = String::from_utf8(skipped).unwrap();
+    for kept in [
+        "(fn(n: i64) => n)(n) + n",
+        "(fn(n: i64) => n)(n)",
+        "\"Green\"",
+    ] {
+        assert!(text.contains(kept), "{kept} stays in the JSON");
+    }
+}

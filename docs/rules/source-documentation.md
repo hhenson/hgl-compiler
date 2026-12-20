@@ -41,6 +41,7 @@ docs: done
 
 - Projects written signatures, reference sites, interface annotations and attached comments from the analysed declarations
 - JSON and HTML keep interfaces, candidates and members distinct, with their own signatures, comments and source parts
+- The JSON model has no signature field, so its path skips the HTML-only signature projection and serializes the same bytes
 - HTML signatures include block initializers of constants and fields
 - HTML parameter tables show argument modes and pack marks
 - HTML shows a candidate's implementing module and lists its contribution on that module's page; the full article stays with the owning operator
