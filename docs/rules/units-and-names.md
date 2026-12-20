@@ -12,7 +12,7 @@ analyser: done
 
 - Assembles a module's files: one scope, one unnamed file, unique part names
 
-transpiler: done
+hgraph: done
 
 - A module shares headers across its files. Part and chunk suffixes distinguish translation units without changing declaration or test identity. Role-prefixed stems preserve case distinctions on a case-insensitive filesystem.
 
@@ -22,7 +22,7 @@ analyser: done
 
 - Imports precede declarations and bind in their file; they and `alias::name` reach public declarations only. A loop domain such as `arg_keys::rows()` uses the same qualified lookup (CTRL-12, GEN-17).
 
-transpiler: done
+hgraph: done
 
 - An import uses the same encoded header name as its module, including when the importing module's path ends in `.types`.
 
@@ -80,13 +80,19 @@ analyser: partial
 - The default and constant dependency checks follow the written branches (UNIT-13).
 - A directly invoked anonymous function's checked body counts where the call is reached, in a default, a body or a constant, including a branch that never runs. A body kept by a speculative reading is discarded with that reading, so it supplies no cycle evidence of its own. A default or body re-read for a pack-key guard does not yet (hgl-compiler#1181).
 
-transpiler: partial
+lowering: partial
+
+- Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
+- Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
+
+hgraph: partial
 
 - Binds omitted defaults or null after explicit arguments. A literal null default is held as the selected nullable parameter type, including when its declaration names a generic. A graph call wires an omitted non-null temporal default as a constant and supplies a never-valid connection when an optional temporal input is omitted.
 - A callable default, including an inherited operator configuration default, can run a block in its own lexical scope.
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
 - The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
+- Left: the forms the `lowering` entry reports.
 
 ## UNIT-9
 
@@ -147,7 +153,7 @@ analyser: partial
 - For a constructor given a pack, the constant dependency check follows the defaults of fields the concrete pack and any written arguments leave out (FN-19, TYPE-5).
 - Left: evaluating constants computed by a `const fn` (#240), including required-constant failures. Source formatting is pending and must preserve constant spellings.
 
-transpiler: partial
+hgraph: partial
 
 - Emits one module constant value and reuses it at its reads.
 - A checked statement-block initializer runs in its own cold scope while the constant's one stored value is initialized (EXPR-5). Defensive reports remain for a constant without a typed value or whose emitted evaluation needs failure-handling statements.
@@ -170,7 +176,7 @@ analyser: done
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
 - Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
 
-transpiler: done
+hgraph: done
 
 - Emits each application's own entry unit, computes its pre-run arguments and store
   actions in written order and links the pieces it reaches.

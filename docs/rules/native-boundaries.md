@@ -43,7 +43,7 @@ driver: planned
 
 - Target selection is explicit
 
-transpiler: partial
+hgraph: partial
 
 - Selects the bundled C++ runtime bindings by core identity and signature, checking for
   a provider before emitting a native call.
@@ -78,9 +78,13 @@ analyser: done
 - A native declaration is checked from what it declares, with no provider: its role, its signature, a native type's properties, an operator's native candidates
 - One with no implementation part keeps its role
 
-transpiler: partial
+lowering: partial
 
-- Emits a core native call only when the provider advertises the binding. The transpiler
+- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
+
+hgraph: partial
+
+- Emits a core native call only when the provider advertises the binding. The target
   reports a missing binding and excludes code that reaches it.
 - Left: User-supplied native functions, candidates and types, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
