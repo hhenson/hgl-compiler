@@ -462,8 +462,14 @@ fn plain_path(path: &Path) -> PathBuf {
     let Some(mut plain) = plain_prefix(prefix) else {
         return path.to_path_buf();
     };
-    // Append the raw remainder via `OsString` so `PathBuf::push` does not insert a separator.
-    plain.push(parts.as_path());
+    // Slice the raw text rather than `parts.as_path()`, which trims a trailing separator.
+    if let (Some(text), Some(raw_prefix)) = (path.to_str(), prefix.as_os_str().to_str())
+        && let Some(rest) = text.strip_prefix(raw_prefix)
+    {
+        plain.push(rest);
+    } else {
+        plain.push(parts.as_path());
+    }
     PathBuf::from(plain)
 }
 
