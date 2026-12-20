@@ -12,24 +12,31 @@ repo=$(pwd)
 compare=$repo/scripts/compare-emit.sh
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-compare-emit.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
+# Absolute, so the stand-ins still resolve where a check changes directory,
+# with a relative TMPDIR too.
+scratch=$(cd -- "$scratch" && pwd)
 
 ok() { echo "ok: $*"; }
 fails() { echo "FAILED: $*" >&2; exit 1; }
 
 # Stand-in for `hgl emit --out DIR FILE`. The binary named new-hgl differs from
-# base-hgl for a file name with "changed", and exits 3 for "fails", and 1 for
-# "rejected" in both. The wrote line is the one the diff filter ignores.
+# base-hgl for a name with "changed", or one ending in "flip" (a suffix, so a
+# name with a trailing newline does not match), and exits 3 for "fails", and 1
+# for "rejected" in both. Rules match the last path component only, never a
+# parent directory. The wrote line is the one the diff filter ignores.
 make_hgl() {
   cat > "$1" <<'STAND_IN'
 #!/bin/sh
 [ "$1" = emit ] && [ "$2" = --out ] || { echo "stand-in: unexpected arguments" >&2; exit 2; }
 out=$3 file=$4
+name=${file##*/}
 mkdir -p "$out"
-case $0 in *new-hgl) variant=new ;; *) variant=base ;; esac
+case ${0##*/} in new-hgl) variant=new ;; *) variant=base ;; esac
 printf 'emitted %s\n' "$file" > "$out/main.cpp"
 printf 'wrote 1 file for program to %s\n' "$out"
-case $variant:$file in new:*changed*) printf 'changed\n' >> "$out/main.cpp" ;; esac
-case $variant:$file in
+case $variant:$name in new:*changed*) printf 'changed\n' >> "$out/main.cpp" ;; esac
+case $variant:$name in new:*flip) printf 'flipped\n' >> "$out/main.cpp" ;; esac
+case $variant:$name in
   new:*fails*) exit 3 ;;
   *:*rejected*) exit 1 ;;
 esac
@@ -117,7 +124,21 @@ run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-empty"
 case $got_out in *"group 'crates fixtures' matched 0 programs"*) ;; *) fails "the empty group is not named: $got_out" ;; esac
 ok "an empty group fails and is named"
 
-# 6. Usage and binary errors exit 2.
+# 6. Two example directories whose names differ only by a trailing newline keep
+# their own output. "flip" differs between the binaries, and the sibling that
+# sorts after it would overwrite the difference if both shared an output name.
+root="$scratch/newline-dir"
+tree "$root"
+mkdir -- "$root/examples/flip"
+mkdir -- "$root/examples/flip
+"
+run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-newline"
+[ "$got_status" -eq 1 ] || fails "a difference hidden by a trailing newline exits $got_status, not 1: $got_out"
+case $got_out in *"examples: 4"*) ;; *) fails "the two example directories are not both counted: $got_out" ;; esac
+case $got_out in *"dir_examples_flip"*) ;; *) fails "the differing example is not named: $got_out" ;; esac
+ok "a trailing newline does not merge two example outputs"
+
+# 7. Usage and binary errors exit 2.
 root=$scratch/usage
 tree "$root"
 run_compare "$root" "$base_hgl" "$new_hgl"

@@ -72,18 +72,21 @@ file_programs=("${core_tests[@]}" "${crate_fixtures[@]}")
 dir_programs=("${example_dirs[@]}" "${core_dirs[@]}")
 
 emit_all() {
-  local hgl=$1 dir=$2 n=0 f d exit_code
+  local hgl=$1 dir=$2 n=0 f d name exit_code
   rm -rf "$dir"
   mkdir -p "$dir"
   for f in "${file_programs[@]}"; do
-    d="$dir/$(printf '%s' "$f" | tr / _)"
+    # Pattern substitution, not $(...): command substitution would strip
+    # trailing newlines, so two names could share one output directory.
+    d="$dir/${f//\//_}"
     "$hgl" emit --out "$d" "$src/$f" > "$d.log" 2>&1
     exit_code=$?
     printf 'exit %d\n' "$exit_code" >> "$d.log"
     n=$((n + 1))
   done
   for f in "${dir_programs[@]}"; do
-    d="$dir/dir_$(printf '%s' "${f%/}" | tr / _)"
+    name=${f%/}
+    d="$dir/dir_${name//\//_}"
     "$hgl" emit --out "$d" "$src/$f" > "$d.log" 2>&1
     exit_code=$?
     printf 'exit %d\n' "$exit_code" >> "$d.log"
