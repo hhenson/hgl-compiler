@@ -4373,6 +4373,28 @@ fn graph_instances_check_requirements_on_settled_tuple_pack_members() {
         "{}",
         checked.report
     );
+    // The accepted instance's call is settled: nothing is left to infer.
+    let instance = instance_called_by(&checked, body(&checked, "admitted"));
+    let mut settled = 0;
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: Callee::Function { type_packs, .. },
+            ..
+        } = &value.kind
+            && let [pack] = type_packs.as_slice()
+        {
+            assert!(!pack.infer_from_arguments);
+            assert_eq!(
+                pack.types
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+                ["str", "str"]
+            );
+            settled += 1;
+        }
+    });
+    assert_eq!(settled, 1);
 }
 
 /// GEN-3, GEN-10 and #1779: the program of #1909 with its pack written
@@ -4400,6 +4422,140 @@ fn graph_instances_judge_tuple_pack_members_of_structural_requirements() {
         "{}",
         checked.report
     );
+}
+
+const LATE_PREAMBLE: &str = concat!(
+    "operator predicate<T>(input: T) -> bool\n",
+    "impl const fn predicate<T>(input: T) -> bool => true\n",
+    "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+);
+
+/// GEN-3, GEN-10: tuple captures that share a pack settle together; one
+/// tuple's split of the pack can wait for another's.
+#[test]
+fn graph_instances_split_tuple_packs_from_every_tuple_equation() {
+    let checked = module(&format!(
+        "{LATE_PREAMBLE}{}",
+        concat!(
+            "const fn f<...As, ...Ps>(joined: tuple<...As, ...Ps>, left: tuple<...As>) -> bool\n",
+            "    requires each T in types(Ps) { T == str } => true\n",
+            "fn accepted<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { \"text\" }\n",
+            "    return f((1, chosen), (1,))\n",
+            "}\n",
+            "fn rejected<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { 1 }\n",
+            "    return f((1, chosen), (1,))\n",
+            "}\n",
+            "fn admitted() -> bool => accepted(1)\n",
+            "fn refused() -> bool => rejected(1)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:16:25 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, GEN-12: where two tuple parameters share a pack, the first in
+/// declaration order decides it, whatever order they are written in.
+#[test]
+fn graph_instances_bind_tuple_packs_in_declaration_order() {
+    let checked = module(&format!(
+        "{LATE_PREAMBLE}{}",
+        concat!(
+            "const fn f<...Ps>(a: tuple<...Ps>, b: tuple<...Ps>) -> bool => true\n",
+            "fn wrapper<T>(const input: T) -> bool {\n",
+            "    let first = if predicate(input) { 1 }\n",
+            "    let second = if predicate(input) { \"text\" }\n",
+            "    return f(b: (second,), a: (first,))\n",
+            "}\n",
+            "fn run_it() -> bool => wrapper(1)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:24 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert!(checked.report.contains("the parameter `b` is `tuple<i64>`"));
+}
+
+/// FN-8, GEN-10: a pack that a tuple and a value parameter share is bound
+/// by the tuple, and judged once the tuple's late member settles.
+#[test]
+fn graph_instances_judge_a_tuple_pack_shared_with_values() {
+    let checked = module(&format!(
+        "{LATE_PREAMBLE}{}",
+        concat!(
+            "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool\n",
+            "    requires each T in types(Ps) { T == str } => true\n",
+            "fn accepted<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { \"text\" }\n",
+            "    return f((chosen, \"x\"), \"y\", \"x\")\n",
+            "}\n",
+            "fn rejected<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { 1 }\n",
+            "    return f((chosen, \"x\"), 1, \"x\")\n",
+            "}\n",
+            "fn admitted() -> bool => accepted(1)\n",
+            "fn refused() -> bool => rejected(1)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:16:25 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-8, GEN-2: the values that share a pack with a tuple are held to the
+/// tuple's types once its late member settles, as they are where it is
+/// typed already.
+#[test]
+fn graph_instances_hold_values_to_a_settled_tuple_pack() {
+    let checked = module(&format!(
+        "{LATE_PREAMBLE}{}",
+        concat!(
+            "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool => true\n",
+            "fn wrapper<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { 1 }\n",
+            "    return f((chosen, \"x\"), \"y\", \"x\")\n",
+            "}\n",
+            "fn run_it() -> bool => wrapper(1)\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    assert!(checked.report.contains("the parameter `xs` is `i64`"));
+}
+
+/// GEN-10b: a binding a quantified requirement makes from the pack is
+/// made on the settled pack, so a member that settles late is not skipped
+/// for a later one.
+#[test]
+fn graph_instances_bind_from_the_settled_tuple_pack() {
+    let checked = module(&format!(
+        "{LATE_PREAMBLE}{}",
+        concat!(
+            "const fn f<U, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+            "    requires any T in types(Ps) { T == tuple<U, i64> } && U != str => true\n",
+            "fn wrapper<T>(const input: T) -> bool {\n",
+            "    let chosen = if predicate(input) { (1, 1) }\n",
+            "    return f((chosen, (\"x\", 1)))\n",
+            "}\n",
+            "fn run_it() -> bool => wrapper(1)\n",
+        )
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// ERR-2 and GEN-2: inferred result bindings carry the types of both
