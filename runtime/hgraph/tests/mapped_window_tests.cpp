@@ -111,7 +111,7 @@ struct RowTicks {
             hglrt::window_invalidate(out[1][0]);
         } else {
             out[1][0].push(tick.value());
-            out[1][1].push(9);
+            out[1][1].push(i64{9});
         }
     }
 };
@@ -160,7 +160,7 @@ struct Positions {
         if (tick.value() == 0) {
             out.resize(2);
             hglrt::window_invalidate(out[0]);
-            out[1].push(9);
+            out[1].push(i64{9});
         } else {
             out[0].push(tick.value());
         }
