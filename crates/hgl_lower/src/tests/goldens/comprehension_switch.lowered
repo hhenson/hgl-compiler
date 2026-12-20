@@ -546,7 +546,13 @@
           hir [0]
               [0] statement:
                 Switch {
-                  selector: Expr { kind: Local(2), ty: Scalar(I64), at: @0:267..272, category: Value },
+                  selector: Expr {
+                    kind: Local(2),
+                    ty: Scalar(I64),
+                    at: @0:267..272,
+                    category: Value,
+                    widened: false,
+                  },
                   cases: [],
                   default: Some(
                     [
@@ -575,6 +581,7 @@
                                     ty: Scalar(I64),
                                     at: @0:296..300,
                                     category: Connection,
+                                    widened: false,
                                   },
                                 },
                                 Argument {
@@ -585,6 +592,7 @@
                                     ty: Scalar(I64),
                                     at: @0:303..304,
                                     category: Value,
+                                    widened: false,
                                   },
                                 },
                               ],
@@ -596,6 +604,7 @@
                             ty: Scalar(I64),
                             at: @0:296..304,
                             category: Connection,
+                            widened: false,
                           },
                         ),
                       },
@@ -605,14 +614,14 @@
                 }
           %1: i64 = selection if [0] inputs [item#3, saved#4] configured [] stores [] @0:315..346
               [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:318..322, category: Connection }
+                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:318..322, category: Connection, widened: false }
             branch true declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:325..330, category: Connection }
+                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:325..330, category: Connection, widened: false }
               body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
             branch false declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:340..344, category: Connection }
+                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:340..344, category: Connection, widened: false }
               body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
       return: list<i64, 2> = alias %0 @0:233..353
 --- m graph `nested_selected` @0:358..373 line 11
@@ -623,12 +632,24 @@
           hir [0]
               [0] statement:
                 Switch {
-                  selector: Expr { kind: Local(2), ty: Scalar(I64), at: @0:479..484, category: Value },
+                  selector: Expr {
+                    kind: Local(2),
+                    ty: Scalar(I64),
+                    at: @0:479..484,
+                    category: Value,
+                    widened: false,
+                  },
                   cases: [],
                   default: Some(
                     [
                       Switch {
-                        selector: Expr { kind: Local(2), ty: Scalar(I64), at: @0:515..520, category: Value },
+                        selector: Expr {
+                          kind: Local(2),
+                          ty: Scalar(I64),
+                          at: @0:515..520,
+                          category: Value,
+                          widened: false,
+                        },
                         cases: [],
                         default: Some(
                           [
@@ -657,6 +678,7 @@
                                           ty: Scalar(I64),
                                           at: @0:544..548,
                                           category: Connection,
+                                          widened: false,
                                         },
                                       },
                                       Argument {
@@ -667,6 +689,7 @@
                                           ty: Scalar(I64),
                                           at: @0:551..552,
                                           category: Value,
+                                          widened: false,
                                         },
                                       },
                                     ],
@@ -678,6 +701,7 @@
                                   ty: Scalar(I64),
                                   at: @0:544..552,
                                   category: Connection,
+                                  widened: false,
                                 },
                               ),
                             },
@@ -691,13 +715,13 @@
                 }
           %1: i64 = selection if [0] inputs [item#3, saved#4] configured [] stores [] @0:573..604
               [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:576..580, category: Connection }
+                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:576..580, category: Connection, widened: false }
             branch true declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:583..588, category: Connection }
+                  Expr { kind: Local(4), ty: Scalar(I64), at: @0:583..588, category: Connection, widened: false }
               body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
             branch false declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:598..602, category: Connection }
+                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:598..602, category: Connection, widened: false }
               body inputs [item#3, saved#4] configured [] stores [] built gives [%1: i64]
       return: list<i64, 2> = alias %0 @0:445..611

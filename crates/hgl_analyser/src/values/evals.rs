@@ -713,6 +713,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         if !has_result {
             // "Its eval stands as a statement and has no value". One in
@@ -980,6 +981,7 @@ impl<'a> Typer<'a> {
             ty,
             at: target.at(),
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         Some(Run {
             real_time,
@@ -1074,6 +1076,7 @@ impl<'a> Typer<'a> {
                             ty: cell.clone(),
                             at: value.at(),
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         },
                         Publication::Whole,
                     ))
@@ -1308,6 +1311,7 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
         ty,
         at,
         category: ValueCategory::Unsettled,
+        widened: false,
     }
 }
 

@@ -868,3 +868,129 @@ fn a_read_a_null_test_proved_is_recorded_narrowed() {
     );
     assert_eq!(reads("untested"), [("local", "i64?".to_string())]);
 }
+
+/// TYPE-14: a `T` taken where a `T?` is, a parameter's argument or a
+/// returned value, is recorded `widened`. A `T?` given to a `T?`, and a `T`
+/// given to a `T`, are not. The `?` of a temporal input that may be left
+/// out is no nullable, so a value given to it is not widened.
+#[test]
+fn a_value_taken_where_a_nullable_is_taken_is_recorded_widened() {
+    let checked = common::module(concat!(
+        "fn take(value: i64?) -> i64? => value\n",
+        "fn plain(value: i64) -> i64 => value\n",
+        "fn widens(x: i64, y: i64?) -> i64? {\n",
+        "    let a = take(x)\n",
+        "    let b = take(y)\n",
+        "    let c = plain(x)\n",
+        "    return x\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let node = body(&checked, "widens");
+    let (mut arguments, mut returned) = (Vec::new(), None);
+    for statement in &node.statements {
+        match statement {
+            Stmt::Return {
+                value: Some(value), ..
+            } => returned = Some(value.widened),
+            _ => walk_statements(std::slice::from_ref(statement), &mut |expression| {
+                if let ExprKind::Call {
+                    arguments: given, ..
+                } = &expression.kind
+                {
+                    arguments.extend(given.iter().map(|argument| argument.value.widened));
+                }
+            }),
+        }
+    }
+    assert_eq!(arguments, [true, false, false]);
+    assert_eq!(returned, Some(true));
+}
+
+/// TYPE-14, EXPR-5: the value a branch ends in is marked widened where the
+/// `if` is the `T?` of a `T` and a `T?`, in either arm order; an integer
+/// literal made an `f64` is marked where an `f64?` takes it.
+#[test]
+fn a_branch_and_a_converted_literal_are_recorded_widened() {
+    let checked = common::module(concat!(
+        "fn first(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { x } else { y }\n",
+        "    return z\n",
+        "}\n",
+        "fn second(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { y } else { x }\n",
+        "    return z\n",
+        "}\n",
+        "fn nested(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { { x } } else { y }\n",
+        "    return z\n",
+        "}\n",
+        "fn nested_else(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { y } else { { x } }\n",
+        "    return z\n",
+        "}\n",
+        "fn accept(y: i64, x: f64?) -> f64? => x\n",
+        "fn literal(y: i64) -> f64? => accept(y, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let marks = |name: &str| -> Vec<(String, bool)> {
+        let node = body(&checked, name);
+        let mut found = Vec::new();
+        walk_statements(&node.statements, &mut |expression| match &expression.kind {
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                let tail = |branch: &Expr| match &branch.kind {
+                    ExprKind::Block {
+                        value: Some(tail), ..
+                    } => tail.widened,
+                    _ => branch.widened,
+                };
+                found.push(("then".to_string(), tail(then)));
+                found.push(("else".to_string(), otherwise.as_deref().is_some_and(tail)));
+            }
+            ExprKind::Widen(_) => found.push(("widen".to_string(), expression.widened)),
+            _ => {}
+        });
+        found
+    };
+    assert_eq!(
+        marks("first"),
+        [("then".to_string(), true), ("else".to_string(), false)]
+    );
+    assert_eq!(
+        marks("second"),
+        [("then".to_string(), false), ("else".to_string(), true)]
+    );
+    // The block a selection strips and the value it holds are both marked.
+    let depth = |name: &str| -> Vec<bool> {
+        let node = body(&checked, name);
+        let mut found = Vec::new();
+        walk_statements(&node.statements, &mut |expression| {
+            if let ExprKind::If {
+                then, otherwise, ..
+            } = &expression.kind
+            {
+                let mut branch: &Expr = if name == "nested" {
+                    then
+                } else {
+                    otherwise.as_deref().expect("an else")
+                };
+                loop {
+                    found.push(branch.widened);
+                    let ExprKind::Block {
+                        value: Some(tail), ..
+                    } = &branch.kind
+                    else {
+                        break;
+                    };
+                    branch = tail;
+                }
+            }
+        });
+        found
+    };
+    assert_eq!(depth("nested"), [true, true, true]);
+    assert_eq!(depth("nested_else"), [true, true, true]);
+    assert_eq!(marks("literal"), [("widen".to_string(), true)]);
+}

@@ -2370,6 +2370,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: hir::ValueCategory::Unsettled,
+                widened: false,
             };
             return (
                 ExprKind::Tagged {
@@ -4406,6 +4407,7 @@ pub(crate) fn select_in_instance(
             ty,
             at: expression.at,
             category: expression.category,
+            widened: false,
         };
         let selected = typer.fit_selected_result(call, selected, |ty| substitute_within(ty, &map));
         if call.result.is_some()
@@ -5047,6 +5049,7 @@ impl CallbackRequest<'_> {
             })),
             at: declared.at,
             category: hir::ValueCategory::Value,
+            widened: false,
         };
         self.result_requirements.iter().all(|requirement| {
             requirement
