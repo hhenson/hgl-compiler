@@ -402,6 +402,10 @@ impl Emitter<'_> {
                     },
                 ..
             }) => {
+                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+                {
+                    return;
+                }
                 let condition = self.expression(scope, condition);
                 let mut bindings = AlternativeBindings::default();
                 let mut arm =
@@ -443,6 +447,11 @@ impl Emitter<'_> {
                     }
                     let before = std::mem::take(&mut scope.before);
                     let bound = self.control.bound.clone();
+                    if !self
+                        .check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+                    {
+                        return;
+                    }
                     let written = self.expression(scope, condition);
                     if !scope.before.is_empty() {
                         // The nested else block will emit this condition and its bindings.
@@ -493,6 +502,10 @@ impl Emitter<'_> {
                 body: statements,
                 ..
             } => {
+                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+                {
+                    return;
+                }
                 let condition = self.expression(scope, condition);
                 if !scope.before.is_empty() {
                     // What the condition needs run before it would be
@@ -746,6 +759,9 @@ impl Emitter<'_> {
                 // the element is a reference made by a lambda that takes
                 // them in that order.
                 Type::List { .. } => {
+                    if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
+                        return None;
+                    }
                     let item = format!("::{}::item", crate::runtime::NAMESPACE);
                     let listed = self.place_held(scope, base, holds)?;
                     let held = holds && !matches!(index.kind, ExprKind::Literal(_));

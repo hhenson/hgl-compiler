@@ -644,7 +644,9 @@ fn field_arguments(
 
 /// True where evaluating `value` may fail or do anything at all: any
 /// expression but a literal, a local, an enum's member, a field of one of
-/// those, and a tuple, a list, a set or a dictionary made of those.
+/// those, a tuple made of those, and an empty set or dictionary or one whose
+/// keys cannot hold an `any` (TYPE-1: runtime `key.unstable` validation makes
+/// non-empty sets and dictionaries with possible `any` keys fallible).
 pub fn may_fail(value: &Expr) -> bool {
     match &value.kind {
         // LEX-12: a literal that names a zone is checked by the run's

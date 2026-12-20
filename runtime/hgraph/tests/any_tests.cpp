@@ -150,7 +150,67 @@ struct CyclicAnyB {
     friend bool operator==(const CyclicAnyB&, const CyclicAnyB&) = default;
 };
 
+struct AbstractQuote {
+    struct of_ : hglrt::held_value {
+        [[nodiscard]] virtual const f64& price() const = 0;
+    };
+    std::shared_ptr<const of_> held_;
+};
+
+template <int Level, int Branch, bool WithFloat>
+struct Diamond;
+
+template <bool WithFloat>
+struct Diamond<0, 0, WithFloat> {
+    std::conditional_t<WithFloat, f64, i64> leaf = {};
+
+    friend bool operator==(const Diamond&, const Diamond&) = default;
+};
+
+template <bool WithFloat>
+struct Diamond<0, 1, WithFloat> {
+    i64 leaf = 0;
+
+    friend bool operator==(const Diamond&, const Diamond&) = default;
+};
+
+template <int Level, int Branch, bool WithFloat>
+struct Diamond {
+    hglrt::list<Diamond<Level - 1, 0, WithFloat>> left;
+    hglrt::list<Diamond<Level - 1, 1, WithFloat>> right;
+
+    friend bool operator==(const Diamond&, const Diamond&) = default;
+};
+
 } // namespace
+
+template <>
+struct hglrt::abstract_fields<AbstractQuote> {
+    using types = std::tuple<f64>;
+};
+
+template <bool WithFloat>
+struct hglrt::fields<Diamond<0, 0, WithFloat>> {
+    static constexpr auto members = std::tuple{&Diamond<0, 0, WithFloat>::leaf};
+};
+
+template <bool WithFloat>
+struct hglrt::fields<Diamond<0, 1, WithFloat>> {
+    static constexpr auto members = std::tuple{&Diamond<0, 1, WithFloat>::leaf};
+};
+
+template <int Level, int Branch, bool WithFloat>
+struct hglrt::fields<Diamond<Level, Branch, WithFloat>> {
+    static constexpr auto members = std::tuple{&Diamond<Level, Branch, WithFloat>::left,
+                                               &Diamond<Level, Branch, WithFloat>::right};
+};
+
+template <int Level, int Branch, bool WithFloat>
+struct std::hash<Diamond<Level, Branch, WithFloat>> {
+    std::size_t operator()(const Diamond<Level, Branch, WithFloat>& value) const {
+        return ::hglrt::hash_of(value);
+    }
+};
 
 template <class T>
 struct hglrt::fields<Wrap<T>> {
@@ -517,4 +577,28 @@ TEST_CASE("TYPE-1: recursive structs detect absent f64 cycles and terminate on s
     } catch (const hglrt::Failure& failure) {
         CHECK(failure.error().code == hglrt::codes::key_unstable);
     }
+}
+
+TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graphs stay linear") {
+    static_assert(hglrt::detail::type_holds_f64<hglrt::list<AbstractQuote>>::value);
+    hglrt::set<any> abstract_set;
+    try {
+        abstract_set.insert(hglrt::list<AbstractQuote>{});
+        FAIL("expected key.unstable");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::key_unstable);
+    }
+
+    // 25 levels x 2 branches = 2^24 paths; linear with shared trait_node.
+    using HotDiamond = Diamond<24, 0, true>;
+    using ColdDiamond = Diamond<24, 0, false>;
+    static_assert(hglrt::detail::type_holds_f64<HotDiamond>::value);
+    static_assert(!hglrt::detail::type_holds_f64<ColdDiamond>::value);
+    static_assert(hglrt::detail::can_equal<ColdDiamond>::value);
+    static_assert(hglrt::detail::can_hash<ColdDiamond>::value);
+
+    const any hot_box = HotDiamond{};
+    const any cold_box = ColdDiamond{};
+    CHECK(hot_box.holds_f64());
+    CHECK_FALSE(cold_box.holds_f64());
 }

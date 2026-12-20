@@ -7486,3 +7486,120 @@ fn unsupported_any_conversions_refuse_and_keyed_literals_order_failures() {
         "expected EXPR-2 ordered argument evaluation when set/dict literals may fail:\n{unit}"
     );
 }
+
+/// TYPE-1, TYPE-8, TYPE-14, TYPE-16g.3, EXPR-7, EXPR-17, CTRL-10, ERR-2, ERR-4,
+/// UNIT-8 (#1296 round 2): remaining unboxed/optional `any` positions refuse,
+/// `delta<any?>` admits `any` and disambiguates construction, and abstract
+/// structs emit `abstract_fields`.
+#[test]
+fn round_two_any_positions_delta_and_abstract_fields() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Link {\n",
+                "    tail: Link? = null\n",
+                "}\n",
+                "const NONE_I64: i64? = null\n",
+                "const fn with_opt_default(x: any = NONE_I64) -> bool => x == x\n",
+                "const fn calls_bad_default() -> bool => with_opt_default()\n",
+                "const fn bad_comp(xs: list<any?>) -> list<any> => [for x in xs: x]\n",
+                "const fn bad_err(x: any) -> result<i64, str> => err(x)\n",
+                "const fn bad_error_msg(x: any) -> error => error(message: x)\n",
+                "const fn bad_error_code(x: any) -> error => error(message: \"m\", code: x)\n",
+                "const fn bad_if_expr(p: any) -> i64 => if p { 1 } else { 0 }\n",
+                "const fn bad_if_stmt(p: any) -> i64 {\n",
+                "    if p { return 1 }\n",
+                "    return 0\n",
+                "}\n",
+                "const fn bad_else_if(c: bool, p: any) -> i64 {\n",
+                "    if c { return 1 } else if p { return 2 }\n",
+                "    return 0\n",
+                "}\n",
+                "const fn bad_while(p: any) -> i64 {\n",
+                "    while p { return 1 }\n",
+                "    return 0\n",
+                "}\n",
+                "const fn bad_index_read(xs: list<i64>, p: any) -> i64 => xs[p]\n",
+                "const fn bad_index_place(p: any) -> i64 {\n",
+                "    var xs: list<i64> = [1]\n",
+                "    xs[p] = 2\n",
+                "    return xs[0]\n",
+                "}\n",
+                "const fn lift_link(p: Link?) -> any? => p\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `i64?` to `any`", 1),
+        ("a conversion from `any?` to `any`", 1),
+        ("a conversion from `any` to `str`", 2),
+        ("a conversion from `any` to `str?`", 1),
+        ("a conversion from `any` to `bool`", 4),
+        ("a conversion from `any` to `i64`", 2),
+        ("a conversion from `Link?` to `any?`", 1),
+    ] {
+        let actual = emitted
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual >= count,
+            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            emitted.reported
+        );
+    }
+
+    let ok = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "abstract struct Quote {\n",
+                "    price: f64\n",
+                "}\n",
+                "struct Bid : Quote {}\n",
+                "const fn publish(p: any) -> delta<any?> => p\n",
+                "const fn publish_lit() -> delta<any?> => delta<any?>(value: 1)\n",
+                "const fn publish_null() -> delta<any?> => delta<any?>(value: null)\n",
+                "const fn publish_opt(p: any?) -> delta<any?> => delta<any?>(value: p)\n",
+                "const fn empty_quotes(xs: list<Quote>) -> set<any> => [xs]\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(ok.reported, Vec::<String>::new());
+    let unit = &ok
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let types = &ok
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/type-m.h")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return p_hgl;")
+            && unit.contains("::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::hglrt::any(1)}")
+            && unit.contains(
+                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::std::optional<::hglrt::any>{}}"
+            )
+            && unit.contains(
+                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::std::optional<::hglrt::any>(p_hgl)}"
+            ),
+        "expected unambiguous delta<any?> emission:\n{unit}"
+    );
+    assert!(
+        types.contains("struct hglrt::abstract_fields<::hgl::m_hgl::m_::Quote_hgl>")
+            && types.contains("using types = ::std::tuple<::hgraph::Float>;"),
+        "expected abstract_fields trait for Quote:\n{types}"
+    );
+}

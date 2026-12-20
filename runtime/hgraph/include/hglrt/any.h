@@ -22,13 +22,17 @@
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <source_location>
+#include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <typeinfo>
@@ -39,6 +43,9 @@ namespace hglrt {
 
 template <class S>
 struct fields;
+
+template <class S>
+struct abstract_fields;
 
 template <class K>
 struct set;
@@ -71,105 +78,131 @@ struct is_hgl_dict : std::false_type {};
 template <class K, class V>
 struct is_hgl_dict<dict<K, V>> : std::true_type {};
 
-template <class T, class... Seen>
-inline constexpr bool type_seen = (std::same_as<T, Seen> || ...);
+template <class T>
+consteval std::string_view trait_type_id() {
+    return std::source_location::current().function_name();
+}
 
-/// True when `T` and its parts support `==` without instantiating an
-/// ill-formed container or struct body (for example `list<NoEqual>`).
-/// Tracks visited types so recursive structs terminate cleanly.
-template <class T, class... Seen>
-struct can_equal_in;
-
-template <class T, class... Seen>
-struct can_equal_fields {
-    template <class Tuple>
-    struct all;
-    template <class... Member>
-    struct all<std::tuple<Member T::*...>>
-        : std::bool_constant<(can_equal_in<std::remove_cv_t<Member>, Seen..., T>::value && ...)> {};
-
-    static constexpr bool value = all<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+/// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). Each distinct
+/// type `T` instantiates one `trait_node_holder` regardless of how many paths
+/// reach it, avoiding exponential instantiation on diamond struct graphs.
+/// Visited nodes are keyed by `source_location::function_name()` rather than
+/// pointer equality to avoid a GCC 15 `-fsanitize=address` `consteval` bug.
+struct trait_node {
+    bool base;
+    std::string_view id;
+    std::span<const trait_node* const> (*children)();
 };
 
-template <class T, class... Seen>
-struct can_equal_in {
-    static constexpr bool value = [] {
-        if constexpr (type_seen<T, Seen...>) {
-            return true;
-        } else if constexpr (requires { fields<T>::members; }) {
-            return std::equality_comparable<T> && can_equal_fields<T, Seen...>::value;
-        } else {
-            return std::equality_comparable<T>;
+template <bool Target>
+consteval bool trait_reach(const trait_node* start) {
+    std::vector<const trait_node*> stack;
+    std::vector<const trait_node*> visited;
+    stack.push_back(start);
+    while (!stack.empty()) {
+        const trait_node* current = stack.back();
+        stack.pop_back();
+        bool seen = false;
+        for (const trait_node* prior : visited) {
+            if (prior->id == current->id) {
+                seen = true;
+                break;
+            }
         }
-    }();
+        if (seen) {
+            continue;
+        }
+        visited.push_back(current);
+        if (current->base == Target) {
+            return Target;
+        }
+        for (const trait_node* child : current->children()) {
+            stack.push_back(child);
+        }
+    }
+    return !Target;
+}
+
+struct eq_tag {};
+struct hash_tag {};
+struct f64_tag {};
+
+template <class Tag, class T>
+struct trait_base;
+
+template <class Tag, class T>
+constexpr std::span<const trait_node* const> trait_children();
+
+template <class Tag, class T>
+struct trait_node_holder {
+    static constexpr trait_node value{trait_base<Tag, T>::value, trait_type_id<T>(),
+                                      &trait_children<Tag, T>};
 };
 
-template <class... T, class... Seen>
-struct can_equal_in<std::tuple<T...>, Seen...>
-    : std::bool_constant<(can_equal_in<T, Seen..., std::tuple<T...>>::value && ...)> {};
+template <class Tag, class... Ts>
+struct trait_edge_holder {
+    static constexpr std::array<const trait_node*, sizeof...(Ts)> value = {
+        &trait_node_holder<Tag, std::remove_cvref_t<Ts>>::value...};
+};
 
-template <class T, class... Seen>
-struct can_equal_in<std::optional<T>, Seen...> : can_equal_in<T, Seen..., std::optional<T>> {};
+template <class Tag, class Tuple>
+struct tuple_edges {
+    static constexpr std::span<const trait_node* const> value{};
+};
 
-template <class T, class... Seen>
-struct can_equal_in<recursive<T>, Seen...> : can_equal_in<T, Seen..., recursive<T>> {};
+template <class Tag, class... Ts>
+struct tuple_edges<Tag, std::tuple<Ts...>> {
+    static constexpr std::span<const trait_node* const> value{trait_edge_holder<Tag, Ts...>::value};
+};
 
-template <class T, class D, class... Seen>
-struct can_equal_in<nullable_delta<T, D>, Seen...> : can_equal_in<D, Seen..., nullable_delta<T, D>> {};
+template <class Tag, class Tuple>
+struct member_edges {
+    static constexpr std::span<const trait_node* const> value{};
+};
 
-template <class T, class... Seen>
-struct can_equal_in<list<T>, Seen...> : can_equal_in<T, Seen..., list<T>> {};
-
-template <class T, std::size_t N, class... Seen>
-struct can_equal_in<std::array<T, N>, Seen...> : can_equal_in<T, Seen..., std::array<T, N>> {};
-
-template <class L, class D, class... Seen>
-struct can_equal_in<list_delta<L, D>, Seen...> : can_equal_in<D, Seen..., list_delta<L, D>> {};
-
-template <class K, class... Seen>
-struct can_equal_in<set<K>, Seen...> : can_equal_in<K, Seen..., set<K>> {};
-
-template <class K, class V, class... Seen>
-struct can_equal_in<dict<K, V>, Seen...>
-    : std::bool_constant<can_equal_in<K, Seen..., dict<K, V>>::value &&
-                         can_equal_in<V, Seen..., dict<K, V>>::value> {};
-
-template <class V, class E, class... Seen>
-struct can_equal_in<std::expected<V, E>, Seen...>
-    : std::bool_constant<(std::is_void_v<V> || can_equal_in<V, Seen..., std::expected<V, E>>::value) &&
-                         can_equal_in<E, Seen..., std::expected<V, E>>::value> {};
+template <class Tag, class S, class... Member>
+struct member_edges<Tag, std::tuple<Member S::*...>> {
+    static constexpr std::span<const trait_node* const> value{
+        trait_edge_holder<Tag, Member...>::value};
+};
 
 template <class T>
-using can_equal = can_equal_in<std::remove_cvref_t<T>>;
+struct is_trait_compound : std::false_type {};
+template <class... Ts>
+struct is_trait_compound<std::tuple<Ts...>> : std::true_type {};
+template <class T>
+struct is_trait_compound<std::optional<T>> : std::true_type {};
+template <class T>
+struct is_trait_compound<recursive<T>> : std::true_type {};
+template <class T, class D>
+struct is_trait_compound<nullable_delta<T, D>> : std::true_type {};
+template <class T>
+struct is_trait_compound<list<T>> : std::true_type {};
+template <class T, std::size_t N>
+struct is_trait_compound<std::array<T, N>> : std::true_type {};
+template <class L, class D>
+struct is_trait_compound<list_delta<L, D>> : std::true_type {};
+template <class K>
+struct is_trait_compound<set<K>> : std::true_type {};
+template <class K, class V>
+struct is_trait_compound<dict<K, V>> : std::true_type {};
+template <class V, class E>
+struct is_trait_compound<std::expected<V, E>> : std::true_type {};
 
-/// True when `T` and its parts can be hashed by `hglrt::hash_of` without
-/// triggering a hard compile error on containers or generated structs whose
-/// `std::hash` specializations are unconstrained.
-template <class T, class... Seen>
-struct can_hash_in;
-
-template <class T, class... Seen>
-struct can_hash_fields {
-    template <class Tuple>
-    struct all;
-    template <class... Member>
-    struct all<std::tuple<Member T::*...>>
-        : std::bool_constant<(can_hash_in<std::remove_cv_t<Member>, Seen..., T>::value && ...)> {};
-
-    static constexpr bool value = all<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+template <class T>
+struct trait_base<eq_tag, T> {
+    static constexpr bool value = is_trait_compound<T>::value || std::equality_comparable<T>;
 };
 
-template <class T, class... Seen>
-struct can_hash_in {
+template <class T>
+struct trait_base<hash_tag, T> {
     static constexpr bool value = [] {
-        if constexpr (type_seen<T, Seen...>) {
-            return true;
-        } else if constexpr (std::same_as<T, any>) {
+        if constexpr (is_trait_compound<T>::value || std::same_as<T, any>) {
             return true;
         } else if constexpr (std::same_as<T, hgraph::ErrorContext>) {
             return false;
         } else if constexpr (requires { fields<T>::members; }) {
-            return can_hash_fields<T, Seen...>::value;
+            return true;
         } else if constexpr (requires(const T& value) {
                                  { value_form<T>::hash(value) } -> std::convertible_to<std::size_t>;
                              }) {
@@ -183,43 +216,127 @@ struct can_hash_in {
     }();
 };
 
-template <class... T, class... Seen>
-struct can_hash_in<std::tuple<T...>, Seen...>
-    : std::bool_constant<(can_hash_in<T, Seen..., std::tuple<T...>>::value && ...)> {};
-
-template <class T, class... Seen>
-struct can_hash_in<std::optional<T>, Seen...> : can_hash_in<T, Seen..., std::optional<T>> {};
-
-template <class T, class... Seen>
-struct can_hash_in<recursive<T>, Seen...> : can_hash_in<T, Seen..., recursive<T>> {};
-
-template <class T, class D, class... Seen>
-struct can_hash_in<nullable_delta<T, D>, Seen...> : can_hash_in<D, Seen..., nullable_delta<T, D>> {};
-
-template <class T, class... Seen>
-struct can_hash_in<list<T>, Seen...> : can_hash_in<T, Seen..., list<T>> {};
-
-template <class T, std::size_t N, class... Seen>
-struct can_hash_in<std::array<T, N>, Seen...> : can_hash_in<T, Seen..., std::array<T, N>> {};
-
-template <class L, class D, class... Seen>
-struct can_hash_in<list_delta<L, D>, Seen...> : can_hash_in<D, Seen..., list_delta<L, D>> {};
-
-template <class K, class... Seen>
-struct can_hash_in<set<K>, Seen...> : can_hash_in<K, Seen..., set<K>> {};
-
-template <class K, class V, class... Seen>
-struct can_hash_in<dict<K, V>, Seen...>
-    : std::bool_constant<can_hash_in<K, Seen..., dict<K, V>>::value &&
-                         can_hash_in<V, Seen..., dict<K, V>>::value> {};
-
-template <class V, class E, class... Seen>
-struct can_hash_in<std::expected<V, E>, Seen...>
-    : std::bool_constant<(std::is_void_v<V> || can_hash_in<V, Seen..., std::expected<V, E>>::value) &&
-                         can_hash_in<E, Seen..., std::expected<V, E>>::value> {};
-
 template <class T>
-using can_hash = can_hash_in<std::remove_cvref_t<T>>;
+struct trait_base<f64_tag, T> {
+    static constexpr bool value = !is_trait_compound<T>::value && std::is_floating_point_v<T>;
+};
+
+template <class Tag, class T>
+constexpr std::span<const trait_node* const> trait_children_for() {
+    if constexpr (is_tuple<T>::value) {
+        return tuple_edges<Tag, T>::value;
+    } else if constexpr (requires { typename abstract_fields<T>::types; }) {
+        if constexpr (std::same_as<Tag, f64_tag>) {
+            return tuple_edges<Tag, typename abstract_fields<T>::types>::value;
+        } else {
+            return {};
+        }
+    } else if constexpr (requires { fields<T>::members; }) {
+        return member_edges<Tag, std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+    } else {
+        return {};
+    }
+}
+
+template <class Tag, class T>
+struct trait_children_spec {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_children_for<Tag, T>();
+    }
+};
+
+template <class Tag, class T>
+struct trait_children_spec<Tag, std::optional<T>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, T>::value;
+    }
+};
+
+template <class Tag, class T>
+struct trait_children_spec<Tag, recursive<T>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, T>::value;
+    }
+};
+
+template <class Tag, class T, class D>
+struct trait_children_spec<Tag, nullable_delta<T, D>> {
+    static constexpr std::span<const trait_node* const> value() {
+        if constexpr (std::same_as<Tag, f64_tag>) {
+            return trait_edge_holder<Tag, T, D>::value;
+        } else {
+            return trait_edge_holder<Tag, D>::value;
+        }
+    }
+};
+
+template <class Tag, class T>
+struct trait_children_spec<Tag, list<T>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, T>::value;
+    }
+};
+
+template <class Tag, class T, std::size_t N>
+struct trait_children_spec<Tag, std::array<T, N>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, T>::value;
+    }
+};
+
+template <class Tag, class L, class D>
+struct trait_children_spec<Tag, list_delta<L, D>> {
+    static constexpr std::span<const trait_node* const> value() {
+        if constexpr (std::same_as<Tag, f64_tag>) {
+            return trait_edge_holder<Tag, L, D>::value;
+        } else {
+            return trait_edge_holder<Tag, D>::value;
+        }
+    }
+};
+
+template <class Tag, class K>
+struct trait_children_spec<Tag, set<K>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, K>::value;
+    }
+};
+
+template <class Tag, class K, class V>
+struct trait_children_spec<Tag, dict<K, V>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<Tag, K, V>::value;
+    }
+};
+
+template <class Tag, class V, class E>
+struct trait_children_spec<Tag, std::expected<V, E>> {
+    static constexpr std::span<const trait_node* const> value() {
+        if constexpr (std::is_void_v<V>) {
+            return trait_edge_holder<Tag, E>::value;
+        } else {
+            return trait_edge_holder<Tag, V, E>::value;
+        }
+    }
+};
+
+template <class Tag, class T>
+constexpr std::span<const trait_node* const> trait_children() {
+    return trait_children_spec<Tag, T>::value();
+}
+
+/// True when `T` and its parts support `==` without instantiating an
+/// ill-formed container or struct body (for example `list<NoEqual>`).
+template <class T>
+struct can_equal
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<eq_tag, std::remove_cvref_t<T>>::value)> {};
+
+/// True when `T` and its parts can be hashed by `hglrt::hash_of` without
+/// triggering a hard compile error on containers or generated structs whose
+/// `std::hash` specializations are unconstrained.
+template <class T>
+struct can_hash
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<hash_tag, std::remove_cvref_t<T>>::value)> {};
 
 /// True when `hglrt::type_name<T>()` is defined so `hglrt::text_of` can run
 /// without tripping `type_name`'s `static_assert`. Non-bundled HGL structs
@@ -459,83 +576,13 @@ class any final {
 namespace detail {
 
 /// True when `T` itself is `f64` or statically holds `f64` at any depth,
-/// including through `recursive<U>` payloads even when absent at runtime
-/// (TYPE-1). Tracks visited types so cyclic structs terminate cleanly; stops
-/// at `any` and `abstract_value`, which `value_holds_f64` checks at runtime.
-template <class T, class... Seen>
-struct type_holds_f64_in;
-
-template <class T, class... Seen>
-struct type_holds_f64_fields {
-    template <class Tuple>
-    struct any_field;
-    template <class... Member>
-    struct any_field<std::tuple<Member T::*...>>
-        : std::bool_constant<(type_holds_f64_in<std::remove_cv_t<Member>, Seen..., T>::value || ...)> {};
-
-    static constexpr bool value = any_field<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
-};
-
-template <class T, class... Seen>
-struct type_holds_f64_in {
-    static constexpr bool value = [] {
-        if constexpr (type_seen<T, Seen...>) {
-            return false;
-        } else if constexpr (std::is_floating_point_v<T>) {
-            return true;
-        } else if constexpr (requires { fields<T>::members; }) {
-            return type_holds_f64_fields<T, Seen...>::value;
-        } else {
-            return false;
-        }
-    }();
-};
-
-template <class... T, class... Seen>
-struct type_holds_f64_in<std::tuple<T...>, Seen...>
-    : std::bool_constant<(type_holds_f64_in<T, Seen..., std::tuple<T...>>::value || ...)> {};
-
-template <class T, class... Seen>
-struct type_holds_f64_in<std::optional<T>, Seen...>
-    : type_holds_f64_in<T, Seen..., std::optional<T>> {};
-
-template <class T, class... Seen>
-struct type_holds_f64_in<recursive<T>, Seen...>
-    : type_holds_f64_in<T, Seen..., recursive<T>> {};
-
-template <class T, class D, class... Seen>
-struct type_holds_f64_in<nullable_delta<T, D>, Seen...>
-    : std::bool_constant<type_holds_f64_in<T, Seen..., nullable_delta<T, D>>::value ||
-                         type_holds_f64_in<D, Seen..., nullable_delta<T, D>>::value> {};
-
-template <class T, class... Seen>
-struct type_holds_f64_in<list<T>, Seen...> : type_holds_f64_in<T, Seen..., list<T>> {};
-
-template <class T, std::size_t N, class... Seen>
-struct type_holds_f64_in<std::array<T, N>, Seen...>
-    : type_holds_f64_in<T, Seen..., std::array<T, N>> {};
-
-template <class L, class D, class... Seen>
-struct type_holds_f64_in<list_delta<L, D>, Seen...>
-    : std::bool_constant<type_holds_f64_in<L, Seen..., list_delta<L, D>>::value ||
-                         type_holds_f64_in<D, Seen..., list_delta<L, D>>::value> {};
-
-template <class K, class... Seen>
-struct type_holds_f64_in<set<K>, Seen...> : type_holds_f64_in<K, Seen..., set<K>> {};
-
-template <class K, class V, class... Seen>
-struct type_holds_f64_in<dict<K, V>, Seen...>
-    : std::bool_constant<type_holds_f64_in<K, Seen..., dict<K, V>>::value ||
-                         type_holds_f64_in<V, Seen..., dict<K, V>>::value> {};
-
-template <class V, class E, class... Seen>
-struct type_holds_f64_in<std::expected<V, E>, Seen...>
-    : std::bool_constant<(!std::is_void_v<V> &&
-                          type_holds_f64_in<V, Seen..., std::expected<V, E>>::value) ||
-                         type_holds_f64_in<E, Seen..., std::expected<V, E>>::value> {};
-
+/// including through `abstract_fields<T>::types` and `recursive<U>` payloads
+/// even when absent at runtime (TYPE-1). Shares one `trait_node` per type so
+/// cyclic and diamond struct graphs stay linear; stops at `any` and concrete
+/// children of abstract structs, which `value_holds_f64` checks at runtime.
 template <class T>
-using type_holds_f64 = type_holds_f64_in<std::remove_cvref_t<T>>;
+struct type_holds_f64
+    : std::bool_constant<trait_reach<true>(&trait_node_holder<f64_tag, std::remove_cvref_t<T>>::value)> {};
 
 template <class T>
 bool value_holds_f64(const T& value) {

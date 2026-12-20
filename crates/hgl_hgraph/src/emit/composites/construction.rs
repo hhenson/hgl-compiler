@@ -395,11 +395,42 @@ impl Emitter<'_> {
             }
             _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
         };
+        let nullable_any_delta = matches!(
+            &**of,
+            Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)
+        ) || matches!(
+            &**of,
+            Type::Atomic(atomic)
+                if matches!(
+                    &**atomic,
+                    Type::Nullable(inner) if **inner == Type::Scalar(hgl_analyser::Scalar::Any)
+                )
+        );
+        let mut nullable_any_arg: Option<(bool, bool)> = None;
         let mut given = Vec::new();
         for argument in arguments {
             let Some(slot) = argument.parameter.filter(|&slot| slot < empty.len()) else {
                 return self.missing_reason(argument.value.at, &reasons::UNKNOWN_DELTA_ARGUMENT);
             };
+            if nullable_any_delta {
+                let opt_any = Type::Nullable(Box::new(Type::Scalar(hgl_analyser::Scalar::Any)));
+                if !self.check_any_conversion(&opt_any, &argument.value) {
+                    return "0".to_string();
+                }
+                let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
+                nullable_any_arg = Some((is_null, matches!(argument.value.ty, Type::Nullable(_))));
+                if is_null {
+                    given.push(Given {
+                        slot,
+                        text: "::std::optional<::hglrt::any>{}".to_string(),
+                        fails: false,
+                        changes: false,
+                        refers: false,
+                        ty: empty[slot].0.clone(),
+                    });
+                    continue;
+                }
+            }
             let Some(written) = self.given(scope, slot, &argument.value) else {
                 return "0".to_string();
             };
@@ -417,15 +448,31 @@ impl Emitter<'_> {
                 });
             }
         }
+        let wrap_nullable_any = |text: String| -> String {
+            match nullable_any_arg {
+                Some((true, _)) => text,
+                Some((false, true)) => format!("::std::optional<::hglrt::any>({text})"),
+                Some((false, false)) => format!("::{}::any({text})", runtime::NAMESPACE),
+                None => text,
+            }
+        };
         match &**of {
             // `delta<i64?>(value: 7)` holds 7, and `delta<i64?>()` is a
-            // published null; likewise `delta<atomic<W?>>`.
+            // published null; likewise `delta<atomic<W?>>`. For `delta<any?>`,
+            // materialize `any` or `std::optional<any>` explicitly so C++ does
+            // not hit ambiguity between `nullable_delta`'s two constructors.
             Type::Nullable(_) => {
-                let text = given.pop().map(|value| value.text).unwrap_or_default();
+                let text = given
+                    .pop()
+                    .map(|value| wrap_nullable_any(value.text))
+                    .unwrap_or_default();
                 format!("{ty}{{{text}}}")
             }
             Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
-                let text = given.pop().map(|value| value.text).unwrap_or_default();
+                let text = given
+                    .pop()
+                    .map(|value| wrap_nullable_any(value.text))
+                    .unwrap_or_default();
                 format!("{ty}{{{text}}}")
             }
             Type::List { element, .. } => {
@@ -529,6 +576,9 @@ impl Emitter<'_> {
                     Some((steps, format!("::std::get<{position}>({written})")))
                 }
                 Type::List { .. } => {
+                    if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
+                        return None;
+                    }
                     let (mut steps, written) = self.held_place(scope, base)?;
                     // EXPR-2: the list's own place, an element or an
                     // entry, is checked before this index is evaluated;
@@ -544,7 +594,10 @@ impl Emitter<'_> {
                         format!("::{}::item({written}, {held})", runtime::NAMESPACE),
                     ))
                 }
-                Type::Dict { .. } => {
+                Type::Dict { key, .. } => {
+                    if !self.check_any_conversion(key, index) {
+                        return None;
+                    }
                     let (mut steps, written) = self.held_place(scope, base)?;
                     if reads_an_element(base) {
                         steps.push_str(&format!("static_cast<void>({written}); "));

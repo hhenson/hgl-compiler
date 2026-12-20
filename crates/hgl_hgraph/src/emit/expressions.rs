@@ -284,6 +284,9 @@ impl Emitter<'_> {
                 // other may be part of a value that ends with its
                 // declaration, `[[7]][0]`.
                 Type::List { .. } if self.held_read(base, index) => {
+                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
+                        return "0".to_string();
+                    }
                     let Some(ty) = self.written_type(&value.ty, value.at) else {
                         return "0".to_string();
                     };
@@ -303,6 +306,9 @@ impl Emitter<'_> {
                     )
                 }
                 Type::List { .. } => {
+                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
+                        return "0".to_string();
+                    }
                     let base = self.expression(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
@@ -330,6 +336,9 @@ impl Emitter<'_> {
                 otherwise,
                 ..
             } if plain(then) && otherwise.as_deref().is_none_or(plain) => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), condition) {
+                    return "0".to_string();
+                }
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
@@ -359,11 +368,18 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
-                if *success
-                    && let Type::Result { value: ok_ty, .. } = &value.ty
-                    && !self.check_any_conversion(ok_ty, payload)
-                {
-                    return "0".to_string();
+                match (&value.ty, *success) {
+                    (Type::Result { value: ok_ty, .. }, true)
+                        if !self.check_any_conversion(ok_ty, payload) =>
+                    {
+                        return "0".to_string();
+                    }
+                    (Type::Result { error: err_ty, .. }, false)
+                        if !self.check_any_conversion(err_ty, payload) =>
+                    {
+                        return "0".to_string();
+                    }
+                    _ => {}
                 }
                 let payload = self.expression(scope, payload);
                 if *success {
@@ -395,6 +411,16 @@ impl Emitter<'_> {
             // any order; where both may fail, or one runs statements,
             // each is held in turn first.
             ExprKind::Error { message, code } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Str), message)
+                    || code.as_deref().is_some_and(|code| {
+                        !self.check_any_conversion(
+                            &Type::Nullable(Box::new(Type::Scalar(Scalar::Str))),
+                            code,
+                        )
+                    })
+                {
+                    return "0".to_string();
+                }
                 let ordered = changes(message)
                     || code.as_deref().is_some_and(changes)
                     || (self.may_fail_here(message)
@@ -724,6 +750,8 @@ impl Emitter<'_> {
         let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
         let is_opt_any =
             |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
+        let is_delta_any =
+            |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
         if is_any(expected) {
             if is_null {
                 self.refuse(
@@ -740,10 +768,25 @@ impl Emitter<'_> {
                 return false;
             }
         }
+        // TYPE-14: a recursive nullable is represented by `hglrt::recursive<T>`,
+        // which `hglrt::any` excludes from its converting constructor.
+        if is_opt_any(expected)
+            && let Type::Nullable(inner) = value_ty
+            && super::composites::indirect_payload(self.program, inner)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
+        // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
+        // (and `delta<any>`) without unboxing.
         if is_any(value_ty)
             && *expected != Type::Unknown
             && !is_any(expected)
             && !is_opt_any(expected)
+            && !is_delta_any(expected)
         {
             self.refuse(
                 at,
@@ -754,8 +797,9 @@ impl Emitter<'_> {
         true
     }
 
-    /// Checks runtime arguments of `callee` for unsupported `any` / `any?`
-    /// conversions (`check_any_conversion`) without modifying `calls.rs`.
+    /// Checks runtime arguments (and omitted applied defaults, UNIT-8) of
+    /// `callee` for unsupported `any` / `any?` conversions
+    /// (`check_any_conversion`) without modifying `calls.rs`.
     fn check_any_call_arguments(&mut self, callee: &Callee, arguments: &[Argument]) -> bool {
         let program = self.program;
         let owned_signature;
@@ -795,17 +839,42 @@ impl Emitter<'_> {
             _ => return true,
         };
         let mut ok = true;
+        let mut written_indices = Vec::new();
         for (_, argument) in hgl_lower::calls::runtime_arguments(arguments) {
-            let parameter = instance
-                .map_or_else(
-                    || argument.parameter.filter(|_| argument.pack.is_none()),
-                    |instance| instance.parameter(argument),
-                )
-                .and_then(|index| signature.parameters.get(index));
-            if let Some(parameter) = parameter
-                && !self.check_any_conversion(&parameter.ty, &argument.value)
-            {
-                ok = false;
+            let parameter_index = instance.map_or_else(
+                || argument.parameter.filter(|_| argument.pack.is_none()),
+                |instance| instance.parameter(argument),
+            );
+            if let Some(index) = parameter_index {
+                written_indices.push(index);
+                if let Some(parameter) = signature.parameters.get(index)
+                    && !self.check_any_conversion(&parameter.ty, &argument.value)
+                {
+                    ok = false;
+                }
+            }
+        }
+        if callee.declaration().is_some() {
+            for (index, parameter) in signature.parameters.iter().enumerate() {
+                if matches!(parameter.ty, Type::Function(_))
+                    || parameter.pack.is_some()
+                    || written_indices.contains(&index)
+                {
+                    continue;
+                }
+                let declared =
+                    instance.map_or(index, |instance| instance.original_parameter(index));
+                if let Some(hgl_lower::calls::LeftOut::Default(default)) =
+                    hgl_lower::calls::left_out(program, callee, declared, parameter)
+                    && !self.check_any_type(
+                        &parameter.ty,
+                        &default.ty,
+                        matches!(default.kind, ExprKind::Literal(Value::Null)),
+                        default.at,
+                    )
+                {
+                    ok = false;
+                }
             }
         }
         ok
