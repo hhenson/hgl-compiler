@@ -275,8 +275,15 @@ wrote hgl.lock
   and the lock is written whole, renamed into place, only when every
   library passed. A tag that moves between its lookup and its fetch is
   refused, naming both commits.
-- One fetch at a time holds the cache's lock, `libraries/.lock`, from
-  reading the manifests to writing the lock; another waits and says so.
+- One fetch of a project at a time holds the lock of `.hgl-fetch.lock`
+  beside its manifest, from reading the manifests to writing `hgl.lock`,
+  whatever cache it uses; another waits and says so. The file holds
+  nothing and stays: the lock ends with the process. A tree in place is
+  never written again, so two projects share a cache with no lock.
+- A missing tree that a lock in step holds is fetched at its commit, and
+  its line names the release the lock holds.
+- On Windows an address with a colon after one letter is a drive; on other
+  systems it is git's `host:path` form.
 - A library whose `compiler` is later than this compiler is a warning that
   names both releases; it is still fetched and locked (LIB-13).
 - `--offline` refuses where a tree would be fetched or a tag looked up.

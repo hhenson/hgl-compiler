@@ -69,7 +69,7 @@ pub enum Event {
     /// key the compiler does not know (LIB-6), or a library that needs a
     /// later compiler than this one (LIB-13).
     Warning(String),
-    /// Another fetch holds the cache, and this one waits for it to end.
+    /// Another fetch of the project is running, and this one waits for it.
     Waiting(String),
 }
 
@@ -115,10 +115,11 @@ impl Failure {
 /// Fetches the libraries of the project whose manifest is found from
 /// `options.start` upward, and writes its lock (LIB-10, LIB-11).
 ///
-/// One fetch runs at a time on a cache: this one takes the cache's lock
-/// before it reads the manifests and lets it go after it writes the lock,
-/// so two fetches cannot publish locks from opposite sides of a tag that
-/// moves.
+/// One fetch runs at a time on a project, whatever cache each uses: this
+/// one takes the lock of [`FETCH_LOCK_FILE`] beside the manifest before it
+/// reads the manifests and the lock, and lets it go after it writes the
+/// lock, so two fetches cannot publish locks from opposite sides of a tag
+/// that moves.
 ///
 /// Where the lock is in step with the manifests, it is kept as it is: a
 /// tree that is missing is fetched at the commit the lock holds (LIB-11),
@@ -127,20 +128,6 @@ impl Failure {
 /// address, each missing tree fetched, and the lock written whole, under
 /// another name and renamed, only when every library passed.
 pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome, Failure> {
-    let cache = &options.cache;
-    let _held = cache
-        .lock(|| {
-            report(Event::Waiting(format!(
-                "waiting for another fetch to finish with the cache {}",
-                cache.root().display()
-            )));
-        })
-        .map_err(|error| {
-            Failure::CannotRun(format!(
-                "the cache {} cannot be locked: {error}",
-                cache.root().display()
-            ))
-        })?;
     let start = &options.start;
     let file = find_manifest(start)
         .map_err(|error| Failure::CannotRun(format!("{}: {error}", start.display())))?
@@ -150,6 +137,20 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
                 start.display()
             ))
         })?;
+    let directory = file.parent().unwrap_or(Path::new("."));
+    let fetch_lock = directory.join(FETCH_LOCK_FILE);
+    let _held = hold(&fetch_lock, || {
+        report(Event::Waiting(format!(
+            "waiting for another fetch of {} to finish",
+            file.display()
+        )));
+    })
+    .map_err(|error| {
+        Failure::CannotRun(format!(
+            "{} cannot be locked: {error}",
+            fetch_lock.display()
+        ))
+    })?;
     let parsed = Manifest::read_project(&file).map_err(|e| Failure::Refused(e.to_string()))?;
     for warning in &parsed.warnings {
         report(Event::Warning(warning.to_string()));
@@ -210,6 +211,33 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
     })
 }
 
+/// The file, beside the manifest, whose lock one fetch of the project holds
+/// from reading the manifests to writing `hgl.lock`. It holds nothing and is
+/// left in place: a file lock ends with the process, so a fetch that stops
+/// leaves no lock behind.
+pub const FETCH_LOCK_FILE: &str = ".hgl-fetch.lock";
+
+/// Takes the lock of `file`, making it where it is missing, and calls
+/// `waiting` first where another process holds it. The lock is let go when
+/// the file is dropped.
+fn hold(file: &Path, waiting: impl FnOnce()) -> io::Result<fs::File> {
+    let handle = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)?;
+    match handle.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            waiting();
+            handle.lock()?;
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(handle)
+}
+
 /// The lock at `file` and its text, or `None` where there is none.
 fn read_lock(
     file: &Path,
@@ -249,20 +277,17 @@ fn path_manifests(project: &Manifest) -> BTreeMap<String, Manifest> {
         .collect()
 }
 
-/// The commit a locked library's tree is kept under; `None` for a `path`.
-fn commit_of(source: &Source) -> Option<&str> {
-    match source {
-        Source::Release { commit, .. } | Source::Rev { commit, .. } => Some(commit),
-        Source::Path { .. } => None,
-    }
-}
-
-/// The commit `lock` holds for `name`, where its tree is kept.
-fn locked_commit<'a>(lock: &'a Lock, name: &str) -> Option<&'a str> {
+/// The release and commit `lock` holds for `name`, where it holds a release.
+fn locked_release<'a>(lock: &'a Lock, name: &str) -> Option<(Release, &'a str)> {
     lock.libraries
         .iter()
         .find(|library| library.name == name)
-        .and_then(|library| commit_of(&library.source))
+        .and_then(|library| match &library.source {
+            Source::Release {
+                release, commit, ..
+            } => Some((*release, commit.as_str())),
+            _ => None,
+        })
 }
 
 /// Writes `text` to `file` under another name in its directory and renames
@@ -276,14 +301,16 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Whether `address` is an `https` or `ssh` address, a URL or git's
-/// `host:path` form, rather than a directory (LIB-7). A colon after one
-/// letter is a Windows drive, so `C:\libs\x` is a directory.
+/// `host:path` form, rather than a directory (LIB-7). On Windows a colon
+/// after one letter is a drive, so `C:\libs\x` is a directory there; on
+/// other systems `g:team/pricing` is the host `g`, as git reads it.
 fn is_remote(address: &str) -> bool {
     if address.contains("://") {
         return true;
     }
     match address.split_once(':') {
-        Some((host, _)) => host.len() > 1 && !host.contains(['/', '\\']),
+        Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
+        Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
         None => false,
     }
 }
@@ -329,10 +356,10 @@ impl Fetcher<'_> {
                 (self.options.cache.tree(name, rev), Some(rev.clone()), line)
             }
             Requirement::Release { release, .. } => {
-                let (commit, state) = self.release(name, requirement, *release)?;
+                let (commit, state, shown) = self.release(name, requirement, *release)?;
                 let line = match state {
-                    "fetched" => format!("{name} {release}  fetched  ({})", short(&commit)),
-                    _ => format!("{name} {release}  {state}"),
+                    "fetched" => format!("{name} {shown}  fetched  ({})", short(&commit)),
+                    _ => format!("{name} {shown}  {state}"),
                 };
                 (self.options.cache.tree(name, &commit), Some(commit), line)
             }
@@ -364,16 +391,18 @@ impl Fetcher<'_> {
         name: &str,
         requirement: &Requirement,
         release: Release,
-    ) -> Result<(String, &'static str), Failure> {
+    ) -> Result<(String, &'static str, Release), Failure> {
         let address = requirement.address(name).ok_or_else(|| {
             Failure::Refused(format!("`{name}` has no address: give `git` or `path`"))
         })?;
         let from = self.locate(&self.source_address(name, requirement, address));
         // A lock in step fixes the commit; a missing tree is fetched at it.
-        if let Some(commit) = self.kept.and_then(|lock| locked_commit(lock, name)) {
+        // It may be a later release than the manifest's minimum (LIB-3),
+        // and the line names the release the lock holds.
+        if let Some((locked, commit)) = self.kept.and_then(|lock| locked_release(lock, name)) {
             let commit = commit.to_owned();
             let state = self.obtain(name, &from, Want::Commit(&commit), &commit)?;
-            return Ok((commit, state));
+            return Ok((commit, state, locked));
         }
         let tag = release.to_string();
         if self.options.offline {
@@ -402,7 +431,7 @@ impl Fetcher<'_> {
             )));
         }
         let state = self.obtain(name, &from, Want::Tag(&tag), &commit)?;
-        Ok((commit, state))
+        Ok((commit, state, release))
     }
 
     /// The commit the tag `tag` at `from` names, looked up from a new
@@ -517,4 +546,28 @@ fn git_failure(name: &str, address: &str, line: &str) -> Failure {
 /// A commit id cut to eight digits, for a line the user reads.
 fn short(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_remote;
+
+    #[test]
+    fn urls_and_host_paths_are_remote() {
+        assert!(is_remote("https://github.com/hhenson/hgl_std"));
+        assert!(is_remote("ssh://git@example.com/team/pricing"));
+        assert!(is_remote("git@example.com:team/pricing"));
+        assert!(!is_remote("origin"));
+        assert!(!is_remote("../libs/pricing"));
+        assert!(!is_remote("/srv/libs/pricing"));
+        assert!(!is_remote("libs/a:b"), "a colon after a slash is in a path");
+    }
+
+    /// LIB-7: a one-letter host is an ssh alias except on Windows, where it
+    /// is a drive.
+    #[test]
+    fn a_colon_after_one_letter_is_a_drive_only_on_windows() {
+        assert_eq!(is_remote("g:team/pricing"), !cfg!(windows));
+        assert_eq!(is_remote("C:\\libs\\pricing"), !cfg!(windows));
+    }
 }

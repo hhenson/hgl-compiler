@@ -682,10 +682,20 @@ fn a_lock_in_step_is_kept_and_a_missing_tree_fetched_at_its_commit() {
         printed.contains("pricing 2026.12.1  in the cache"),
         "{printed}"
     );
-    assert!(printed.contains("curves 2026.12.1  fetched"), "{printed}");
+    // The line names the release the lock holds, not the minimum.
+    assert!(printed.contains("curves 2026.12.2  fetched"), "{printed}");
     assert!(!printed.contains("wrote"), "{printed}");
     assert_eq!(world.lock_text().unwrap(), raised, "the lock is unchanged");
-    assert_eq!(world.trees("curves"), [later]);
+    assert_eq!(world.trees("curves"), std::slice::from_ref(&later));
+
+    let again = world.fetch(&[]);
+    assert_status(&again, 0);
+    assert!(
+        stdout(&again).contains("curves 2026.12.2  in the cache"),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(world.lock_text().unwrap(), raised);
 }
 
 /// Finding 2 (LIB-7, LIB-8): a repository with SHA-256 object ids, by an
@@ -747,7 +757,9 @@ fn a_rev_naming_a_tag_object_is_refused() {
 #[test]
 fn a_directory_address_is_not_taken_for_a_remote() {
     let world = World::new();
-    let (other, _) = world.repository("other", &library("pricing"));
+    // A comment of its own, so the two repositories' commits differ.
+    let (other, unwanted) =
+        world.repository("other", &format!("{}# the remote's\n", library("pricing")));
     world.git(&other, &["tag", "2026.12.1"]);
     world.git(&world.project(), &["init", "--quiet"]);
     let other_address = other.display().to_string();
@@ -757,17 +769,21 @@ fn a_directory_address_is_not_taken_for_a_remote() {
     );
     let (_, wanted) = world.repository("project/origin", &library("pricing"));
     world.git(&world.path("project/origin"), &["tag", "2026.12.1"]);
+    assert_ne!(wanted, unwanted);
     world.manifest("[dependencies]\npricing = { git = \"origin\", release = \"2026.12.1\" }\n");
 
     assert_status(&world.fetch(&[]), 0);
     assert_eq!(locked_commit(&world.lock(), "pricing"), wanted);
 }
 
-/// Finding 5: a fetch waits for one that holds the cache, and reads the
-/// manifests only once it has it. The test holds the cache's lock, waits
-/// until the fetch says it waits, changes the manifest, and lets go.
+/// Round 1 finding 5 and round 2 finding 1 (LIB-10): a fetch of a project
+/// waits for another fetch of it, whatever cache each uses, and reads the
+/// manifests only once it has the project. The test holds the project's
+/// fetch lock in place of a fetch that uses one cache, starts a fetch that
+/// uses another, waits until it says it waits, changes the manifest, and
+/// lets go. A fetch with the first cache then keeps that lock.
 #[test]
-fn a_fetch_waits_for_the_cache_and_reads_the_manifest_after() {
+fn a_fetch_waits_for_another_of_the_project_whatever_its_cache() {
     let world = World::new();
     let (pricing, first) = world.repository("hgl_pricing", &library("pricing"));
     world.git(&pricing, &["tag", "2026.12.1"]);
@@ -781,12 +797,12 @@ fn a_fetch_waits_for_the_cache_and_reads_the_manifest_after() {
     };
     world.manifest(&manifest("2026.12.1"));
 
-    let cache = hgl_fetch::Cache::new(world.cache());
-    fs::create_dir_all(cache.root()).unwrap();
-    let held = fs::File::create(cache.lock_file()).unwrap();
-    held.lock().expect("the test holds the cache");
+    let held = fs::File::create(world.project().join(hgl_fetch::FETCH_LOCK_FILE)).unwrap();
+    held.lock().expect("the test holds the project");
+    let other_cache = world.path("other_cache");
     let mut child = world
         .fetch_command(&[])
+        .env(hgl_fetch::CACHE, &other_cache)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -803,6 +819,14 @@ fn a_fetch_waits_for_the_cache_and_reads_the_manifest_after() {
     let lock = world.lock();
     assert_eq!(locked_commit(&lock, "pricing"), second);
     assert_ne!(second, first);
+    assert!(other_cache.join("pricing").join(&second).is_dir());
+
+    // The other cache has no tree: it is fetched at the locked commit.
+    let written = world.lock_text();
+    let output = world.fetch(&[]);
+    assert_status(&output, 0);
+    assert_eq!(world.lock_text(), written);
+    assert_eq!(world.trees("pricing"), [second]);
 }
 
 /// Finding 7: a name that cannot be a directory of the cache is refused

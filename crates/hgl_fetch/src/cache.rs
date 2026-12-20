@@ -51,34 +51,6 @@ impl Cache {
         &self.root
     }
 
-    /// The file whose lock one fetch holds while it reads the manifests,
-    /// fills the cache and writes a lock, so two fetches run one after the
-    /// other.
-    pub fn lock_file(&self) -> PathBuf {
-        self.root.join(".lock")
-    }
-
-    /// Takes the lock of [`Cache::lock_file`], calling `waiting` first where
-    /// another fetch holds it. The lock is let go when the file is dropped.
-    pub(crate) fn lock(&self, waiting: impl FnOnce()) -> io::Result<fs::File> {
-        fs::create_dir_all(&self.root)?;
-        let file = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.lock_file())?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                waiting();
-                file.lock()?;
-            }
-            Err(fs::TryLockError::Error(error)) => return Err(error),
-        }
-        Ok(file)
-    }
-
     /// The directory of the tree of library `name` at `commit`. It is used
     /// only for a lock entry of that name and that commit (LIB-11).
     pub fn tree(&self, name: &str, commit: &str) -> PathBuf {
