@@ -115,18 +115,19 @@ impl Failure {
 /// Fetches the libraries of the project whose manifest is found from
 /// `options.start` upward, and writes its lock (LIB-10, LIB-11).
 ///
-/// One fetch runs at a time on a project, whatever cache each uses: this
-/// one takes the lock of [`FETCH_LOCK_FILE`] beside the manifest before it
-/// reads the manifests and the lock, and lets it go after it writes the
-/// lock, so two fetches cannot publish locks from opposite sides of a tag
-/// that moves.
-///
 /// Where the lock is in step with the manifests, it is kept as it is: a
 /// tree that is missing is fetched at the commit the lock holds (LIB-11),
-/// and where every tree is in the cache nothing is fetched. Otherwise the
-/// manifests are resolved anew, each release's tag is looked up at its
-/// address, each missing tree fetched, and the lock written whole, under
-/// another name and renamed, only when every library passed.
+/// and where every tree is in the cache nothing is fetched and nothing in
+/// the project is written, so a checkout that cannot be written passes.
+/// Otherwise the manifests are resolved anew, each release's tag is looked
+/// up at its address, each missing tree fetched, and the lock written
+/// whole, under another name and renamed, only when every library passed.
+///
+/// One fetch that fetches or writes runs at a time on a project, whatever
+/// cache each uses. It takes the lock of [`FETCH_LOCK_FILE`] beside the
+/// manifest, reads the manifests and the lock again under it, and lets it
+/// go after it writes the lock, so two fetches cannot publish locks from
+/// opposite sides of a tag that moves.
 pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome, Failure> {
     let start = &options.start;
     let file = find_manifest(start)
@@ -137,6 +138,17 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
                 start.display()
             ))
         })?;
+    // First with no lock and no write: it ends here where the lock is in
+    // step and every tree is in the cache. What it reports is kept back
+    // until then, so a fetch that goes on reports each line once.
+    let mut held_back = Vec::new();
+    match attempt(options, &file, &mut |event| held_back.push(event), false) {
+        Attempt::Done(ended) => {
+            held_back.into_iter().for_each(&mut *report);
+            return ended;
+        }
+        Attempt::NeedsLock => {}
+    }
     let directory = file.parent().unwrap_or(Path::new("."));
     let fetch_lock = directory.join(FETCH_LOCK_FILE);
     let _held = hold(&fetch_lock, || {
@@ -151,16 +163,47 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
             fetch_lock.display()
         ))
     })?;
-    let parsed = Manifest::read_project(&file).map_err(|e| Failure::Refused(e.to_string()))?;
+    match attempt(options, &file, report, true) {
+        Attempt::Done(ended) => ended,
+        Attempt::NeedsLock => unreachable!("a fetch that holds the lock needs no lock"),
+    }
+}
+
+/// How one reading of the project ended.
+enum Attempt {
+    /// It ended, well or not.
+    Done(Result<Outcome, Failure>),
+    /// It read without the project's lock and has to fetch or write, so it
+    /// stopped before either.
+    NeedsLock,
+}
+
+/// Reads the manifests and the lock of the project whose manifest is
+/// `file`, brings the trees into the cache and writes the lock. With
+/// `locked` false it fetches and writes nothing, and asks for the lock
+/// where it would have to.
+fn attempt(options: &Options, file: &Path, report: &mut dyn FnMut(Event), locked: bool) -> Attempt {
+    let parsed = match Manifest::read_project(file) {
+        Ok(parsed) => parsed,
+        Err(error) => return Attempt::Done(Err(Failure::Refused(error.to_string()))),
+    };
     for warning in &parsed.warnings {
         report(Event::Warning(warning.to_string()));
     }
     let project = parsed.manifest;
     let lock_file = project.directory().join(LOCK_FILE);
-    let (old, old_text) = read_lock(&lock_file, report)?;
+    let (old, old_text) = match read_lock(&lock_file, report) {
+        Ok(read) => read,
+        Err(failure) => return Attempt::Done(Err(failure)),
+    };
 
     let paths = path_manifests(&project);
     let in_step = check_in_step(old.as_ref(), &project, &paths).is_ok();
+    // A lock out of step is written. Under `--offline` the reading goes on,
+    // to refuse what it would fetch before the project is touched.
+    if !locked && !in_step && !options.offline {
+        return Attempt::NeedsLock;
+    }
     let mut fetcher = Fetcher {
         options,
         directory: project.directory().to_path_buf(),
@@ -170,6 +213,8 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
         report,
         failure: None,
         current: None,
+        locked,
+        needs_lock: false,
     };
     let resolved = resolve(&project, |name, requirement| {
         fetcher.current = Some(name.to_owned());
@@ -179,18 +224,21 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
             message
         })
     });
+    if fetcher.needs_lock {
+        return Attempt::NeedsLock;
+    }
     let libraries = match resolved {
         Ok(libraries) => libraries,
         Err(error) => {
             if let Some(failure) = fetcher.failure {
-                return Err(failure);
+                return Attempt::Done(Err(failure));
             }
             // A refusal of a library's own manifest (LIB-7) names the
             // library, whose tree's path need not.
-            return Err(Failure::Refused(match fetcher.current {
+            return Attempt::Done(Err(Failure::Refused(match fetcher.current {
                 Some(name) if error.file != project.file => format!("library `{name}`: {error}"),
                 _ => error.to_string(),
-            }));
+            })));
         }
     };
     // A lock in step is kept: it may hold a later release than the
@@ -198,17 +246,20 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
     let text = Lock::new(&project, libraries).write();
     let wrote = !in_step && old_text.as_deref() != Some(text.as_str());
     if wrote {
-        write_atomically(&lock_file, &text).map_err(|error| {
-            Failure::CannotRun(format!(
+        if !locked {
+            return Attempt::NeedsLock;
+        }
+        if let Err(error) = write_atomically(&lock_file, &text) {
+            return Attempt::Done(Err(Failure::CannotRun(format!(
                 "{} cannot be written: {error}",
                 lock_file.display()
-            ))
-        })?;
+            ))));
+        }
     }
-    Ok(Outcome {
+    Attempt::Done(Ok(Outcome {
         lock: lock_file,
         wrote,
-    })
+    }))
 }
 
 /// The file, beside the manifest, whose lock one fetch of the project holds
@@ -333,6 +384,10 @@ struct Fetcher<'a> {
     failure: Option<Failure>,
     /// The library asked for last.
     current: Option<String>,
+    /// Whether this fetch holds the project's lock, and may fetch.
+    locked: bool,
+    /// Set where it does not and would have to fetch.
+    needs_lock: bool,
 }
 
 impl Fetcher<'_> {
@@ -410,6 +465,9 @@ impl Fetcher<'_> {
                 "--offline: the commit of `{name}` {tag} would be looked up at {from}"
             )));
         }
+        if !self.locked {
+            return Err(self.ask_for_lock());
+        }
         let commit = self.look_up(name, &from, &tag)?;
         // LIB-10: a tag found at another commit than the lock's is refused.
         if let Some(locked) = self.old.and_then(|lock| {
@@ -467,6 +525,13 @@ impl Fetcher<'_> {
         }
     }
 
+    /// Notes that this fetch has to take the project's lock to go on, and
+    /// gives the failure that stops [`resolve`]; it is not reported.
+    fn ask_for_lock(&mut self) -> Failure {
+        self.needs_lock = true;
+        Failure::CannotRun("the project's lock is needed".to_owned())
+    }
+
     /// A staging directory in the cache for `name`.
     fn stage(&self, name: &str) -> Result<TempDir, Failure> {
         self.options
@@ -501,6 +566,9 @@ impl Fetcher<'_> {
                 "--offline: `{name}` at {commit} is not in the cache and would be fetched from \
                  {address}"
             )));
+        }
+        if !self.locked {
+            return Err(self.ask_for_lock());
         }
         let stage = self.stage(name)?;
         let tree = stage.path().join("tree");

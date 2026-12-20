@@ -850,3 +850,48 @@ fn a_name_that_is_no_cache_directory_is_refused() {
     );
     assert!(!world.path("escape").exists());
 }
+
+/// Round 3 (#1924 item 5): a second checkout of a project, with its
+/// manifest and committed lock and the cache filled, is in step. A fetch
+/// there, online or not, passes and leaves the checkout as it was: no
+/// fetch lock is made, so a checkout that cannot be written passes too.
+#[test]
+fn an_in_step_checkout_with_the_cache_filled_is_not_written() {
+    let world = World::new();
+    let (pricing, _) = world.repository("hgl_pricing", &library("pricing"));
+    world.git(&pricing, &["tag", "2026.12.1"]);
+    world.manifest(&format!(
+        "[dependencies]\npricing = {{ git = {}, release = \"2026.12.1\" }}\n",
+        literal(&pricing)
+    ));
+    assert_status(&world.fetch(&[]), 0);
+
+    let checkout = world.path("checkout");
+    fs::create_dir_all(&checkout).unwrap();
+    for file in ["hgl.toml", LOCK_FILE] {
+        fs::copy(world.project().join(file), checkout.join(file)).unwrap();
+    }
+    let contents = |directory: &Path| {
+        let mut found: Vec<(String, Vec<u8>)> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                (name, fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let before = contents(&checkout);
+    for arguments in [&[][..], &["--offline"][..]] {
+        let output = world
+            .fetch_command(arguments)
+            .current_dir(&checkout)
+            .output()
+            .expect("the hgl binary runs");
+        assert_status(&output, 0);
+        assert_eq!(stdout(&output), "pricing 2026.12.1  in the cache\n");
+        assert_eq!(contents(&checkout), before, "{arguments:?}");
+    }
+}
