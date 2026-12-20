@@ -1,0 +1,797 @@
+//! Facts of a type or a constant that the model asks of itself: whether
+//! two constants are one, a constant's key and spelling, a type's identity
+//! and spelling, and whether either names a generic parameter. Layer 3
+//! (the model) of `docs/architecture/analyser-layers.md`, beside `types`,
+//! so that `types`, `hir` and `canonical` call no pass (hgl-compiler#2016,
+//! stage 3 of #1951). The passes that read constants (`constant`) and
+//! type values (`type_values`) re-export what they used to define.
+
+use hgl_diagnostics::Location;
+
+use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, Scalar, Type};
+
+// ---- Temporal values ----
+
+/// The type of a temporal value, which goes by the parts it has (the
+/// table of `hir::Temporal`).
+pub(crate) fn temporal_type(parts: &Temporal) -> Scalar {
+    let zone = parts.zone.is_some();
+    match (parts.date, parts.time, parts.offset) {
+        (Some(_), None, _) => Scalar::Date,
+        (Some(_), Some(_), None) => Scalar::CivilDatetime,
+        (Some(_), Some(_), Some(_)) if zone => Scalar::ZonedDatetime,
+        (Some(_), Some(_), Some(_)) => Scalar::Datetime,
+        (None, Some(_), _) if zone => Scalar::ZonedTime,
+        (None, Some(_), _) => Scalar::Time,
+        (None, None, _) => Scalar::Timezone,
+    }
+}
+
+// ---- Queries ----
+
+pub(crate) fn contains_query(
+    value: &ConstantValue,
+    matches: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    let nested = |value: &ConstantValue| contains_query(value, matches);
+    match value {
+        ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
+        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
+            nested(operand)
+        }
+        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+            nested(left) || nested(right)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
+        _ => matches(value),
+    }
+}
+
+/// Whether a type still carries the operand of an instance-dependent query.
+pub(crate) fn type_has_instance_query(ty: &Type) -> bool {
+    ty.any_part(&|_| false, &|c| {
+        contains_query(&c.value, &|value| {
+            matches!(value, ConstantValue::InstanceTypeQuery { .. })
+        })
+    })
+}
+
+// ---- Comparing ----
+
+impl ConstantValue {
+    /// Whether two constants are the same constant: `Some(true)` where
+    /// they are, `Some(false)` where they are not, `None` where that is
+    /// not known. This is what type identity and a target's instances
+    /// ask (GEN-8, TYPE-3). A comparison the program makes asks
+    /// [`ConstantValue::equals`].
+    ///
+    /// UNIT-13: "Two compile-time constants are one where those values
+    /// are the same, however each is written: `1`, `1.0` and `1.00` as an
+    /// `f64`; `60s` and `1m`", and `1Y` and `12M` (TYPE-17). Two temporal
+    /// values are compared by [`same_temporal`]. "The same value is not
+    /// `==` ...: `-0.0` and `0.0` are two constants, though `-0.0 ==
+    /// 0.0`, and any two NaNs, `0.0 / 0.0` among them, are one constant,
+    /// though `==` holds for no NaN": two `f64` are compared by
+    /// [`same_float`].
+    ///
+    /// What is not valued is neither: [`ConstantValue::Unevaluated`]
+    /// gives `None` beside anything. So does a generic value parameter,
+    /// which is the same as itself and may be any value beside another,
+    /// and an expression of one, which is the same as one written alike.
+    /// An `i64` and an `f64` meet only where their place's type was not
+    /// known, for a literal where an `f64` is expected is read as one
+    /// (EXPR-5): beside each other they give `None` too.
+    pub fn same(&self, other: &ConstantValue) -> Option<bool> {
+        self.compared(other, &same_float)
+    }
+
+    /// Whether two constants are equal as the language's `==` compares
+    /// them (OPS-2): what a `requires` asks of an option, and what a
+    /// `switch` label's duplicates and a delta's overlap ask, which the
+    /// program compares as it runs. UNIT-13: "An equality the program
+    /// writes, in a `requires` as elsewhere, is the language's `==`
+    /// (GEN-3)", and GEN-3: "with `const k: f64`, `requires k == 0.0`
+    /// holds where `k` is `-0.0`". For a label and a delta's keys that is
+    /// proposed (CTRL-6, TYPE-16: "Proposed: ... and not by their
+    /// sameness as constants"). It is [`ConstantValue::same`] but that
+    /// two `f64` are equal as numbers
+    /// (NUM-5: "opposite signed zeros are equal", and "NaN is neither
+    /// equal nor close to any value, including itself").
+    ///
+    /// One constant held by its name, or one generic value parameter,
+    /// written twice is taken to equal itself, as it is the same
+    /// constant: whether it is a NaN is not known.
+    pub fn equals(&self, other: &ConstantValue) -> Option<bool> {
+        self.compared(other, &|left, right| left == right)
+    }
+
+    /// [`ConstantValue::same`] and [`ConstantValue::equals`], which
+    /// differ in how they compare two `f64`: `floats`.
+    fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
+        use ConstantValue as V;
+        // All of two lists of answers: false where one is, true where
+        // each is, and otherwise not known.
+        let all = |left: &[ConstantValue], right: &[ConstantValue]| {
+            if left.len() != right.len() {
+                return Some(false);
+            }
+            let answers: Vec<Option<bool>> = left
+                .iter()
+                .zip(right)
+                .map(|(left, right)| left.compared(right, floats))
+                .collect();
+            if answers.contains(&Some(false)) {
+                Some(false)
+            } else if answers.iter().all(|answer| *answer == Some(true)) {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        // True where two expressions of parameters are written alike:
+        // they are then one value whatever the parameters are.
+        let alike = |same: Option<bool>| (same == Some(true)).then_some(true);
+        match (self, other) {
+            (
+                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+                _,
+            )
+            | (
+                _,
+                V::Unevaluated | V::Unknown | V::DeferredTypeQuery(_) | V::DeferredDefaultQuery(_),
+            ) => None,
+            (
+                V::InstanceTypeQuery { at, bindings },
+                V::InstanceTypeQuery {
+                    at: other,
+                    bindings: args,
+                },
+            ) => (at == other && bindings == args).then_some(true),
+            (V::InstanceTypeQuery { .. }, _) | (_, V::InstanceTypeQuery { .. }) => None,
+            (V::Parameter { at, .. }, V::Parameter { at: other, .. }) => {
+                (at == other).then_some(true)
+            }
+            (
+                V::Named {
+                    module,
+                    declaration,
+                },
+                V::Named {
+                    module: other_module,
+                    declaration: other_declaration,
+                },
+            ) => ((module, declaration) == (other_module, other_declaration)).then_some(true),
+            (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
+                if operator == other_operator =>
+            {
+                alike(operand.compared(other_operand, floats))
+            }
+            (
+                V::Binary(operator, left, right),
+                V::Binary(other_operator, other_left, other_right),
+            ) if operator == other_operator => alike(all(
+                &[(**left).clone(), (**right).clone()],
+                &[(**other_left).clone(), (**other_right).clone()],
+            )),
+            (V::RangeLength(lower, upper), V::RangeLength(other_lower, other_upper)) => {
+                alike(lower.compared(other_lower, floats).and_then(|same| {
+                    if same {
+                        upper.compared(other_upper, floats)
+                    } else {
+                        Some(false)
+                    }
+                }))
+            }
+            (
+                V::Constructed {
+                    of: left_of,
+                    from: left,
+                    ..
+                },
+                V::Constructed {
+                    of: right_of,
+                    from: right,
+                    ..
+                },
+            ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
+            (
+                V::Parameter { .. }
+                | V::Named { .. }
+                | V::Constructed { .. }
+                | V::Unary(..)
+                | V::Binary(..)
+                | V::RangeLength(..),
+                _,
+            )
+            | (
+                _,
+                V::Parameter { .. }
+                | V::Named { .. }
+                | V::Constructed { .. }
+                | V::Unary(..)
+                | V::Binary(..)
+                | V::RangeLength(..),
+            ) => None,
+            (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => None,
+            (V::Int(left), V::Int(right)) => Some(left == right),
+            (V::Float(left), V::Float(right)) => Some(floats(*left, *right)),
+            (V::Type(left), V::Type(right)) => match (left.identity(), right.identity()) {
+                (Some(left), Some(right)) => Some(left == right),
+                // TYPE-18: the same symbolic type in a generic body remains
+                // the same for every instance, even before it has an identity.
+                _ if left == right
+                    && !left.any_part(&|part| matches!(part, Type::Unknown), &|_| false) =>
+                {
+                    Some(true)
+                }
+                _ => None,
+            },
+            (V::Bool(left), V::Bool(right)) => Some(left == right),
+            (V::Str(left), V::Str(right)) => Some(left == right),
+            (V::StringSet(left), V::StringSet(right)) => Some(left == right),
+            (V::Null, V::Null) | (V::Unbounded, V::Unbounded) => Some(true),
+            (V::Duration(left), V::Duration(right)) => Some(left == right),
+            // TYPE-17: "Two tenors are equal when they are of the same
+            // form and their counts are equal, however each was
+            // written": the lexer has read `1Y` as twelve months.
+            (V::Tenor(left), V::Tenor(right)) => Some(left == right),
+            (V::Temporal(left), V::Temporal(right)) => Some(same_temporal(left, right)),
+            // TYPE-7: "Enum members are distinct typed constants": two
+            // are one where they are one enum's one member. One whose
+            // enum its place has not given it yet is of its place's.
+            (V::Member(left), V::Member(right)) => Some(
+                left.name == right.name
+                    && match (&left.of, &right.of) {
+                        (Some(left), Some(right)) => left.declared == right.declared,
+                        _ => true,
+                    },
+            ),
+            (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
+            // Values of two types: no one place holds both.
+            _ => Some(false),
+        }
+    }
+}
+
+/// Whether two `f64` are the same constant: the same value, which is not
+/// `==` (UNIT-13: "`-0.0` and `0.0` are two constants, though `-0.0 ==
+/// 0.0`, and any two NaNs ... are one constant"): a NaN is not told
+/// apart by its bits. This is the one place that says it.
+pub(crate) fn same_float(left: f64, right: f64) -> bool {
+    left.to_bits() == right.to_bits() || (left.is_nan() && right.is_nan())
+}
+
+/// Whether two temporal constants are one value: two values of one
+/// type, equal by that type's own equality. UNIT-13: "the `datetime`s
+/// `@2026-09-03T09:30Z` and `@2026-09-03T10:30+01:00`, one instant".
+///
+/// TYPE-2: a `datetime` is a "UTC-instant", so two are one where they
+/// are one instant: `@2024-01-01T01:00+01:00` is `@2024-01-01T00:00Z`.
+/// "Same-instant zoned values need not be equal; zone aliases are
+/// distinct names": a `zoned_datetime` is one instant in one named zone,
+/// and two are one where both are the same. A `date`, a `time` and a
+/// `civil_datetime` are their parts; a `timezone` is its name; a
+/// `zoned_time`, which is of no date and so no instant, is its time of
+/// day, its offset where written, and its zone.
+pub(crate) fn same_temporal(left: &Temporal, right: &Temporal) -> bool {
+    let types = (temporal_type(left), temporal_type(right));
+    match types {
+        (Scalar::Datetime, Scalar::Datetime) => instant(left) == instant(right),
+        (Scalar::ZonedDatetime, Scalar::ZonedDatetime) => {
+            instant(left) == instant(right) && left.zone == right.zone
+        }
+        _ => types.0 == types.1 && left == right,
+    }
+}
+
+/// The microseconds from 0001-01-01T00:00Z to the instant a
+/// `datetime` or a `zoned_datetime` is. `i128` holds every one without overflow.
+pub(crate) fn instant(parts: &Temporal) -> Option<i128> {
+    let date = parts.date?;
+    let time = parts.time?;
+    let offset = parts.offset?;
+    let days = days_from_civil(date);
+    let seconds =
+        i128::from(time.hour) * 3600 + i128::from(time.minute) * 60 + i128::from(time.second)
+            - i128::from(offset) * 60;
+    Some((days * 86_400 + seconds) * 1_000_000 + i128::from(time.microsecond))
+}
+
+/// The days from 0001-01-01 to `date` in the proleptic Gregorian
+/// calendar (TYPE-2: "Gregorian `date`").
+fn days_from_civil(date: CalendarDate) -> i128 {
+    let (year, month, day) = (
+        i128::from(date.year),
+        i128::from(date.month),
+        i128::from(date.day),
+    );
+    // Days in the whole years before, with their leap days.
+    let before = year - 1;
+    let mut days = before * 365 + before / 4 - before / 100 + before / 400;
+    const CUMULATIVE: [i128; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+    days += CUMULATIVE[(month - 1).clamp(0, 11) as usize];
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    if leap && month > 2 {
+        days += 1;
+    }
+    days + day - 1
+}
+
+// ---- Keys ----
+
+impl ConstantValue {
+    /// The constant as text that no constant other than one the same
+    /// ([`ConstantValue::same`]) is written as: what tells one instance
+    /// of a generic declaration from another on a target. `None` for
+    /// one not valued, or that names a generic parameter.
+    pub fn key(&self) -> Option<String> {
+        use ConstantValue as V;
+        let all = |values: &[ConstantValue]| -> Option<String> {
+            Some(
+                values
+                    .iter()
+                    .map(ConstantValue::key)
+                    .collect::<Option<Vec<String>>>()?
+                    .join(", "),
+            )
+        };
+        Some(match self {
+            V::Type(ty) => format!("type({})", ty.identity()?),
+            V::Int(value) => value.to_string(),
+            // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a
+            // float so that it reads back as itself.
+            // One text for one value (`same_float`): `-0.0` is `-0.0`,
+            // and every NaN is `NaN`.
+            V::Float(value) if value.is_nan() => "NaN".to_string(),
+            V::Float(value) => format!("{value:?}"),
+            V::Bool(value) => value.to_string(),
+            // `{:?}` writes a string quoted, each character that needs
+            // it escaped.
+            V::Str(value) => format!("{value:?}"),
+            V::Null => "null".to_string(),
+            V::Duration(microseconds) => format!("{microseconds}us"),
+            V::Tenor(Tenor::Moves { months, days }) => match (months, days) {
+                (months, 0) => format!("{months}M"),
+                (0, days) => format!("{days}D"),
+                (months, days) => format!("{months}M{days}D"),
+            },
+            V::Tenor(Tenor::BusinessDays(days)) => format!("{days}B"),
+            V::Temporal(parts) => temporal_key(parts),
+            // The enum is written, as a named type is (`m::Mode`): a
+            // place of `any` may be given members of two.
+            V::Member(member) => match &member.of {
+                Some(EnumOf { written, .. }) => format!("{written}.{}", member.name),
+                None => format!(".{}", member.name),
+            },
+            V::List(values) => format!("[{}]", all(values)?),
+            V::StringSet(values) => {
+                let names: Vec<String> = values.iter().map(|name| format!("{name:?}")).collect();
+                format!("set<str>[{}]", names.join(", "))
+            }
+            V::Tuple(values) => format!("({})", all(values)?),
+            V::Unbounded => "unbounded".to_string(),
+            V::Parameter { .. }
+            | V::Named { .. }
+            | V::Constructed { .. }
+            | V::Unary(..)
+            | V::Binary(..)
+            | V::RangeLength(..)
+            | V::InstanceTypeQuery { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_)
+            | V::Unevaluated
+            | V::Unknown => return None,
+        })
+    }
+}
+
+/// A temporal constant's key: a `datetime` as the instant it is, in
+/// UTC, a `zoned_datetime` as that instant in its zone
+/// ([`same_temporal`]), and any other by its parts.
+fn temporal_key(parts: &Temporal) -> String {
+    let mut key = "@".to_string();
+    let utc;
+    let parts = if matches!(
+        temporal_type(parts),
+        Scalar::Datetime | Scalar::ZonedDatetime
+    ) && let Some(instant) = instant(parts)
+    {
+        utc = Temporal {
+            zone: parts.zone.clone(),
+            ..from_instant(instant)
+        };
+        &utc
+    } else {
+        parts
+    };
+    if let Some(date) = parts.date {
+        key.push_str(&format!(
+            "{:04}-{:02}-{:02}",
+            date.year, date.month, date.day
+        ));
+    }
+    if let Some(time) = parts.time {
+        if parts.date.is_some() {
+            key.push('T');
+        }
+        key.push_str(&format!(
+            "{:02}:{:02}:{:02}.{:06}",
+            time.hour, time.minute, time.second, time.microsecond
+        ));
+    }
+    if let Some(offset) = parts.offset {
+        key.push_str(&format!("{offset:+}m"));
+    }
+    if let Some(zone) = &parts.zone {
+        key.push_str(&format!("[{zone}]"));
+    }
+    key
+}
+
+/// The UTC `datetime` of an instant ([`instant`]).
+pub(crate) fn from_instant(instant: i128) -> Temporal {
+    let microsecond = instant.rem_euclid(1_000_000);
+    let seconds = instant.div_euclid(1_000_000);
+    let of_day = seconds.rem_euclid(86_400);
+    let mut days = seconds.div_euclid(86_400);
+    // The year, then the month, counted off one at a time: a key is
+    // made rarely, and this is plain to check.
+    let mut year: i128 = 1;
+    loop {
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let length = if leap { 366 } else { 365 };
+        if days < length {
+            break;
+        }
+        days -= length;
+        year += 1;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let lengths = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1;
+    for length in lengths {
+        if days < length {
+            break;
+        }
+        days -= length;
+        month += 1;
+    }
+    // The `try_from`s cannot fail for an instant of a date TYPE-2 holds.
+    Temporal {
+        date: Some(CalendarDate {
+            year: u16::try_from(year).unwrap_or(u16::MAX),
+            month: u8::try_from(month).unwrap_or(12),
+            day: u8::try_from(days + 1).unwrap_or(31),
+        }),
+        time: Some(ClockTime {
+            hour: u8::try_from(of_day / 3600).unwrap_or(0),
+            minute: u8::try_from(of_day / 60 % 60).unwrap_or(0),
+            second: u8::try_from(of_day % 60).unwrap_or(0),
+            microsecond: u32::try_from(microsecond).unwrap_or(0),
+        }),
+        offset: Some(0),
+        zone: None,
+    }
+}
+
+// ---- Naming generic parameters ----
+
+impl ConstantValue {
+    /// True when this constant names a generic value parameter declared
+    /// at one of `own`, itself or anywhere inside it: `N`, `N + 1`,
+    /// `[N]`, `Side(N)`.
+    pub(crate) fn names_one_of(&self, own: &[Location]) -> bool {
+        match self {
+            ConstantValue::Parameter { at, .. } => own.contains(at),
+            ConstantValue::Type(ty) => mentions(ty, own),
+            ConstantValue::InstanceTypeQuery { bindings, .. } => {
+                bindings.iter().any(|(_, arg)| match arg {
+                    Argument::Type(ty) => mentions(ty, own),
+                    Argument::Constant(c) => c.value.names_one_of(own),
+                    Argument::NoResult => false,
+                })
+            }
+            ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
+                operand.names_one_of(own)
+            }
+            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+                left.names_one_of(own) || right.names_one_of(own)
+            }
+            ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+                values.iter().any(|value| value.names_one_of(own))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// True when `ty` names one of the generic parameters declared at
+/// `declared`, itself or inside it.
+pub(crate) fn names_one_of(ty: &Type, declared: &[Location]) -> bool {
+    if declared.is_empty() {
+        return false;
+    }
+    ty.any_part(
+        &|part| match part {
+            Type::Parameter { at, .. } => declared.contains(at),
+            Type::PackMember { pack, key, .. } => {
+                declared.contains(pack) || key.value.names_one_of(declared)
+            }
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// True when a type, a size or a constant argument nested in it names a
+/// parameter of the enclosing generic declaration (GEN-2, TYPE-18).
+pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
+    names_one_of(ty, own) || ty.any_part(&|_| false, &|constant| constant.value.names_one_of(own))
+}
+
+// ---- Spelling and identity ----
+
+// FMT-5: display names are not identity keys. In particular an enum
+// member has its declared type's name, just as a named type does; the
+// module identity remains in ConstantValue::key for equality.
+fn value_spelling(value: &ConstantValue) -> Option<String> {
+    Some(match value {
+        ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
+        ConstantValue::Member(member) => match &member.of {
+            Some(EnumOf { written, .. }) => format!(
+                "{}.{}",
+                written.rsplit("::").next().unwrap_or(written),
+                member.name
+            ),
+            None => format!(".{}", member.name),
+        },
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+            let text = values
+                .iter()
+                .map(value_spelling)
+                .collect::<Option<Vec<_>>>()?
+                .join(", ");
+            if matches!(value, ConstantValue::List(_)) {
+                format!("[{text}]")
+            } else {
+                format!("({text})")
+            }
+        }
+        _ => value.key()?,
+    })
+}
+
+impl ConstantValue {
+    /// The constant as a type's text writes it (TYPE-18, FMT-5): a
+    /// `duration` in its largest units, a `str` as a literal. `None` for
+    /// one not valued, as [`ConstantValue::key`].
+    pub fn canonical_spelling(&self) -> Option<String> {
+        value_spelling(self)
+    }
+}
+
+/// A duration as FMT-5 writes it with no specifier: its literal, in its
+/// largest units, a whole number of each unit that is not zero (`1h30m`,
+/// `1s500ms`), `0s` for none, and a `-` before one below zero.
+fn duration_spelling(microseconds: i64) -> String {
+    /// Microseconds in each unit, largest first (LEX-13).
+    const UNITS: [(u64, &str); 6] = [
+        (86_400_000_000, "d"),
+        (3_600_000_000, "h"),
+        (60_000_000, "m"),
+        (1_000_000, "s"),
+        (1_000, "ms"),
+        (1, "us"),
+    ];
+    if microseconds == 0 {
+        return "0s".to_string();
+    }
+    // `unsigned_abs` keeps the least `i64` in range.
+    let mut rest = microseconds.unsigned_abs();
+    let mut text = if microseconds < 0 { "-" } else { "" }.to_string();
+    for (size, unit) in UNITS {
+        let count = rest / size;
+        rest %= size;
+        if count > 0 {
+            text.push_str(&format!("{count}{unit}"));
+        }
+    }
+    text
+}
+
+/// A constant's canonical spelling inside a type's text (TYPE-18,
+/// FMT-5): the value it comes to, written by `ConstantValue::key`
+/// ([`value_spelling`]) with a duration as FMT-5 writes it, and the
+/// expression as written where no value is known. Type values and generic-type diagnostics share this one
+/// path, so a diagnostic writes the same constant text a `Type`'s
+/// conversion does.
+pub(crate) fn constant_spelling(constant: &Constant) -> String {
+    value_spelling(&constant.value).unwrap_or_else(|| constant.text.clone())
+}
+
+impl Type {
+    /// The canonical diagnostic spelling of a Type value (TYPE-18,
+    /// FMT-5). Resolved constants are written by value rather than by
+    /// the expression that supplied them.
+    pub fn canonical_spelling(&self) -> String {
+        let one = Type::canonical_spelling;
+        let constant = constant_spelling;
+        match self {
+            Type::Named {
+                name, arguments, ..
+            } if !arguments.is_empty() => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| match argument {
+                        Argument::Type(ty) => one(ty),
+                        Argument::Constant(value) => constant(value),
+                        Argument::NoResult => "none".to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                format!("{name}<{}>", arguments.join(", "))
+            }
+            Type::Tuple(values) => format!(
+                "tuple<{}>",
+                values.iter().map(one).collect::<Vec<_>>().join(", ")
+            ),
+            Type::List { element, size } => match size {
+                Some(size) if !matches!(size.value, ConstantValue::Unbounded) => {
+                    format!("list<{}, {}>", one(element), constant(size))
+                }
+                _ => format!("list<{}>", one(element)),
+            },
+            Type::Set(element) => format!("set<{}>", one(element)),
+            Type::Dict { key, value } => format!("dict<{}, {}>", one(key), one(value)),
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            } => {
+                let maximum_text = constant(maximum);
+                match minimum {
+                    Some(minimum) if minimum.value.same(&maximum.value) != Some(true) => {
+                        format!(
+                            "rolling_window<{}, {maximum_text}, {}>",
+                            one(value),
+                            constant(minimum)
+                        )
+                    }
+                    _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
+                }
+            }
+            Type::Atomic(payload) => {
+                let normalized = Type::atomic((**payload).clone());
+                if &normalized != self {
+                    one(&normalized)
+                } else {
+                    format!("atomic<{}>", one(payload))
+                }
+            }
+            Type::Delta(payload) => {
+                let normalized = Type::delta((**payload).clone());
+                if &normalized != self {
+                    one(&normalized)
+                } else {
+                    format!("delta<{}>", one(payload))
+                }
+            }
+            Type::Nullable(payload) => match **payload {
+                Type::Nullable(_) => one(payload),
+                _ => format!("{}?", one(payload)),
+            },
+            Type::Endpoint(payload) => format!("endpoint<{}>", one(payload)),
+            Type::Result { value, error } => format!("result<{}, {}>", one(value), one(error)),
+            _ => self.to_string(),
+        }
+    }
+
+    /// A compilation-local identity for a fully resolved type. This is
+    /// shared by Type equality and hashing, never by display conversion.
+    /// Named types include their declaration, not their written alias.
+    pub fn identity(&self) -> Option<String> {
+        let one = Type::identity;
+        let argument = |argument: &Argument| match argument {
+            Argument::Type(ty) => one(ty),
+            Argument::Constant(value) => value.value.key(),
+            Argument::NoResult => Some("no-result".to_string()),
+        };
+        Some(match self {
+            Type::TypeValue => "Type".to_string(),
+            Type::Scalar(scalar) => scalar.as_str().to_string(),
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            } => {
+                let arguments = arguments.iter().map(argument).collect::<Option<Vec<_>>>()?;
+                format!(
+                    "declaration({module},{declaration})<{}>",
+                    arguments.join(",")
+                )
+            }
+            Type::Tuple(values) => {
+                let values = values.iter().map(one).collect::<Option<Vec<_>>>()?;
+                format!("tuple<{}>", values.join(","))
+            }
+            Type::List { element, size } => match size {
+                None => format!("list<{}>", one(element)?),
+                Some(size) if matches!(size.value, ConstantValue::Unbounded) => {
+                    format!("list<{}>", one(element)?)
+                }
+                Some(size) => format!("list<{},{}>", one(element)?, size.value.key()?),
+            },
+            Type::Set(element) => format!("set<{}>", one(element)?),
+            Type::Dict { key, value } => format!("dict<{},{}>", one(key)?, one(value)?),
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            } => {
+                let maximum = maximum.value.key()?;
+                let minimum = minimum
+                    .as_ref()
+                    .map_or_else(|| Some(maximum.clone()), |v| v.value.key())?;
+                format!("rolling_window<{},{maximum},{minimum}>", one(value)?)
+            }
+            Type::Atomic(payload) => {
+                let normalized = Type::atomic((**payload).clone());
+                if &normalized != self {
+                    return one(&normalized);
+                }
+                format!("atomic<{}>", one(payload)?)
+            }
+            Type::Delta(payload) => {
+                let normalized = Type::delta((**payload).clone());
+                if &normalized != self {
+                    return one(&normalized);
+                }
+                format!("delta<{}>", one(payload)?)
+            }
+            Type::Nullable(payload) => format!("{}?", one(payload)?),
+            Type::Endpoint(payload) => format!("endpoint<{}>", one(payload)?),
+            Type::Result { value, error } => format!("result<{},{}>", one(value)?, one(error)?),
+            Type::Signal => "signal".to_string(),
+            Type::Error => "error".to_string(),
+            Type::ErrorContext => "error-context".to_string(),
+            Type::Trace { cell, style } => format!("trace<{},{style:?}>", one(cell)?),
+            Type::Function(function) => {
+                let inputs = function
+                    .parameters
+                    .iter()
+                    .map(|p| one(p.ty()))
+                    .collect::<Option<Vec<_>>>()?;
+                let result = function
+                    .result
+                    .as_ref()
+                    .map_or_else(|| Some("no-result".to_string()), one)?;
+                format!(
+                    "fn({:?},{})->{result};ref={}",
+                    function.value,
+                    inputs.join(","),
+                    function.reference
+                )
+            }
+            Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::StripNull(_)
+            | Type::Expansion { .. }
+            | Type::Unknown => return None,
+        })
+    }
+}

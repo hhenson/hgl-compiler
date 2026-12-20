@@ -39,7 +39,7 @@ clean-up itself.
 | --- | --- | --- |
 | 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
 | 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
-| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`). Data and questions about data |
+| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`), the facts of a type or a constant (`type_facts`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice |
 | 5 | Constants | The value of a compile-time constant; an operator's laws |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node |

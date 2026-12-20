@@ -9,12 +9,12 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
+use crate::RUN_CONFIG;
 use crate::body::{OwnerId, Site, TermKey};
-use crate::declared::names_one_of;
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
-    InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
+    Argument, CallArguments, DeltaInput, Detail, InstantiationCheck, InstantiationRequest,
+    KeyTypeInput, NamedKind, Type, WrittenType,
 };
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
@@ -116,9 +116,11 @@ pub struct Program {
     pub(crate) layout_queries: crate::program_tables::LayoutQueries,
     /// Storage dependencies after declared struct fields resolve (TYPE-18).
     /// Later passes fill bodies, leaving this immutable summary reusable.
-    pub(crate) type_value_storage: std::sync::OnceLock<crate::program_tables::TypeStorage>,
+    pub(crate) type_value_storage:
+        crate::program_tables::Summary<crate::program_tables::TypeStorage>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
-    pub(crate) float_key_storage: std::sync::OnceLock<crate::program_tables::FloatStorage>,
+    pub(crate) float_key_storage:
+        crate::program_tables::Summary<crate::program_tables::FloatStorage>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
@@ -288,61 +290,6 @@ impl Program {
         })
     }
 
-    /// How `==` compares two values of the part's type `ty`, with the
-    /// candidates of `test_candidates` in view (OPS-2, TST-1): see
-    /// [`PartEquality`].
-    pub fn part_equality(
-        &self,
-        ty: &Type,
-        test_candidates: Option<crate::TestCandidateScope>,
-    ) -> PartEquality {
-        crate::values::part_equalities::part_equality(self, ty, test_candidates)
-    }
-
-    /// The call of a part's equality `answer` ([`PartEquality::Declared`])
-    /// for two values of `ty`, at `at`, as the analyser would have written
-    /// it with the candidates of `test_candidates` in view (TST-1): of the
-    /// candidate the program declares, or, for core's default `==`, of the
-    /// `compare_` it reads (OPS-12). Its arguments are unread values of
-    /// `ty`. A stage after the analyser finds the call's instance by it.
-    pub fn part_call(
-        &self,
-        answer: &Answer,
-        ty: &Type,
-        test_candidates: Option<crate::TestCandidateScope>,
-        at: Location,
-    ) -> Option<crate::hir::Expr> {
-        crate::values::part_equalities::part_call(self, answer, ty, test_candidates, at)
-    }
-
-    /// The calls ([`Program::part_call`]) of each equality a program
-    /// declares that `==` of two values of `ty` reaches through its
-    /// parts at any depth, with the candidates of `test_candidates` in
-    /// view (OPS-2).
-    pub fn part_calls(
-        &self,
-        ty: &Type,
-        test_candidates: Option<crate::TestCandidateScope>,
-        at: Location,
-    ) -> Vec<crate::hir::Expr> {
-        crate::values::part_equalities::part_calls(self, ty, test_candidates, at)
-    }
-
-    /// OPS-2: the types of the parts of a value of `ty` that core's
-    /// structural `==` compares, each by its own type's `==`: a tuple's
-    /// positions, a nullable's payload, a result's value and error, a
-    /// list's element, a dictionary's value and a concrete struct's
-    /// fields. An empty vector for any other type.
-    pub fn equality_parts(&self, ty: &Type) -> Vec<Type> {
-        crate::values::part_equalities::parts(self, ty)
-    }
-
-    /// Core's native `eq_<T>(lhs: T, rhs: T) requires !compare_(T, T)`,
-    /// OPS-2's structural `==`, as its module and declaration.
-    pub fn structural_equality(&self) -> Option<(usize, usize)> {
-        crate::values::part_equalities::structural_equality(self)
-    }
-
     /// The position of core's mandatory module in [`Program::modules`],
     /// when the program has it. Its public declarations are the prelude
     /// (UNIT-11).
@@ -446,64 +393,6 @@ impl Program {
             .get(index)
             .is_some_and(|module| module.path == path)
             .then_some(index)
-    }
-
-    /// The type of each field the struct `ty` has, in the struct's
-    /// order, with the generic arguments `ty` gives in place of the
-    /// struct's parameters. TYPE-4: "So has a struct's own field, with
-    /// the arguments the struct is given: the `value: T` of a
-    /// `Box<i64?>` is optional." `None` where `ty` is no struct. A field
-    /// whose type still names a parameter of the struct, one that is
-    /// given no argument, is not known, [`Type::Unknown`].
-    pub fn field_types(&self, ty: &Type) -> Option<Vec<Type>> {
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        let Some(Detail::Struct(read)) = self.modules.get(*module)?.details.get(*declaration)
-        else {
-            return None;
-        };
-        // An argument is given to each parameter before a type pack,
-        // place for place (GEN-2); a pack takes the ones its neighbours
-        // leave (GEN-10), as `specialized_members` has them.
-        let map: Vec<(Location, &Argument)> = read
-            .generics
-            .iter()
-            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
-        if read
-            .generics
-            .iter()
-            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        {
-            return Some(
-                self.specialized_members(read, arguments)
-                    .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
-            );
-        }
-        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-        Some(
-            read.members
-                .iter()
-                .map(|member| {
-                    let ty = self.checked_layout_type(&member.ty, &map);
-                    if names_one_of(&ty, &own) {
-                        Type::Unknown
-                    } else {
-                        ty
-                    }
-                })
-                .collect(),
-        )
     }
 }
 
@@ -693,11 +582,11 @@ pub struct Module {
     /// for each of `declarations`, in the same order. The body defers
     /// each callee and retains its value phase where known.
     /// [`Program::make_instance`] selects the candidate.
-    pub(crate) selecting: Vec<Vec<crate::values::Selecting>>,
+    pub(crate) selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// [`Module::selecting`] for each declaration's `expect` lines
     /// (FN-20): the calls of its conditions that a membership authorises,
     /// whose candidate each instance selects as it places its lines.
-    pub(crate) expect_selecting: Vec<Vec<crate::values::Selecting>>,
+    pub(crate) expect_selecting: Vec<Vec<crate::program_tables::Selecting>>,
     /// The checked body of each directly invoked anonymous function the
     /// declarations, constants and defaults write. The cycle check reads
     /// a call's body from here, by where the call is written (UNIT-8).
@@ -705,7 +594,7 @@ pub struct Module {
     /// For each declaration, whether source flow can reach the end of a
     /// graph and no known temporal return already required a result on
     /// that path (FN-7, CTRL-14).
-    pub(crate) graph_return_checks: Vec<Option<crate::values::GraphReturnCheck>>,
+    pub(crate) graph_return_checks: Vec<Option<crate::program_tables::GraphReturnCheck>>,
 }
 
 impl Module {
@@ -973,11 +862,6 @@ pub const CAPABILITY_TYPES: [(&str, &str); 6] = [
     ("global_state", "GlobalState"),
     (RUN_CONFIG, "RunConfig"),
 ];
-
-/// The capability that is a run's configuration (RUN-6): an
-/// application's and an integration test's, and no function's, and the
-/// one capability an `inject` gives a configuration in braces.
-pub const RUN_CONFIG: &str = "run_config";
 
 /// Where an operator is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
