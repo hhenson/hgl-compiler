@@ -25,12 +25,12 @@ use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, expanded_pack, generic_value_place,
     has_tuple_equation, infer, infer_from_place, mentions, pack_bounds, placed,
-    settle_tuple_inputs, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+    revisit_tuple_inputs, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
 use super::node::RefRead;
-use super::operands::generic_default;
 use super::operands::has_ordered_block;
+use super::operands::{generic_default, takes_its_type};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -2020,7 +2020,23 @@ impl<'a> Typer<'a> {
         // unknown. Neither a trial binding nor its absence decides the call.
         let wait_for_pack = pack_pending
             && (unknown || !contextual.is_empty() || callee.written_condition(program).is_some());
-        if wait_for_pack {
+        // GEN-12, GEN-13: an ordinary input can still decide the
+        // place of a written value even if all packs are known. Keep
+        // that value and the defaults it may preempt for the instance.
+        let wait_for_values = unknown
+            && self.modes.graph
+            && !self.env.signature.generics.is_empty()
+            && !known_packs.is_empty()
+            && values.iter().any(|(slot, _)| {
+                let GenericKind::Value(ty) = &generics[*slot].kind else {
+                    return false;
+                };
+                generics
+                    .iter()
+                    .zip(&found)
+                    .any(|(generic, value)| value.is_none() && mentions(ty, &[generic.at]))
+            });
+        if wait_for_pack || wait_for_values {
             // GEN-2d: contextual defaults and values derived from them
             // must leave room for bindings from the settled arguments.
             for (value, provisional) in found.iter_mut().zip(&fallback) {
@@ -2419,9 +2435,16 @@ impl<'a> Typer<'a> {
             .collect();
         // EXPR-9, GEN-10b: even already typed values can supply the
         // pack after a contextual argument had to wait for its type.
-        let pending = !contextual.is_empty() && pack_count > 0
-            || type_packs.len() < pack_count
-            || type_packs.iter().any(|pack| pack.infer_from_arguments);
+        let pending = pack_count > 0
+            && (!contextual.is_empty()
+                || type_packs.len() < pack_count
+                || type_packs.iter().any(|pack| pack.infer_from_arguments)
+                // GEN-13: an ordinary input can release an equality
+                // or default even when every pack is already known.
+                || signature.generics.iter().zip(generics.iter()).any(|(parameter, argument)| {
+                    matches!(parameter.kind, GenericKind::Value(_))
+                        && matches!(argument, Argument::Type(Type::Unknown))
+                }));
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
         {
@@ -2436,8 +2459,8 @@ impl<'a> Typer<'a> {
                     return false;
                 }
             } else if matches!(argument, Argument::Type(Type::Unknown)) {
-                // GEN-10b: a requirement can bind a const generic from the
-                // settled pack.
+                // GEN-10b, GEN-13: an equality can bind a value after a
+                // pack or an ordinary input gives its source a type.
                 if parameter.kind != GenericKind::Type && !pending {
                     return false;
                 }
@@ -2499,10 +2522,13 @@ impl<'a> Typer<'a> {
             else {
                 return false;
             };
-            // GEN-2d: an apparent default may have come from a
-            // parameter. Give the settled arguments first priority.
-            for &index in &values.defaults {
-                found[index] = None;
+            // GEN-2d, GEN-3c.3: recover every omission afresh.
+            // An equality may have copied a provisional literal even
+            // when its destination has no default.
+            for index in dependent {
+                if !values.supplied.iter().any(|(slot, _)| *slot == index) {
+                    found[index] = None;
+                }
             }
             Some(values)
         };
@@ -2539,18 +2565,9 @@ impl<'a> Typer<'a> {
                 call.kind = ExprKind::Unread;
                 return true;
             }
-        } else if let Some(mut values) = values {
-            // GEN-13: the ordinary arguments have now decided the
-            // types. Only omissions still unbound need a default.
-            values.defaults.retain(|&index| found[index].is_none());
+        } else if let Some(values) = values {
             let before = self.results.diagnostics.len();
-            self.generic_values(
-                &values.name,
-                declared,
-                &signature.generics,
-                (&values.supplied, &values.defaults),
-                &mut found,
-            );
+            self.fit_dependent_values(declared, signature, values, &mut found);
             if self.results.diagnostics.len() != before {
                 call.kind = ExprKind::Unread;
                 return true;
@@ -2961,6 +2978,9 @@ impl<'a> Typer<'a> {
                 return false;
             };
             if replay {
+                if waiting_for_input(self, value) {
+                    return false;
+                }
                 contextual_inputs(
                     self.env.program,
                     signature,
@@ -2969,13 +2989,13 @@ impl<'a> Typer<'a> {
                     &mut inputs,
                 );
             } else {
+                if self.category(value) == ValueCategory::Unsettled || !whole(&value.ty) {
+                    return false;
+                }
                 inputs.push((parameter.ty.clone(), value));
             }
         }
         for (pattern, value) in inputs {
-            if self.category(value) == ValueCategory::Unsettled || !whole(&value.ty) {
-                return false;
-            }
             let widenable = bare_parameter(&pattern, &signature.generics).filter(|&index| {
                 inferred_here[index]
                     && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
@@ -2991,7 +3011,11 @@ impl<'a> Typer<'a> {
             {
                 continue;
             }
-            let actual = self.inferred_from(listed, value, Takes::Parameters);
+            let actual = if whole(&value.ty) {
+                self.inferred_from(listed, value, Takes::Parameters)
+            } else {
+                self.contextual_input_type(value)
+            };
             let actual = self.inference_input(&pattern, &actual, &signature.generics, found, None);
             // GEN-2: a later abstract parent can widen a bare
             // parameter inferred from an earlier argument.
@@ -3003,7 +3027,7 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            infer(&pattern, actual, &signature.generics, found);
+            infer_complete(&pattern, actual, &signature.generics, found);
             if tuple {
                 evidence.push((pattern, actual.clone()));
             }
@@ -3012,8 +3036,63 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|(pattern, actual)| (pattern, actual))
             .collect();
-        settle_tuple_inputs(&inputs, &signature.generics, found);
+        revisit_tuple_inputs(&inputs, &signature.generics, found, infer_complete);
         true
+    }
+
+    /// GEN-2b, EXPR-9, TYPE-5: reconstruct the type offered to a bare
+    /// parameter or an expansion. A provisional place can leave the
+    /// aggregate incomplete even after every graph input has settled.
+    /// Keep the HIR untouched until the final contextual read.
+    fn contextual_input_type(&self, value: &Expr) -> Type {
+        if whole(&value.ty) {
+            return value.ty.clone();
+        }
+        let part = |entry: &Expr| self.contextual_input_type(entry);
+        match &value.kind {
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => part(tail),
+            ExprKind::Tuple(entries) => Type::Tuple(entries.iter().map(part).collect()),
+            ExprKind::Construct { arguments, .. } => self
+                .infer_settled_fields(value.ty.clone(), arguments)
+                .unwrap_or_else(|| value.ty.clone()),
+            ExprKind::Sequence(entries) => {
+                let element = Box::new(self.contextual_element(entries.iter()));
+                match &value.ty {
+                    Type::Set(_) => Type::Set(element),
+                    Type::List { size, .. } => Type::List {
+                        element,
+                        size: size.clone(),
+                    },
+                    _ => Type::Unknown,
+                }
+            }
+            ExprKind::Pairs(entries) => Type::Dict {
+                key: Box::new(self.contextual_element(entries.iter().map(|(key, _)| key))),
+                value: Box::new(self.contextual_element(entries.iter().map(|(_, value)| value))),
+            },
+            _ => value.ty.clone(),
+        }
+    }
+
+    /// EXPR-9: only whole entries decide a collection's element type.
+    fn contextual_element<'e>(&self, entries: impl Iterator<Item = &'e Expr>) -> Type {
+        let mut known = Vec::new();
+        let mut nullable = false;
+        for entry in entries {
+            let tail = super::lifting::block_tail(entry);
+            if matches!(tail.kind, ExprKind::Literal(hir::Value::Null)) {
+                nullable = true;
+            } else {
+                let ty = self.contextual_input_type(tail);
+                if whole(&ty) {
+                    known.push(ty);
+                }
+            }
+        }
+        super::lifting::settled_element(&known.iter().collect::<Vec<_>>(), nullable)
+            .unwrap_or(Type::Unknown)
     }
 
     /// GEN-10c, FN-8: a tuple first captured in the graph must fit
@@ -3084,6 +3163,38 @@ impl<'a> Typer<'a> {
         );
     }
 
+    /// GEN-13, GEN-3c.3: an ordinary input settled after the packs.
+    /// Copy only fitted constants, then fill any remaining omissions.
+    fn fit_dependent_values(
+        &mut self,
+        declared: &crate::program::Declaration,
+        signature: &Signature,
+        mut values: DependentValues,
+        found: &mut [Option<Argument>],
+    ) {
+        let generics = &signature.generics;
+        let before = self.results.diagnostics.len();
+        self.generic_values(
+            &values.name,
+            declared,
+            generics,
+            (&values.supplied, &[]),
+            found,
+        );
+        if self.results.diagnostics.len() != before {
+            return;
+        }
+        self.generic_value_equalities(declared, generics, found, &mut vec![false; generics.len()]);
+        values.defaults.retain(|&index| found[index].is_none());
+        self.generic_values(
+            &values.name,
+            declared,
+            generics,
+            (&[], &values.defaults),
+            found,
+        );
+    }
+
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap.
     fn complete_pack_bindings(
@@ -3130,16 +3241,28 @@ impl<'a> Typer<'a> {
             }
             // GEN-2d: an independent default can unlock the place of
             // a written value. Defaults that read it must still wait.
-            let waiting: Vec<_> = values
+            let supplied = values
+                .as_ref()
+                .map_or(&[][..], |values| values.supplied.as_slice());
+            let waiting: Vec<_> = supplied
                 .iter()
-                .flat_map(|values| &values.supplied)
                 .map(|(index, _)| generics[*index].at)
                 .collect();
+            // GEN-2d: a non-contextual written value can decide a
+            // size in its own type before a default has a say.
+            let can_infer = |at| {
+                supplied.iter().any(|(slot, source)| {
+                    let GenericKind::Value(ty) = &generics[*slot].kind else {
+                        return false;
+                    };
+                    !takes_its_type(source) && mentions(ty, &[at])
+                })
+            };
             let defaults: Vec<_> = generics
                 .iter()
                 .enumerate()
                 .filter_map(|(index, generic)| {
-                    if found[index].is_some() {
+                    if found[index].is_some() || can_infer(generic.at) {
                         return None;
                     }
                     let default = generic_default(program, declared, generic)?;
@@ -3417,41 +3540,84 @@ fn contextual_inputs<'a>(
                 }
             }
         }
-        // A contextual literal in a bare slot (including a pack
-        // entry) has no type to supply. A graph expression, however,
-        // must finish even if its children are already typed (GEN-7).
-        (
-            _,
-            ExprKind::Sequence(_)
-            | ExprKind::Pairs(_)
-            | ExprKind::Tuple(_)
-            | ExprKind::Tagged { .. }
-            | ExprKind::Construct { .. },
-        ) if !whole(&value.ty) && !waiting_for_input(value) => {}
-        _ => inputs.push((pattern.clone(), value)),
+        _ if offers_input(value) => inputs.push((pattern.clone(), value)),
+        _ => {}
     }
 }
 
-/// GEN-7: the graph is visited in preorder. A tuple may still need
-/// another pass after its last non-contextual child becomes whole.
-fn waiting_for_input(value: &Expr) -> bool {
+/// GEN-10: whether an equation has any evidence, settled or pending.
+/// Its source must not disappear when just one child settles.
+fn offers_input(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Literal(hir::Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_) => {
+            false
+        }
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => offers_input(tail),
+        ExprKind::Tuple(entries) => entries.is_empty() || entries.iter().any(offers_input),
+        ExprKind::Sequence(entries) => entries.iter().any(offers_input),
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(k, v)| offers_input(k) || offers_input(v)),
+        ExprKind::Construct { arguments, .. } => {
+            whole(&value.ty) || arguments.iter().any(|field| offers_input(&field.value))
+        }
+        ExprKind::Tagged { payload, .. } => offers_input(payload),
+        _ => true,
+    }
+}
+
+/// GEN-7: graph traversal is preorder. Wait for a pending aggregate
+/// update as well as the graph leaves that supply that update.
+fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
     let mut waiting = false;
     value.walk(&mut |part| {
-        waiting |= !whole(&part.ty)
-            && match &part.kind {
-                ExprKind::Tuple(entries) => entries.iter().all(|entry| whole(&entry.ty)),
-                ExprKind::Literal(hir::Value::Null)
-                | ExprKind::Unread
-                | ExprKind::StaticCallable(_)
-                | ExprKind::Sequence(_)
-                | ExprKind::Pairs(_)
-                | ExprKind::Construct { .. }
-                | ExprKind::Tagged { .. }
-                | ExprKind::Block { .. } => false,
-                _ => true,
-            };
+        if waiting || whole(&part.ty) {
+            return;
+        }
+        waiting = match &part.kind {
+            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Block { .. } => {
+                super::lifting::contextual_type_is_pending(typer, part)
+            }
+            ExprKind::Construct {
+                arguments,
+                infer_types: true,
+                ..
+            } => typer
+                .infer_settled_fields(part.ty.clone(), arguments)
+                .is_some_and(|ty| fill_type(&mut part.ty.clone(), ty)),
+            ExprKind::Literal(hir::Value::Null)
+            | ExprKind::Unread
+            | ExprKind::StaticCallable(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Construct { .. }
+            | ExprKind::Tagged { .. } => false,
+            _ => true,
+        };
     });
     waiting
+}
+
+/// GEN-2b: a tuple with a contextual hole may determine a scalar or
+/// one side of a split. Never let a partial binding reserve a slot.
+fn infer_complete(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[crate::types::GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    if whole(actual) {
+        infer(pattern, actual, generics, found);
+        return;
+    }
+    let mut trial = found.to_vec();
+    infer(pattern, actual, generics, &mut trial);
+    for (slot, binding) in found.iter_mut().zip(trial) {
+        if slot.is_none() && !matches!(&binding, Some(Argument::Type(ty)) if !whole(ty)) {
+            *slot = binding;
+        }
+    }
 }
 
 /// GEN-2, UNIT-8: true where an argument supplies a tuple that can

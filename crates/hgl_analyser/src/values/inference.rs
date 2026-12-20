@@ -1210,6 +1210,7 @@ impl<'a> Typer<'a> {
     fn infer_written_values(
         &mut self,
         places: &Places,
+        assigned: &[Assigned],
         late: &std::collections::HashSet<Location>,
         found: &mut [Option<Argument>],
     ) {
@@ -1233,14 +1234,19 @@ impl<'a> Typer<'a> {
             // ahead of a witness in an unfinished pack.
             if self.modes.graph
                 && !self.env.signature.generics.is_empty()
+                && generics
+                    .iter()
+                    .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
                 && let Some((module, declaration, _)) = places.callable
             {
                 let evidence: Vec<_> = generics
                     .iter()
                     .zip(found.iter())
-                    .filter_map(|(generic, binding)| {
+                    .enumerate()
+                    .filter_map(|(index, (generic, binding))| {
                         (matches!(generic.kind, GenericKind::Pack { .. })
                             && (late.contains(&generic.at)
+                                || supplies_pack(places.slots, assigned, index)
                                 || matches!(binding, Some(Argument::Type(ty)) if !whole(ty))))
                         .then_some(generic.at)
                     })
@@ -1253,15 +1259,20 @@ impl<'a> Typer<'a> {
                         (default.is_none() && unfound.contains(&generic.at)).then_some(generic.at)
                     })
                     .collect();
-                if !evidence.is_empty()
-                    && (takes_its_type(node)
-                        || pack_can_bind(
-                            program,
-                            &program.modules[module].declarations[declaration],
-                            pattern,
-                            &missing,
-                            &evidence,
-                        ))
+                // GEN-2b: a value may be waiting on an ordinary
+                // argument even when every pack is already known.
+                if unfound
+                    .iter()
+                    .any(|at| late.contains(at) && mentions(pattern, &[*at]))
+                    || !evidence.is_empty()
+                        && (takes_its_type(node)
+                            || pack_can_bind(
+                                program,
+                                &program.modules[module].declarations[declaration],
+                                pattern,
+                                &missing,
+                                &evidence,
+                            ))
                 {
                     // An implied member has a name, but no enum yet.
                     // Do not propagate that tentative value through
@@ -1677,7 +1688,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.signal_fields(signal_fields);
-        self.infer_written_values(places, &late, &mut found);
+        self.infer_written_values(places, &assigned, &late, &mut found);
         // FN-17: a later ordinary argument can supply a callback's
         // input types. Once they are known the callback can supply its
         // remaining types before the call takes any defaults (GEN-2).
@@ -2004,13 +2015,8 @@ impl<'a> Typer<'a> {
                     || type_packs
                         .iter()
                         .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
-                let from_values = value_pack != Some(index)
-                    && assigned.iter().any(|entry| {
-                        entry
-                            .slot
-                            .is_some_and(|slot| slots[slot].type_pack == Some(index))
-                            && !needs_argument_place(&entry.value)
-                    });
+                let from_values =
+                    value_pack != Some(index) && supplies_pack(slots, &assigned, index);
                 if from_tuple || from_values {
                     evidence.push(generic.at);
                 }
@@ -2518,6 +2524,17 @@ fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
     needed
 }
 
+/// FN-8, GEN-10b: a value pack can supply a witness even though
+/// its elements are collected after the ordinary inference pass.
+fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
+    assigned.iter().any(|entry| {
+        entry
+            .slot
+            .is_some_and(|slot| slots[slot].type_pack == Some(index))
+            && !needs_argument_place(&entry.value)
+    })
+}
+
 /// GEN-3, GEN-10b: follow only positive bindings from a pack with
 /// evidence. Each equality can supply a single missing parameter.
 /// The actual witness is still chosen by `quantifiers::bind`.
@@ -3007,6 +3024,17 @@ pub(super) fn settle_tuple_inputs(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    revisit_tuple_inputs(inputs, generics, found, infer);
+}
+
+/// GEN-2b, GEN-10: replay can require complete bindings where
+/// the initial reading also records provisional pack widths.
+pub(super) fn revisit_tuple_inputs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+    learn: impl Fn(&Type, &Type, &[GenericParameter], &mut [Option<Argument>]),
+) {
     loop {
         let before = found.iter().filter(|argument| argument.is_some()).count();
         for (pattern, actual) in inputs {
@@ -3015,7 +3043,7 @@ pub(super) fn settle_tuple_inputs(
                 .zip(found.iter())
                 .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
             {
-                infer(pattern, actual, generics, found);
+                learn(pattern, actual, generics, found);
             }
         }
         if before == found.iter().filter(|argument| argument.is_some()).count() {
