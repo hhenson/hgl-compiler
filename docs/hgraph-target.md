@@ -28,9 +28,10 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 
 ```text
 analysed program
-    |  hgl_lower   (shared facts: copies, instances, categories, child graphs)
-lowered facts
-    |  hgl_hgraph     (C++ units grouped by HGL source file)
+    |  hgl_lower::lower   (shared facts: copies, instances, categories, child graphs;
+    |                      the driver passes this target's `CALLABLE_LIMITS`)
+Lowered (the program, its instances and readers)
+    |  hgl_hgraph     (takes the `Lowered`; C++ units grouped by HGL source file)
 C++ sources
     |  hgl_hgraph_driver (precompiled header, ninja, a fast linker)
 one executable for each test module or application
@@ -42,7 +43,7 @@ one executable for each test module or application
 | `hgl_lower` | `crates/hgl_lower` | What a target decides from the language's rules alone: the copy rule, instance collection and canonical names, what blocks a piece, eval wiring, the child-graph analyses, HGL type facts. The analyser records what it works out on the analysed program: whether each expression is a connection (`hir::Expr::category`), which calls are lifted (the call's `lifted`), what is a source (`Module::is_source`) |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
-| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::lower` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
 
 The emitter still makes about 5,500 lines of decisions that follow from
 the language's rules alone, which a second target would make again

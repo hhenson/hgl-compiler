@@ -57,7 +57,8 @@ impl TargetDriver for Hgraph {
         out: &Path,
     ) -> ExitCode {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
-        let files = hgl_hgraph::transpile(program, &file_name, &mut diagnostics).files;
+        let lowered = hgl_lower::lower(program, self.callable_limits(), &mut diagnostics);
+        let files = hgl_hgraph::transpile(&lowered, &file_name, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
@@ -364,7 +365,12 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) 
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
     progress::begin(Phase::Lowering);
-    let output = hgl_hgraph::transpile(&program, &file_name, &mut unwritten);
+    // The lowered program holds every specialised body; it is dropped once
+    // transpiled, before the native build starts.
+    let output = {
+        let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
+        hgl_hgraph::transpile(&lowered, &file_name, &mut unwritten)
+    };
     let program = plan::Program::new(&output, Some(&prepared.report), &sources);
     let cases = program.tests.as_deref().unwrap_or_default();
     let chosen = match select_tests(cases, selection) {
