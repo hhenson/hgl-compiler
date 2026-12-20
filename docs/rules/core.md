@@ -938,7 +938,7 @@ hgraph: done
 
 runner: planned
 
-- `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode
+- `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode.
 
 ## CRUN-3
 

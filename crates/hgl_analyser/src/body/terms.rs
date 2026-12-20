@@ -245,9 +245,9 @@ pub(crate) enum NameKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CoreName {
     /// An operator with two operands, including a compound update.
-    Binary(crate::hir::BinaryOperator),
+    Binary(super::operators::BinaryOperator),
     /// An operator with one operand.
-    Unary(crate::hir::UnaryOperator),
+    Unary(super::operators::UnaryOperator),
     /// The index projection, `getitem_`.
     GetItem,
     /// The member projection, `getattr_`.

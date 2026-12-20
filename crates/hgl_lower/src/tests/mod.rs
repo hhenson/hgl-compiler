@@ -7,7 +7,9 @@ use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+mod check;
 mod copies;
+mod golden;
 mod instances;
 mod nodes;
 mod selection;

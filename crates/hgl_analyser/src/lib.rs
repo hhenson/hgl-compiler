@@ -105,6 +105,7 @@ pub mod monomorphise;
 pub mod obligations;
 pub mod pack_slots;
 mod phases;
+mod pipeline;
 mod program;
 mod read;
 mod resolve;
@@ -121,15 +122,15 @@ pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use body::input::*;
 pub use body::written;
+pub use pipeline::{
+    RejectionChecks, analyse, analyse_for_rejections, analyse_production, analyse_with_selections,
+};
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
-use std::sync::Arc;
-
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
-use hgl_source::Span;
+use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use declared::substitute_within;
 pub use program::{
@@ -689,55 +690,6 @@ pub mod codes {
         /// Every local code of this stage.
         pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
     }
-}
-
-/// The semantic passes take only builder output, including TST-13 omissions
-/// and TST-20 file-owner flags.
-fn analyse_store(
-    store: &Arc<body::BodyStore>,
-    omitted: &[&[Span]],
-    rejection_owners: &[bool],
-    diagnostics: &mut Diagnostics,
-    tests: bool,
-    reports: Option<&values::Reports>,
-) -> Program {
-    let mut program = assemble::assemble(store, rejection_owners, diagnostics);
-    for module in &mut program.modules {
-        declare::declare(module, store, omitted, diagnostics);
-    }
-    imports::resolve(&mut program, diagnostics);
-    // ERR-16: each module's registry, once the modules it imports are known.
-    error_codes::check(&mut program, diagnostics);
-    let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, store, diagnostics);
-    let selected = body::select(&mut program);
-    let store = &selected;
-    forms::check(&program, store, diagnostics);
-    phases::classify(&mut program, store);
-    read::read(&mut program, diagnostics);
-    phases::check(&program, store, diagnostics);
-    declared::check(&mut program, diagnostics);
-    signatures::check(&program, store, diagnostics, tests);
-    documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let store_key_uses = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, diagnostics);
-    values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, store, diagnostics);
-    // UNIT-13: asked of the typed program, where each call has the
-    // definition it selected.
-    cycles::check(&program, diagnostics);
-    // TIME-8: "a use of another type in one program rejects", asked of
-    // every typed body of the program at once.
-    store_keys::key_types(&program, store_key_uses, diagnostics);
-    // GEN-2: the instances analysis made; the monomorphisation pass
-    // makes the rest a target asks for ([`monomorphise`]).
-    program.close_instances();
-    diagnostics.publish_warnings();
-    if !tests {
-        test_candidates::omit_test_artifacts(&mut program);
-    }
-    program
 }
 
 /// An error with a code of the specification's catalogue. It cites the

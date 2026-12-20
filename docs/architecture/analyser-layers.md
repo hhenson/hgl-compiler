@@ -38,7 +38,7 @@ clean-up itself.
 | # | Layer | Owns |
 | --- | --- | --- |
 | 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
-| 2 | Body tree | What was written and where: terms, origins, sites, owners. No meaning |
+| 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
 | 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables. Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice |
 | 5 | Constants | The value of a compile-time constant; an operator's laws |
@@ -56,7 +56,8 @@ clean-up itself.
 | 17 | Entry | The order of the passes |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that
-reaches each confirms it. Layer 17 is empty until the pass order leaves `lib.rs`.
+reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
+(`analyse` and the others) and `analyse_store`, the order of the passes.
 
 ## Doors
 

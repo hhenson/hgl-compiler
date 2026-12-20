@@ -59,8 +59,8 @@ fn pinned_stamp(text: &str, build: &str, what: &str) -> Result<()> {
             .into());
         }
     }
-    let stamped = values("build-type");
-    if stamped.len() > 1 || stamped.first().copied().unwrap_or("Release") != build {
+    let expected: &[&str] = if build == "Release" { &[] } else { &[build] };
+    if values("build-type") != expected {
         return Err(format!("{what} is not stamped as one {build} build").into());
     }
     Ok(())

@@ -948,9 +948,9 @@ may lead; and each one the configuration being built resolves to is
 checked again as part of every link of the runtime, so a library linked
 since to another, even an older one, is refused.
 `DIR/hgl-sdk.txt` says the tag, its commit,
-`arrow=off`, the compiler and the prefix, and `build-type=Debug` for a
-debug build; an SDK of the tag built
-otherwise is not taken for one. Every reader of the stamp (`hgl`, the
+`arrow=off`, the compiler and the prefix. A Debug stamp has one
+`build-type=Debug` line. A Release stamp omits the field entirely.
+Every reader of the stamp (`hgl`, the
 runtime CMake, the provisioner's reuse, packaging and the release audit)
 keeps one rule: the stamp is lines ended by LF, with no NUL or CR byte
 anywhere, so a CRLF stamp is refused whole; each field it reads is exactly

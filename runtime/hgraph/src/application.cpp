@@ -94,7 +94,7 @@ void on_interrupt(int signal) {
     std::signal(signal, on_interrupt);
 }
 
-/// The host asks the run to stop (RUN-3), by an interrupt where
+/// The host asks the run to stop (CRUN-2), by an interrupt where
 /// `interrupt`: a run in real time ends as it does at its end, and what it
 /// recorded is its output. A simulation waits for nothing, and a second
 /// interrupt is the host insisting: the process then ends at once, and the
