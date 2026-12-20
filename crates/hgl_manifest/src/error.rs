@@ -66,7 +66,7 @@ impl fmt::Display for Warning {
 pub(crate) struct Reader<'a> {
     /// The file being read.
     pub file: &'a Path,
-    /// Unknown keys met so far, in file order.
+    /// Unknown keys met so far, in key order (the TOML table is sorted).
     pub warnings: Vec<Warning>,
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
-use crate::manifest::{Entries, Manifest, Requirement, entries};
+use crate::manifest::{Entries, Manifest, Requirement, check_address, check_commit, entries};
 use crate::release::Release;
 
 /// How a locked library is named, and what fixes it.
@@ -129,9 +129,25 @@ fn section(out: &mut String, header: &str) {
     out.push('\n');
 }
 
-/// A TOML string, quoted and escaped.
+/// A TOML basic string, quoted and escaped, on one line. It does for a value
+/// and for a key alike; a multi-line string is not a key.
 fn quoted(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A TOML key, bare where it may be.
@@ -156,11 +172,9 @@ fn write_entries(out: &mut String, entries: &Entries) {
                 quoted(git),
                 quoted(&release.to_string())
             ),
-            Requirement::Rev { git: None, rev } => format!("{{ rev = {} }}", quoted(rev)),
-            Requirement::Rev {
-                git: Some(git),
-                rev,
-            } => format!("{{ git = {}, rev = {} }}", quoted(git), quoted(rev)),
+            Requirement::Rev { git, rev } => {
+                format!("{{ git = {}, rev = {} }}", quoted(git), quoted(rev))
+            }
             Requirement::Path { path } => {
                 format!("{{ path = {} }}", quoted(&path.to_string_lossy()))
             }
@@ -263,6 +277,12 @@ fn read_library(reader: &mut Reader, at: &str, value: &Value) -> Result<Library,
     let field = |name: &str| text.get(name).map(|s| (*s).to_owned());
     let need =
         |name: &str| field(name).ok_or_else(|| reader.refuse(at, format!("has no `{name}`")));
+    let address = || {
+        let git = need("git")?;
+        check_address(reader, &format!("{at}.git"), &git)?;
+        Ok(git)
+    };
+    let commit = || check_commit(reader, &format!("{at}.commit"), &need("commit")?);
     let library_name = need("name")?;
     let release = match field("release") {
         Some(s) => {
@@ -282,14 +302,25 @@ fn read_library(reader: &mut Reader, at: &str, value: &Value) -> Result<Library,
         }
         (Some(release), None, None) => Source::Release {
             release,
-            git: need("git")?,
-            commit: need("commit")?,
+            git: address()?,
+            commit: commit()?,
         },
-        (None, Some(rev), None) => Source::Rev {
-            rev,
-            git: need("git")?,
-            commit: need("commit")?,
-        },
+        (None, Some(rev), None) => {
+            let rev = check_commit(reader, &format!("{at}.rev"), &rev)?;
+            let commit = commit()?;
+            // A `rev` is the whole commit: the two are one.
+            if rev != commit {
+                return Err(reader.refuse(
+                    &format!("{at}.commit"),
+                    format!("is {commit}, but `rev` is {rev}"),
+                ));
+            }
+            Source::Rev {
+                rev,
+                git: address()?,
+                commit,
+            }
+        }
         _ => {
             return Err(reader.refuse(at, "needs exactly one of `release`, `rev` and `path`"));
         }
@@ -320,6 +351,18 @@ pub enum OutOfStep {
         /// The library's name.
         name: String,
     },
+    /// A library the project names has no `[[library]]` in the lock.
+    NoLibrary {
+        /// The library's name.
+        name: String,
+    },
+    /// A library's `[[library]]` is not what the project's entry for it
+    /// resolves to: another kind, release, `rev`, address or `path`, or a
+    /// wrong `test` mark.
+    Library {
+        /// The library's name.
+        name: String,
+    },
     /// The caller gave no manifest for a `path` library of the lock.
     PathManifestMissing {
         /// The library's name.
@@ -339,6 +382,15 @@ impl fmt::Display for OutOfStep {
             OutOfStep::Entry { table, name } => {
                 write!(f, "`{table}.{name}` is not as hgl.lock was resolved")
             }
+            OutOfStep::NoLibrary { name } => {
+                write!(f, "hgl.lock has no `[[library]]` for `{name}`")
+            }
+            OutOfStep::Library { name } => {
+                write!(
+                    f,
+                    "the `[[library]]` of `{name}` is not what its entry resolves to"
+                )
+            }
             OutOfStep::PathManifestMissing { name } => {
                 write!(
                     f,
@@ -356,8 +408,9 @@ impl fmt::Display for OutOfStep {
 /// Whether the lock is in step with the manifests as they are now (LIB-10).
 ///
 /// It is when its `[project]` tables have the same entries as `project` has,
-/// compared as values, and each `path` library's `dependencies` are the
-/// same as that library's manifest has. `paths` holds the manifest of each
+/// compared as values; each library the project names has a `[[library]]`
+/// that its entry resolves to; and each `path` library's `dependencies` are
+/// the same as that library's manifest has. `paths` holds the manifest of each
 /// `path` library, by name. Nothing is read: a release is fixed by its tag and
 /// a `rev` by its commit, so no other manifest counts. A missing lock is in
 /// step with a manifest that names no library.
@@ -385,6 +438,14 @@ pub fn check_in_step(
             return Err(OutOfStep::Entry { table, name });
         }
     }
+    for (name, wanted) in project.requirements() {
+        let Some(row) = lock.libraries.iter().find(|row| row.name == name) else {
+            return Err(OutOfStep::NoLibrary { name });
+        };
+        if row.test != wanted.test_only || !resolves_to(&name, &wanted.requirement, &row.source) {
+            return Err(OutOfStep::Library { name });
+        }
+    }
     for library in &lock.libraries {
         let Source::Path { dependencies, .. } = &library.source else {
             continue;
@@ -398,6 +459,39 @@ pub fn check_in_step(
         }
     }
     Ok(())
+}
+
+/// Whether the locked `source` is what the project's entry for `name` gives.
+/// A later release may be locked than the entry names (LIB-3: the greatest
+/// named wins), but at the entry's address. A `rev` may be locked as the
+/// release whose tag is at that commit (LIB-9).
+fn resolves_to(name: &str, wanted: &Requirement, source: &Source) -> bool {
+    match (wanted, source) {
+        (
+            Requirement::Release { release, .. },
+            Source::Release {
+                release: locked,
+                git,
+                ..
+            },
+        ) => locked >= release && wanted.address(name) == Some(git.as_str()),
+        (
+            Requirement::Rev { rev, git },
+            Source::Rev {
+                rev: locked,
+                git: at,
+                ..
+            },
+        ) => rev == locked && git == at,
+        (
+            Requirement::Rev { rev, git },
+            Source::Release {
+                git: at, commit, ..
+            },
+        ) => commit == rev && git == at,
+        (Requirement::Path { path }, Source::Path { path: locked, .. }) => path == locked,
+        _ => false,
+    }
 }
 
 /// The first name, in name order, whose entry is not the same in both.

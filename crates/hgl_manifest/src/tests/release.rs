@@ -51,3 +51,21 @@ fn a_library_that_needs_a_later_compiler_is_told_by_one_function() {
     // And two digits against one: 10 is later than 9.
     assert!(library("compiler = \"2026.12.10\"").needs_later_compiler(&release("2026.12.9")));
 }
+
+#[test]
+fn a_month_outside_one_to_twelve_or_a_zero_count_is_refused_naming_the_key() {
+    // LIB-8
+    for bad in ["2026.13.0", "2026.13.1", "2026.0.1", "2026.12.0"] {
+        let text = format!("[dependencies]\nstd = \"{bad}\"\n");
+        let message = super::parse(&text).expect_err("refused").to_string();
+        assert!(
+            message.contains("`dependencies.std`") && message.contains(bad),
+            "{message}"
+        );
+    }
+    let message = super::parse("[library]\nname = \"a\"\ncompiler = \"2026.13.1\"\n")
+        .expect_err("refused")
+        .to_string();
+    assert!(message.contains("`library.compiler`"), "{message}");
+    assert!(Release::parse("2026.1.1").is_ok() && Release::parse("2026.12.1").is_ok());
+}

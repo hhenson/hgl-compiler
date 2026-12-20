@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::{commit, manifest};
-use crate::{Library, Lock, Manifest, OutOfStep, Release, Source, check_in_step};
+use crate::{
+    Library, Lock, Manifest, OutOfStep, Release, Requirement, Source, Tree, check_in_step, resolve,
+};
 
 fn release(text: &str) -> Release {
     Release::parse(text).expect("a release")
@@ -192,9 +194,44 @@ fn project_text() -> &'static str {
     "[dependencies]\nstd = \"2026.12.1\"\npricing = { git = \"https://e.org/p\", release = \"2026.11.2\" }\n[test-dependencies]\nt = { path = \"../t\" }\n"
 }
 
+/// The lock that resolving `project` gives, with a tree at commit `1`s for
+/// each library and no dependencies for a `path` library.
+fn lock_of(project: &Manifest) -> Lock {
+    let libraries = resolve(project, |name, _| {
+        let text = format!("[library]\nname = \"{name}\"\n");
+        let parsed = Manifest::parse(Path::new("/t/hgl.toml"), &text).expect("reads");
+        let is_path = matches!(
+            project.requirements()[name].requirement,
+            Requirement::Path { .. }
+        );
+        Ok(Tree {
+            manifest: parsed.manifest,
+            commit: (!is_path).then(|| commit('1')),
+        })
+    })
+    .expect("resolves");
+    Lock::new(project, libraries)
+}
+
+/// A step check with the manifests of the `path` libraries as they are.
+fn step(lock: &Lock, project: &Manifest) -> Result<(), OutOfStep> {
+    let paths = lock
+        .libraries
+        .iter()
+        .filter(|l| matches!(l.source, Source::Path { .. }))
+        .map(|l| {
+            (
+                l.name.clone(),
+                manifest(&format!("[library]\nname = \"{}\"\n", l.name)),
+            )
+        })
+        .collect();
+    check_in_step(Some(lock), project, &paths)
+}
+
 fn project_lock() -> (Manifest, Lock) {
     let project = manifest(project_text());
-    let lock = Lock::new(&project, vec![]);
+    let lock = lock_of(&project);
     (project, lock)
 }
 
@@ -202,26 +239,20 @@ fn project_lock() -> (Manifest, Lock) {
 fn a_lock_is_in_step_with_its_own_manifest() {
     // LIB-10
     let (project, lock) = project_lock();
-    assert_eq!(
-        check_in_step(Some(&lock), &project, &BTreeMap::new()),
-        Ok(())
-    );
+    assert_eq!(step(&lock, &project), Ok(()));
     // The same project read back from the written lock.
     let again = read(&lock.write());
-    assert_eq!(
-        check_in_step(Some(&again), &project, &BTreeMap::new()),
-        Ok(())
-    );
+    assert_eq!(step(&again, &project), Ok(()));
 }
 
 #[test]
 fn a_changed_added_or_removed_entry_is_out_of_step() {
     // LIB-10
     let (_, lock) = project_lock();
-    let step = |text: &str| check_in_step(Some(&lock), &manifest(text), &BTreeMap::new());
+    let now = |text: &str| step(&lock, &manifest(text));
     let changed = project_text().replace("2026.12.1", "2026.12.2");
     assert_eq!(
-        step(&changed),
+        now(&changed),
         Err(OutOfStep::Entry {
             table: "dependencies",
             name: "std".into()
@@ -232,7 +263,7 @@ fn a_changed_added_or_removed_entry_is_out_of_step() {
         project_text().replace("[test-dependencies]\nt = { path = \"../t\" }\n", "")
     );
     assert_eq!(
-        step(&added),
+        now(&added),
         Err(OutOfStep::Entry {
             table: "dependencies",
             name: "other".into()
@@ -240,7 +271,7 @@ fn a_changed_added_or_removed_entry_is_out_of_step() {
     );
     let removed = project_text().replace("std = \"2026.12.1\"\n", "");
     assert_eq!(
-        step(&removed),
+        now(&removed),
         Err(OutOfStep::Entry {
             table: "dependencies",
             name: "std".into()
@@ -248,7 +279,7 @@ fn a_changed_added_or_removed_entry_is_out_of_step() {
     );
     let test_added = format!("{}u = {{ path = \"../u\" }}\n", project_text());
     assert_eq!(
-        step(&test_added),
+        now(&test_added),
         Err(OutOfStep::Entry {
             table: "test-dependencies",
             name: "u".into()
@@ -256,7 +287,7 @@ fn a_changed_added_or_removed_entry_is_out_of_step() {
     );
     // A message names the entry.
     assert!(
-        step(&changed)
+        now(&changed)
             .unwrap_err()
             .to_string()
             .contains("`dependencies.std`")
@@ -269,7 +300,7 @@ fn an_entry_moved_between_the_two_tables_is_out_of_step() {
     let (_, lock) = project_lock();
     let moved = "[dependencies]\nstd = \"2026.12.1\"\npricing = { git = \"https://e.org/p\", release = \"2026.11.2\" }\nt = { path = \"../t\" }\n";
     assert_eq!(
-        check_in_step(Some(&lock), &manifest(moved), &BTreeMap::new()),
+        step(&lock, &manifest(moved)),
         Err(OutOfStep::Entry {
             table: "dependencies",
             name: "t".into()
@@ -282,35 +313,21 @@ fn entries_in_another_order_or_spacing_are_in_step() {
     // LIB-10
     let (_, lock) = project_lock();
     let shuffled = "[test-dependencies]\nt={path=\"../t\"}\n\n\n[dependencies]\npricing = {release=\"2026.11.2\",   git = \"https://e.org/p\"}\nstd   =   \"2026.12.1\"\n";
-    assert_eq!(
-        check_in_step(Some(&lock), &manifest(shuffled), &BTreeMap::new()),
-        Ok(())
+    assert_eq!(step(&lock, &manifest(shuffled)), Ok(()));
+    // And a lock whose tables are written in another order.
+    let text = lock.write().replace(
+        "pricing = { git = \"https://e.org/p\", release = \"2026.11.2\" }\nstd = \"2026.12.1\"",
+        "std = \"2026.12.1\"\npricing = { release = \"2026.11.2\", git = \"https://e.org/p\" }",
     );
-    // And a lock read from a file that is written in another order.
-    let file = "[project.test-dependencies]\nt = { path = \"../t\" }\n[project.dependencies]\nstd = \"2026.12.1\"\npricing = { release = \"2026.11.2\", git = \"https://e.org/p\" }\n";
-    assert_eq!(
-        check_in_step(
-            Some(&read(file)),
-            &manifest(project_text()),
-            &BTreeMap::new()
-        ),
-        Ok(())
-    );
+    assert_ne!(text, lock.write());
+    assert_eq!(step(&read(&text), &manifest(project_text())), Ok(()));
 }
 
 #[test]
 fn a_project_with_one_path_entry_is_in_step_after_one_fetch() {
     // LIB-10
     let project = manifest("[dependencies]\nlocal = { path = \"../local\" }\n");
-    let library = Library {
-        name: "local".into(),
-        source: Source::Path {
-            path: "../local".into(),
-            dependencies: Default::default(),
-        },
-        test: false,
-    };
-    let lock = Lock::new(&project, vec![library]);
+    let lock = lock_of(&project);
     let local = manifest("[library]\nname = \"local\"\n");
     let paths = BTreeMap::from([("local".to_owned(), local)]);
     assert_eq!(check_in_step(Some(&lock), &project, &paths), Ok(()));
@@ -338,23 +355,222 @@ fn a_project_with_one_path_entry_is_in_step_after_one_fetch() {
 }
 
 #[test]
-fn a_release_or_rev_library_has_no_manifest_compared() {
-    // LIB-10: a release is fixed by its tag and a rev by its commit.
+fn a_truncated_lock_is_out_of_step() {
+    // LIB-10: every library the project names has a row.
     let (project, lock) = project_lock();
-    let mut lock = lock;
-    lock.libraries.push(Library {
-        name: "pricing".into(),
-        source: Source::Release {
-            release: release("2026.11.2"),
-            git: "https://e.org/p".into(),
-            commit: commit('2'),
-        },
-        test: false,
-    });
+    for dropped in ["pricing", "std", "t"] {
+        let mut truncated = lock.clone();
+        truncated.libraries.retain(|l| l.name != dropped);
+        assert_eq!(
+            step(&truncated, &project),
+            Err(OutOfStep::NoLibrary {
+                name: dropped.into()
+            })
+        );
+    }
+    // Rows with no `[project]` tables: the entries differ first.
+    let bare = read("[[library]]\nname = \"local\"\npath = \"../local\"\n");
+    let project = manifest("[dependencies]\nlocal = { path = \"../local\" }\n");
+    assert!(step(&bare, &project).is_err());
+    // A project table with the entry and no row at all.
+    let only_tables = read("[project.dependencies]\nlocal = { path = \"../local\" }\n");
+    assert_eq!(only_tables.libraries, []);
     assert_eq!(
-        check_in_step(Some(&lock), &project, &BTreeMap::new()),
+        check_in_step(Some(&only_tables), &project, &BTreeMap::new()),
+        Err(OutOfStep::NoLibrary {
+            name: "local".into()
+        })
+    );
+}
+
+#[test]
+fn a_row_that_is_not_what_its_entry_resolves_to_is_out_of_step() {
+    // LIB-10
+    let (project, lock) = project_lock();
+    let wrong = |edit: &dyn Fn(&mut Library)| {
+        let mut changed = lock.clone();
+        let row = changed
+            .libraries
+            .iter_mut()
+            .find(|l| l.name == "pricing")
+            .expect("row");
+        edit(row);
+        step(&changed, &project)
+    };
+    let expect = Err(OutOfStep::Library {
+        name: "pricing".into(),
+    });
+    // An earlier release than the entry names.
+    assert_eq!(
+        wrong(&|l| {
+            if let Source::Release { release, .. } = &mut l.source {
+                *release = Release::parse("2026.11.1").unwrap();
+            }
+        }),
+        expect
+    );
+    // Another address.
+    assert_eq!(
+        wrong(&|l| {
+            if let Source::Release { git, .. } = &mut l.source {
+                *git = "https://e.org/other".into();
+            }
+        }),
+        expect
+    );
+    // A `path` where the entry is a release, and a wrong `test` mark.
+    assert_eq!(
+        wrong(&|l| l.source = Source::Path {
+            path: "../p".into(),
+            dependencies: Default::default()
+        }),
+        expect
+    );
+    assert_eq!(wrong(&|l| l.test = true), expect);
+    // A later release than the entry names is taken: the greatest named wins (LIB-3).
+    assert_eq!(
+        wrong(&|l| {
+            if let Source::Release { release, .. } = &mut l.source {
+                *release = Release::parse("2026.12.5").unwrap();
+            }
+        }),
         Ok(())
     );
+}
+
+#[test]
+fn a_changed_resolved_path_is_out_of_step() {
+    // LIB-10
+    let project = manifest("[dependencies]\nlocal = { path = \"../local\" }\n");
+    let mut lock = lock_of(&project);
+    lock.libraries[0].source = Source::Path {
+        path: "../elsewhere".into(),
+        dependencies: Default::default(),
+    };
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::Library {
+            name: "local".into()
+        })
+    );
+}
+
+#[test]
+fn a_rev_is_locked_as_that_rev_or_as_the_release_at_its_commit() {
+    // LIB-9, LIB-10
+    let project = manifest(&format!(
+        "[dependencies]\nfixed = {{ git = \"https://e.org/f\", rev = \"{}\" }}\n",
+        commit('f')
+    ));
+    let mut lock = lock_of_rev(&project);
+    assert_eq!(step(&lock, &project), Ok(()));
+    lock.libraries[0].source = Source::Release {
+        release: release("2026.1.1"),
+        git: "https://e.org/f".into(),
+        commit: commit('f'),
+    };
+    assert_eq!(step(&lock, &project), Ok(()));
+    lock.libraries[0].source = Source::Release {
+        release: release("2026.1.1"),
+        git: "https://e.org/f".into(),
+        commit: commit('e'),
+    };
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::Library {
+            name: "fixed".into()
+        })
+    );
+}
+
+fn lock_of_rev(project: &Manifest) -> Lock {
+    let libraries = resolve(project, |_, _| {
+        let parsed = Manifest::parse(Path::new("/t/hgl.toml"), "[library]\nname = \"fixed\"\n")
+            .expect("reads");
+        Ok(Tree {
+            manifest: parsed.manifest,
+            commit: Some(commit('f')),
+        })
+    })
+    .expect("resolves");
+    Lock::new(project, libraries)
+}
+
+#[test]
+fn a_lock_row_with_a_short_or_unlike_commit_is_refused_on_reading() {
+    // LIB-7, LIB-10
+    let err = |text: &str| {
+        Lock::parse(Path::new("/p/hgl.lock"), text)
+            .expect_err("refused")
+            .to_string()
+    };
+    let row = |extra: &str| format!("[[library]]\nname = \"a\"\n{extra}\n");
+    let g = "git = \"https://e.org/a\"";
+    let c = commit('1');
+    // A short commit, and a short rev.
+    assert!(
+        err(&row(&format!(
+            "release = \"2026.1.1\"\n{g}\ncommit = \"abc\""
+        )))
+        .contains("`library[0].commit`")
+    );
+    assert!(
+        err(&row(&format!("rev = \"abc\"\n{g}\ncommit = \"{c}\""))).contains("`library[0].rev`")
+    );
+    // A rev of one commit and a commit of another.
+    let message = err(&row(&format!(
+        "rev = \"{c}\"\n{g}\ncommit = \"{}\"",
+        commit('2')
+    )));
+    assert!(message.contains("`library[0].commit`"), "{message}");
+    // An address that begins with `-`.
+    assert!(
+        err(&row(&format!(
+            "release = \"2026.1.1\"\ngit = \"--x\"\ncommit = \"{c}\""
+        )))
+        .contains("`library[0].git`")
+    );
+    // The same commit in another case is the one commit, held in lower case.
+    let upper = commit('A');
+    let lock = read(&row(&format!(
+        "rev = \"{upper}\"\n{g}\ncommit = \"{}\"",
+        commit('a')
+    )));
+    assert_eq!(
+        lock.libraries[0].source,
+        Source::Rev {
+            rev: commit('a'),
+            git: "https://e.org/a".into(),
+            commit: commit('a')
+        }
+    );
+}
+
+#[test]
+fn a_name_that_is_not_a_bare_key_round_trips() {
+    // LIB-10: a key with a line break, a quote or a backslash is written as a one-line key.
+    let name = "a\nb\"c\\d\te";
+    let mut project = manifest("");
+    project.dependencies.insert(
+        name.into(),
+        Requirement::Path {
+            path: "../a\nb".into(),
+        },
+    );
+    let lock = Lock::new(
+        &project,
+        vec![Library {
+            name: name.into(),
+            source: Source::Path {
+                path: "../a\nb".into(),
+                dependencies: project.dependencies.clone(),
+            },
+            test: false,
+        }],
+    );
+    let text = lock.write();
+    assert!(!text.contains("a\nb"), "{text}");
+    assert_eq!(read(&text), lock);
 }
 
 #[test]

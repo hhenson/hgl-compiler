@@ -1,7 +1,8 @@
 //! The manifest `hgl.toml` (LIB-2, LIB-6, LIB-7).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
@@ -29,17 +30,19 @@ pub type Entries = BTreeMap<String, Requirement>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Requirement {
     /// `NAME = "RELEASE"`, or `{ git = "ADDRESS", release = "RELEASE" }`.
-    /// `git` is `None` only for `std`, which has a built-in address.
+    /// `git` is `None` only in the bare form, which only `std` may take: it
+    /// has a built-in address (LIB-14).
     Release {
         /// The address to fetch from.
         git: Option<String>,
         /// The release wanted: a minimum (LIB-3).
         release: Release,
     },
-    /// `{ git = "ADDRESS", rev = "COMMIT" }`: one whole commit id.
+    /// `{ git = "ADDRESS", rev = "COMMIT" }`: one whole commit id, held in
+    /// lower case so two of them compare as commits.
     Rev {
         /// The address to fetch from.
-        git: Option<String>,
+        git: String,
         /// The commit.
         rev: String,
     },
@@ -57,9 +60,10 @@ impl Requirement {
     /// filled in. `None` for a `path`.
     pub fn address(&self, name: &str) -> Option<&str> {
         match self {
-            Requirement::Release { git, .. } | Requirement::Rev { git, .. } => {
+            Requirement::Release { git, .. } => {
                 git.as_deref().or((name == STD).then_some(STD_ADDRESS))
             }
+            Requirement::Rev { git, .. } => Some(git),
             Requirement::Path { .. } => None,
         }
     }
@@ -108,23 +112,22 @@ pub struct Manifest {
 pub struct Parsed {
     /// The manifest.
     pub manifest: Manifest,
-    /// Each key that is not known (LIB-6), in file order.
+    /// Each key that is not known (LIB-6), in key order: the TOML table is
+    /// sorted, so a key later in the file may be named first.
     pub warnings: Vec<Warning>,
 }
 
 impl Manifest {
-    /// Reads the manifest `text`, which came from `file` (LIB-6, LIB-7).
+    /// Reads the manifest `text`, which came from `file` (LIB-6, LIB-7), as
+    /// that of a library the project uses. [`Manifest::parse_project`] is the
+    /// reading of the project's own, which also checks its two tables.
     pub fn parse(file: &Path, text: &str) -> Result<Parsed, Error> {
         let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
-            let line = e
-                .span()
-                .map(|s| text[..s.start].matches('\n').count() + 1)
-                .map(|n| format!(" at line {n}"))
-                .unwrap_or_default();
+            // `Display` keeps the line, the column and the source excerpt.
             Error::new(
                 file,
                 None,
-                format!("is not valid TOML{line}: {}", e.message()),
+                format!("is not valid TOML: {}", e.to_string().trim_end()),
             )
         })?;
         let mut reader = Reader::new(file);
@@ -148,18 +151,28 @@ impl Manifest {
                 _ => reader.unknown(key.clone()),
             }
         }
-        manifest.check_tables_agree()?;
         Ok(Parsed {
             manifest,
             warnings: reader.warnings,
         })
     }
 
-    /// Reads the manifest at `file`.
+    /// Reads the project's own manifest `text`: as [`Manifest::parse`], and
+    /// its two tables must agree (LIB-9, see [`Manifest::check_project_tables`]).
+    pub fn parse_project(file: &Path, text: &str) -> Result<Parsed, Error> {
+        let parsed = Manifest::parse(file, text)?;
+        parsed.manifest.check_project_tables()?;
+        Ok(parsed)
+    }
+
+    /// Reads the manifest of a library at `file`.
     pub fn read(file: &Path) -> Result<Parsed, Error> {
-        let text = fs::read_to_string(file)
-            .map_err(|e| Error::new(file, None, format!("cannot be read: {e}")))?;
-        Manifest::parse(file, &text)
+        Manifest::parse(file, &read_text(file)?)
+    }
+
+    /// Reads the project's own manifest at `file`.
+    pub fn read_project(file: &Path) -> Result<Parsed, Error> {
+        Manifest::parse_project(file, &read_text(file)?)
     }
 
     /// The directory that holds the manifest: the base of its relative paths.
@@ -180,10 +193,12 @@ impl Manifest {
             .is_some_and(|wanted| wanted > *compiler)
     }
 
-    /// LIB-9: where both tables name one library, the entries are the same,
-    /// or two releases at one address (the greater is used). Any other pair
-    /// is refused, naming both keys.
-    fn check_tables_agree(&self) -> Result<(), Error> {
+    /// LIB-9, for the project's own manifest only: where both tables name one
+    /// library, the entries are the same, or two releases at one address (the
+    /// greater is used). Any other pair is refused, naming both keys. A
+    /// library's `[test-dependencies]` are for its own tests and are not
+    /// compared. [`resolve`](crate::resolve) calls this too.
+    pub fn check_project_tables(&self) -> Result<(), Error> {
         for (name, ordinary) in &self.dependencies {
             let Some(test) = self.test_dependencies.get(name) else {
                 continue;
@@ -210,13 +225,83 @@ impl Manifest {
         }
         Ok(())
     }
+
+    /// The entry that counts for each library the two tables name, by name.
+    /// Where both name one library, [`Manifest::check_project_tables`] has
+    /// made sure they agree, so the greater release is the one to use (LIB-3).
+    pub(crate) fn requirements(&self) -> BTreeMap<String, Wanted> {
+        let names: BTreeSet<&String> = self
+            .dependencies
+            .keys()
+            .chain(self.test_dependencies.keys())
+            .collect();
+        let mut wanted = BTreeMap::new();
+        for name in names {
+            let ordinary = self.dependencies.get(name);
+            let test = self.test_dependencies.get(name);
+            let (table, requirement) = match (ordinary, test) {
+                (Some(a), Some(b)) => match (a, b) {
+                    (
+                        Requirement::Release { release: x, .. },
+                        Requirement::Release { release: y, .. },
+                    ) if y > x => ("test-dependencies", b),
+                    _ => ("dependencies", a),
+                },
+                (Some(a), None) => ("dependencies", a),
+                (None, Some(b)) => ("test-dependencies", b),
+                (None, None) => continue,
+            };
+            wanted.insert(
+                name.clone(),
+                Wanted {
+                    requirement: requirement.clone(),
+                    table,
+                    test_only: ordinary.is_none(),
+                },
+            );
+        }
+        wanted
+    }
+}
+
+/// The entry that counts for one library, and where it is.
+pub(crate) struct Wanted {
+    /// The entry.
+    pub requirement: Requirement,
+    /// The table it is in: `dependencies` or `test-dependencies`.
+    pub table: &'static str,
+    /// Only `[test-dependencies]` name the library.
+    pub test_only: bool,
+}
+
+/// The text of `file`.
+fn read_text(file: &Path) -> Result<String, Error> {
+    fs::read_to_string(file).map_err(|e| Error::new(file, None, format!("cannot be read: {e}")))
 }
 
 /// The first `hgl.toml` from `start` upward: in `start` itself, then in each
-/// parent directory (LIB-12). `None` where there is none.
-pub fn find_manifest(start: &Path) -> Option<PathBuf> {
-    start
-        .ancestors()
+/// parent directory (LIB-12). `None` where there is none. A relative `start`,
+/// `.` among them, is taken from the current directory first, so the parents
+/// above it are searched too.
+pub fn find_manifest(start: &Path) -> Result<Option<PathBuf>, io::Error> {
+    Ok(find_manifest_from(start, &std::env::current_dir()?))
+}
+
+/// [`find_manifest`] with the current directory given.
+pub(crate) fn find_manifest_from(start: &Path, current: &Path) -> Option<PathBuf> {
+    // `..` and `.` are folded away by hand: `ancestors` takes the parent of
+    // `a/..` to be `a`, which is not the directory above `a/..`.
+    let mut dir = PathBuf::new();
+    for part in current.join(start).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                dir.pop();
+            }
+            other => dir.push(other),
+        }
+    }
+    dir.ancestors()
         .map(|dir| dir.join(MANIFEST_FILE))
         .find(|candidate| candidate.is_file())
 }
@@ -373,32 +458,24 @@ pub(crate) fn entry(
             path: PathBuf::from(path),
         });
     }
-    if git.is_none() && name != STD {
+    // Only the bare release string leaves out `git`.
+    let Some(git) = git else {
         return Err(no_address(reader, key));
-    }
-    if let Some(address) = &git
-        && address.starts_with('-')
-    {
-        return Err(reader.refuse(
-            &format!("{key}.git"),
-            "must not begin with `-`: it would be read as an option",
-        ));
-    }
+    };
+    check_address(reader, &format!("{key}.git"), &git)?;
     match (release, rev) {
         (Some(text), None) => {
             let release =
                 Release::parse(&text).map_err(|m| reader.refuse(&format!("{key}.release"), m))?;
-            Ok(Requirement::Release { git, release })
+            Ok(Requirement::Release {
+                git: Some(git),
+                release,
+            })
         }
-        (None, Some(rev)) => {
-            if !is_commit_id(&rev) {
-                return Err(reader.refuse(
-                    &format!("{key}.rev"),
-                    "must be a whole commit id, 40 or 64 hexadecimal digits",
-                ));
-            }
-            Ok(Requirement::Rev { git, rev })
-        }
+        (None, Some(rev)) => Ok(Requirement::Rev {
+            git,
+            rev: check_commit(reader, &format!("{key}.rev"), &rev)?,
+        }),
         _ => Err(reader.refuse(key, "needs `release` or `rev` beside `git`")),
     }
 }
@@ -407,11 +484,31 @@ pub(crate) fn entry(
 fn no_address(reader: &Reader, key: &str) -> Error {
     reader.refuse(
         key,
-        "has no address: give `git` or `path`; only `std` is found by name",
+        "has no address: give `git` or `path`; only `std = \"RELEASE\"` is found by name",
     )
 }
 
-/// Whether `text` is a whole commit id (a SHA-1 or a SHA-256 in lower case).
-fn is_commit_id(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Refuses an address that begins with `-`: it would be read as an option
+/// (LIB-7).
+pub(crate) fn check_address(reader: &Reader, key: &str, address: &str) -> Result<(), Error> {
+    if address.starts_with('-') {
+        return Err(reader.refuse(
+            key,
+            "must not begin with `-`: it would be read as an option",
+        ));
+    }
+    Ok(())
+}
+
+/// A whole commit id (40 or 64 hexadecimal digits, either case) in lower
+/// case, or the refusal (LIB-7).
+pub(crate) fn check_commit(reader: &Reader, key: &str, text: &str) -> Result<String, Error> {
+    if matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err(reader.refuse(
+            key,
+            "must be a whole commit id, 40 or 64 hexadecimal digits",
+        ))
+    }
 }

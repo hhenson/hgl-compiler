@@ -218,3 +218,66 @@ fn a_path_library_keeps_its_own_dependencies_in_its_lock_entry() {
         }
     );
 }
+
+#[test]
+fn a_rev_needs_a_tree_at_that_commit() {
+    // LIB-7, LIB-10
+    let project = manifest(&format!(
+        "[dependencies]\nfixed = {{ git = \"https://e.org/f\", rev = \"{}\" }}\n",
+        commit('f')
+    ));
+    let text = "[library]\nname = \"fixed\"\n";
+    let used =
+        resolve(&project, |_, _| Ok(tree("/t/hgl.toml", text, Some('F')))).expect("resolves");
+    assert_eq!(
+        used[0].source,
+        Source::Rev {
+            rev: commit('f'),
+            git: "https://e.org/f".into(),
+            commit: commit('f')
+        }
+    );
+    let err =
+        resolve(&project, |_, _| Ok(tree("/t/hgl.toml", text, Some('e')))).expect_err("refused");
+    assert!(err.to_string().contains("`dependencies.fixed`"), "{err}");
+    // No commit from the caller: the rev is the commit.
+    assert!(resolve(&project, |_, _| Ok(tree("/t/hgl.toml", text, None))).is_ok());
+}
+
+#[test]
+fn a_commit_that_is_not_a_whole_id_is_refused() {
+    // LIB-7
+    let project = manifest("[dependencies]\nstd = \"2026.12.1\"\n");
+    let mut short = tree("/t/hgl.toml", STD_MANIFEST, None);
+    short.commit = Some("abc".into());
+    let err = resolve(&project, |_, _| Ok(short.clone())).expect_err("refused");
+    assert!(
+        err.to_string().contains("`dependencies.std`") && err.message.contains("commit"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_projects_two_tables_are_checked_in_resolve_but_a_librarys_are_not() {
+    // LIB-9
+    let text =
+        "[dependencies]\nx = { path = \"../x\" }\n[test-dependencies]\nx = { path = \"../y\" }\n";
+    // As the project's: refused, with both keys.
+    let project = Manifest::parse(&PathBuf::from("/p/hgl.toml"), text)
+        .expect("reads")
+        .manifest;
+    let err =
+        resolve(&project, |_, _| unreachable!("refused before any lookup")).expect_err("refused");
+    assert!(err.to_string().contains("`test-dependencies.x`"), "{err}");
+    // As a library's: the text is read, and the refusal is that libraries that use libraries are not supported.
+    let lib_text = format!("[library]\nname = \"std\"\n{text}");
+    let project = manifest("[dependencies]\nstd = \"2026.12.1\"\n");
+    let err = resolve(&project, |_, _| {
+        Ok(tree("/t/std/hgl.toml", &lib_text, Some('1')))
+    })
+    .expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "/t/std/hgl.toml: `dependencies`: libraries that use libraries are not supported yet"
+    );
+}

@@ -6,7 +6,8 @@ use std::fmt;
 /// later than `2026.12.9`.
 ///
 /// A number has no sign and no leading zero, as in the workspace version,
-/// which Cargo reads as a semantic version.
+/// which Cargo reads as a semantic version. The month is 1 to 12 and the
+/// count is at least 1 (LIB-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Release {
     /// The year.
@@ -36,11 +37,22 @@ impl Release {
             part.parse()
                 .map_err(|_| format!("`{text}` is not a release: `{part}` is too large"))
         };
-        Ok(Release {
+        let release = Release {
             year: number(year)?,
             month: number(month)?,
             count: number(count)?,
-        })
+        };
+        if !(1..=12).contains(&release.month) {
+            return Err(format!(
+                "`{text}` is not a release: the month `{month}` is not 1 to 12"
+            ));
+        }
+        if release.count == 0 {
+            return Err(format!(
+                "`{text}` is not a release: the count is at least 1"
+            ));
+        }
+        Ok(release)
     }
 }
 

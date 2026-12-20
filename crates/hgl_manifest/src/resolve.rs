@@ -1,10 +1,8 @@
 //! Which tree each library of a build uses (LIB-3, LIB-7, LIB-9).
 
-use std::collections::BTreeSet;
-
-use crate::error::Error;
+use crate::error::{Error, Reader};
 use crate::lock::{Library, Source};
-use crate::manifest::{Manifest, Requirement};
+use crate::manifest::{Manifest, Requirement, check_commit};
 
 /// What the caller gives for a library: its own manifest, and the commit of
 /// the tree that holds it.
@@ -36,50 +34,20 @@ pub fn resolve<F>(project: &Manifest, mut library: F) -> Result<Vec<Library>, Er
 where
     F: FnMut(&str, &Requirement) -> Result<Tree, String>,
 {
-    let names: BTreeSet<&String> = project
-        .dependencies
-        .keys()
-        .chain(project.test_dependencies.keys())
-        .collect();
+    project.check_project_tables()?;
     let mut libraries = Vec::new();
-    for name in names {
-        let ordinary = project.dependencies.get(name);
-        let test_only = ordinary.is_none();
-        let (table, wanted) = chosen(name, ordinary, project.test_dependencies.get(name));
-        let key = format!("{table}.{name}");
-        let tree = library(name, &wanted.in_directory(project.directory()))
+    for (name, wanted) in project.requirements() {
+        let key = format!("{}.{name}", wanted.table);
+        let tree = library(&name, &wanted.requirement.in_directory(project.directory()))
             .map_err(|message| Error::new(&project.file, Some(&key), message))?;
-        check_tree(name, &tree)?;
+        check_tree(&name, &tree)?;
         libraries.push(Library {
-            name: name.clone(),
-            source: source_of(project, name, &key, wanted, tree)?,
-            test: test_only,
+            source: source_of(project, &name, &key, &wanted.requirement, tree)?,
+            name,
+            test: wanted.test_only,
         });
     }
     Ok(libraries)
-}
-
-/// The entry that counts for `name`, and the table it is in. Where both
-/// tables name it, the manifest's reading has made sure they agree, so the
-/// greater release is the one to use (LIB-3).
-fn chosen<'a>(
-    name: &str,
-    ordinary: Option<&'a Requirement>,
-    test: Option<&'a Requirement>,
-) -> (&'static str, &'a Requirement) {
-    match (ordinary, test) {
-        (Some(a), Some(b)) => match (a, b) {
-            (Requirement::Release { release: x, .. }, Requirement::Release { release: y, .. })
-                if y > x =>
-            {
-                ("test-dependencies", b)
-            }
-            _ => ("dependencies", a),
-        },
-        (Some(a), None) => ("dependencies", a),
-        (None, Some(b)) => ("test-dependencies", b),
-        (None, None) => unreachable!("`{name}` came from one of the two tables"),
-    }
 }
 
 /// LIB-7 and LIB-2: the library's manifest has `[library]` with the name the
@@ -126,41 +94,42 @@ fn source_of(
     wanted: &Requirement,
     tree: Tree,
 ) -> Result<Source, Error> {
-    let no_commit = |what: &str| {
-        Error::new(
-            &project.file,
-            Some(key),
-            format!("{what} of `{name}` has no commit"),
-        )
-    };
-    let no_address = || {
-        Error::new(
-            &project.file,
-            Some(key),
-            format!("`{name}` has no address: give `git` or `path`"),
-        )
-    };
+    let refuse = |message: String| Error::new(&project.file, Some(key), message);
+    let reader = Reader::new(&project.file);
+    // The commit of a tree is a whole commit id, held in lower case.
+    let commit = tree
+        .commit
+        .as_deref()
+        .map(|text| {
+            check_commit(&reader, key, text)
+                .map_err(|e| refuse(format!("the commit of the tree of `{name}`: {}", e.message)))
+        })
+        .transpose()?;
     Ok(match wanted {
         Requirement::Release { release, .. } => Source::Release {
             release: *release,
-            git: address(wanted, name).ok_or_else(no_address)?,
-            commit: tree.commit.ok_or_else(|| no_commit("the tree"))?,
+            git: wanted
+                .address(name)
+                .ok_or_else(|| refuse(format!("`{name}` has no address: give `git` or `path`")))?
+                .to_owned(),
+            commit: commit.ok_or_else(|| refuse(format!("the tree of `{name}` has no commit")))?,
         },
-        Requirement::Rev { rev, .. } => Source::Rev {
-            rev: rev.clone(),
-            git: address(wanted, name).ok_or_else(no_address)?,
-            // A `rev` is the whole commit, so it is the commit where the
-            // caller gave none.
-            commit: tree.commit.unwrap_or_else(|| rev.clone()),
-        },
+        Requirement::Rev { git, rev } => {
+            // A `rev` is the whole commit, so the tree must be at it.
+            if let Some(found) = commit.as_ref().filter(|found| *found != rev) {
+                return Err(refuse(format!(
+                    "is the commit {rev}, but its tree is at {found}"
+                )));
+            }
+            Source::Rev {
+                rev: rev.clone(),
+                git: git.clone(),
+                commit: rev.clone(),
+            }
+        }
         Requirement::Path { path } => Source::Path {
             path: path.clone(),
             dependencies: tree.manifest.dependencies,
         },
     })
-}
-
-/// The address of a release or `rev` entry, std's built-in one included.
-fn address(wanted: &Requirement, name: &str) -> Option<String> {
-    wanted.address(name).map(str::to_owned)
 }
