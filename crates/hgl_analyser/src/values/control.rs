@@ -815,9 +815,11 @@ impl<'a> Typer<'a> {
             return Type::Unknown;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
+            widen_tail(other, &first);
             return first;
         }
         if self.admits(&second, &first) {
+            widen_tail(then, &second);
             return second;
         }
         let float = Type::Scalar(Scalar::F64);
@@ -2161,12 +2163,16 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
 
 /// TYPE-14: marks the value a branch ends in as widened to `ty`, looking
 /// through the blocks that hold it.
+///
+/// Each block on the way is marked too: a selection reads a branch
+/// through one block less than the branch is written in.
 pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
-    match &mut branch.kind {
-        ExprKind::Block {
-            value: Some(tail), ..
-        } => widen_tail(tail, ty),
-        _ => super::fit::mark_widened(branch, ty),
+    super::fit::mark_widened(branch, ty);
+    if let ExprKind::Block {
+        value: Some(tail), ..
+    } = &mut branch.kind
+    {
+        widen_tail(tail, ty);
     }
 }
 

@@ -921,6 +921,14 @@ fn a_branch_and_a_converted_literal_are_recorded_widened() {
         "    let z = if b { y } else { x }\n",
         "    return z\n",
         "}\n",
+        "fn nested(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { { x } } else { y }\n",
+        "    return z\n",
+        "}\n",
+        "fn nested_else(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { y } else { { x } }\n",
+        "    return z\n",
+        "}\n",
         "fn accept(y: i64, x: f64?) -> f64? => x\n",
         "fn literal(y: i64) -> f64? => accept(y, 1)\n",
     ));
@@ -954,5 +962,35 @@ fn a_branch_and_a_converted_literal_are_recorded_widened() {
         marks("second"),
         [("then".to_string(), false), ("else".to_string(), true)]
     );
+    // The block a selection strips and the value it holds are both marked.
+    let depth = |name: &str| -> Vec<bool> {
+        let node = body(&checked, name);
+        let mut found = Vec::new();
+        walk_statements(&node.statements, &mut |expression| {
+            if let ExprKind::If {
+                then, otherwise, ..
+            } = &expression.kind
+            {
+                let mut branch: &Expr = if name == "nested" {
+                    then
+                } else {
+                    otherwise.as_deref().expect("an else")
+                };
+                loop {
+                    found.push(branch.widened);
+                    let ExprKind::Block {
+                        value: Some(tail), ..
+                    } = &branch.kind
+                    else {
+                        break;
+                    };
+                    branch = tail;
+                }
+            }
+        });
+        found
+    };
+    assert_eq!(depth("nested"), [true, true, true]);
+    assert_eq!(depth("nested_else"), [true, true, true]);
     assert_eq!(marks("literal"), [("widen".to_string(), true)]);
 }

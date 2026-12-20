@@ -1470,6 +1470,18 @@ fn settled_type(
         },
         _ => return None,
     };
+    // TYPE-14: a branch that is a `T` where the `if` settles to a `T?` is
+    // widened at its value, as `one_type` and the branches' own join do.
+    if matches!(ty, Type::Nullable(_))
+        && let ExprKind::If {
+            then, otherwise, ..
+        } = &mut value.kind
+    {
+        super::control::widen_tail(then, &ty);
+        if let Some(otherwise) = otherwise {
+            super::control::widen_tail(otherwise, &ty);
+        }
+    }
     (ty != Type::Unknown).then_some(ty)
 }
 
