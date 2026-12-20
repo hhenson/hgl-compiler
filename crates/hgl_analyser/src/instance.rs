@@ -611,6 +611,18 @@ impl Program {
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+        // ERR-12: a read a test proved not null is the payload of its
+        // local's type. Where the instance's types make the two one, as a
+        // `V?` of a `V` that is itself `i64?` is, the test narrowed
+        // nothing and the read is the local's.
+        let locals = &body.locals;
+        walk_statements_mut(&mut body.statements, &mut |expression| {
+            if let ExprKind::Narrowed(local) = expression.kind
+                && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
+            {
+                expression.kind = ExprKind::Local(local);
+            }
+        });
     }
 
     /// FN-20: a declaration's `expect` `lines` as one instance reads

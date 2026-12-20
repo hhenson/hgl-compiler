@@ -1146,7 +1146,7 @@ fn check_control(
                     typer.retract_unproven_reads(place);
                     let writable = matches!(
                         Typer::root_through_parts(place).kind,
-                        ExprKind::Local(local) if Some(local) == typer.flow.out
+                        ExprKind::Local(local) | ExprKind::Narrowed(local) if Some(local) == typer.flow.out
                             || matches!(
                                 typer.flow.locals[local].kind,
                                 LocalKind::Var | LocalKind::State | LocalKind::Cache
@@ -1168,7 +1168,8 @@ fn check_control(
                         ));
                     }
                 }
-                if let ExprKind::Local(local) = place.place_root().kind {
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind
+                {
                     let given = place_assignment_category(place, value, |part| part.category);
                     scopes.check_write(typer, local, *at, given, true, place.at);
                 }

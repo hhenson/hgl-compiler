@@ -254,7 +254,7 @@ impl Family for Scheduling {
             }
             // SOURCE-1, TIME-8: a capability a source's body injects, lent
             // to it for the resumption it is read in.
-            ExprKind::Local(local)
+            ExprKind::Local(local) | ExprKind::Narrowed(local)
                 if emitter.kind() == Some(Kind::Source)
                     && matches!(scope.body.locals[*local].kind, LocalKind::Inject(_)) =>
             {

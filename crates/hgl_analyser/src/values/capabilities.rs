@@ -44,7 +44,7 @@ impl<'a> Typer<'a> {
     /// one; of a block or an `if`, the one its value is.
     pub(super) fn capability_of(&self, value: &Expr) -> Option<LocalId> {
         match &value.kind {
-            ExprKind::Local(local) => self.capability(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self.capability(*local),
             // The value of a block, or of a branch of an `if`.
             kind => kind
                 .branch_values()?
