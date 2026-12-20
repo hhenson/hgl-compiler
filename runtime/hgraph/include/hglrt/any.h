@@ -44,6 +44,12 @@ struct set;
 template <class K, class V>
 struct dict;
 
+template <class K>
+struct set_delta;
+
+template <class K, class V, class D>
+struct dict_delta;
+
 class any;
 
 namespace detail {
@@ -112,6 +118,61 @@ struct can_hash<dict<K, V>> : std::bool_constant<can_hash<K>::value && can_hash<
 template <class V, class E>
 struct can_hash<std::expected<V, E>>
     : std::bool_constant<(std::is_void_v<V> || can_hash<V>::value) && can_hash<E>::value> {};
+
+/// True when `hglrt::type_name<T>()` is defined so `hglrt::text_of` can run
+/// without tripping `type_name`'s `static_assert`. Non-bundled HGL structs
+/// (such as structs containing `any`) do not specialize `type_named`.
+template <class T>
+struct has_hgl_name
+    : std::bool_constant<
+          std::same_as<T, i64> || std::same_as<T, f64> || std::same_as<T, bool> ||
+          std::same_as<T, str> || std::same_as<T, bytes> || std::same_as<T, date> ||
+          std::same_as<T, time> || std::same_as<T, datetime> || std::same_as<T, duration> ||
+          std::same_as<T, civil_datetime> || std::same_as<T, zoned_datetime> ||
+          std::same_as<T, timezone> || std::same_as<T, zoned_time> || std::same_as<T, tenor> ||
+          std::same_as<T, type_value> || std::same_as<T, error> || std::same_as<T, any> ||
+          named_enum<T> || requires { type_named<T>::name; } || requires { T::hgl_name; }> {};
+
+template <class... T>
+struct has_hgl_name<std::tuple<T...>> : std::bool_constant<(has_hgl_name<T>::value && ...)> {};
+
+template <class T>
+struct has_hgl_name<std::optional<T>> : has_hgl_name<T> {};
+
+template <class T>
+struct has_hgl_name<recursive<T>> : has_hgl_name<T> {};
+
+template <class T, class D>
+struct has_hgl_name<nullable_delta<T, D>>
+    : std::bool_constant<has_hgl_name<T>::value && has_hgl_name<D>::value> {};
+
+template <class T>
+struct has_hgl_name<list<T>> : has_hgl_name<T> {};
+
+template <class T, std::size_t N>
+struct has_hgl_name<std::array<T, N>> : has_hgl_name<T> {};
+
+template <class L, class D>
+struct has_hgl_name<list_delta<L, D>>
+    : std::bool_constant<has_hgl_name<L>::value && has_hgl_name<D>::value> {};
+
+template <class K>
+struct has_hgl_name<set<K>> : has_hgl_name<K> {};
+
+template <class K, class V>
+struct has_hgl_name<dict<K, V>>
+    : std::bool_constant<has_hgl_name<K>::value && has_hgl_name<V>::value> {};
+
+template <class K>
+struct has_hgl_name<set_delta<K>> : has_hgl_name<K> {};
+
+template <class K, class V, class D>
+struct has_hgl_name<dict_delta<K, V, D>>
+    : std::bool_constant<has_hgl_name<K>::value && has_hgl_name<V>::value && has_hgl_name<D>::value> {};
+
+template <class V, class E>
+struct has_hgl_name<std::expected<V, E>>
+    : std::bool_constant<(std::is_void_v<V> || has_hgl_name<V>::value) && has_hgl_name<E>::value> {};
 
 /// Normalizes C++ signed integer literal/width types (`int`, `long`,
 /// `long long`) to `hglrt::i64` so `any{1}` and `any{hglrt::i64{1}}` carry the
@@ -261,7 +322,13 @@ class any final {
             }
         }
 
-        [[nodiscard]] std::string text() const override { return ::hglrt::text_of(value_); }
+        [[nodiscard]] std::string text() const override {
+            if constexpr (detail::has_hgl_name<T>::value) {
+                return ::hglrt::text_of(value_);
+            } else {
+                return std::string{"a value of "} + typeid(T).name();
+            }
+        }
 
         [[nodiscard]] std::unique_ptr<holder> clone() const override {
             return std::make_unique<model<T>>(value_);
