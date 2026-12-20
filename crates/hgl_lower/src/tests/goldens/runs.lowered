@@ -1,0 +1,1445 @@
+=== fixture runs/m.hgl
+=== instances 11
+--- core instance 0 `replay` @4:18668..18674 line 656
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 15),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "items",
+          at: @4:18684..18689,
+          configuration: false,
+          constant: true,
+          var: false,
+          reference: false,
+          ty: List { element: Tuple([Scalar(Datetime), Scalar(I64)]), size: None },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(I64)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 1 `replay` @4:18668..18674 line 656
+  suffix:
+    "list_i64_"
+  key:
+    InstanceKey {
+      declaration: (0, 15),
+      generics: [Type(Whole("list<i64>"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "items",
+          at: @4:18684..18689,
+          configuration: false,
+          constant: true,
+          var: false,
+          reference: false,
+          ty: List {
+            element: Tuple([Scalar(Datetime), Delta(List { element: Scalar(I64), size: None })]),
+            size: None,
+          },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(List { element: Scalar(I64), size: None }),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 2 `record` @4:19118..19124 line 667
+  suffix:
+    "i64"
+  key:
+    InstanceKey {
+      declaration: (0, 16),
+      generics: [Type(Whole("i64"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "input",
+          at: @4:19128..19133,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "key",
+          at: @4:19144..19147,
+          configuration: false,
+          constant: true,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: None,
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 3 `record` @4:19118..19124 line 667
+  suffix:
+    "list_i64_"
+  key:
+    InstanceKey {
+      declaration: (0, 16),
+      generics: [Type(Whole("list<i64>"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "input",
+          at: @4:19128..19133,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(I64), size: None },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "key",
+          at: @4:19144..19147,
+          configuration: false,
+          constant: true,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: None,
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `join` @4:127212..127216 line 3459
+  suffix:
+    "arguments_1_0__list_str_"
+  key:
+    InstanceKey {
+      declaration: (0, 75),
+      generics: [],
+      packs: [],
+      functions: [],
+      pack_entries: Some([(1, Position(0), Whole("list<str>"))]),
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "separator",
+          at: @4:127217..127226,
+          configuration: true,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: true,
+        },
+        Parameter {
+          name: "pack_1_0",
+          at: @4:127239..127245,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(Str), size: None },
+          pack: None,
+          pack_bounds: (1, Some(1)),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `on_or_after` @1:8909..8920 line 269
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 82),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:8924..8927,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:8935..8943,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 6 `on_or_before` @1:9176..9188 line 279
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 83),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:9192..9195,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:9203..9211,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 7 `business_days_on` @1:10042..10058 line 300
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 86),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10062..10065,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10073..10078,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10085..10093,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 8 `business_days_back` @1:10482..10500 line 313
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 87),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10504..10507,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10515..10520,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10527..10535,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 9 `moved_on` @1:10835..10843 line 325
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 88),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10847..10850,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:10858..10860,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10869..10877,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 10 `moved_back` @1:11200..11210 line 336
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 89),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:11214..11217,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:11225..11227,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:11236..11244,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+=== readers
+=== runs 11
+--- m test 0 `written` @0:622..629 line 21
+run @0:643..672 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:662..671
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:663..664, category: Value },
+            ),
+            publication: Whole,
+          },
+          Cell { time: None, value: None, publication: Whole },
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(3)), ty: Scalar(I64), at: @0:669..670, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:643..672
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] default:
+          DefaultExpr {
+            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            locals: [],
+          }
+  record i64 core.record`i64`
+run @0:697..725 simulation
+  bounds none
+  in#0 = replay list<i64> core.replay`list_i64_` cells [0] @0:716..724
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr {
+                kind: Sequence(
+                  [
+                    Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:718..719, category: Value },
+                    Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:721..722, category: Value },
+                  ],
+                ),
+                ty: List { element: Scalar(I64), size: None },
+                at: @0:717..723,
+                category: Value,
+              },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: list<i64> = call m.listed [0] (p0@0 in#0) @0:697..725
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 1,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+  record list<i64> core.record`list_i64_` whole
+--- m test 1 `recorded` @0:832..840 line 28
+run @0:858..884 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:877..883
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:878..879, category: Value },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:881..882, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:858..884
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] default:
+          DefaultExpr {
+            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            locals: [],
+          }
+  record i64 core.record`i64`
+run @0:896..920 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` value [0] @0:915..919
+      [0] value:
+        Expr {
+          kind: Local(0),
+          ty: Trace { cell: Scalar(I64), style: Some(Dense) },
+          at: @0:915..919,
+          category: Value,
+        }
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:896..920
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] default:
+          DefaultExpr {
+            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            locals: [],
+          }
+  record i64 core.record`i64`
+run @0:942..985 sequenced simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` value [0] @0:961..984
+      [0] value:
+        Expr {
+          kind: Eval {
+            call: Expr {
+              kind: Call {
+                callee: Function {
+                  module: 1,
+                  declaration: 0,
+                  generics: [],
+                  type_packs: [],
+                  requirements: [],
+                  defer_pack_members: false,
+                  contextual: [],
+                  test_candidates: None,
+                },
+                arguments: [
+                  Argument {
+                    parameter: Some(0),
+                    pack: None,
+                    value: Expr {
+                      kind: Trace(
+                        [
+                          Cell {
+                            time: None,
+                            value: Some(
+                              Expr {
+                                kind: Literal(Int(1)),
+                                ty: Scalar(I64),
+                                at: @0:981..982,
+                                category: Value,
+                              },
+                            ),
+                            publication: Whole,
+                          },
+                        ],
+                      ),
+                      ty: Trace { cell: Scalar(I64), style: Some(Dense) },
+                      at: @0:980..983,
+                      category: Value,
+                    },
+                  },
+                ],
+                form: Named,
+                text: None,
+                braced: [],
+                lifted: false,
+              },
+              ty: Scalar(I64),
+              at: @0:961..984,
+              category: Connection,
+            },
+            config: [],
+            inherited: None,
+            real_time: false,
+          },
+          ty: Trace { cell: Scalar(I64), style: Some(Dense) },
+          at: @0:961..984,
+          category: Value,
+        }
+  in#1 = held i64 default p1 [0]
+      [0] default:
+        DefaultExpr {
+          value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+          locals: [],
+        }
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 in#1 const i64 @0:123..129) @0:942..985
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+  record i64 core.record`i64`
+run @0:961..984 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:980..983
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:981..982, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:961..984
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] default:
+          DefaultExpr {
+            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            locals: [],
+          }
+  record i64 core.record`i64`
+--- m test 2 `lifted` @0:1060..1066 line 35
+run @0:1080..1103 sequenced simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:1099..1102
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1100..1101, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  in#1 = held i64 default p1 [0]
+      [0] default:
+        DefaultExpr {
+          value: Expr {
+            kind: Call {
+              callee: Candidate {
+                operator: (0, 22),
+                operator_generics: [],
+                operator_type_packs: [],
+                module: 0,
+                declaration: 217,
+                generics: [],
+                type_packs: [],
+                requirements: [],
+                test_candidates: None,
+              },
+              arguments: [
+                Argument {
+                  parameter: Some(0),
+                  pack: None,
+                  value: Expr {
+                    kind: Literal(Int(1)),
+                    ty: Scalar(I64),
+                    at: @0:414..415,
+                    category: Value,
+                  },
+                },
+                Argument {
+                  parameter: Some(1),
+                  pack: None,
+                  value: Expr {
+                    kind: Literal(Int(1)),
+                    ty: Scalar(I64),
+                    at: @0:418..419,
+                    category: Value,
+                  },
+                },
+              ],
+              form: Binary(Add),
+              text: None,
+              braced: [],
+              lifted: false,
+            },
+            ty: Scalar(I64),
+            at: @0:414..419,
+            category: Value,
+          },
+          locals: [],
+        }
+  run -> %0
+    %0: i64 = lifted m.offset [0] (p0@0 in#0, p1 in#1) admits [i64, config] body [1] result i64 @0:1080..1103
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] body:
+          Body {
+            locals: [
+              Local {
+                name: "value",
+                at: @0:1099..1102,
+                kind: Parameter,
+                ty: Scalar(I64),
+                category: Value,
+              },
+              Local { name: "step", at: @0:1080..1103, kind: Parameter, ty: Scalar(I64), category: Value },
+            ],
+            statements: [
+              Return {
+                value: Some(
+                  Expr {
+                    kind: Call {
+                      callee: Function {
+                        module: 1,
+                        declaration: 2,
+                        generics: [],
+                        type_packs: [],
+                        requirements: [],
+                        defer_pack_members: false,
+                        contextual: [],
+                        test_candidates: None,
+                      },
+                      arguments: [
+                        Argument {
+                          parameter: Some(0),
+                          pack: None,
+                          value: Expr {
+                            kind: Local(0),
+                            ty: Scalar(I64),
+                            at: @0:1099..1102,
+                            category: Value,
+                          },
+                        },
+                        Argument {
+                          parameter: Some(1),
+                          pack: None,
+                          value: Expr {
+                            kind: Local(1),
+                            ty: Scalar(I64),
+                            at: @0:1080..1103,
+                            category: Value,
+                          },
+                        },
+                      ],
+                      form: Named,
+                      text: None,
+                      braced: [],
+                      lifted: false,
+                    },
+                    ty: Scalar(I64),
+                    at: @0:1080..1103,
+                    category: Value,
+                  },
+                ),
+                at: @0:1080..1103,
+              },
+            ],
+          }
+  record i64 core.record`i64`
+run @0:1115..1141 simulation
+  bounds none
+  in#0 = replay i64 core.replay`i64` cells [0] @0:1134..1140
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1135..1136, category: Value },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(7)), ty: Scalar(I64), at: @0:1138..1139, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: Unknown = call m.sink [0] (p0@0 in#0) @0:1115..1141
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 3,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+  record none
+--- m test 3 `sequenced` @0:1261..1270 line 42
+run @0:1298..1362 sequenced simulation
+  bounds length=value [0]
+      [0] value:
+        Expr {
+          kind: Call {
+            callee: Candidate {
+              operator: (0, 24),
+              operator_generics: [],
+              operator_type_packs: [],
+              module: 0,
+              declaration: 269,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              test_candidates: None,
+            },
+            arguments: [
+              Argument {
+                parameter: Some(0),
+                pack: None,
+                value: Expr {
+                  kind: Literal(Duration(1)),
+                  ty: Scalar(Duration),
+                  at: @0:1311..1314,
+                  category: Value,
+                },
+              },
+              Argument {
+                parameter: Some(1),
+                pack: None,
+                value: Expr {
+                  kind: Call {
+                    callee: Candidate {
+                      operator: (0, 22),
+                      operator_generics: [],
+                      operator_type_packs: [],
+                      module: 0,
+                      declaration: 217,
+                      generics: [],
+                      type_packs: [],
+                      requirements: [],
+                      test_candidates: None,
+                    },
+                    arguments: [
+                      Argument {
+                        parameter: Some(0),
+                        pack: None,
+                        value: Expr {
+                          kind: Local(0),
+                          ty: Scalar(I64),
+                          at: @0:1318..1319,
+                          category: Value,
+                        },
+                      },
+                      Argument {
+                        parameter: Some(1),
+                        pack: None,
+                        value: Expr {
+                          kind: Literal(Int(1)),
+                          ty: Scalar(I64),
+                          at: @0:1322..1323,
+                          category: Value,
+                        },
+                      },
+                    ],
+                    form: Binary(Add),
+                    text: None,
+                    braced: [],
+                    lifted: false,
+                  },
+                  ty: Scalar(I64),
+                  at: @0:1318..1323,
+                  category: Value,
+                },
+              },
+            ],
+            form: Binary(Multiply),
+            text: None,
+            braced: [],
+            lifted: false,
+          },
+          ty: Scalar(Duration),
+          at: @0:1311..1324,
+          category: Value,
+        }
+  in#0 = replay i64 core.replay`i64` cells [0] @0:1340..1346
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1341..1342, category: Value },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:1344..1345, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  in#1 = held i64 value [0]
+      [0] value:
+        Expr {
+          kind: Call {
+            callee: Candidate {
+              operator: (0, 22),
+              operator_generics: [],
+              operator_type_packs: [],
+              module: 0,
+              declaration: 217,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              test_candidates: None,
+            },
+            arguments: [
+              Argument {
+                parameter: Some(0),
+                pack: None,
+                value: Expr { kind: Local(0), ty: Scalar(I64), at: @0:1356..1357, category: Value },
+              },
+              Argument {
+                parameter: Some(1),
+                pack: None,
+                value: Expr {
+                  kind: Literal(Int(1)),
+                  ty: Scalar(I64),
+                  at: @0:1360..1361,
+                  category: Value,
+                },
+              },
+            ],
+            form: Binary(Add),
+            text: None,
+            braced: [],
+            lifted: false,
+          },
+          ty: Scalar(I64),
+          at: @0:1356..1361,
+          category: Value,
+        }
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1@1 in#1 const i64 @0:123..129) sequenced @0:1298..1362
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+  record i64 core.record`i64`
+run @0:1384..1430 sequenced simulation
+  bounds length=value [0]
+      [0] value:
+        Expr {
+          kind: Call {
+            callee: Candidate {
+              operator: (0, 24),
+              operator_generics: [],
+              operator_type_packs: [],
+              module: 0,
+              declaration: 269,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              test_candidates: None,
+            },
+            arguments: [
+              Argument {
+                parameter: Some(0),
+                pack: None,
+                value: Expr {
+                  kind: Literal(Duration(1)),
+                  ty: Scalar(Duration),
+                  at: @0:1397..1400,
+                  category: Value,
+                },
+              },
+              Argument {
+                parameter: Some(1),
+                pack: None,
+                value: Expr {
+                  kind: Call {
+                    callee: Candidate {
+                      operator: (0, 22),
+                      operator_generics: [],
+                      operator_type_packs: [],
+                      module: 0,
+                      declaration: 217,
+                      generics: [],
+                      type_packs: [],
+                      requirements: [],
+                      test_candidates: None,
+                    },
+                    arguments: [
+                      Argument {
+                        parameter: Some(0),
+                        pack: None,
+                        value: Expr {
+                          kind: Local(0),
+                          ty: Scalar(I64),
+                          at: @0:1404..1405,
+                          category: Value,
+                        },
+                      },
+                      Argument {
+                        parameter: Some(1),
+                        pack: None,
+                        value: Expr {
+                          kind: Literal(Int(1)),
+                          ty: Scalar(I64),
+                          at: @0:1408..1409,
+                          category: Value,
+                        },
+                      },
+                    ],
+                    form: Binary(Add),
+                    text: None,
+                    braced: [],
+                    lifted: false,
+                  },
+                  ty: Scalar(I64),
+                  at: @0:1404..1409,
+                  category: Value,
+                },
+              },
+            ],
+            form: Binary(Multiply),
+            text: None,
+            braced: [],
+            lifted: false,
+          },
+          ty: Scalar(Duration),
+          at: @0:1397..1410,
+          category: Value,
+        }
+  in#0 = replay i64 core.replay`i64` cells [0] @0:1426..1429
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1427..1428, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  in#1 = held i64 default p1 [0]
+      [0] default:
+        DefaultExpr {
+          value: Expr {
+            kind: Call {
+              callee: Candidate {
+                operator: (0, 22),
+                operator_generics: [],
+                operator_type_packs: [],
+                module: 0,
+                declaration: 217,
+                generics: [],
+                type_packs: [],
+                requirements: [],
+                test_candidates: None,
+              },
+              arguments: [
+                Argument {
+                  parameter: Some(0),
+                  pack: None,
+                  value: Expr {
+                    kind: Literal(Int(1)),
+                    ty: Scalar(I64),
+                    at: @0:414..415,
+                    category: Value,
+                  },
+                },
+                Argument {
+                  parameter: Some(1),
+                  pack: None,
+                  value: Expr {
+                    kind: Literal(Int(1)),
+                    ty: Scalar(I64),
+                    at: @0:418..419,
+                    category: Value,
+                  },
+                },
+              ],
+              form: Binary(Add),
+              text: None,
+              braced: [],
+              lifted: false,
+            },
+            ty: Scalar(I64),
+            at: @0:414..419,
+            category: Value,
+          },
+          locals: [],
+        }
+  run -> %0
+    %0: i64 = lifted m.offset [0] (p0@0 in#0, p1 in#1) admits [i64, config] body [1] result i64 @0:1384..1430
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 2,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] body:
+          Body {
+            locals: [
+              Local {
+                name: "value",
+                at: @0:1426..1429,
+                kind: Parameter,
+                ty: Scalar(I64),
+                category: Value,
+              },
+              Local { name: "step", at: @0:1384..1430, kind: Parameter, ty: Scalar(I64), category: Value },
+            ],
+            statements: [
+              Return {
+                value: Some(
+                  Expr {
+                    kind: Call {
+                      callee: Function {
+                        module: 1,
+                        declaration: 2,
+                        generics: [],
+                        type_packs: [],
+                        requirements: [],
+                        defer_pack_members: false,
+                        contextual: [],
+                        test_candidates: None,
+                      },
+                      arguments: [
+                        Argument {
+                          parameter: Some(0),
+                          pack: None,
+                          value: Expr {
+                            kind: Local(0),
+                            ty: Scalar(I64),
+                            at: @0:1426..1429,
+                            category: Value,
+                          },
+                        },
+                        Argument {
+                          parameter: Some(1),
+                          pack: None,
+                          value: Expr {
+                            kind: Local(1),
+                            ty: Scalar(I64),
+                            at: @0:1384..1430,
+                            category: Value,
+                          },
+                        },
+                      ],
+                      form: Named,
+                      text: None,
+                      braced: [],
+                      lifted: false,
+                    },
+                    ty: Scalar(I64),
+                    at: @0:1384..1430,
+                    category: Value,
+                  },
+                ),
+                at: @0:1384..1430,
+              },
+            ],
+          }
+  record i64 core.record`i64`
+--- m test 4 `inherited` @0:1535..1544 line 49
+run @0:1596..1635 simulation
+  bounds length=value [0] inherited run_config#0
+      [0] value:
+        Expr { kind: Literal(Duration(2)), ty: Scalar(Duration), at: @0:1609..1612, category: Value }
+  in#0 = replay i64 core.replay`i64` cells [0] @0:1628..1634
+      [0] cells:
+        [
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1629..1630, category: Value },
+            ),
+            publication: Whole,
+          },
+          Cell {
+            time: None,
+            value: Some(
+              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:1632..1633, category: Value },
+            ),
+            publication: Whole,
+          },
+        ]
+  run -> %0
+    %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:1596..1635
+        [0] callee:
+          Function {
+            module: 1,
+            declaration: 0,
+            generics: [],
+            type_packs: [],
+            requirements: [],
+            defer_pack_members: false,
+            contextual: [],
+            test_candidates: None,
+          }
+        [1] default:
+          DefaultExpr {
+            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            locals: [],
+          }
+  record i64 core.record`i64`
+=== places
+--- m graph `listed` @0:255..261 line 10
+  statement 0
+    steps
+      return: list<i64> = alias value#0 @0:296..301

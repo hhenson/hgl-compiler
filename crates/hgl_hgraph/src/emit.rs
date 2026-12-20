@@ -42,6 +42,7 @@ use hgl_analyser::{DeclarationKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_lower::instances::Instances;
 use hgl_lower::pieces::Reach;
+use hgl_lower::runs::Runs;
 use hgl_lower::wire::readers::Readers;
 
 use crate::codes;
@@ -145,20 +146,23 @@ pub(crate) struct Piece {
     pub(crate) layout: Option<Box<Layout>>,
 }
 
-/// Writes module `index` of `program`, reporting each form it does not
-/// write to `diagnostics`. `provides` says whether the runtime library
-/// defines a native, by the name `names` gives it; `instances` are the
-/// instances of generic declarations the program asks for, each written
-/// in its declaration's module.
+/// Writes module `index` of the lowered program `lowered`, reporting
+/// each form it does not write to `diagnostics`. `provides` says whether
+/// the runtime library defines a native, by the name `names` gives it.
+/// `lowered` gives the instances of generic declarations the program asks
+/// for, each written in its declaration's module, the readers of its
+/// nodes, and the plan of each eval's run.
 pub(crate) fn module(
-    program: &Program,
+    lowered: &hgl_lower::Lowered,
     index: usize,
     provides: &dyn Fn(&str) -> bool,
     positions: crate::Positions<'_>,
-    instances: &Instances,
-    readers: &Readers,
     diagnostics: &mut Diagnostics,
 ) -> Written {
+    let program = lowered.program;
+    let instances = &lowered.instances;
+    let readers = &lowered.readers;
+    let runs = &lowered.runs;
     let mut emitter = Emitter {
         program,
         module: index,
@@ -167,6 +171,8 @@ pub(crate) fn module(
         debugger: positions.debugger,
         instances,
         readers,
+        runs,
+        test: None,
         diagnostics,
         piece: Piece::default(),
         expanding: Vec::new(),
@@ -187,6 +193,7 @@ pub(crate) fn module(
     let tests = (0..declared.tests.len())
         .map(|test| {
             emitter.test(test);
+            emitter.test = None;
             emitter.close()
         })
         .collect();
@@ -233,6 +240,10 @@ struct Emitter<'a> {
     instances: &'a Instances,
     /// Schema variants for contextual reads in a node.
     readers: &'a Readers,
+    /// The plan of each eval's run (`hgl_lower::runs`).
+    runs: &'a Runs,
+    /// The position of the test being written, while one is.
+    test: Option<usize>,
     /// Where what is not written yet is reported.
     diagnostics: &'a mut Diagnostics,
     /// The piece being written.

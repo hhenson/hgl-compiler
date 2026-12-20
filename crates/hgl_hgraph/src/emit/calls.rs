@@ -50,8 +50,8 @@ use hgl_analyser::{
     Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
-pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
+pub(super) use hgl_lower::calls::{changes, may_fail};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
 use hgl_lower::types::{fixed_list_size, inherited};
@@ -1031,17 +1031,6 @@ impl Emitter<'_> {
         }
         Some(value)
     }
-}
-
-/// True where evaluating `value` runs statements of its own, a block's
-/// or a branch's, which may assign a local (EXPR-3).
-pub(super) fn changes(value: &Expr) -> bool {
-    let mut found = false;
-    value.walk(&mut |inner| {
-        found |=
-            matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
-    });
-    found
 }
 
 impl Emitter<'_> {

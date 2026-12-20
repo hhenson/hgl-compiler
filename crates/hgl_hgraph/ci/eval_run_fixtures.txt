@@ -107,3 +107,4 @@ crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
+crates/hgl_lower/src/tests/fixtures/runs/m.hgl	4	compiler	Lowering's golden of the plan of each eval's run (CEVAL-1, TST-5, TST-8, RUN-6, #1950)

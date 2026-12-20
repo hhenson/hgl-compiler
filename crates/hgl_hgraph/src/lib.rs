@@ -404,36 +404,15 @@ fn transpile_with(
     include_tests: bool,
     diagnostics: &mut Diagnostics,
 ) -> Output {
-    let Lowered {
-        program,
-        instances,
-        readers,
-        ..
-    } = lowered;
+    let program = lowered.program;
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
-                emit::module(
-                    program,
-                    index,
-                    provides,
-                    positions,
-                    instances,
-                    readers,
-                    &mut unwritten_in_core,
-                )
+                emit::module(lowered, index, provides, positions, &mut unwritten_in_core)
             } else {
-                emit::module(
-                    program,
-                    index,
-                    provides,
-                    positions,
-                    instances,
-                    readers,
-                    diagnostics,
-                )
+                emit::module(lowered, index, provides, positions, diagnostics)
             }
         })
         .collect();

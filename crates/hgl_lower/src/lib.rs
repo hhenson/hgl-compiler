@@ -37,6 +37,8 @@
 //!   append (TYPE-1, EXPR-3);
 //! * [`pieces`]: what a piece of a program reaches, and which tests and
 //!   applications reach a form a target does not write;
+//! * [`runs`]: what an eval's run evaluates, wires and records, and its
+//!   bounds (CEVAL-1 to CEVAL-5, TST-5, TST-8, RUN-6);
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
@@ -59,6 +61,7 @@ mod packs;
 pub mod pieces;
 pub mod print;
 pub mod reasons;
+pub mod runs;
 pub mod selection;
 pub mod types;
 pub mod wire;
@@ -67,13 +70,15 @@ use hgl_analyser::{CallableLimits, Program};
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::Instances;
+use crate::runs::Runs;
 use crate::wire::readers::Readers;
 
 /// What lowering makes of an analysed program: the one value a
 /// transpiler takes (#1942).
 ///
 /// It holds the program, the instances the program asks for under a
-/// target's limits, and the input variants its nodes are read with. A
+/// target's limits, the input variants its nodes are read with, and the
+/// plan of each eval's run. A
 /// transpiler reads them and asks the other [`hgl_lower`](crate) passes
 /// what it needs; it does not make them itself.
 ///
@@ -87,13 +92,16 @@ pub struct Lowered<'a> {
     pub instances: Instances,
     /// The input variants the program's nodes are read with (ERR-12, ERR-15).
     pub readers: Readers,
+    /// The plan of each eval's run (CEVAL-1, TST-5, TST-8).
+    pub runs: Runs,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17).
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
-/// lowering then names them and collects the readers each needs.
+/// lowering then names them, collects the readers each needs, and plans
+/// each eval's run.
 ///
 /// A request the limits decline (FN-17) is not in `diagnostics`: the
 /// instance is simply absent, and the target asks
@@ -107,10 +115,12 @@ pub fn lower<'a>(
     let made = hgl_analyser::monomorphise(program, limits, diagnostics);
     let instances = Instances::of(program, made);
     let readers = Readers::of(program, &instances);
+    let runs = Runs::of(program, &instances, &readers);
     Lowered {
         program,
         instances,
         readers,
+        runs,
     }
 }
 
