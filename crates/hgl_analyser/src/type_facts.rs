@@ -3,8 +3,11 @@
 //! and spelling, and whether either names a generic parameter. Layer 3
 //! (the model) of `docs/architecture/analyser-layers.md`, beside `types`,
 //! so that `types`, `hir` and `canonical` call no pass (hgl-compiler#2016,
-//! stage 3 of #1951). The passes that read constants (`constant`) and
-//! type values (`type_values`) re-export what they used to define.
+//! stage 3 of #1951). `constant` re-exports `instant`, `temporal_type`
+//! and `type_has_instance_query`, and `declared` re-exports `mentions` and
+//! `names_one_of`, for the callers that still name them there. Everything
+//! else, `constant_spelling` and the `ConstantValue` and `Type` methods
+//! among it, is reached here.
 
 use hgl_diagnostics::Location;
 
@@ -30,6 +33,11 @@ pub(crate) fn temporal_type(parts: &Temporal) -> Scalar {
 
 // ---- Queries ----
 
+/// True where `matches` holds of a leaf of `value`. It descends through a
+/// unary or binary expression, a range length, a construction, a list and
+/// a tuple, and into each constant embedded in a type value, and asks
+/// `matches` only of what none of those is. So a predicate that looks for
+/// one of those composite values itself never sees it.
 pub(crate) fn contains_query(
     value: &ConstantValue,
     matches: &dyn Fn(&ConstantValue) -> bool,
