@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::body::{OwnerId, TermKey};
 use hgl_diagnostics::{Diagnostics, Location};
@@ -19,6 +18,9 @@ use crate::hir::{
     Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackInput, Stmt,
     UnaryOperator, Value, ValueCategory,
 };
+use crate::program_tables::{
+    ChangingSlots, Demand, Demands, InstanceSlot, SelectedDemand, StoreInputContext, StoreRoute,
+};
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Phase, Program, Role, Scalar,
     Signature, Type,
@@ -28,34 +30,6 @@ type Declaration = (usize, usize);
 type Slot = (Declaration, usize);
 /// Const-slot dependency edges in a declaration or type-instance call graph.
 type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
-pub(crate) type Demands = HashMap<Declaration, BTreeMap<usize, Demand>>;
-
-/// The `const` slots of a cycle whose key can differ between its calls
-/// (TIME-8: "Where a function calls itself, directly or through other
-/// functions, and the key can differ between the calls on the way round
-/// ... the call that uses it fails with that code as it is evaluated"):
-/// those its calls change, exchange or give anew. "A key handed round
-/// unchanged is as fixed as in a function that does not call itself."
-pub(crate) type ChangingSlots = HashSet<Slot>;
-
-/// Store proofs are keyed without key values, so changing strings never
-/// create more instances. `None` also guards a proof currently being read.
-pub(crate) type StoreRoutes =
-    RefCell<HashMap<(String, Option<crate::TestCandidateScope>), Option<StoreRoute>>>;
-
-#[derive(Clone, Debug)]
-pub(crate) struct StoreRoute {
-    fixed: HashSet<usize>,
-    pub(crate) changing: HashSet<usize>,
-}
-
-/// Lexical provenance survives when an instance replaces a parameter read
-/// with a literal at the original read's source location.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct StoreInputContext {
-    parameters: HashSet<Location>,
-    fixed: HashSet<Location>,
-}
 
 /// Restores the outer store proof even when instance checking stops early.
 pub(crate) struct StoreInputScope<'a> {
@@ -69,33 +43,9 @@ impl Drop for StoreInputScope<'_> {
     }
 }
 
-/// Selected value calls or the resolved demand for a generic instance and slot.
-pub(crate) type SelectedDemands = RefCell<HashMap<InstanceSlot, SelectedDemand>>;
-
-type InstanceSlot = (String, Option<crate::TestCandidateScope>, usize);
-
 /// A slot followed into an instance: its key, the index of the slot whose
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
-
-/// A call to follow: its callee, the entries it gives a pack, and the slot.
-type FollowedCall = (Callee, Option<Vec<PackInput>>, usize);
-
-#[derive(Clone, Debug)]
-pub(crate) enum SelectedDemand {
-    Read(bool),
-    // Cached on Program, which can move between threads after analysis.
-    Calls(Arc<[FollowedCall]>),
-}
-
-/// A deferred operator can select a body that only uses this value at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Demand {
-    /// A key may be compared during source checking when its value is known.
-    StoreKey,
-    IfSelected,
-    Always,
-}
 
 /// A known ordinary const input that participates in the instance identity.
 #[derive(Clone, Debug)]

@@ -2,7 +2,6 @@
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
@@ -12,83 +11,7 @@ use super::{Typer, Written};
 use crate::body::terms::{Aggregate, Head, Literal, Match, NameKey, Operand, Primitive, Role};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
-
-/// The role of a typed expression whose source a later check still needs.
-/// A capture shares its report location with the call it covers (ERR-7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Read {
-    /// ERR-7: an operation awaiting its concrete phase.
-    Capture,
-    /// FN-19: a pack selection in a temporal read.
-    Pack,
-    /// EXPR-7: the key of a collection projection.
-    Key,
-    /// TYPE-7: a constructor waiting for a concrete operand type.
-    EnumInput,
-    /// GEN-12: an argument that needs a settled parameter type.
-    Contextual,
-    /// GEN-13: a named call whose dependent defaults can be omitted.
-    Defaults,
-    /// FN-1: a projected value read with substituted const inputs.
-    Projection,
-    /// CTRL-16: the selected branch can replace a written argument.
-    Branch,
-    /// TIME-8, FMT-3: a call checked again after graph inference.
-    Checked,
-    /// GEN-7: an operand of a graph symbol awaiting its candidate.
-    Symbol,
-    /// EXPR-10: an option of a graph symbol awaiting its candidate.
-    Option,
-    /// GEN-7, EXPR-6: a Boolean operation awaiting its operands.
-    Logic,
-    /// GEN-7, EXPR-2: the argument list of a deferred named operator call.
-    Operator,
-    /// TYPE-7, TYPE-14, EXPR-9: a leaf that can take its type from its
-    /// place later: an implied member, an empty collection or `null`.
-    Leaf,
-    /// CTRL-10, EXPR-2: such a leaf as a tail, below the statement or
-    /// argument wrapper that shares its span. Read from the leaf's record.
-    Tail,
-    /// FN-19, TIME-9: a pack selection an endpoint reads, wrapper included.
-    /// Read from the pack read's record.
-    Selection,
-    /// EXPR-15: an assignment whose place a later check reports.
-    Assignment,
-    /// GEN-8: a call written with explicit generic arguments.
-    Generics,
-}
-
-impl Read {
-    /// The record this role reads: two roles share their reader's record.
-    fn stored(self) -> Self {
-        match self {
-            Self::Tail => Self::Leaf,
-            Self::Selection => Self::Pack,
-            role => role,
-        }
-    }
-}
-
-/// These HIR roles lack a separate identity after cloning.
-type ReadKey = (OwnerId, Read, Location);
-
-/// The sources retained by one body reading. HIR clones keep their typed
-/// location and role. Only the typer keeps the corresponding use. A trial
-/// can fill this table without rollback because the site depends solely
-/// on the written occurrence, never on the selected type or candidate.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReadSources {
-    // Allocate only for a read with deferred operands. A graph instance
-    // shares the lexical records until it reads another operand.
-    records: Option<Arc<HashMap<ReadKey, Site>>>,
-}
-
-impl ReadSources {
-    /// Whether the lexical graph needs to pass anything to its instances.
-    pub(super) fn is_empty(&self) -> bool {
-        self.records.is_none()
-    }
-}
+pub(super) use crate::program_tables::{Read, ReadSources};
 
 impl<'a> Typer<'a> {
     /// Retain the occurrence as the typed operand is made.
