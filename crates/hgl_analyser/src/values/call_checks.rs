@@ -2,7 +2,7 @@
 //! parameter ([`Typer::finished_call`]): the place a `var` parameter
 //! takes, a trace, what a `const` parameter takes, a capability, a
 //! reference, a call on the global store, and the duration a wake is
-//! asked for with (FN-1, FN-9, FN-15, TIME-8, TST-3, TYPE-12). Part of
+//! asked for with (FN-1, FN-9, FN-15, TIME-8, TIME-12, TST-3, TYPE-12). Part of
 //! the typing pass ([`super`]).
 
 use hgl_diagnostics::{Category, Location};
@@ -20,7 +20,7 @@ use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
-/// TIME-8 and FMT-3 need the arguments in binding order, after fitting.
+/// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
 /// Only these Core calls keep their sites through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
@@ -635,7 +635,7 @@ impl<'a> Typer<'a> {
         assigned
     }
 
-    /// The global store: "The key `"run.output"` is the run's own,
+    /// The global store (TIME-12): "The key `"run.output"` is the run's own,
     /// where it keeps its output: a program that names it rejects
     /// (`store.reserved_key`)."
     ///
@@ -691,7 +691,7 @@ impl<'a> Typer<'a> {
                     format!(
                         "the key `\"{RUN_OUTPUT_KEY}\"` is the run's own: its output is kept there"
                     ),
-                    "TIME-8",
+                    "TIME-12",
                 )
                 .with_note("a program's own values go under another key"),
             );

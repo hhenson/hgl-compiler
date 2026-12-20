@@ -1,12 +1,12 @@
 //! The keys of the global store across a whole program: one type for
-//! each (TIME-8, core's CAP-6). A pass of the analyser, run once every
+//! each (TIME-12, core's CAP-6). A pass of the analyser, run once every
 //! body of the program is typed: it reads the typed bodies and nothing
 //! else.
 //!
-//! TIME-8: "All uses of a key bind the same exact ordinary type: a use
+//! TIME-12: "All uses of a key bind the same exact ordinary type: a use
 //! of another type in one program rejects (`store.key_type`)." The
 //! catalogue says what a use is, and where the report goes: "a `put` or
-//! a `get` of another type than an earlier use of the key has (TIME-8,
+//! a `get` of another type than an earlier use of the key has (TIME-12,
 //! core's CAP-6); the later use".
 
 use std::collections::HashMap;
@@ -42,7 +42,7 @@ impl KeyUses {
     }
 }
 
-/// Compare the known keys and exact types of native get and put calls (TIME-8).
+/// Compare the known keys and exact types of native get and put calls (TIME-12).
 /// Uses in the original bodies and concrete instances are compared together.
 pub(crate) fn key_types(
     program: &Program,
@@ -108,7 +108,7 @@ pub(crate) fn key_types(
                      `{}`: a key has one type in a program",
                     found.key, found.ty, earlier.ty
                 ),
-                "TIME-8",
+                "TIME-12",
             )
             .with_related(earlier.at, "used here before"),
         );
@@ -142,7 +142,7 @@ impl Program {
     }
 
     /// Whether `const` parameter `slot` of `declaration` is one of a cycle
-    /// whose store key can differ between its calls (TIME-8).
+    /// whose store key can differ between its calls (TIME-12).
     pub fn store_key_changes(&self, declaration: (usize, usize), slot: usize) -> bool {
         self.changing_store_slots.contains(&(declaration, slot))
     }
@@ -165,7 +165,7 @@ impl Program {
         )
     }
 
-    /// Whether TIME-8 leaves this store key to a recursive operation: the
+    /// Whether TIME-12 leaves this store key to a recursive operation: the
     /// key of an operation, or an argument that hands a helper with the
     /// store a key its cycle changes, in the declaration or an instance.
     pub fn store_key_at_execution(&self, key: &Expr) -> bool {

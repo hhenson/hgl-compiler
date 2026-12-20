@@ -767,9 +767,9 @@ analyser: done
   parameter in any function of the cycle, or given anew by a literal or a
   default. A cycle closed through an operator's candidates is one. No
   instance is made to check each key such a cycle reaches; an instance
-  another check needs still leaves the key to the run (TIME-8).
+  another check needs still leaves the key to the run (TIME-12).
 - A known key is used with one type in a program. A `put` or a `get` of a
-  different type than an earlier use is `store.key_type` (TIME-8).
+  different type than an earlier use is `store.key_type` (TIME-12).
 - Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each

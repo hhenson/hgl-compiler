@@ -270,7 +270,7 @@ fn selected_operator_patterns_can_remain_runtime_values() {
     assert!(!checked.rejected, "{}", checked.report);
 }
 
-/// CAP-6 and TIME-8: a runtime-only selected use must not erase the
+/// CAP-6 and TIME-12: a runtime-only selected use must not erase the
 /// separate store-key demand of the same ordinary const parameter.
 #[test]
 fn selected_runtime_patterns_preserve_fixed_store_key_checks() {
