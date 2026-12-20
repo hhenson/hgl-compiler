@@ -11,8 +11,20 @@ use hgl_analyser::{Declaration, DeclarationKind, Module, ModuleFile, Program, Te
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
+use crate::probe;
+
 pub(crate) use comment::{CommentDocumentation, Fence, Markdown};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
+
+/// Whether a view builds the SDOC-4 signature with its reference sites.
+/// Only the HTML site renders a signature; the JSON model drops it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Signatures {
+    /// Leave each signature empty.
+    Skip,
+    /// Split each signature into text and reference sites.
+    Project,
+}
 
 /// The written parts of a declaration's analysed interface (SDOC-4).
 pub(crate) struct DeclarationDocumentation {
@@ -49,9 +61,16 @@ impl ItemDocumentation {
         item: &written::Item,
         slice: impl Fn(Span) -> &'a str + Copy,
         is_struct: bool,
+        signatures: Signatures,
     ) -> Self {
         Self {
-            signature: signature::read(item, slice),
+            signature: match signatures {
+                Signatures::Skip => Vec::new(),
+                Signatures::Project => {
+                    probe::projected();
+                    signature::read(item, slice)
+                }
+            },
             comment: item
                 .comment
                 .map(|span| comment::read(slice(span), span.start, is_struct)),
@@ -75,7 +94,9 @@ pub(crate) struct WrittenParameter {
 pub(crate) fn declaration(
     program: &Program,
     declaration: &Declaration,
+    signatures: Signatures,
 ) -> DeclarationDocumentation {
+    probe::classified();
     let view = declaration.written(program);
     let slice = |span| {
         declaration
@@ -104,7 +125,7 @@ pub(crate) fn declaration(
         .map(|member| {
             (
                 member.at,
-                ItemDocumentation::read(&member.item, slice, false),
+                ItemDocumentation::read(&member.item, slice, false, signatures),
             )
         })
         .collect();
@@ -113,6 +134,7 @@ pub(crate) fn declaration(
             &view.item,
             slice,
             matches!(declaration.kind, DeclarationKind::Struct),
+            signatures,
         ),
         parameters,
         result: view.result.map(text),
@@ -125,11 +147,13 @@ pub(crate) fn declaration(
 }
 
 /// Gives an authored test's signature and comment (SDOC-4).
-pub(crate) fn test(program: &Program, test: &Test) -> ItemDocumentation {
+pub(crate) fn test(program: &Program, test: &Test, signatures: Signatures) -> ItemDocumentation {
+    probe::classified();
     ItemDocumentation::read(
         &test.written(program).item,
         |span| test.written_slice(program, span).expect("test span"),
         false,
+        signatures,
     )
 }
 
@@ -145,6 +169,7 @@ pub(crate) fn module_file(
     program: &Program,
     part: &ModuleFile,
 ) -> (Location, Option<CommentDocumentation>) {
+    probe::classified();
     let view = part.written(program);
     (
         view.path,
@@ -161,6 +186,7 @@ pub(crate) fn error_codes(
         return HashMap::new();
     };
     let part = &module.files[first.file];
+    probe::classified();
     part.written(program)
         .error_codes
         .into_iter()

@@ -13,7 +13,8 @@ use crate::model::{
     Bounds, Declaration, ErrorCode, Generic, Interface, Model, Module, Parameter, Part, ResultType,
     SCHEMA_VERSION, Source,
 };
-use crate::view::{self, ItemDocumentation, SignaturePart, WrittenParameter};
+use crate::probe;
+use crate::view::{self, ItemDocumentation, SignaturePart, Signatures, WrittenParameter};
 
 /// An analysed declaration's module and declaration indices.
 type Id = (usize, usize);
@@ -25,6 +26,7 @@ pub(crate) fn build<'a>(
     sources: &SourceMap,
     path: &impl Fn(FileId) -> String,
     private: bool,
+    signatures: Signatures,
 ) -> Model<'a> {
     let mut candidates = BTreeMap::<Id, Vec<Id>>::new();
     for (module, data) in program.modules.iter().enumerate() {
@@ -43,6 +45,7 @@ pub(crate) fn build<'a>(
         program,
         sources,
         path,
+        signatures,
     };
     Model {
         schema_version: SCHEMA_VERSION,
@@ -76,7 +79,7 @@ pub(crate) fn build<'a>(
                 if private {
                     for test in data.tests.iter().filter(|test| !test.documentation_example) {
                         let part = &data.files[test.file];
-                        let written = view::test(program, test);
+                        let written = view::test(program, test, signatures);
                         declarations.push((
                             (test.file, test.at.span.start),
                             Declaration {
@@ -135,6 +138,8 @@ struct Reader<'a, 'path, F> {
     program: &'a Program,
     sources: &'path SourceMap,
     path: &'path F,
+    /// Whether declarations carry their HTML signature projection.
+    signatures: Signatures,
 }
 
 impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
@@ -164,7 +169,7 @@ impl<'a, F: Fn(FileId) -> String> Reader<'a, '_, F> {
         let declaration = &data.declarations[index];
         let part = &data.files[declaration.file];
         let detail = data.details.get(index);
-        let mut written = view::declaration(self.program, declaration);
+        let mut written = view::declaration(self.program, declaration, self.signatures);
         // GEN-4: a candidate's canonical name belongs to the operator,
         // whereas its file and text belong to the implementing module.
         let owner = declaration
@@ -290,7 +295,13 @@ impl<'a, F: Fn(FileId) -> String> MemberContainer<'a, '_, '_, F> {
         value: Option<String>,
     ) -> Declaration<'a> {
         let written = written.unwrap_or_else(|| ItemDocumentation {
-            signature: vec![SignaturePart::Text(name.to_owned())],
+            signature: match self.reader.signatures {
+                Signatures::Skip => Vec::new(),
+                Signatures::Project => {
+                    probe::projected();
+                    vec![SignaturePart::Text(name.to_owned())]
+                }
+            },
             comment: None,
             initializer: None,
         });
