@@ -19,7 +19,7 @@ const COMMANDS: &[&[&str]] = &[
 ];
 const SOURCE: &str = "source = ['src']\n";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-const HINT: &str = "`std` is not in `hgl.toml`: add `std` to `[dependencies]`";
+const HINT: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
 
 fn run(dir: &Path, args: &[&str], status: i32) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_hgl"))

@@ -19,8 +19,8 @@ and all manifest checks (LIB-12). See the [generic stats example](../../examples
   `--ignore-library-compiler` is given (FND-12, LIB-13). Project refusals
   exit 2 and go to standard error even with `check --json`.
 - When the project omits `std`, an unresolved import of a `std` module
-  gets one hint to add the dependency (LIB-14). JSON reports carry it
-  in the diagnostic's notes. The `add` command remains open (#1927).
+  gets one hint to run `hgl add std` (LIB-14). JSON reports carry it
+  in the diagnostic's notes.
 
 ## Target commands
 
@@ -264,6 +264,30 @@ core as every program does. A test holds the list to the pin: a pin
 that adds a file to core fails it until the list has the file.
 
 ## Fetching libraries
+
+Only `hgl add` and `hgl update` choose releases by compiler version
+(LIB-12, LIB-13). Both find the project as `hgl fetch` does, edit
+`hgl.toml`, then fetch under the same project lock.
+
+- `hgl add std` writes a short release entry in `[dependencies]`. Only
+  std has a built-in address (LIB-4, LIB-14).
+- `hgl add --git ADDRESS` writes a git and release entry there. It takes
+  the name from the selected tag's `[library]` table (LIB-7, LIB-16).
+  Adding an existing dependency fails without replacing it.
+- `hgl update` raises release entries in both dependency tables, leaving
+  `path` and `rev` entries alone. `hgl update NAME` limits the change to
+  one library. Neither lowers a minimum.
+
+The commands list release tags with `git ls-remote`, order them numerically
+(LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
+the first library whose `compiler` is absent or at most the installed
+release (FND-12). A missing manifest file or a library with dependencies
+of its own (#1928) fails selection before either file changes. The manifest
+editor uses TOML source ranges to keep comments and order. It refuses
+to replace a symbolic link to a manifest. Fetch resolves the exact text
+checked after the edit, so a change of address cannot inherit a commit
+from the previous address. A later fetch failure leaves the edited
+manifest in place for `hgl fetch` to retry.
 
 `hgl fetch` finds `hgl.toml` from the current directory upward, resolves
 it with `hgl_manifest`, and makes sure the tree of each library that is

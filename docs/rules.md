@@ -20,8 +20,9 @@ specification says which is which.
 
 The library rules belong to `hgl-project`. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
+and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
-checks (#1936) and the library management commands (#1926, #1927).
+checks (#1936) and `hgl libraries` (#1926).
 
 ## Stages
 
