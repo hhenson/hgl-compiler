@@ -26,6 +26,9 @@
 //!   statements, awaiting the graph walk, that gives a connection.
 //! * **A selection's value**: one [`selection::value`] gives is `%0`,
 //!   taken once by the run around it.
+//! * **A run's plan** ([`RunPlan`], #1950): its call takes each
+//!   input the plan gives exactly once, and no two plans of a test
+//!   stand at one place.
 //!
 //! Lowering's entries call [`debug_run`] and its siblings, which check
 //! every run and child they give in a debug build and panic on a
@@ -37,6 +40,7 @@ use std::fmt;
 use hgl_analyser::hir::{ExprKind, Stmt};
 
 use crate::each::{Each, Over};
+use crate::runs::RunPlan;
 use crate::selection::{self, Graph, Output, Selection, Site, Step};
 use crate::wire::{
     self, Binding, Call, Input, KeyedMap, MapSource, Operand, Parent, Parts, Reduction, Run,
@@ -89,6 +93,10 @@ pub enum Rule {
     HirStep,
     /// A typed-tree operand is no form #1657 still leaves to the walk.
     HirOperand,
+    /// A run's call does not take the input its plan gives exactly once.
+    Taken(usize),
+    /// Two plans of one test stand at the same place (#1950).
+    SharedRun,
 }
 
 impl fmt::Display for Violation {
@@ -104,6 +112,8 @@ impl fmt::Display for Violation {
             Rule::Boundary => "has a child whose boundary is not its parent's inputs".to_string(),
             Rule::HirStep => "is a typed-tree statement where a step is drawn".to_string(),
             Rule::HirOperand => "is a typed-tree operand of no form left to the walk".to_string(),
+            Rule::Taken(index) => format!("takes in#{index} other than once"),
+            Rule::SharedRun => "is a run at the place of another".to_string(),
         };
         write!(f, "{} step {}: {what}", self.path, self.step)
     }
@@ -147,6 +157,7 @@ pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violatio
         scope,
         written: vec![false],
         reads: vec![0],
+        inputs: vec![0; scope.inputs],
         step: 0,
     };
     checker.selection(selection, scope);
@@ -156,6 +167,71 @@ pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violatio
     checker.unread(&space);
     checker.path.pop();
     checker.finish()
+}
+
+/// Checks a run's plan, read in a body with `locals` locals: its call,
+/// whose inputs are the plan's `given`, each taken exactly once.
+pub fn plan(plan: &RunPlan, locals: usize) -> Result<(), Vec<Violation>> {
+    let mut checker = Checker::default();
+    // The plan states its inputs once, in `given`: the call's scope is
+    // counted from it, not supplied beside it.
+    let scope = Scope {
+        locals,
+        inputs: plan.given.len(),
+    };
+    if let Ok(run) = &plan.call {
+        checker.space("run", &run.steps, &[&run.result], scope, false);
+        for (index, taken) in std::mem::take(&mut checker.taken).into_iter().enumerate() {
+            if taken != 1 {
+                checker.violations.push(Violation {
+                    path: "run".to_string(),
+                    step: run.steps.len(),
+                    rule: Rule::Taken(index),
+                });
+            }
+        }
+    }
+    checker.finish()
+}
+
+/// Checks the plans of one test: each plan, and that no two stand at
+/// one place.
+pub fn plans<E>(
+    plans: &[(hgl_diagnostics::Location, Result<RunPlan, E>)],
+    locals: usize,
+) -> Result<(), Vec<Violation>> {
+    let mut violations = Vec::new();
+    for (index, (at, plan)) in plans.iter().enumerate() {
+        if plans[..index].iter().any(|(other, _)| other == at) {
+            violations.push(Violation {
+                path: format!("runs/{index}"),
+                step: 0,
+                rule: Rule::SharedRun,
+            });
+        }
+        if let Ok(plan) = plan
+            && let Err(found) = self::plan(plan, locals)
+        {
+            violations.extend(found);
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// In a debug build, panics where the plans of a test break a rule.
+pub(crate) fn debug_runs(plans: &[crate::runs::Planned], site: &Site) {
+    if cfg!(debug_assertions) {
+        fail(self::plans(plans, site.locals.len()), || {
+            let printer = crate::print::Printer::new(site.program)
+                .with_instances(site.instances)
+                .with_locals(site.locals);
+            plans.iter().map(|(_, plan)| printer.plan(plan)).collect()
+        });
+    }
 }
 
 /// The scope of a value lowered at `site` with `inputs` held inputs.
@@ -238,6 +314,8 @@ fn fail(checked: Result<(), Vec<Violation>>, printed: impl FnOnce() -> String) {
 struct Checker {
     violations: Vec<Violation>,
     path: Vec<String>,
+    /// How often the outermost space took each of its inputs.
+    taken: Vec<usize>,
 }
 
 /// One temp space: who gives each temp and how often it is taken.
@@ -245,6 +323,8 @@ struct Space {
     scope: Scope,
     written: Vec<bool>,
     reads: Vec<usize>,
+    /// How often each input is taken.
+    inputs: Vec<usize>,
     step: usize,
 }
 
@@ -274,6 +354,7 @@ impl Checker {
             scope,
             written: vec![false; steps.len()],
             reads: vec![0; steps.len()],
+            inputs: vec![0; scope.inputs],
             step: 0,
         };
         // The walk writes only the typed-tree statements that lead a
@@ -296,6 +377,9 @@ impl Checker {
             self.operand(&mut space, operand);
         }
         self.unread(&space);
+        if self.path.len() == 1 {
+            self.taken = space.inputs;
+        }
         self.path.pop();
     }
 
@@ -512,6 +596,7 @@ impl Checker {
             Operand::Input { index } if *index >= space.scope.inputs => {
                 self.report(at, Rule::NoInput(*index));
             }
+            Operand::Input { index } => space.inputs[*index] += 1,
             Operand::Hir { value } => {
                 // CTRL-1, CTRL-10: only these two forms await the graph
                 // walk, and only where they give a connection (FN-3).

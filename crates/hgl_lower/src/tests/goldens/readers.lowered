@@ -421,6 +421,7 @@
         ],
       },
     ]
+=== runs 0
 === places
 --- m graph `node_error` @0:248..258 line 9
   statement 0

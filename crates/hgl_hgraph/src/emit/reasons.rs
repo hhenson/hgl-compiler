@@ -166,7 +166,7 @@ mod tests {
 
     use super::*;
 
-    use hgl_lower::reasons::{EACH, SELECTION, WIRE};
+    use hgl_lower::reasons::{EACH, RUNS, SELECTION, WIRE};
 
     // Check the catalogue in both directions so stale entries and
     // uncatalogued names cannot escape the tracker check.
@@ -209,6 +209,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire/children.rs"),
             ],
         );
+        check_sites(RUNS, [include_str!("../../../hgl_lower/src/runs.rs")]);
         check_sites(
             SELECTION,
             [include_str!("../../../hgl_lower/src/selection.rs")],
@@ -261,7 +262,13 @@ mod tests {
             .split_whitespace()
             .map(|n| n.parse().expect("an issue number"))
             .collect();
-        for reason in CATALOGUE.iter().chain(SELECTION).chain(EACH).chain(WIRE) {
+        for reason in CATALOGUE
+            .iter()
+            .chain(SELECTION)
+            .chain(EACH)
+            .chain(WIRE)
+            .chain(RUNS)
+        {
             if let Some(issue) = reason.issue {
                 assert!(
                     open.contains(&issue),

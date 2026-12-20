@@ -865,8 +865,9 @@ runner: planned
 
 lowering: partial
 
-- Gives the inputs an eval's run has already evaluated, which its call takes as held (`hgl_lower::wire::Held`).
-- Left: the forms the `hgraph` entry lists.
+- Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
+- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- Left: an application's run statement (#1950); the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -880,6 +881,11 @@ hgraph: partial
 runner: planned
 
 - Typed replay entries for present publications; a dense placeholder adds no entry and no run bound
+
+lowering: partial
+
+- An eval's trace is its cells written out, each with its publication, or a recording read as it is, an eval's among them (`hgl_lower::runs::Trace`).
+- Left: a trace given to a `signal` input is replayed as the declared signal type, where the pin asks for `replay<bool>` of its ticks (#1286).
 
 hgraph: done
 
@@ -929,6 +935,11 @@ hgraph: done
   including when the time interval contains no cycles.
 
 ## CRUN-2
+
+lowering: partial
+
+- An eval's bounds are the entries of `eval{...}` in the order written and the injected `run_config` for the fields they leave out (`hgl_lower::runs::Bounds`).
+- Left: an application's bounds (#1950).
 
 hgraph: done
 

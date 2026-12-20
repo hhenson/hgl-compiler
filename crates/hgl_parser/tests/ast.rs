@@ -36,6 +36,10 @@ fn kinds(items: impl Iterator<Item = Item>) -> Vec<&'static str> {
             Item::TestContext(_) => "test context",
             Item::Run(_) => "run",
             Item::Store(_) => "store",
+            Item::Interface(_) => "interface",
+            Item::Adaptor(_) => "adaptor",
+            Item::NativeAdaptor(_) => "native adaptor",
+            Item::Bind(_) => "bind",
         })
         .collect()
 }
@@ -318,4 +322,64 @@ fn a_span_is_the_bytes_covered() {
     };
     assert_eq!(function.syntax().span(), Span::new(9, 22));
     assert_eq!(function.name().unwrap().span(), Span::new(12, 17));
+}
+
+/// SVC-2, SVC-10, SVC-11, SVC-30: a file's interfaces, adaptors, native
+/// adaptors and `bind` statements are items, with their names; a test's
+/// adaptor is one of its declarations (TST-1) and its `bind` is not.
+#[test]
+fn services_are_items_with_their_names() {
+    let source = file(concat!(
+        "module m\n",
+        "export feed ticks() -> i64\n",
+        "channel wire(send: i64) -> i64\n",
+        "export adaptor fix serves ticks {\n    ticks = 1\n}\n",
+        "export native adaptor socket serves wire\n",
+        "bind fix\n",
+        "test t {\n    adaptor echo serves ticks {\n        ticks = 2\n    }\n    bind echo\n    assert true\n}\n",
+    ));
+    assert_eq!(
+        kinds(source.items()),
+        [
+            "interface",
+            "interface",
+            "adaptor",
+            "native adaptor",
+            "bind",
+            "test"
+        ]
+    );
+    let described: Vec<String> = source
+        .items()
+        .filter_map(|item| {
+            let (word, name, export) = match &item {
+                Item::Interface(decl) => (text(decl.word()), decl.name(), decl.export()),
+                Item::Adaptor(decl) => (Some("adaptor".into()), decl.name(), decl.export()),
+                Item::NativeAdaptor(decl) => {
+                    assert!(decl.body().is_none());
+                    (Some("native adaptor".into()), decl.name(), decl.export())
+                }
+                _ => return None,
+            };
+            Some(format!(
+                "{} {} export={}",
+                word.unwrap(),
+                text(name).unwrap(),
+                export.is_some()
+            ))
+        })
+        .collect();
+    assert_eq!(
+        described,
+        [
+            "feed ticks export=true",
+            "channel wire export=false",
+            "adaptor fix export=true",
+            "native adaptor socket export=true",
+        ]
+    );
+    let Some(Item::Test(test)) = source.items().last() else {
+        panic!("the last item is the test");
+    };
+    assert_eq!(kinds(test.declarations()), ["adaptor"]);
 }

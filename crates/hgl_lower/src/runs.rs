@@ -1,0 +1,518 @@
+//! What a run is: an eval's in a test (TST-5, TST-8; core's CEVAL-1 to
+//! CEVAL-5), decided once for every target (#1950, #1942 stage 3).
+//! Part of lowering.
+//!
+//! ```text
+//! test body --[Runs::of]--> RunPlan --> (target prints its entry and run)
+//! ```
+//!
+//! A [`RunPlan`] says, with no target's words, what a run evaluates
+//! before its entry is wired and in what order (EXPR-2, EXPR-13): its
+//! bounds (RUN-6, CRUN-2), then each trace a core `replay` gives an
+//! input (CEVAL-1, CEVAL-2) and each ordinary argument and default it
+//! holds; the call of its target over those inputs, as [`wire`] gives a
+//! held call or a lifted one (FN-6, TST-5); what core's `record` records
+//! (CRUN-8, TST-8); and its mode (RUN-3, CRUN-4, CRUN-5). Value code, a
+//! trace's cells or an argument's value, stays the typed tree.
+//!
+//! A form lowering does not express is an [`Unwritten`] with a reason of
+//! lowering's, of its `RUNS` list. Whether a target can write a type is
+//! the target's.
+
+use std::collections::BTreeMap;
+
+use hgl_analyser::hir::{Cell, Expr, ExprKind, LocalId, walk_statements};
+use hgl_analyser::{Argument as GenericArgument, DeclarationKind, Detail, Program, Role, Type};
+use hgl_diagnostics::Location;
+
+use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::instances::{Instances, core_function, run_wiring};
+use crate::reasons::{self, Reason};
+use crate::selection::Site;
+use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
+
+/// The plan of one eval, by the place of its `eval` expression.
+pub type Planned = (Location, Result<RunPlan, Unwritten>);
+
+/// The runs of a program: each eval of each test, by where it is
+/// written.
+#[derive(Default)]
+pub struct Runs {
+    /// By the module's position and the test's, each eval of the test
+    /// by the location of its `eval` expression.
+    evals: BTreeMap<(usize, usize), Vec<Planned>>,
+}
+
+impl Runs {
+    /// The runs of `program`, each lowered with `instances` and
+    /// `readers` (GEN-2, ERR-12).
+    pub fn of(program: &Program, instances: &Instances, readers: &Readers) -> Runs {
+        let mut runs = Runs::default();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (test, body) in unit.test_bodies.iter().enumerate() {
+                let Some(body) = body else { continue };
+                let site = Site {
+                    program,
+                    instances,
+                    locals: &body.locals,
+                    // A test's statements are value code: an eval's entry
+                    // binds no connection of the test's (CEVAL-1).
+                    bound: &[],
+                    is_connection: &|_| false,
+                    readers,
+                    unrolled: false,
+                    result: None,
+                };
+                let mut found = Vec::new();
+                // RUN-3: an eval stands only among a test's statements;
+                // one given as another's trace is found inside it.
+                // A compound assignment, `items[i] += 1`, keeps its place
+                // and a copy of it in the call it makes (EXPR-3): an eval
+                // read there is one eval, planned once.
+                walk_statements(&body.statements, &mut |value| {
+                    if matches!(value.kind, ExprKind::Eval { .. })
+                        && !found.iter().any(|(at, _): &Planned| *at == value.at)
+                    {
+                        found.push((value.at, eval(&site, value)));
+                    }
+                });
+                if !found.is_empty() {
+                    crate::check::debug_runs(&found, &site);
+                    runs.evals.insert((module, test), found);
+                }
+            }
+        }
+        runs
+    }
+
+    /// The plan of the eval written at `at` in test `test` of module
+    /// `module`. `None` where no eval stands there.
+    pub fn eval(
+        &self,
+        module: usize,
+        test: usize,
+        at: Location,
+    ) -> Option<&Result<RunPlan, Unwritten>> {
+        self.evals
+            .get(&(module, test))?
+            .iter()
+            .find(|(written, _)| *written == at)
+            .map(|(_, plan)| plan)
+    }
+
+    /// Each test with evals, by module and test, and its plans in the
+    /// order the walk of the test's statements first meets each eval,
+    /// for the printed form. That is not always the order written: the
+    /// walk meets an eval among a call's arguments before one in the
+    /// bounds of the eval around it, though the bounds are evaluated
+    /// first (EXPR-2). A target finds a plan by its place
+    /// ([`Runs::eval`]), not by this order.
+    pub fn tests(&self) -> impl Iterator<Item = ((usize, usize), &[Planned])> {
+        self.evals
+            .iter()
+            .map(|(key, plans)| (*key, plans.as_slice()))
+    }
+
+    /// The number of plans.
+    pub fn len(&self) -> usize {
+        self.evals.values().map(Vec::len).sum()
+    }
+
+    /// True where the program has no run.
+    pub fn is_empty(&self) -> bool {
+        self.evals.is_empty()
+    }
+}
+
+/// One run: an eval's (TST-5, TST-8, CEVAL-1).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RunPlan {
+    /// The `eval` expression.
+    pub at: Location,
+    /// RUN-6, CRUN-2: evaluated before `given` (EXPR-13).
+    pub bounds: Bounds,
+    /// What the run evaluates before its entry is wired, in evaluation
+    /// order (EXPR-2): the arguments written, then the defaults held,
+    /// in parameter order. `given[i]` is `Operand::Input { index: i }`
+    /// of `call`.
+    pub given: Vec<Given>,
+    /// EXPR-2: `bounds` and each of `given` is held, one at a time, in
+    /// that order.
+    pub sequenced: bool,
+    /// The target's call over `given`: a held call of a temporal
+    /// function, or a value function lifted (TST-5, FN-6), whose last
+    /// step gives the result.
+    pub call: Result<Run, Unwritten>,
+    /// CEVAL-1, CRUN-8: what core's `record` records; `None` for a
+    /// target with no result (TST-8).
+    pub record: Option<Record>,
+    /// RUN-3, CRUN-4, CRUN-5.
+    pub mode: Mode,
+}
+
+/// One input of a run's entry, evaluated before the entry is wired.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Given {
+    /// A trace argument, given through core's `replay`: always an input.
+    Replayed(Replayed),
+    /// A `const` argument or a default, held where the run is
+    /// sequenced (EXPR-2).
+    #[non_exhaustive]
+    Held {
+        /// The argument's value (`Operand::Value`) or the default
+        /// (`Operand::Default`, UNIT-7).
+        value: Operand,
+        /// The type it is held as.
+        ty: Type,
+    },
+}
+
+/// A trace given to an input through core's `replay` (CEVAL-1, CEVAL-2).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Replayed {
+    /// The argument.
+    pub at: Location,
+    /// The input's type.
+    pub ty: Type,
+    /// Core's `replay` of `ty`.
+    pub replay: Result<CoreCall, Unwritten>,
+    /// What is replayed.
+    pub trace: Trace,
+}
+
+/// The trace a `replay` is given.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Trace {
+    /// Written out (TST-6, TST-7), each cell with its publication, the
+    /// whole value or a delta (TST-5, TYPE-16).
+    Cells(Vec<Cell>),
+    /// A `let` of a trace, or an eval's recording, read as it is
+    /// (TST-16; CEVAL-2).
+    Value(Operand),
+}
+
+/// An instance of a temporal function of core's: `replay` or `record`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CoreCall {
+    /// The function, by its module's position and its own.
+    pub declaration: (usize, usize),
+    /// Its position in [`Instances`] (GEN-2).
+    pub instance: usize,
+}
+
+/// What a run records (CEVAL-1, CRUN-8).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Record {
+    /// The type of the target's result.
+    pub ty: Type,
+    /// Core's `record` of `ty`.
+    pub record: Result<CoreCall, Unwritten>,
+    /// TST-5: the result is compared as the value read whole after each
+    /// publication, since `delta<T>` is no T and T is no window
+    /// (TYPE-11). The target says whether it can write that read.
+    pub whole: bool,
+}
+
+/// A run's bounds (RUN-6, CRUN-2).
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct Bounds {
+    /// The entries of `eval{...}`, in the order written.
+    pub given: Vec<(Field, Operand)>,
+    /// The injected `run_config` each field not given is read from, a
+    /// local of the body the plan's value code is read in (TST-17); else
+    /// that field is null.
+    pub inherited: Option<LocalId>,
+    /// EXPR-2: the entries are held, one at a time, in the order written.
+    pub sequenced: bool,
+}
+
+impl Bounds {
+    /// True where the run is given bounds at all.
+    pub fn configured(&self) -> bool {
+        !self.given.is_empty() || self.inherited.is_some()
+    }
+}
+
+/// A field of core's `RunConfig` (CAP-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Field {
+    /// Where the run starts, inclusive.
+    Start,
+    /// Where it ends, exclusive.
+    End,
+    /// How long it runs from its start.
+    Length,
+}
+
+impl Field {
+    /// The fields in the order `RunConfig` declares them.
+    pub const ALL: [Field; 3] = [Field::Start, Field::End, Field::Length];
+
+    /// The field's name in HGL.
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Start => "start",
+            Field::End => "end",
+            Field::Length => "length",
+        }
+    }
+
+    /// The field named `name`.
+    pub fn named(name: &str) -> Option<Field> {
+        Field::ALL.into_iter().find(|field| field.name() == name)
+    }
+}
+
+/// A run's mode (RUN-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Mode {
+    /// `eval`: simulated time (CRUN-4).
+    Simulation,
+    /// `run` in an integration test: real time (CRUN-5, TST-17).
+    RealTime,
+}
+
+/// The plan of `value`, an `eval target(...)` of a test at `site`.
+fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
+    let program = site.program;
+    let ExprKind::Eval {
+        call,
+        config,
+        inherited,
+        real_time,
+    } = &value.kind
+    else {
+        return Err(refused(value.at, &reasons::EVAL_TARGET, None));
+    };
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &call.kind
+    else {
+        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+    };
+    let Some(wiring) = run_wiring(program, call, &value.ty) else {
+        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+    };
+    let signature = callee.declaration().and_then(|(module, declaration)| {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        }
+    });
+    let temporal = callee.declaration().is_some_and(|(module, declaration)| {
+        program.modules[module].declarations[declaration].kind
+            == DeclarationKind::Function(Role::Temporal)
+    });
+    // The defaults of the `const` parameters the call leaves out, which
+    // are evaluated after the arguments written (EXPR-2); of a value
+    // function, which is lifted, of every parameter it leaves out, which
+    // binds as configuration (FN-6).
+    let left: Vec<_> = signature
+        .map(|signature| {
+            signature
+                .parameters
+                .iter()
+                .enumerate()
+                .filter(|(index, parameter)| {
+                    (parameter.constant || !temporal)
+                        && !arguments
+                            .iter()
+                            .any(|argument| argument.parameter == Some(*index))
+                })
+                .filter_map(|(index, parameter)| {
+                    match left_out(program, callee, index, parameter) {
+                        Some(LeftOut::Default(default)) => Some((index, default)),
+                        _ => None,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // EXPR-2, EXPR-13: where more than one part may fail, or one runs
+    // statements, each is held first, in order. An input that evaluates
+    // to a recording and may fail is held too.
+    let entries = || config.iter().map(|entry| &entry.value);
+    let failing = arguments
+        .iter()
+        .map(|argument| &argument.value)
+        .chain(left.iter().map(|(_, default)| &**default))
+        .chain(entries())
+        .filter(|part| may_fail(part))
+        .count();
+    let sequenced = failing > 1
+        || arguments.iter().any(|argument| {
+            let value = &argument.value;
+            changes(value)
+                || (matches!(value.ty, Type::Trace { .. })
+                    && !matches!(value.kind, ExprKind::Trace(_))
+                    && may_fail(value))
+        })
+        || entries().any(changes);
+    let bounds = bounds(config, *inherited)?;
+    // CEVAL-1: "core's `replay` wired to each temporal input of the
+    // target", each given its literal or recorded trace (CEVAL-2); with a
+    // `const` argument held where the run is sequenced.
+    let mut given = Vec::new();
+    let mut positions = Vec::new();
+    let mut lifted = Vec::new();
+    for (position, argument) in runtime_arguments(arguments) {
+        let at = argument.value.at;
+        if !matches!(argument.value.ty, Type::Trace { .. }) {
+            let constant = argument
+                .parameter
+                .and_then(|index| signature?.parameters.get(index))
+                .is_some_and(|parameter| parameter.constant);
+            if sequenced && constant {
+                given.push(Given::Held {
+                    value: Operand::Value {
+                        value: Box::new(argument.value.clone()),
+                    },
+                    ty: argument.value.ty.clone(),
+                });
+                positions.push(position);
+                lifted.push((position, None));
+            }
+            continue;
+        }
+        let Some((_, ty)) = wiring.inputs.iter().find(|(given, _)| *given == position) else {
+            return Err(refused(at, &reasons::EVAL_TRACE, None));
+        };
+        let trace = match &argument.value.kind {
+            ExprKind::Trace(cells) => Trace::Cells(cells.clone()),
+            _ => Trace::Value(Operand::Value {
+                value: Box::new(argument.value.clone()),
+            }),
+        };
+        given.push(Given::Replayed(Replayed {
+            at,
+            ty: ty.clone(),
+            replay: core(site, "replay", ty, at),
+            trace,
+        }));
+        positions.push(position);
+        lifted.push((position, Some(ty.clone())));
+    }
+    // EXPR-2: "the arguments written, then the defaults of those left
+    // out": where the parts are held, each default is held too, in the
+    // order of the parameters. A value function's default that cannot
+    // fail is the same value wherever it is evaluated: its lifted node
+    // binds it where it is wired.
+    let mut defaults = Vec::new();
+    if sequenced {
+        for (index, default) in left {
+            if !temporal && !may_fail(&default) {
+                continue;
+            }
+            let ty = default.ty.clone();
+            given.push(Given::Held {
+                value: wire::default_operand(index, default),
+                ty,
+            });
+            defaults.push(index);
+        }
+    }
+    let wired = if temporal {
+        wire::held_call(
+            site,
+            call,
+            Held {
+                given: &positions,
+                defaults: &defaults,
+                raw: &[],
+            },
+        )
+    } else {
+        // TST-5: "A selected value helper uses ordinary lifting".
+        wire::lifted(site, call, &lifted, &defaults, wiring.result.as_ref())
+    };
+    // CEVAL-1: "and the target's result as the entry's", recorded under
+    // the run's key (CRUN-8).
+    let record = wiring.result.map(|ty| Record {
+        record: core(site, "record", &ty, call.at),
+        // TST-5: "one written as a T [is compared] with the value the
+        // result holds once its cycle has published". A window's trace
+        // holds its arrivals (TYPE-11): no cell of it is written whole.
+        whole: Type::delta(ty.clone()) != ty && !matches!(ty, Type::RollingWindow { .. }),
+        ty,
+    });
+    Ok(RunPlan {
+        at: value.at,
+        bounds,
+        given,
+        sequenced,
+        call: wired,
+        record,
+        mode: if *real_time {
+            Mode::RealTime
+        } else {
+            Mode::Simulation
+        },
+    })
+}
+
+/// The bounds `config`, an eval's entries, give its run, with each
+/// field none names read from `inherited` (RUN-6).
+fn bounds(
+    config: &[hgl_analyser::hir::ConfigEntry],
+    inherited: Option<LocalId>,
+) -> Result<Bounds, Unwritten> {
+    let entries = || config.iter().map(|entry| &entry.value);
+    let sequenced = entries().filter(|value| may_fail(value)).count() > 1 || entries().any(changes);
+    let mut given = Vec::new();
+    for entry in config {
+        // The analyser reports a field `RunConfig` does not have.
+        let Some(field) = Field::named(&entry.field) else {
+            return Err(refused(entry.value.at, &reasons::RUN_FIELD, None));
+        };
+        given.push((
+            field,
+            Operand::Value {
+                value: Box::new(entry.value.clone()),
+            },
+        ));
+    }
+    Ok(Bounds {
+        given,
+        inherited,
+        sequenced,
+    })
+}
+
+/// The instance of core's temporal function `name` for `ty` (CEVAL-1).
+fn core(site: &Site, name: &str, ty: &Type, at: Location) -> Result<CoreCall, Unwritten> {
+    let program = site.program;
+    let Some(declaration) = core_function(program, name) else {
+        return Err(refused(at, &reasons::EVAL_CORE, Some(name.to_string())));
+    };
+    let reason = if name == "replay" {
+        &reasons::REPLAY_INSTANCE
+    } else {
+        &reasons::RECORD_INSTANCE
+    };
+    site.instances
+        .find(program, declaration, &[GenericArgument::Type(ty.clone())])
+        .map(|instance| CoreCall {
+            declaration,
+            instance: instance.position,
+        })
+        .ok_or_else(|| refused(at, reason, Some(ty.to_string())))
+}
+
+/// A refusal of `reason` at `at`, with its one detail.
+fn refused(at: Location, reason: &'static Reason, detail: Option<String>) -> Unwritten {
+    Unwritten {
+        at,
+        reason,
+        parameter: detail,
+        instance: None,
+    }
+}

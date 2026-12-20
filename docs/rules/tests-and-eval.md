@@ -7,7 +7,7 @@
 parser: done
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators and candidates before its statements. Imports, native declarations, exports and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them), exports and declarations after statements reject.
 
 analyser: done
 
@@ -35,6 +35,10 @@ hgraph: partial
   return in a test.
 
 ## TST-3
+
+parser: done
+
+- A test's `bind` statements follow its declarations, each with a line break after it; one after another statement is read and reported (SVC-11).
 
 analyser: partial
 
@@ -78,6 +82,11 @@ analyser: done
 - A typed struct cell, a growing-list cell or a dictionary cell written as pairs
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
+
+lowering: partial
+
+- An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -123,6 +132,10 @@ hgraph: done
 analyser: done
 
 - An eval of a target with no result stands as a statement; bound or compared it is `eval.no_result`
+
+lowering: done
+
+- An eval's call is a held call of a temporal target or a value function lifted, with what it records or nothing for a target with no result (`hgl_lower::runs::RunPlan`).
 
 runner: planned
 

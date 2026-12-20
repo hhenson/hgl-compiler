@@ -82,7 +82,12 @@ driver: done
 - `hgl run --config FIELD=VALUE` is what starts an application: a field it gives takes the place of the application's default, an `end` takes out a default `length` and a `length` a default `end` (RUN-2)
 - `hgl test` supplies nothing to an integration test's `run_config`: its defaults stand
 
+lowering: partial
+
+- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`); an unknown field is `RUN_FIELD`, defensive.
+- Left: an application's configuration (#1950).
+
 hgraph: done
 
 - Emits supplied and inherited `run_config` fields for evals, integration tests and
-  applications in source order. Unknown configuration fields have a defensive report.
+  applications in source order.

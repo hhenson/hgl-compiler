@@ -9,7 +9,7 @@ use super::{
     Builder, Call, Held, Input, Operand, Unwritten, Wired, anonymous_arguments,
     anonymous_signature, reader_operand,
 };
-use crate::calls::{DefaultValue, LeftOut, left_out, may_fail, runtime_arguments};
+use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::reasons;
 use crate::selection::bind_expression;
 
@@ -27,10 +27,7 @@ impl Order {
 
     pub(super) fn include(&mut self, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
-        let mut changing = false;
-        value.walk(&mut |inner| {
-            changing |= matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
-        });
+        let changing = changes(value);
         self.changing |= changing;
         changing
     }
@@ -295,7 +292,7 @@ impl Input {
     }
 }
 
-pub(super) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
+pub(crate) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
     let value: Box<DefaultExpr> = match default {
         DefaultValue::Declared(expr) => Box::new(expr.clone()),
         DefaultValue::Specialized(expr) => expr,

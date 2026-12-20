@@ -282,6 +282,16 @@ fn label(item: &Item) -> String {
             None => "run statement".to_string(),
         },
         Item::Store(_) => "store statement".to_string(),
+        Item::Interface(decl) => {
+            let word = decl.word();
+            named(
+                word.as_ref().map_or("interface", |word| word.text()),
+                decl.name(),
+            )
+        }
+        Item::Adaptor(decl) => named("adaptor", decl.name()),
+        Item::NativeAdaptor(decl) => named("native adaptor", decl.name()),
+        Item::Bind(_) => "bind statement".to_string(),
     }
 }
 

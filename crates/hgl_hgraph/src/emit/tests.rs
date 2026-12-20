@@ -22,25 +22,24 @@
 //! | A trace given to a `const fn` (TST-16) | `::hglrt::testing::publications(trace)`, its publications as a list |
 //! | `let seen = eval target(...)`, a `let` of a trace | `const auto seen = ...;`: the recording, or the trace written out, as the test host has it |
 //!
-//! An eval's configuration, and an integration test's `inject
-//! run_config`, are the lifecycle's (`lifecycle`). An eval of a
-//! value function is its lifted node's (`lifting`), given the replays as
-//! its inputs and each default the call leaves out as configuration, and
-//! written ahead of the test.
-
-use std::ops::Deref;
+//! What an eval's run evaluates, wires and records is lowering's plan of
+//! it (`hgl_lower::runs::RunPlan`), which this file prints. An eval's
+//! configuration, and an integration test's `inject run_config`, are the
+//! lifecycle's (`lifecycle`). An eval of a value function is its lifted
+//! node's (`lifting`), given the replays as its inputs and each default
+//! the call leaves out as configuration, and written ahead of the test.
 
 use hgl_analyser::hir::{Cell, Expr, ExprKind, Stmt};
 use hgl_analyser::{Argument as GenericArgument, Type};
-use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
-use hgl_lower::instances::{core_function, run_wiring, trace_payload};
+use hgl_diagnostics::Location;
+use hgl_lower::calls::DefaultValue;
+use hgl_lower::instances::{core_function, trace_payload};
+use hgl_lower::runs::{CoreCall, Given, Mode, Trace};
+use hgl_lower::wire::Operand;
 
 use super::Emitter;
-use super::calls::{changes, may_fail};
 use super::forms::Family;
-use super::graphs::WIRING;
-use super::lifecycle::config_held;
-use super::lifting::Given;
+use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Placed};
 use super::statements::{Scope, statement_at};
@@ -49,6 +48,7 @@ use super::values::INDENT;
 impl Emitter<'_> {
     /// Writes named test `index` of the module.
     pub(super) fn test(&mut self, index: usize) {
+        self.test = Some(index);
         let declared = &self.program.modules[self.module];
         let test = &declared.tests[index];
         let Some(Some(body)) = declared.test_bodies.get(index) else {
@@ -80,241 +80,135 @@ impl Emitter<'_> {
     }
 
     /// `value`, an `eval target(...)` (TST-5, TST-8; core's CEVAL-1): a
-    /// run of the entry made for it, and the trace it recorded.
+    /// run of the entry made for it, and the trace it recorded, as
+    /// lowering's plan of it says (`hgl_lower::runs`).
     fn eval(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        let ExprKind::Eval {
-            call,
-            config,
-            inherited,
-            real_time,
-        } = &value.kind
-        else {
+        let ExprKind::Eval { call, .. } = &value.kind else {
             return self.missing(value.at, "an eval");
         };
-        let program = self.program;
-        let ExprKind::Call {
-            callee, arguments, ..
-        } = &call.kind
+        let runs = self.runs;
+        let Some(plan) = self
+            .test
+            .and_then(|test| runs.eval(self.module, test, value.at))
         else {
             return self.missing(call.at, "an eval of this");
         };
-        let temporal = callee.declaration().is_some_and(|(module, declaration)| {
-            program.modules[module].declarations[declaration].kind
-                == hgl_analyser::DeclarationKind::Function(hgl_analyser::Role::Temporal)
-        });
-        let Some(wiring) = run_wiring(program, call, &value.ty) else {
-            return self.missing(call.at, "an eval of this");
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => return self.unwritten_wire(error),
         };
         let library = names::testing("");
         let library = library.trim_end_matches("::");
         // EXPR-13: the configuration, written before the call (RUN-6),
-        // and then the call's arguments in the order written (EXPR-2).
-        // Where more than one of them may fail, or one runs statements,
-        // each is held first, in that order, before the run that reads
-        // them. An input that evaluates to a recording is also held
-        // before wiring a new entry. Literal cells can be read there.
-        // The defaults of the `const` parameters the call leaves out, which
-        // are evaluated after the arguments written (EXPR-2); of a value
-        // function, which is lifted, of every parameter it leaves out,
-        // which binds as configuration (FN-6).
-        let left: Vec<DefaultValue<'_>> = callee
-            .declaration()
-            .and_then(|(module, declaration)| {
-                match program.modules[module].details.get(declaration) {
-                    Some(hgl_analyser::Detail::Callable(signature)) => Some(
-                        signature
-                            .parameters
-                            .iter()
-                            .enumerate()
-                            .filter(|(index, parameter)| {
-                                (parameter.constant || !temporal)
-                                    && !arguments
-                                        .iter()
-                                        .any(|argument| argument.parameter == Some(*index))
-                            })
-                            .filter_map(|(index, parameter)| {
-                                match left_out(program, callee, index, parameter) {
-                                    Some(LeftOut::Default(default)) => Some(default),
-                                    _ => None,
-                                }
-                            })
-                            .collect(),
-                    ),
-                    _ => None,
-                }
-            })
-            .unwrap_or_default();
-        let (config_failing, config_changes) = config_held(config);
-        let held = arguments
-            .iter()
-            .map(|argument| &argument.value)
-            .chain(left.iter().map(Deref::deref))
-            .filter(|part| may_fail(part))
-            .count()
-            + config_failing
-            > 1
-            || arguments.iter().any(|argument| {
-                let value = &argument.value;
-                changes(value)
-                    || (matches!(value.ty, Type::Trace { .. })
-                        && !matches!(value.kind, ExprKind::Trace(_))
-                        && may_fail(value))
-            })
-            || config_changes;
+        // and then the call's inputs in evaluation order (EXPR-2). Where
+        // the plan is sequenced each is held first, in that order, before
+        // the run that reads them.
         let mut steps = String::new();
         let mut text = format!(
             "[&](::hgraph::Wiring& {WIRING}, [[maybe_unused]] ::hgraph::DateTime start_) {{\n"
         );
         let indent = INDENT.repeat(2);
-        // RUN-6: the run's configuration gives its bounds (CRUN-2): the
-        // eval's entries, and in an integration test that injects
-        // `run_config` the injected configuration's for the fields they
-        // do not name. An integration test's `run` gives its mode.
-        let inherited = inherited.map(|local| scope.local(local));
-        let configured_run = !config.is_empty() || inherited.is_some();
+        // RUN-6: the run's configuration gives its bounds (CRUN-2). An
+        // integration test's `run` gives its mode.
+        let configured_run = plan.bounds.configured();
         let mut bounds = if configured_run {
-            self.run_bounds(scope, config, inherited.as_deref())
+            self.run_bounds(scope, &plan.bounds, plan.at)
         } else {
             "{}".to_string()
         };
-        if held && configured_run {
+        if plan.sequenced && configured_run {
             let name = names::temporary("bounds", self.temporary());
             steps.push_str(&format!("{indent}const auto {name} = {bounds};\n"));
             bounds = name;
         }
-        // CEVAL-1: "core's `replay` wired to each temporal input of the
-        // target", each given its literal or recorded trace (CEVAL-2).
-        // The runtime's replay applies the selected whole or delta
-        // cell at its timestamp (CEVAL-3, TST-9).
+        // Each input of the entry, by its place in the plan's `given`.
         let mut given: Vec<(usize, String)> = Vec::new();
-        // What a lifted target is given (`lifting`): the replays, and the
-        // configuration held.
-        let mut replayed: Vec<Given> = Vec::new();
         let mut context = Context::new(
             Kind::Entry,
             scope.body.locals.len(),
             scope.local_names.clone(),
         );
-        for (position, argument) in runtime_arguments(arguments) {
-            if !matches!(argument.value.ty, Type::Trace { .. }) {
-                // A `const` parameter's configuration, held as a value; a
-                // value given to a temporal one is wired as a constant
-                // where the entry is (FN-3).
-                let constant = argument
-                    .parameter
-                    .and_then(|index| callee_parameter(program, callee, index))
-                    .is_some_and(|parameter| parameter.constant);
-                if held && constant {
-                    let mut written = String::new();
+        for (index, input) in plan.given.iter().enumerate() {
+            match input {
+                // CEVAL-1: "core's `replay` wired to each temporal input of
+                // the target", each given its literal or recorded trace
+                // (CEVAL-2). The runtime's replay applies the selected
+                // whole or delta cell at its timestamp (CEVAL-3, TST-9).
+                Given::Replayed(replayed) => {
+                    let replay = match &replayed.replay {
+                        Ok(replay) => self.core_wiring(*replay),
+                        Err(error) => {
+                            self.unwritten_wire(error);
+                            return "0".to_string();
+                        }
+                    };
+                    let Some(schema) = self.temporal_schema(&replayed.ty, replayed.at) else {
+                        return "0".to_string();
+                    };
+                    let mut trace = String::new();
                     self.in_context(&mut context, |emitter| {
-                        written = emitter.expression(scope, &argument.value);
+                        trace = match &replayed.trace {
+                            Trace::Cells(cells) => {
+                                emitter.trace_cells(scope, cells, replayed.at, &replayed.ty)
+                            }
+                            Trace::Value(value) => emitter.held_operand(scope, value),
+                            _ => emitter.missing(replayed.at, "this trace"),
+                        };
                     });
+                    if plan.sequenced {
+                        let name = names::temporary("trace", self.temporary());
+                        steps.push_str(&format!("{indent}const auto {name} = {trace};\n"));
+                        trace = name;
+                    }
+                    let port = names::temporary("input", self.temporary());
+                    text.push_str(&format!(
+                        "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::replay_items({trace}, start_));\n"
+                    ));
+                    given.push((index, port));
+                }
+                // EXPR-2: a `const` argument, or a default held after the
+                // arguments written, as its HGL type, so that a later part
+                // does not change it through a proxy
+                // (`graphs::temporal_call`).
+                Given::Held { value, ty, .. } => {
+                    let written = match value {
+                        Operand::Default { value, .. } => {
+                            let Some(written) = self.write_default(&DefaultValue::Declared(value))
+                            else {
+                                return "0".to_string();
+                            };
+                            written
+                        }
+                        _ => {
+                            let mut written = String::new();
+                            self.in_context(&mut context, |emitter| {
+                                written = emitter.held_operand(scope, value);
+                            });
+                            written
+                        }
+                    };
                     let name = names::temporary("argument", self.temporary());
-                    // Held as its HGL type, so that a later part does not
-                    // change it through a proxy (`graphs::temporal_call`).
-                    let Some(ty) = self.written_type(&argument.value.ty, argument.value.at) else {
+                    let Some(ty) = self.written_type(ty, held_at(value, plan.at)) else {
                         return "0".to_string();
                     };
                     steps.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
-                    // A lifted target is given it as configuration, so that
-                    // it is evaluated once (EXPR-2).
-                    replayed.push(Given {
-                        position,
-                        written: name.clone(),
-                        input: None,
-                    });
-                    given.push((position, name));
+                    given.push((index, name));
                 }
-                continue;
-            }
-            let Some((_, ty)) = wiring.inputs.iter().find(|(given, _)| *given == position) else {
-                return self.missing(argument.value.at, "a trace given to this");
-            };
-            let ty = ty.clone();
-            let Some(replay) = self.core_instance("replay", &ty, argument.value.at) else {
-                return "0".to_string();
-            };
-            let Some(schema) = self.temporal_schema(&ty, argument.value.at) else {
-                return "0".to_string();
-            };
-            let mut trace = String::new();
-            self.in_context(&mut context, |emitter| {
-                trace = if matches!(argument.value.kind, ExprKind::Trace(_)) {
-                    emitter.trace(scope, &argument.value, &ty)
-                } else {
-                    emitter.expression(scope, &argument.value)
-                };
-            });
-            if held {
-                let name = names::temporary("trace", self.temporary());
-                steps.push_str(&format!("{indent}const auto {name} = {trace};\n"));
-                trace = name;
-            }
-            let port = names::temporary("input", self.temporary());
-            text.push_str(&format!(
-                "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::replay_items({trace}, start_));\n"
-            ));
-            given.push((position, port.clone()));
-            replayed.push(Given {
-                position,
-                written: port,
-                input: Some(ty),
-            });
-        }
-        // EXPR-2: "the arguments written, then the defaults of those left
-        // out": where the parts are held, each `const` parameter's default
-        // is held too, in the order of the parameters.
-        let mut defaults: Vec<(usize, String)> = Vec::new();
-        if held && let Some((module, declaration)) = callee.declaration() {
-            let parameters = match program.modules[module].details.get(declaration) {
-                Some(hgl_analyser::Detail::Callable(signature)) => signature.parameters.clone(),
-                _ => Vec::new(),
-            };
-            for (index, parameter) in parameters.iter().enumerate() {
-                let written = arguments
-                    .iter()
-                    .any(|argument| argument.parameter == Some(index));
-                if written || !(parameter.constant || !temporal) {
-                    continue;
-                }
-                let Some(LeftOut::Default(default)) = left_out(program, callee, index, parameter)
-                else {
-                    continue;
-                };
-                // A value function's default that cannot fail is the same
-                // value wherever it is evaluated: its lifted node binds it
-                // where it is wired (`lifting`).
-                if !temporal && !may_fail(&default) {
-                    continue;
-                }
-                let Some(written) = self.write_default(&default) else {
-                    return "0".to_string();
-                };
-                let name = names::temporary("argument", self.temporary());
-                let Some(ty) = self.written_type(&default.ty, default.at) else {
-                    return "0".to_string();
-                };
-                steps.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
-                defaults.push((index, name));
+                _ => return self.missing(plan.at, "an input of this eval"),
             }
         }
+        // The call: a temporal target wired over the inputs, or, TST-5, "A
+        // selected value helper uses ordinary lifting": a lifted node, given
+        // the replays as its inputs, which is written ahead of the test.
+        let held = HeldInputs {
+            given: &given,
+            defaults: &[],
+            sink: plan.record.is_none(),
+        };
         let mut target = String::new();
         self.with_statement_prelude(scope, 2, &mut text, |emitter, scope, _| {
             emitter.in_context(&mut context, |emitter| {
-                target = if temporal {
-                    emitter.temporal_call_held(
-                        scope,
-                        call,
-                        &given,
-                        &defaults,
-                        wiring.result.as_ref(),
-                    )
-                } else {
-                    // TST-8: "A selected value helper uses ordinary lifting":
-                    // a lifted node, given the replays as its inputs, which is
-                    // written ahead of the test.
-                    emitter.lifted(scope, call, &replayed, &defaults, wiring.result.as_ref())
-                };
+                target = emitter.print_run(scope, plan.call.clone(), held);
             });
         });
         // A node written already, where the eval is written again, is
@@ -326,38 +220,40 @@ impl Emitter<'_> {
         }
         // CRUN-3, CRUN-4, CRUN-5: the run supplies the microstep and
         // chooses its simulation or real-time scheduling clock.
-        let configured = match (configured_run, *real_time) {
-            (_, true) => format!(", {bounds}, {library}::Mode::real_time"),
-            (true, false) => format!(", {bounds}"),
-            (false, false) => String::new(),
+        let configured = match (configured_run, plan.mode) {
+            (_, Mode::RealTime) => format!(", {bounds}, {library}::Mode::real_time"),
+            (true, _) => format!(", {bounds}"),
+            (false, _) => String::new(),
         };
         // CEVAL-1: "and the target's result as the entry's", recorded by
         // core's `record` under the run's key (CRUN-8). The recording
         // is retained by the fresh run created for this eval (CEVAL-4,
         // CEVAL-5).
-        let run = match &wiring.result {
+        let run = match &plan.record {
             None => {
                 text.push_str(&format!("{indent}{target};\n{INDENT}}}"));
                 format!("{library}::run({text}{configured})")
             }
-            Some(result) => {
-                let Some(record) = self.core_instance("record", result, call.at) else {
-                    return "0".to_string();
+            Some(record) => {
+                let result = &record.ty;
+                let record_with = match &record.record {
+                    Ok(record) => self.core_wiring(*record),
+                    Err(error) => {
+                        self.unwritten_wire(error);
+                        return "0".to_string();
+                    }
                 };
                 let Some(written) = self.trace_payload_type(result, call.at) else {
                     return "0".to_string();
                 };
                 // TST-5: "one written as a T [is compared] with the value
-                // the result holds once its cycle has published". Where T's
-                // delta is no T, a node of the entry's own keeps that value
+                // the result holds once its cycle has published". Where the
+                // plan says so, a node of the entry's own keeps that value
                 // at each publication (`hglrt::testing::hold`): the result
                 // read whole as its form reads it, or none where that read
                 // fails. A result whose form no family writes is reported
-                // where the target is written. A window's trace holds its
-                // arrivals and its read is a list (`Family::read_type`): it
-                // has no cell written whole.
-                if Type::delta(result.clone()) != *result
-                    && self.read_type(result) == *result
+                // where the target is written.
+                if record.whole
                     && let Some(schema) = self.temporal_schema_of(result)
                 {
                     let read = self.temporal_read(result, "result_", call.at);
@@ -381,7 +277,7 @@ impl Emitter<'_> {
                     target = port;
                 }
                 text.push_str(&format!(
-                    "{indent}{record}({WIRING}, {target}, ::hgraph::Str{{{library}::run_output}});\n{INDENT}}}"
+                    "{indent}{record_with}({WIRING}, {target}, ::hgraph::Str{{{library}::run_output}});\n{INDENT}}}"
                 ));
                 format!("{library}::evaluate<{written}>({text}{configured})")
             }
@@ -391,6 +287,35 @@ impl Emitter<'_> {
         } else {
             format!("[&]() {{\n{steps}{indent}return {run};\n{INDENT}}}()")
         }
+    }
+
+    /// The value of an input a run's plan holds: an argument's
+    /// expression, or a trace read as it is.
+    fn held_operand(&mut self, scope: &mut Scope, value: &Operand) -> String {
+        match value {
+            Operand::Value { value, .. } => self.expression(scope, value),
+            Operand::Default { value, .. } => self
+                .write_default(&DefaultValue::Declared(value))
+                .unwrap_or_else(|| "0".to_string()),
+            _ => "0".to_string(),
+        }
+    }
+
+    /// The wiring function of `call`, an instance of core's `replay` or
+    /// `record` (CEVAL-1), which the piece then reaches.
+    fn core_wiring(&mut self, call: CoreCall) -> String {
+        let program = self.program;
+        let (module, declaration) = call.declaration;
+        let suffix = self
+            .instances
+            .at(call.instance)
+            .map(|instance| instance.suffix.clone());
+        self.piece
+            .reach
+            .uses
+            .insert((module, declaration, suffix.clone()));
+        Placed::of(program, module, declaration, suffix.as_deref())
+            .wiring_qualified(program, module)
     }
 
     /// The wiring function of the instance of core's temporal function
@@ -433,9 +358,20 @@ impl Emitter<'_> {
         let ExprKind::Trace(cells) = &value.kind else {
             return self.missing(value.at, "this trace");
         };
+        self.trace_cells(scope, cells, value.at, ty)
+    }
+
+    /// The trace of `cells`, written at `at`, of `ty`.
+    fn trace_cells(
+        &mut self,
+        scope: &mut Scope,
+        cells: &[Cell],
+        at: Location,
+        ty: &Type,
+    ) -> String {
         let library = names::testing("");
         let library = library.trim_end_matches("::");
-        let Some(written) = self.trace_payload_type(ty, value.at) else {
+        let Some(written) = self.trace_payload_type(ty, at) else {
             return "0".to_string();
         };
         // TST-6: a dense trace; TST-7: a timed one, each cell with its key.
@@ -460,7 +396,7 @@ impl Emitter<'_> {
         let mut entries = Vec::new();
         for cell in cells {
             let (Some(time), Some(published)) = (&cell.time, &cell.value) else {
-                return self.missing(value.at, "this timed trace");
+                return self.missing(at, "this timed trace");
             };
             let key = self.expression(scope, time);
             let published = self.trace_cell(scope, ty, published, cell.publication);
@@ -485,16 +421,13 @@ impl Emitter<'_> {
     }
 }
 
-/// The parameter `index` of the function `callee` calls.
-fn callee_parameter<'p>(
-    program: &'p hgl_analyser::Program,
-    callee: &hgl_analyser::hir::Callee,
-    index: usize,
-) -> Option<&'p hgl_analyser::Parameter> {
-    let (module, declaration) = callee.declaration()?;
-    match program.modules[module].details.get(declaration)? {
-        hgl_analyser::Detail::Callable(signature) => signature.parameters.get(index),
-        _ => None,
+/// Where the value `value` a plan holds is written; `otherwise` where
+/// it names no place.
+fn held_at(value: &Operand, otherwise: Location) -> Location {
+    match value {
+        Operand::Value { value, .. } => value.at,
+        Operand::Default { value, .. } => value.value.at,
+        _ => otherwise,
     }
 }
 

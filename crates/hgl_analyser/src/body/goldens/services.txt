@@ -1,0 +1,88 @@
+file 0 SourceFile@0..367/70 module demo.services ModuleDecl@0..20/2
+  items=[o0, o1] examples=[]
+  #0 SourceFile@0..367/70 order=0
+  #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="services"@12..20
+  #3 InterfaceDecl@22..48/4 order=3 modifier="export"@22..28 name="feed"@29..33 name="ticks"@34..39
+  #4 ParamList@39..41/1 order=4 open="("@39..40 close=")"@40..41
+  #5 ReturnType@42..48/2 order=5 arrow="->"@42..44
+  #6 ScalarType@45..48/1 order=6 keyword="i64"@45..48
+  #7 InterfaceDecl@49..79/6 order=7 name="channel"@49..56 name="wire"@57..61
+  #8 ParamList@61..72/3 order=8 open="("@61..62 close=")"@71..72
+  #9 Param@62..71/2 order=9 name="send"@62..66 colon=":"@66..67
+  #10 ScalarType@68..71/1 order=10 keyword="i64"@68..71
+  #11 ReturnType@73..79/2 order=11 arrow="->"@73..75
+  #12 ScalarType@76..79/1 order=12 keyword="i64"@76..79
+  #13 AdaptorDecl@81..199/28 order=13 modifier="export"@81..87 name="adaptor"@88..95 name="fix"@96..99
+  #14 ConfigParamList@99..115/4 order=14 open="{"@99..100 close="}"@114..115
+  #15 Param@100..114/3 order=15 name="depth"@100..105 colon=":"@105..106 equals="="@111..112
+  #16 ScalarType@107..110/1 order=16 keyword="i64"@107..110
+  #17 Integer@113..114/1 order=17 literal="1"@113..114
+  #18 ServesClause@116..141/5 order=18 name="serves"@116..122 comma=","@128..129
+  #19 Served@123..128/1 order=19 name="ticks"@123..128
+  #20 Served@130..141/3 order=20 name="latest"@130..136
+  #21 GenericArgs@136..141/2 order=21 open="<"@136..137 close=">"@140..141
+  #22 ScalarType@137..140/1 order=22 keyword="i64"@137..140
+  #23 Block@142..199/18 order=23 open="{"@142..143 close="}"@198..199
+  #24 Assign@148..197/17 order=24 equals="="@154..155
+  #25 Name@148..153/1 order=25 name="ticks"@148..153
+  #26 Call@156..197/15 order=26
+  #27 Name@156..160/1 order=27 name="wire"@156..160
+  #28 ArgList@160..197/13 order=28 open="("@160..161 close=")"@196..197
+  #29 Arg@161..196/12 order=29
+  #30 Call@161..196/11 order=30
+  #31 Name@161..164/1 order=31 name="map"@161..164
+  #32 ArgList@164..196/9 order=32 open="("@164..165 comma=","@182..183 close=")"@195..196
+  #33 Arg@165..182/5 order=33
+  #34 InterfaceReference@165..182/4 order=34 name="latest"@165..171
+  #35 OperatorConfig@171..182/3 order=35 open="{"@171..172 close="}"@181..182
+  #36 ConfigArg@172..181/2 order=36 name="path"@172..176 colon=":"@176..177
+  #37 String@178..181/1 order=37 literal="\"b\""@178..181
+  #38 Arg@184..195/3 order=38
+  #39 Member@184..195/2 order=39 dot="."@190..191 name="keys"@191..195
+  #40 Name@184..190/1 order=40 name="latest"@184..190
+  #41 NativeAdaptorDecl@201..252/6 order=41 modifier="export"@201..207 name="native"@208..214 name="adaptor"@215..222 name="socket"@223..229
+  #42 ConfigParamList@229..240/3 order=42 open="{"@229..230 close="}"@239..240
+  #43 Param@230..239/2 order=43 name="host"@230..234 colon=":"@234..235
+  #44 ScalarType@236..239/1 order=44 keyword="str"@236..239
+  #45 ServesClause@241..252/2 order=45 name="serves"@241..247
+  #46 Served@248..252/1 order=46 name="wire"@248..252
+owner o0 demo.services.one function file=0 FnDecl@254..280/6 name="one"@263..266 modifier="const"@254..259
+  result=n0 body=n1
+n0 Ref builtin(i64) ScalarType@272..275/1
+n1 Region ArrowBody@276..280/2 arrow="=>"@276..278 steps=[] tail=n2
+n2 Atom integer("1") Integer@279..280/1
+  #0 FnDecl@254..280/6 order=47 scope=#0 modifier="const"@254..259 keyword="fn"@260..262 name="one"@263..266
+  #1 ParamList@266..268/1 order=48 scope=#0 open="("@266..267 close=")"@267..268
+  #2 ReturnType@269..275/2 order=49 scope=#0 wrapped=#3 arrow="->"@269..271
+  #3 ScalarType@272..275/1 order=50 scope=#0 keyword="i64"@272..275
+  #4 ArrowBody@276..280/2 order=51 scope=#4 arrow="=>"@276..278
+  #5 Integer@279..280/1 order=52 scope=#4 literal="1"@279..280
+owner o1 demo.services.stubbed test file=0 TestDecl@282..366/17 name="stubbed"@287..294
+  body=n0
+n0 Region Block@295..366/16 open="{"@295..296 close="}"@365..366 steps=[n1, n2]
+n1 Gap Bind@301..342/9 surviving=[]
+n2 Apply assert Assert@347..364/6
+  operand -> n3
+n3 Apply identity(eq_) Binary@354..364/5 operator="=="@360..362
+  left -> n4   right -> n6
+n4 Apply callable(n5) Call@354..359/3
+n5 Ref lexical(one) Name@354..357/1
+n6 Atom integer("1") Integer@363..364/1
+  #0 TestDecl@282..366/17 order=53 scope=#0 keyword="test"@282..286 name="stubbed"@287..294
+  #1 Block@295..366/16 order=54 scope=#0 open="{"@295..296 close="}"@365..366
+  #2 Bind@301..342/9 order=55 scope=#0 name="bind"@301..305 name="at"@336..338
+  #3 OperatorConfig@305..321/3 order=56 scope=#0 open="{"@305..306 close="}"@320..321
+  #4 ConfigArg@306..320/2 order=57 scope=#0 name="max_pending"@306..317 colon=":"@317..318
+  #5 Integer@319..320/1 order=58 scope=#0 literal="8"@319..320
+  #6 BindTarget@322..335/4 order=59 scope=#0 name="fix"@322..325
+  #7 OperatorConfig@325..335/3 order=60 scope=#0 open="{"@325..326 close="}"@334..335
+  #8 ConfigArg@326..334/2 order=61 scope=#0 name="depth"@326..331 colon=":"@331..332
+  #9 Integer@333..334/1 order=62 scope=#0 literal="2"@333..334
+  #10 String@339..342/1 order=63 scope=#0 literal="\"b\""@339..342
+  #11 Assert@347..364/6 order=64 scope=#0 keyword="assert"@347..353
+  #12 Binary@354..364/5 order=65 scope=#0 operator="=="@360..362
+  #13 Call@354..359/3 order=66 scope=#0
+  #14 Name@354..357/1 order=67 scope=#0 name="one"@354..357
+  #15 ArgList@357..359/1 order=68 scope=#0 open="("@357..358 close=")"@358..359
+  #16 Integer@363..364/1 order=69 scope=#0 literal="1"@363..364

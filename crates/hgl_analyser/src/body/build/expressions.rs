@@ -68,6 +68,9 @@ impl Lower<'_> {
     /// Every node kind's lowering.
     pub(super) fn dispatch(&mut self, node: &SyntaxNode) -> Use {
         use SyntaxKind as K;
+        if super::service_kind(node).is_some() {
+            return self.unsupported(node);
+        }
         match node.kind() {
             K::Literal => self.literal(node),
             K::NameExpr => self.name(node),
