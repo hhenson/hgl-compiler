@@ -824,3 +824,47 @@ fn a_cell_and_a_yield_record_whole_or_delta() {
     assert_eq!(yields("quotes"), [Whole, Delta]);
     assert_eq!(yields("maybes"), [Whole, Whole, PayloadDelta, Delta]);
 }
+
+/// ERR-12: a read of a nullable binding after a test proved it not null
+/// is recorded `ExprKind::Narrowed`, with the payload's type, and any other
+/// read of it stays `ExprKind::Local`, with the `T?` it is declared.
+#[test]
+fn a_read_a_null_test_proved_is_recorded_narrowed() {
+    let checked = common::module(concat!(
+        "fn tested(value: i64?) -> i64 {\n",
+        "    if value != null { return value }\n",
+        "    return 0\n",
+        "}\n",
+        "fn untested(value: i64?) -> i64? {\n",
+        "    return value\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let reads = |name: &str| -> Vec<(&'static str, String)> {
+        let node = body(&checked, name);
+        let value = node
+            .locals
+            .iter()
+            .position(|local| local.name == "value")
+            .expect("the parameter exists");
+        let mut found = Vec::new();
+        walk_statements(&node.statements, &mut |expression| match expression.kind {
+            ExprKind::Narrowed(local) if local == value => {
+                found.push(("narrowed", expression.ty.to_string()));
+            }
+            ExprKind::Local(local) if local == value => {
+                found.push(("local", expression.ty.to_string()));
+            }
+            _ => {}
+        });
+        found
+    };
+    assert_eq!(
+        reads("tested"),
+        [
+            ("local", "i64?".to_string()),
+            ("narrowed", "i64".to_string())
+        ]
+    );
+    assert_eq!(reads("untested"), [("local", "i64?".to_string())]);
+}

@@ -199,7 +199,7 @@ impl Typer<'_> {
             return common_projection(branches.into_iter().filter_map(project));
         }
         let partial = match &value.kind {
-            ExprKind::Local(id) | ExprKind::DeferredPresent(id) => {
+            ExprKind::Local(id) | ExprKind::Narrowed(id) | ExprKind::DeferredPresent(id) => {
                 self.flow.provisional_locals.get(id)?.clone()
             }
             ExprKind::Tuple(entries) => {
@@ -343,7 +343,7 @@ impl Typer<'_> {
                 let mut found = false;
                 value.walk(&mut |part| {
                     found |= selections.contains_key(&part.at) || matches!(part.kind,
-                        ExprKind::Local(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
+                        ExprKind::Local(id) | ExprKind::Narrowed(id) | ExprKind::DeferredPresent(id) if self.flow.provisional_locals.contains_key(&id));
                 });
                 if !found {
                     return None;

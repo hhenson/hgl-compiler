@@ -647,6 +647,12 @@ writes what it says and does not compare types. A generic source's
 instance decides each `yield` again with its types, where its body is not
 read again (`values::republished`).
 
+A read of a nullable binding that a test proved not null is
+`ExprKind::Narrowed` (ERR-12): it has the payload's type, and a transpiler
+takes the payload from the optional the local holds where it reads one,
+and does not compare the read's type with the local's. It is a read of the
+local in every other way (`Expr::local_read`).
+
 What an `inject` binds is recorded on the local's kind
 (`LocalKind::Inject(Injectable)`: `out`, the timer, or another
 capability, TIME-8), so lowering and a transpiler read it there and not

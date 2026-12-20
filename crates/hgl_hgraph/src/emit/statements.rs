@@ -694,7 +694,7 @@ impl Emitter<'_> {
             scope.assigning = Some(false);
         }
         match &place.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 scope.read = true;
                 Some(scope.local(*local))
             }
@@ -771,7 +771,9 @@ impl Emitter<'_> {
     /// A contextual read or an ordered index expression yields a value.
     pub(super) fn refers(&self, value: &Expr) -> bool {
         match &value.kind {
-            ExprKind::Local(local) => self.input_reader(*local).is_none(),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                self.input_reader(*local).is_none()
+            }
             ExprKind::Constant { .. } => true,
             ExprKind::Index { base, index } => !self.held_read(base, index) && self.refers(base),
             ExprKind::Field { base, member } => {
@@ -842,7 +844,7 @@ fn mentions(statements: &[Stmt], local: LocalId) -> usize {
     let mut found = 0;
     walk_statement_nodes(statements, &mut |node| match node {
         Node::Expression(Expr {
-            kind: ExprKind::Local(read),
+            kind: ExprKind::Local(read) | ExprKind::Narrowed(read),
             ..
         })
         | Node::Statement(Stmt::Assign { local: read, .. })

@@ -1736,7 +1736,7 @@ fn capability(injected: Injectable) -> Option<(&'static str, &'static str)> {
 pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
-        found |= matches!(value.kind, ExprKind::Local(named) if named == local);
+        found |= matches!(value.kind, ExprKind::Local(named) | ExprKind::Narrowed(named) if named == local);
     });
     found
 }
@@ -1746,7 +1746,7 @@ fn reads_out(context: &Context, statements: &[Stmt]) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
                 context.roles.get(*local) == Some(&Role::Out)
             }
             ExprKind::Endpoint {
@@ -1949,7 +1949,7 @@ impl Family for Nodes {
             }
             // TIME-7: "admitted piecewise mutation" of `out` is the
             // collections' work.
-            Stmt::AssignPlace { place, at, .. } if matches!(place.place_root().kind, ExprKind::Local(local) if emitter.role(local) == Role::Out) =>
+            Stmt::AssignPlace { place, at, .. } if matches!(place.place_root().kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Out) =>
             {
                 emitter.unsupported(*at, "an assignment to a part of `out`");
                 true

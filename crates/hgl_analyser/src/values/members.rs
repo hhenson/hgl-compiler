@@ -352,9 +352,9 @@ impl<'a> Typer<'a> {
         let base = self.projection_base(base);
         // ERR-7: a capture is "read through two connections".
         let captured = match &base.kind {
-            ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                self.flow.captures.get(local).cloned()
-            }
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
             ExprKind::Capture(call) => Some(captured_output(program, call)),
             _ => None,
         };

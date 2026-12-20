@@ -281,7 +281,7 @@ impl Builder<'_, '_> {
                 parents.push(parent.ty.clone());
                 base = parent;
             }
-            if !matches!(base.kind, ExprKind::Local(_)) {
+            if !matches!(base.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
                 // Writes through list or dictionary indices are unsupported.
                 self.save_parents.clear();
                 parents.clear();
@@ -317,7 +317,7 @@ impl Builder<'_, '_> {
                 member: leaf,
             });
             let updated = self.replace(at, &parent.ty, replacement, part);
-            if matches!(parent.kind, ExprKind::Local(_)) {
+            if matches!(parent.kind, ExprKind::Local(_) | ExprKind::Narrowed(_)) {
                 return updated;
             }
             // A selected parent such as items[i] can itself be refused.
