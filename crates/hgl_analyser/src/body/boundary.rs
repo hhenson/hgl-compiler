@@ -1212,7 +1212,10 @@ mod tests {
                         | "inferred_key_exprs",
                     )
                     | ("read.rs", "annotation_slots")
-                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
+                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications")
+                    // #1958: the entry points take the parser's files and
+                    // hand them to the builder; they read no tree.
+                    | ("pipeline.rs", "ParsedFile") => {
                         continue;
                     }
                     _ => {}

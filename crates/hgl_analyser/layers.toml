@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 100
+largest_cycle = 84
 modes_writers = 14
 program_writers = 26
 results_writers = 13
@@ -33,6 +33,7 @@ results_writers = 13
 "body/clean" = 2
 "body/dump" = 2
 "body/input" = 2
+"body/operators" = 2
 "body/origin" = 2
 "body/owner" = 2
 "body/sites" = 2
@@ -149,20 +150,11 @@ results_writers = 13
 "pack_slots" = 16
 "typed_dump" = 16
 "body/written" = 16
+# 17 Entry
+"pipeline" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
-[exceptions."body/build"]
-"hir" = 19
-
-[exceptions."body/input"]
-"program" = 5
-"selections" = 1
-"values/reports" = 3
-
-[exceptions."body/terms"]
-"hir" = 2
-
 [exceptions."canonical"]
 "constant" = 1
 
@@ -202,29 +194,7 @@ results_writers = 13
 "values/type_queries" = 1
 
 [exceptions."lib"]
-"assemble" = 1
-"body" = 1
-"body/selected" = 1
-"cycles" = 1
-"declare" = 1
-"declared" = 1
-"documentation" = 1
-"error_codes" = 1
-"forms" = 1
-"imports" = 1
-"instance_set" = 1
-"key_types" = 1
-"phases" = 2
-"program" = 2
-"read" = 1
-"resolve" = 2
-"signatures" = 1
-"store_keys" = 1
-"test_candidates" = 1
-"values" = 1
-"values/forwarded_packs" = 1
-"values/instantiations" = 1
-"values/reports" = 1
+"program" = 1
 
 [exceptions."program"]
 "const_inputs" = 5
