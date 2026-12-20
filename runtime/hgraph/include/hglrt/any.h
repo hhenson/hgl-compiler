@@ -7,7 +7,8 @@
 //
 // Boxing adds no numeric conversion: C++'s signed integer literal types
 // (`int`, `long`, `long long`) normalize to `hglrt::i64` because HGL has one
-// signed integer type, while `i64`, `f64`, `bool` and every other HGL type
+// signed integer type, and `std::vector<bool>` bit proxies normalize to a
+// materialized `bool`, while `i64`, `f64`, `bool` and every other HGL type
 // stay distinct. Equality across contained types is false. `any` never holds
 // `std::nullopt_t`, `std::optional<T>` or another `any` through its converting
 // constructor, so `any?` (`std::optional<any>`) keeps `null`, an empty box
@@ -32,6 +33,7 @@
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -69,55 +71,155 @@ struct is_hgl_dict : std::false_type {};
 template <class K, class V>
 struct is_hgl_dict<dict<K, V>> : std::true_type {};
 
-/// True when `T` can be hashed by `hglrt::hash_of` without triggering a hard
-/// compile error. Recurses structurally instead of probing `hglrt::hash_of`,
-/// which is unconstrained for containers whose elements are not hashable.
+template <class T, class... Seen>
+inline constexpr bool type_seen = (std::same_as<T, Seen> || ...);
+
+/// True when `T` and its parts support `==` without instantiating an
+/// ill-formed container or struct body (for example `list<NoEqual>`).
+/// Tracks visited types so recursive structs terminate cleanly.
+template <class T, class... Seen>
+struct can_equal_in;
+
+template <class T, class... Seen>
+struct can_equal_fields {
+    template <class Tuple>
+    struct all;
+    template <class... Member>
+    struct all<std::tuple<Member T::*...>>
+        : std::bool_constant<(can_equal_in<std::remove_cv_t<Member>, Seen..., T>::value && ...)> {};
+
+    static constexpr bool value = all<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+};
+
+template <class T, class... Seen>
+struct can_equal_in {
+    static constexpr bool value = [] {
+        if constexpr (type_seen<T, Seen...>) {
+            return true;
+        } else if constexpr (requires { fields<T>::members; }) {
+            return std::equality_comparable<T> && can_equal_fields<T, Seen...>::value;
+        } else {
+            return std::equality_comparable<T>;
+        }
+    }();
+};
+
+template <class... T, class... Seen>
+struct can_equal_in<std::tuple<T...>, Seen...>
+    : std::bool_constant<(can_equal_in<T, Seen..., std::tuple<T...>>::value && ...)> {};
+
+template <class T, class... Seen>
+struct can_equal_in<std::optional<T>, Seen...> : can_equal_in<T, Seen..., std::optional<T>> {};
+
+template <class T, class... Seen>
+struct can_equal_in<recursive<T>, Seen...> : can_equal_in<T, Seen..., recursive<T>> {};
+
+template <class T, class D, class... Seen>
+struct can_equal_in<nullable_delta<T, D>, Seen...> : can_equal_in<D, Seen..., nullable_delta<T, D>> {};
+
+template <class T, class... Seen>
+struct can_equal_in<list<T>, Seen...> : can_equal_in<T, Seen..., list<T>> {};
+
+template <class T, std::size_t N, class... Seen>
+struct can_equal_in<std::array<T, N>, Seen...> : can_equal_in<T, Seen..., std::array<T, N>> {};
+
+template <class L, class D, class... Seen>
+struct can_equal_in<list_delta<L, D>, Seen...> : can_equal_in<D, Seen..., list_delta<L, D>> {};
+
+template <class K, class... Seen>
+struct can_equal_in<set<K>, Seen...> : can_equal_in<K, Seen..., set<K>> {};
+
+template <class K, class V, class... Seen>
+struct can_equal_in<dict<K, V>, Seen...>
+    : std::bool_constant<can_equal_in<K, Seen..., dict<K, V>>::value &&
+                         can_equal_in<V, Seen..., dict<K, V>>::value> {};
+
+template <class V, class E, class... Seen>
+struct can_equal_in<std::expected<V, E>, Seen...>
+    : std::bool_constant<(std::is_void_v<V> || can_equal_in<V, Seen..., std::expected<V, E>>::value) &&
+                         can_equal_in<E, Seen..., std::expected<V, E>>::value> {};
+
 template <class T>
-struct can_hash
-    : std::bool_constant<(requires(const T& value) {
-                             { value_form<T>::hash(value) } -> std::convertible_to<std::size_t>;
-                         }) ||
-                         (std::default_initializable<std::hash<T>> &&
-                          requires(const std::hash<T>& hasher, const T& value) {
-                              { hasher(value) } -> std::convertible_to<std::size_t>;
-                          })> {};
+using can_equal = can_equal_in<std::remove_cvref_t<T>>;
 
-template <>
-struct can_hash<any> : std::true_type {};
+/// True when `T` and its parts can be hashed by `hglrt::hash_of` without
+/// triggering a hard compile error on containers or generated structs whose
+/// `std::hash` specializations are unconstrained.
+template <class T, class... Seen>
+struct can_hash_in;
 
-template <>
-struct can_hash<hgraph::ErrorContext> : std::false_type {};
+template <class T, class... Seen>
+struct can_hash_fields {
+    template <class Tuple>
+    struct all;
+    template <class... Member>
+    struct all<std::tuple<Member T::*...>>
+        : std::bool_constant<(can_hash_in<std::remove_cv_t<Member>, Seen..., T>::value && ...)> {};
 
-template <class... T>
-struct can_hash<std::tuple<T...>> : std::bool_constant<(can_hash<T>::value && ...)> {};
+    static constexpr bool value = all<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+};
+
+template <class T, class... Seen>
+struct can_hash_in {
+    static constexpr bool value = [] {
+        if constexpr (type_seen<T, Seen...>) {
+            return true;
+        } else if constexpr (std::same_as<T, any>) {
+            return true;
+        } else if constexpr (std::same_as<T, hgraph::ErrorContext>) {
+            return false;
+        } else if constexpr (requires { fields<T>::members; }) {
+            return can_hash_fields<T, Seen...>::value;
+        } else if constexpr (requires(const T& value) {
+                                 { value_form<T>::hash(value) } -> std::convertible_to<std::size_t>;
+                             }) {
+            return true;
+        } else {
+            return std::default_initializable<std::hash<T>> &&
+                   requires(const std::hash<T>& hasher, const T& value) {
+                       { hasher(value) } -> std::convertible_to<std::size_t>;
+                   };
+        }
+    }();
+};
+
+template <class... T, class... Seen>
+struct can_hash_in<std::tuple<T...>, Seen...>
+    : std::bool_constant<(can_hash_in<T, Seen..., std::tuple<T...>>::value && ...)> {};
+
+template <class T, class... Seen>
+struct can_hash_in<std::optional<T>, Seen...> : can_hash_in<T, Seen..., std::optional<T>> {};
+
+template <class T, class... Seen>
+struct can_hash_in<recursive<T>, Seen...> : can_hash_in<T, Seen..., recursive<T>> {};
+
+template <class T, class D, class... Seen>
+struct can_hash_in<nullable_delta<T, D>, Seen...> : can_hash_in<D, Seen..., nullable_delta<T, D>> {};
+
+template <class T, class... Seen>
+struct can_hash_in<list<T>, Seen...> : can_hash_in<T, Seen..., list<T>> {};
+
+template <class T, std::size_t N, class... Seen>
+struct can_hash_in<std::array<T, N>, Seen...> : can_hash_in<T, Seen..., std::array<T, N>> {};
+
+template <class L, class D, class... Seen>
+struct can_hash_in<list_delta<L, D>, Seen...> : can_hash_in<D, Seen..., list_delta<L, D>> {};
+
+template <class K, class... Seen>
+struct can_hash_in<set<K>, Seen...> : can_hash_in<K, Seen..., set<K>> {};
+
+template <class K, class V, class... Seen>
+struct can_hash_in<dict<K, V>, Seen...>
+    : std::bool_constant<can_hash_in<K, Seen..., dict<K, V>>::value &&
+                         can_hash_in<V, Seen..., dict<K, V>>::value> {};
+
+template <class V, class E, class... Seen>
+struct can_hash_in<std::expected<V, E>, Seen...>
+    : std::bool_constant<(std::is_void_v<V> || can_hash_in<V, Seen..., std::expected<V, E>>::value) &&
+                         can_hash_in<E, Seen..., std::expected<V, E>>::value> {};
 
 template <class T>
-struct can_hash<std::optional<T>> : can_hash<T> {};
-
-template <class T>
-struct can_hash<recursive<T>> : can_hash<T> {};
-
-template <class T, class D>
-struct can_hash<nullable_delta<T, D>> : can_hash<D> {};
-
-template <class T>
-struct can_hash<list<T>> : can_hash<T> {};
-
-template <class T, std::size_t N>
-struct can_hash<std::array<T, N>> : can_hash<T> {};
-
-template <class L, class D>
-struct can_hash<list_delta<L, D>> : can_hash<D> {};
-
-template <class K>
-struct can_hash<set<K>> : can_hash<K> {};
-
-template <class K, class V>
-struct can_hash<dict<K, V>> : std::bool_constant<can_hash<K>::value && can_hash<V>::value> {};
-
-template <class V, class E>
-struct can_hash<std::expected<V, E>>
-    : std::bool_constant<(std::is_void_v<V> || can_hash<V>::value) && can_hash<E>::value> {};
+using can_hash = can_hash_in<std::remove_cvref_t<T>>;
 
 /// True when `hglrt::type_name<T>()` is defined so `hglrt::text_of` can run
 /// without tripping `type_name`'s `static_assert`. Non-bundled HGL structs
@@ -175,8 +277,8 @@ struct has_hgl_name<std::expected<V, E>>
     : std::bool_constant<(std::is_void_v<V> || has_hgl_name<V>::value) && has_hgl_name<E>::value> {};
 
 /// Normalizes C++ signed integer literal/width types (`int`, `long`,
-/// `long long`) to `hglrt::i64` so `any{1}` and `any{hglrt::i64{1}}` carry the
-/// exact same contained type (TYPE-8).
+/// `long long`) to `hglrt::i64` and `std::vector<bool>` bit proxies to `bool`
+/// so boxed values always carry their exact HGL value type (TYPE-8).
 template <class T>
 struct normalize_box {
     using type = T;
@@ -190,17 +292,24 @@ struct normalize_box<T> {
 };
 
 template <class T>
+    requires(std::same_as<T, std::vector<bool>::reference> ||
+             std::same_as<T, std::vector<bool>::const_reference>)
+struct normalize_box<T> {
+    using type = bool;
+};
+
+template <class T>
 using box_value_t = typename normalize_box<std::remove_cvref_t<T>>::type;
 
-/// Admitted values for `hglrt::any`'s converting constructor. Excludes `any`,
-/// `std::optional`, `recursive`, `nullopt_t`, `in_place_t`, pointers and raw
-/// arrays (TYPE-8, TYPE-14).
-template <class T, class U = std::remove_cvref_t<T>, class S = box_value_t<T>>
+/// Admitted values for `hglrt::any`'s converting constructor. Kept purely
+/// syntactic (no `copy_constructible`/`constructible_from` queries) so types
+/// parameterized on `any` (such as `optional<nullable_delta<any, any>>` or
+/// `dict<any, i64>`) do not trigger constraint self-dependency cycles under
+/// GCC 15 (TYPE-8, TYPE-14).
+template <class T, class U = std::remove_cvref_t<T>>
 concept boxable = !std::same_as<U, any> && !is_optional<U>::value && !is_recursive<U>::value &&
                   !std::same_as<U, std::nullopt_t> && !std::same_as<U, std::in_place_t> &&
-                  !std::is_pointer_v<U> && !std::is_array_v<U> && !std::is_null_pointer_v<U> &&
-                  std::copy_constructible<S> && std::move_constructible<S> &&
-                  std::constructible_from<S, T>;
+                  !std::is_pointer_v<U> && !std::is_array_v<U> && !std::is_null_pointer_v<U>;
 
 /// True when `value` is an `f64` or holds one at any depth, including inside
 /// a nested `any`, container, tuple, struct or abstract struct (TYPE-1).
@@ -231,9 +340,13 @@ class any final {
     /// Boxes `value` with its exact HGL type (TYPE-8).
     template <class T>
         requires detail::boxable<T>
-    any(T&& value)
-        : held_(std::make_unique<model<detail::box_value_t<T>>>(
-              static_cast<detail::box_value_t<T>>(std::forward<T>(value)))) {}
+    any(T&& value) {
+        using stored_t = detail::box_value_t<T>;
+        static_assert(std::copy_constructible<stored_t> && std::move_constructible<stored_t> &&
+                          std::constructible_from<stored_t, T>,
+                      "hglrt::any requires a copy- and move-constructible value");
+        held_ = std::make_unique<model<stored_t>>(static_cast<stored_t>(std::forward<T>(value)));
+    }
 
     any& operator=(const any& other) {
         if (this != &other) {
@@ -255,13 +368,16 @@ class any final {
     /// True when this box holds an `f64` or a value containing one (TYPE-1).
     [[nodiscard]] bool holds_f64() const noexcept { return held_ && held_->holds_f64(); }
 
-    /// Pointer to the held value when its exact stored type is `T`, else null.
+    /// Pointer to the held value when its exact stored type matches `T`
+    /// ignoring top-level cv-qualifiers, else null.
     template <class T>
-    [[nodiscard]] const T* get_if() const noexcept {
-        if (!held_ || held_->type() != typeid(T)) {
+        requires(!std::is_reference_v<T> && !std::is_function_v<T>)
+    [[nodiscard]] const std::remove_cv_t<T>* get_if() const noexcept {
+        using stored_t = std::remove_cv_t<T>;
+        if (!held_ || held_->type() != typeid(stored_t)) {
             return nullptr;
         }
-        return &static_cast<const model<T>&>(*held_).value_;
+        return &static_cast<const model<stored_t>&>(*held_).value_;
     }
 
     /// The hash of the box's type and held value; fails if the held type has
@@ -307,7 +423,7 @@ class any final {
             if (type() != other.type()) {
                 return false;
             }
-            if constexpr (std::equality_comparable<T>) {
+            if constexpr (detail::can_equal<T>::value) {
                 return value_ == static_cast<const model<T>&>(other).value_;
             } else {
                 fail_uncoded("the value held by `any` has no equality");
@@ -342,51 +458,84 @@ class any final {
 
 namespace detail {
 
-/// True when `T` itself is `f64` or statically holds `f64` at any depth
-/// (even when a container or optional is empty at runtime; TYPE-1). Stops at
-/// `recursive`, `any` and `abstract_value`, which `value_holds_f64` checks at
-/// runtime.
-template <class T>
-struct type_holds_f64 : std::bool_constant<std::is_floating_point_v<T>> {};
+/// True when `T` itself is `f64` or statically holds `f64` at any depth,
+/// including through `recursive<U>` payloads even when absent at runtime
+/// (TYPE-1). Tracks visited types so cyclic structs terminate cleanly; stops
+/// at `any` and `abstract_value`, which `value_holds_f64` checks at runtime.
+template <class T, class... Seen>
+struct type_holds_f64_in;
 
-template <class... T>
-struct type_holds_f64<std::tuple<T...>> : std::bool_constant<(type_holds_f64<T>::value || ...)> {};
-
-template <class T>
-struct type_holds_f64<std::optional<T>> : type_holds_f64<T> {};
-
-template <class T, class D>
-struct type_holds_f64<nullable_delta<T, D>> : std::bool_constant<type_holds_f64<T>::value || type_holds_f64<D>::value> {};
-
-template <class T>
-struct type_holds_f64<list<T>> : type_holds_f64<T> {};
-
-template <class T, std::size_t N>
-struct type_holds_f64<std::array<T, N>> : type_holds_f64<T> {};
-
-template <class L, class D>
-struct type_holds_f64<list_delta<L, D>> : std::bool_constant<type_holds_f64<L>::value || type_holds_f64<D>::value> {};
-
-template <class K>
-struct type_holds_f64<set<K>> : type_holds_f64<K> {};
-
-template <class K, class V>
-struct type_holds_f64<dict<K, V>> : std::bool_constant<type_holds_f64<K>::value || type_holds_f64<V>::value> {};
-
-template <class V, class E>
-struct type_holds_f64<std::expected<V, E>>
-    : std::bool_constant<(!std::is_void_v<V> && type_holds_f64<V>::value) || type_holds_f64<E>::value> {};
-
-template <class T>
-    requires requires { fields<T>::members; }
-struct type_holds_f64<T> {
+template <class T, class... Seen>
+struct type_holds_f64_fields {
     template <class Tuple>
     struct any_field;
     template <class... Member>
-    struct any_field<std::tuple<Member T::*...>> : std::bool_constant<(type_holds_f64<Member>::value || ...)> {};
+    struct any_field<std::tuple<Member T::*...>>
+        : std::bool_constant<(type_holds_f64_in<std::remove_cv_t<Member>, Seen..., T>::value || ...)> {};
 
     static constexpr bool value = any_field<std::remove_cvref_t<decltype(fields<T>::members)>>::value;
 };
+
+template <class T, class... Seen>
+struct type_holds_f64_in {
+    static constexpr bool value = [] {
+        if constexpr (type_seen<T, Seen...>) {
+            return false;
+        } else if constexpr (std::is_floating_point_v<T>) {
+            return true;
+        } else if constexpr (requires { fields<T>::members; }) {
+            return type_holds_f64_fields<T, Seen...>::value;
+        } else {
+            return false;
+        }
+    }();
+};
+
+template <class... T, class... Seen>
+struct type_holds_f64_in<std::tuple<T...>, Seen...>
+    : std::bool_constant<(type_holds_f64_in<T, Seen..., std::tuple<T...>>::value || ...)> {};
+
+template <class T, class... Seen>
+struct type_holds_f64_in<std::optional<T>, Seen...>
+    : type_holds_f64_in<T, Seen..., std::optional<T>> {};
+
+template <class T, class... Seen>
+struct type_holds_f64_in<recursive<T>, Seen...>
+    : type_holds_f64_in<T, Seen..., recursive<T>> {};
+
+template <class T, class D, class... Seen>
+struct type_holds_f64_in<nullable_delta<T, D>, Seen...>
+    : std::bool_constant<type_holds_f64_in<T, Seen..., nullable_delta<T, D>>::value ||
+                         type_holds_f64_in<D, Seen..., nullable_delta<T, D>>::value> {};
+
+template <class T, class... Seen>
+struct type_holds_f64_in<list<T>, Seen...> : type_holds_f64_in<T, Seen..., list<T>> {};
+
+template <class T, std::size_t N, class... Seen>
+struct type_holds_f64_in<std::array<T, N>, Seen...>
+    : type_holds_f64_in<T, Seen..., std::array<T, N>> {};
+
+template <class L, class D, class... Seen>
+struct type_holds_f64_in<list_delta<L, D>, Seen...>
+    : std::bool_constant<type_holds_f64_in<L, Seen..., list_delta<L, D>>::value ||
+                         type_holds_f64_in<D, Seen..., list_delta<L, D>>::value> {};
+
+template <class K, class... Seen>
+struct type_holds_f64_in<set<K>, Seen...> : type_holds_f64_in<K, Seen..., set<K>> {};
+
+template <class K, class V, class... Seen>
+struct type_holds_f64_in<dict<K, V>, Seen...>
+    : std::bool_constant<type_holds_f64_in<K, Seen..., dict<K, V>>::value ||
+                         type_holds_f64_in<V, Seen..., dict<K, V>>::value> {};
+
+template <class V, class E, class... Seen>
+struct type_holds_f64_in<std::expected<V, E>, Seen...>
+    : std::bool_constant<(!std::is_void_v<V> &&
+                          type_holds_f64_in<V, Seen..., std::expected<V, E>>::value) ||
+                         type_holds_f64_in<E, Seen..., std::expected<V, E>>::value> {};
+
+template <class T>
+using type_holds_f64 = type_holds_f64_in<std::remove_cvref_t<T>>;
 
 template <class T>
 bool value_holds_f64(const T& value) {

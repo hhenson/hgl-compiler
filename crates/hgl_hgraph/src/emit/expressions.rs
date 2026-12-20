@@ -24,10 +24,10 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    BinaryOperator, ErrorPart, Expr, ExprKind, IfInference, Raise, Stmt, Tenor, UnaryOperator,
-    Value,
+    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, IfInference, Raise, Stmt, Tenor,
+    UnaryOperator, Value,
 };
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
@@ -201,11 +201,24 @@ impl Emitter<'_> {
             }
             ExprKind::Call {
                 callee, arguments, ..
-            } => self.call(scope, callee, arguments, value),
+            } => {
+                if !self.check_any_call_arguments(callee, arguments) {
+                    return "0".to_string();
+                }
+                self.call(scope, callee, arguments, value)
+            }
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                if let Type::Tuple(positions) = &value.ty
+                    && !positions
+                        .iter()
+                        .zip(entries)
+                        .all(|(position, entry)| self.check_any_conversion(position, entry))
+                {
+                    return "0".to_string();
+                }
                 self.constructed(scope, &ty, entries)
             }
             // TYPE-8, TYPE-14, OPS-2: an `any` compared with another
@@ -239,6 +252,13 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                if let Type::List { element, .. } = &value.ty
+                    && !entries
+                        .iter()
+                        .all(|entry| self.check_any_conversion(element, entry))
+                {
+                    return "0".to_string();
+                }
                 self.constructed(scope, &ty, entries)
             }
             // EXPR-7: an element of a list, checked when it runs; a
@@ -314,6 +334,13 @@ impl Emitter<'_> {
                     return "0".to_string();
                 };
                 let condition = self.expression(scope, condition);
+                if !self.check_any_conversion(&value.ty, then)
+                    || otherwise
+                        .as_deref()
+                        .is_some_and(|expr| !self.check_any_conversion(&value.ty, expr))
+                {
+                    return "0".to_string();
+                }
                 scope.conditional += 1;
                 let mut bindings = AlternativeBindings::default();
                 let then = bindings.arm(self, || true, |emitter| emitter.expression(scope, then));
@@ -332,6 +359,12 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                if *success
+                    && let Type::Result { value: ok_ty, .. } = &value.ty
+                    && !self.check_any_conversion(ok_ty, payload)
+                {
+                    return "0".to_string();
+                }
                 let payload = self.expression(scope, payload);
                 if *success {
                     format!("{ty}{{{payload}}}")
@@ -507,11 +540,13 @@ impl Emitter<'_> {
         };
         let mut text = format!("[&]() -> {ty} {{\n");
         let before = std::mem::take(&mut scope.before);
+        let outer_result = scope.result.replace(value.ty.clone());
         scope.conditional += 1;
         let outer = std::mem::replace(&mut scope.value_lambda, true);
         self.statements(scope, &statements, 1, &mut text);
         scope.value_lambda = outer;
         scope.conditional -= 1;
+        scope.result = outer_result;
         scope.before = before;
         text.push_str("}()");
         scope.acted = true;
@@ -664,6 +699,118 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Checks `any` / `any?` conversions that `hgl_analyser` currently
+    /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
+    /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
+    /// unboxing `any` into a narrower type. Returns `false` after reporting.
+    pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
+        self.check_any_type(
+            expected,
+            &value.ty,
+            matches!(value.kind, ExprKind::Literal(Value::Null)),
+            value.at,
+        )
+    }
+
+    /// Type-level check shared by [`Self::check_any_conversion`] and struct
+    /// field defaults (`TYPE-8`, `TYPE-14`).
+    pub(super) fn check_any_type(
+        &mut self,
+        expected: &Type,
+        value_ty: &Type,
+        is_null: bool,
+        at: Location,
+    ) -> bool {
+        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
+        let is_opt_any =
+            |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
+        if is_any(expected) {
+            if is_null {
+                self.refuse(
+                    at,
+                    reasons::with(&reasons::ANY_CONVERSION, &[&"null", expected]),
+                );
+                return false;
+            }
+            if matches!(value_ty, Type::Nullable(_)) {
+                self.refuse(
+                    at,
+                    reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+                );
+                return false;
+            }
+        }
+        if is_any(value_ty)
+            && *expected != Type::Unknown
+            && !is_any(expected)
+            && !is_opt_any(expected)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Checks runtime arguments of `callee` for unsupported `any` / `any?`
+    /// conversions (`check_any_conversion`) without modifying `calls.rs`.
+    fn check_any_call_arguments(&mut self, callee: &Callee, arguments: &[Argument]) -> bool {
+        let program = self.program;
+        let owned_signature;
+        let (signature, instance) = match callee {
+            Callee::Anonymous(function) => {
+                if !function.template.value {
+                    return true;
+                }
+                owned_signature = super::anonymous::anonymous_signature(function);
+                (&owned_signature, None)
+            }
+            Callee::Function {
+                module,
+                declaration,
+                ..
+            }
+            | Callee::Candidate {
+                module,
+                declaration,
+                ..
+            } => {
+                let Some(Detail::Callable(declared)) =
+                    program.modules[*module].details.get(*declaration)
+                else {
+                    return true;
+                };
+                if self.instances.instanced_call(program, callee) {
+                    let Some(instance) = self.instances.find_call(program, callee, arguments)
+                    else {
+                        return true;
+                    };
+                    (&instance.signature, Some(instance))
+                } else {
+                    (declared, None)
+                }
+            }
+            _ => return true,
+        };
+        let mut ok = true;
+        for (_, argument) in hgl_lower::calls::runtime_arguments(arguments) {
+            let parameter = instance
+                .map_or_else(
+                    || argument.parameter.filter(|_| argument.pack.is_none()),
+                    |instance| instance.parameter(argument),
+                )
+                .and_then(|index| signature.parameters.get(index));
+            if let Some(parameter) = parameter
+                && !self.check_any_conversion(&parameter.ty, &argument.value)
+            {
+                ok = false;
+            }
+        }
+        ok
+    }
+
     /// `left == right` or `left != right` where at least one operand is
     /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
     /// order follows EXPR-2: when either side runs statements or both may

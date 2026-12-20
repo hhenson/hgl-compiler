@@ -7394,3 +7394,95 @@ fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
         "expected const p: any node wiring to disable interning for hidden f64 zero signs:\n{unit}"
     );
 }
+
+/// TYPE-8, TYPE-14, EXPR-2 (#1296): unsupported `any` / `any?` conversions are
+/// refused before emitting C++, and non-empty `set<any>` / `dict<any, _>`
+/// literals count as possibly failing so EXPR-2 evaluates them before a later
+/// failing operand.
+#[test]
+fn unsupported_any_conversions_refuse_and_keyed_literals_order_failures() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Holder {\n",
+                "    v: any\n",
+                "}\n",
+                "const BAD_CONST: any = null\n",
+                "const fn take_any(p: any) -> bool => p == p\n",
+                "const fn take_i64(p: i64) -> i64 => p\n",
+                "const fn opt_to_any(p: any?) -> any => p\n",
+                "const fn any_to_i64(p: any) -> i64 => p\n",
+                "const fn opt_i64_to_any(p: i64?) -> any => p\n",
+                "const fn null_local() -> i64 {\n",
+                "    let x: any = null\n",
+                "    return 0\n",
+                "}\n",
+                "const fn bad_holder(p: any?) -> Holder => Holder(v: null)\n",
+                "const fn bad_holder_opt(p: any?) -> Holder => Holder(v: p)\n",
+                "const fn bad_list() -> list<any> => [null]\n",
+                "const fn bad_dict(p: str) -> dict<str, any> => [p: null]\n",
+                "const fn bad_call_any(p: any?) -> bool => take_any(p)\n",
+                "const fn bad_call_i64(p: any) -> i64 => take_i64(p)\n",
+                "const fn bad_if(c: bool) -> any => if c { 1 } else { null }\n",
+                "const fn bad_ok(p: any?) -> result<any, error> => ok(p)\n",
+                "const fn bad_dict_read(d: dict<any, i64>, p: any?) -> i64 => d[p]\n",
+                "const fn bad_dict_null(d: dict<any, i64>) -> i64 => d[null]\n",
+                "const fn bad_assign(p: any?) -> i64 {\n",
+                "    var x: any = 1\n",
+                "    x = p\n",
+                "    return 0\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `any?` to `any`", 6),
+        ("a conversion from `any` to `i64`", 2),
+        ("a conversion from `i64?` to `any`", 1),
+        ("a conversion from `null` to `any`", 6),
+    ] {
+        let actual = emitted
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual >= count,
+            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            emitted.reported
+        );
+    }
+
+    let ordered = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn take_set(s: set<any>, n: i64) -> i64 => n\n",
+                "const fn take_dict(d: dict<any, i64>, n: i64) -> i64 => n\n",
+                "const fn set_before_div(p: any) -> i64 => take_set([p], 1 // 0)\n",
+                "const fn dict_before_div(p: any) -> i64 => take_dict([p: 1], 1 // 0)\n",
+                "const fn set_before_index(p: any, items: list<any>) -> bool => {p,} == items[5]\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(ordered.reported, Vec::<String>::new());
+    let unit = &ordered
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("argument_00_")
+            && unit.contains("argument_01_")
+            && unit.contains("left_00_")
+            && unit.contains("right_01_"),
+        "expected EXPR-2 ordered argument evaluation when set/dict literals may fail:\n{unit}"
+    );
+}

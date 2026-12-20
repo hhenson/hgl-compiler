@@ -25,7 +25,15 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         match &value.ty {
-            Type::Set(_) => self.constructed(scope, &ty, entries),
+            Type::Set(element) => {
+                if !entries
+                    .iter()
+                    .all(|entry| self.check_any_conversion(element, entry))
+                {
+                    return "0".to_string();
+                }
+                self.constructed(scope, &ty, entries)
+            }
             Type::Dict { .. } if entries.is_empty() => format!("{ty}{{}}"),
             _ => self.missing_reason(value.at, reasons::with(&reasons::VALUE_TYPE, &[&value.ty])),
         }
@@ -53,6 +61,12 @@ impl Emitter<'_> {
         ) else {
             return "0".to_string();
         };
+        if !entries
+            .iter()
+            .all(|(k, v)| self.check_any_conversion(key, k) && self.check_any_conversion(held, v))
+        {
+            return "0".to_string();
+        }
         if entries.is_empty() {
             return format!(
                 "::{}::dict<{key_type}, {value_type}>{{}}",
@@ -113,6 +127,11 @@ impl Emitter<'_> {
         base: &Expr,
         index: &Expr,
     ) -> String {
+        if let Type::Dict { key, .. } = &base.ty
+            && !self.check_any_conversion(key, index)
+        {
+            return "0".to_string();
+        }
         if self.held_read(base, index) {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
@@ -162,6 +181,11 @@ impl Emitter<'_> {
         holds: bool,
         adds: bool,
     ) -> Option<String> {
+        if let Type::Dict { key, .. } = &base.ty
+            && !self.check_any_conversion(key, index)
+        {
+            return None;
+        }
         let function = format!(
             "::{}::{}",
             runtime::NAMESPACE,

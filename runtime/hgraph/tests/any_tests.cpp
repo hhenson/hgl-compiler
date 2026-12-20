@@ -16,6 +16,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -97,7 +98,135 @@ struct BoxedShape {
     friend bool operator==(const BoxedShape&, const BoxedShape&) = default;
 };
 
+template <class T>
+struct Wrap {
+    T inner;
+
+    friend bool operator==(const Wrap&, const Wrap&) = default;
+};
+
+struct CyclicB;
+
+struct CyclicA {
+    hglrt::recursive<CyclicB> b;
+
+    friend bool operator==(const CyclicA&, const CyclicA&) = default;
+};
+
+struct CyclicB {
+    hglrt::recursive<CyclicA> a;
+    f64 f = 0.0;
+
+    friend bool operator==(const CyclicB&, const CyclicB&) = default;
+};
+
+struct StableCyclicB;
+
+struct StableCyclicA {
+    hglrt::recursive<StableCyclicB> b;
+
+    friend bool operator==(const StableCyclicA&, const StableCyclicA&) = default;
+};
+
+struct StableCyclicB {
+    hglrt::recursive<StableCyclicA> a;
+    i64 n = 0;
+
+    friend bool operator==(const StableCyclicB&, const StableCyclicB&) = default;
+};
+
+struct CyclicAnyB;
+
+struct CyclicAnyA {
+    hglrt::recursive<CyclicAnyB> b;
+
+    friend bool operator==(const CyclicAnyA&, const CyclicAnyA&) = default;
+};
+
+struct CyclicAnyB {
+    hglrt::recursive<CyclicAnyA> a;
+    any payload;
+
+    friend bool operator==(const CyclicAnyB&, const CyclicAnyB&) = default;
+};
+
 } // namespace
+
+template <class T>
+struct hglrt::fields<Wrap<T>> {
+    static constexpr auto members = std::tuple{&Wrap<T>::inner};
+};
+
+template <class T>
+struct std::hash<Wrap<T>> {
+    std::size_t operator()(const Wrap<T>& value) const { return ::hglrt::hash_of(value.inner); }
+};
+
+template <>
+struct hglrt::fields<CyclicA> {
+    static constexpr auto members = std::tuple{&CyclicA::b};
+};
+
+template <>
+struct hglrt::fields<CyclicB> {
+    static constexpr auto members = std::tuple{&CyclicB::a, &CyclicB::f};
+};
+
+template <>
+struct std::hash<CyclicA> {
+    std::size_t operator()(const CyclicA& value) const { return ::hglrt::hash_of(value.b); }
+};
+
+template <>
+struct std::hash<CyclicB> {
+    std::size_t operator()(const CyclicB& value) const {
+        return ::hglrt::detail::combined(::hglrt::hash_of(value.a), ::hglrt::hash_of(value.f));
+    }
+};
+
+template <>
+struct hglrt::fields<StableCyclicA> {
+    static constexpr auto members = std::tuple{&StableCyclicA::b};
+};
+
+template <>
+struct hglrt::fields<StableCyclicB> {
+    static constexpr auto members = std::tuple{&StableCyclicB::a, &StableCyclicB::n};
+};
+
+template <>
+struct std::hash<StableCyclicA> {
+    std::size_t operator()(const StableCyclicA& value) const { return ::hglrt::hash_of(value.b); }
+};
+
+template <>
+struct std::hash<StableCyclicB> {
+    std::size_t operator()(const StableCyclicB& value) const {
+        return ::hglrt::detail::combined(::hglrt::hash_of(value.a), ::hglrt::hash_of(value.n));
+    }
+};
+
+template <>
+struct hglrt::fields<CyclicAnyA> {
+    static constexpr auto members = std::tuple{&CyclicAnyA::b};
+};
+
+template <>
+struct hglrt::fields<CyclicAnyB> {
+    static constexpr auto members = std::tuple{&CyclicAnyB::a, &CyclicAnyB::payload};
+};
+
+template <>
+struct std::hash<CyclicAnyA> {
+    std::size_t operator()(const CyclicAnyA& value) const { return ::hglrt::hash_of(value.b); }
+};
+
+template <>
+struct std::hash<CyclicAnyB> {
+    std::size_t operator()(const CyclicAnyB& value) const {
+        return ::hglrt::detail::combined(::hglrt::hash_of(value.a), ::hglrt::hash_of(value.payload));
+    }
+};
 
 template <>
 struct hglrt::fields<Pair> {
@@ -307,4 +436,85 @@ TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without
     const any no_equal = NoEqual{1};
     CHECK(no_equal != any{1});
     CHECK_THROWS_AS(static_cast<void>(no_equal == any{NoEqual{1}}), hglrt::Failure);
+
+    const any list_no_equal = hglrt::list<NoEqual>{NoEqual{1}};
+    CHECK(list_no_equal != any{1});
+    CHECK_THROWS_AS(static_cast<void>(list_no_equal == any{hglrt::list<NoEqual>{NoEqual{1}}}),
+                    hglrt::Failure);
+
+    const any wrap_no_hash = Wrap<NoHash>{NoHash{1}};
+    CHECK(wrap_no_hash == any{Wrap<NoHash>{NoHash{1}}});
+    CHECK_THROWS_AS(static_cast<void>(wrap_no_hash.hash()), hglrt::Failure);
+}
+
+TEST_CASE("TYPE-8: list<bool> proxies materialize bool and cv-qualified get_if strips cv") {
+    hglrt::list<bool> flags = {true};
+    const any boxed = flags[0];
+    const std::optional<any> opt_boxed = flags[0];
+    const std::vector<bool>::const_reference cref = flags[0];
+    const any from_cref = cref;
+
+    flags[0] = false;
+    flags.resize(128, false);
+    CHECK(boxed.type() == typeid(bool));
+    CHECK(boxed == boxed);
+    CHECK(boxed == any{true});
+    CHECK(boxed != any{false});
+    CHECK(opt_boxed.has_value());
+    CHECK(*opt_boxed == any{true});
+    CHECK(from_cref.type() == typeid(bool));
+    CHECK(from_cref == any{true});
+
+    const any one = 1;
+    CHECK(one.get_if<const i64>() != nullptr);
+    CHECK(*one.get_if<const i64>() == 1);
+    CHECK(one.get_if<volatile i64>() != nullptr);
+    CHECK(*one.get_if<volatile i64>() == 1);
+    CHECK(one.get_if<const f64>() == nullptr);
+}
+
+TEST_CASE("TYPE-8, TYPE-18: type_value, nullable_delta<any, any>, and dicts of any work") {
+    const hglrt::type_value int_type{"i64", "i64"};
+    const any boxed_type = int_type;
+    CHECK(boxed_type.text() == "i64");
+    CHECK(hglrt::type_name<hglrt::type_value>() == "Type");
+    CHECK(hglrt::hash_of(boxed_type) ==
+          hglrt::detail::combined(typeid(hglrt::type_value).hash_code(),
+                                  std::hash<str>{}(int_type.identity)));
+
+    const std::optional<hglrt::nullable_delta<any, any>> opt_delta =
+        hglrt::nullable_delta<any, any>{std::optional<any>{1}};
+    CHECK(opt_delta.has_value());
+    CHECK(*opt_delta->value == any{1});
+
+    const auto by_any = hglrt::dict_of<any, i64>({{1, 10}, {str{"1"}, 20}});
+    CHECK(hglrt::entry_at(by_any, any{1}) == 10);
+    CHECK(hglrt::entry_at(by_any, any{str{"1"}}) == 20);
+
+    const auto to_any = hglrt::dict_of<str, any>({{str{"a"}, 1}, {str{"b"}, 1.0}});
+    CHECK(hglrt::entry_at(to_any, str{"a"}) != hglrt::entry_at(to_any, str{"b"}));
+}
+
+TEST_CASE("TYPE-1: recursive structs detect absent f64 cycles and terminate on stable cycles") {
+    hglrt::set<any> unstable;
+    try {
+        unstable.insert(CyclicA{});
+        FAIL("expected key.unstable");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::key_unstable);
+    }
+
+    hglrt::set<any> stable;
+    stable.insert(StableCyclicA{});
+    stable.insert(CyclicAnyA{});
+    CHECK(stable.size() == 2);
+
+    CyclicAnyA filled;
+    filled.b = CyclicAnyB{hglrt::recursive<CyclicAnyA>{}, any{1.0}};
+    try {
+        stable.insert(filled);
+        FAIL("expected key.unstable");
+    } catch (const hglrt::Failure& failure) {
+        CHECK(failure.error().code == hglrt::codes::key_unstable);
+    }
 }

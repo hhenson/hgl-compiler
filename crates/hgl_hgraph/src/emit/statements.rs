@@ -77,6 +77,9 @@ pub(super) struct Scope<'b> {
     /// case binds them, so a case body that binds one writes an
     /// assignment to it, not a declaration.
     pub(super) hoisted: Vec<LocalId>,
+    /// The expected return type of the enclosing value body or value lambda,
+    /// used to diagnose unsupported `any` / `any?` conversions before emit.
+    pub(super) result: Option<Type>,
     /// Precomputed duplicate-name flags for `body.locals` (UNIT-10, UNIT-12).
     pub(super) local_names: names::LocalNames,
 }
@@ -108,6 +111,7 @@ impl<'b> Scope<'b> {
             read_as: None,
             assigning: None,
             hoisted: Vec::new(),
+            result: None,
             local_names,
         }
     }
@@ -258,6 +262,11 @@ impl Emitter<'_> {
             Stmt::Return {
                 value: Some(value), ..
             } => {
+                if let Some(expected) = scope.result.clone()
+                    && !self.check_any_conversion(&expected, value)
+                {
+                    return;
+                }
                 let value = self.expression(scope, value);
                 text.push_str(&format!("{indent}return {value};\n"));
             }
@@ -267,6 +276,9 @@ impl Emitter<'_> {
                 value: Some(value),
             } => {
                 let declared = &body.locals[*local];
+                if !self.check_any_conversion(&declared.ty, value) {
+                    return;
+                }
                 // The value first, which is what a reader reaches first.
                 let written = self.expression(scope, value);
                 let Some(ty) = self.written_type(&declared.ty, declared.at) else {
@@ -321,6 +333,9 @@ impl Emitter<'_> {
             // A local str can take the lowered in-place append (TYPE-1).
             // Other compound assignments write the selected symbol's value.
             Stmt::Assign { local, value, .. } => {
+                if !self.check_any_conversion(&body.locals[*local].ty, value) {
+                    return;
+                }
                 let name = scope.local(*local);
                 if let Some(parts) = scope.optimisations.text_append(self.program, statement) {
                     for part in parts {
@@ -346,6 +361,9 @@ impl Emitter<'_> {
                 value,
                 at,
             } => {
+                if !self.check_any_conversion(&place.ty, value) {
+                    return;
+                }
                 let holds = changes(value)
                     || changes(place)
                     || (reads_an_element(place)

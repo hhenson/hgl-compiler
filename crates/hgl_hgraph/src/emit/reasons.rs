@@ -42,6 +42,7 @@ catalogue! {
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
+    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(1296);
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
     NATIVE_TYPE = "a native type", Some("NATIVE-7"), Some(519);

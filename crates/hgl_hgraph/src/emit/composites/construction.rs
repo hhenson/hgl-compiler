@@ -72,6 +72,9 @@ impl Emitter<'_> {
             let Some(slot) = argument.parameter.filter(|&slot| slot < read.members.len()) else {
                 return self.missing_reason(argument.value.at, &reasons::UNKNOWN_STRUCT_ARGUMENT);
             };
+            if !self.check_any_conversion(&field_types[slot], &argument.value) {
+                return "0".to_string();
+            }
             let Some(written) = self.given(scope, slot, &argument.value) else {
                 return "0".to_string();
             };
@@ -159,6 +162,14 @@ impl Emitter<'_> {
     /// TYPE-5: write the applied default in its own scope (UNIT-7).
     /// Empty collections and null also have the field type available here.
     fn field_default(&mut self, value: &DefaultValue<'_>, field_type: &Type) -> Option<String> {
+        if !self.check_any_type(
+            field_type,
+            &value.ty,
+            matches!(value.kind, ExprKind::Literal(Value::Null)),
+            value.at,
+        ) {
+            return None;
+        }
         let empty = matches!(&value.kind, ExprKind::Sequence(entries) if entries.is_empty())
             || matches!(&value.kind, ExprKind::Pairs(entries) if entries.is_empty());
         if empty {
