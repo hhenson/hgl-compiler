@@ -101,7 +101,12 @@ impl Runs {
     }
 
     /// Each test with evals, by module and test, and its plans in the
-    /// order written, for the printed form.
+    /// order the walk of the test's statements first meets each eval,
+    /// for the printed form. That is not always the order written: the
+    /// walk meets an eval among a call's arguments before one in the
+    /// bounds of the eval around it, though the bounds are evaluated
+    /// first (EXPR-2). A target finds a plan by its place
+    /// ([`Runs::eval`]), not by this order.
     pub fn tests(&self) -> impl Iterator<Item = ((usize, usize), &[Planned])> {
         self.evals
             .iter()

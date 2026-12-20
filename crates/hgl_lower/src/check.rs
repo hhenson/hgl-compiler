@@ -26,7 +26,7 @@
 //!   statements, awaiting the graph walk, that gives a connection.
 //! * **A selection's value**: one [`selection::value`] gives is `%0`,
 //!   taken once by the run around it.
-//! * **A run's plan** ([`runs::RunPlan`], #1950): its call takes each
+//! * **A run's plan** ([`RunPlan`], #1950): its call takes each
 //!   input the plan gives exactly once, and no two plans of a test
 //!   stand at one place.
 //!
