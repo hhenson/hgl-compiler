@@ -263,12 +263,13 @@ impl<'a> BuildRequest<'a> {
             Some((path, line))
         };
         let mut unwritten = Diagnostics::new();
+        let lowered = hgl_lower::lower(program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
         let mut output = if !self.tests {
-            hgl_hgraph::transpile_production(program, &position, self.debug, &mut unwritten)
+            hgl_hgraph::transpile_production(&lowered, &position, self.debug, &mut unwritten)
         } else if self.debug {
-            hgl_hgraph::transpile_for_debugger(program, &position, &mut unwritten)
+            hgl_hgraph::transpile_for_debugger(&lowered, &position, &mut unwritten)
         } else {
-            hgl_hgraph::transpile_with_positions(program, &position, &mut unwritten)
+            hgl_hgraph::transpile_with_positions(&lowered, &position, &mut unwritten)
         };
         if self.debug {
             output

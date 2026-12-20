@@ -842,3 +842,62 @@ fn each_pack_call_has_its_own_concrete_signature() {
         ]
     );
 }
+
+/// GEN-2, FN-17: [`crate::lower`] gives the program it was given and the
+/// instances the monomorphisation pass makes under the supplied limits.
+#[test]
+fn lower_gives_the_program_and_its_instances() {
+    let program = crate::tests::program(&[(
+        "m.hgl",
+        r#"module m
+
+const fn identity<T>(value: T) -> T { return value }
+
+test calls {
+    assert identity(1) == 1
+    assert identity("a") == "a"
+}
+"#,
+    )]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert!(std::ptr::eq(lowered.program, &program));
+    let module = program.module_index("m").expect("fixture module");
+    let identity = crate::tests::declaration(&program.modules[module], "identity");
+    let alone = crate::tests::typed(&program, TEST_CALLABLE_LIMITS);
+    assert_eq!(lowered.instances.declared(module, identity).len(), 2);
+    assert_eq!(
+        lowered.instances.declared(module, identity).len(),
+        alone.declared(module, identity).len()
+    );
+}
+
+/// FN-17: [`crate::lower`] applies the limits it is given. A call that
+/// passes a function makes an instance under generous limits and none
+/// under tight ones, which decline it.
+#[test]
+fn lower_applies_the_limits_it_is_given() {
+    let program = crate::tests::program(&[(
+        "m.hgl",
+        r#"module m
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn outer(f: const fn(i64) -> i64, value: i64) -> i64 => apply(f, value)
+const fn identity(value: i64) -> i64 => value
+const fn first() -> i64 => outer(identity, 1)
+"#,
+    )]);
+    let module = program.module_index("m").expect("fixture module");
+    let outer = declaration(&program.modules[module], "outer");
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let generous = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    let lowered = crate::lower(&program, generous, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(lowered.instances.declared(module, outer).len(), 1);
+    let lowered = crate::lower(&program, TEST_CALLABLE_LIMITS, &mut diagnostics);
+    assert!(lowered.instances.declared(module, outer).is_empty());
+}
