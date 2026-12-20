@@ -7,13 +7,13 @@
 
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
+use super::super::operators::{BinaryOperator, UnaryOperator};
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::terms::{
     Aggregate, Arm, CollectionMode, CoreName, Head, Input, IterationKind, Literal, Match, NameKey,
     Operand, Policy, Predicate, Primitive, ReadMode, Role, Term, Use,
 };
 use super::{Kids, Lower, tokens};
-use crate::hir::{BinaryOperator, UnaryOperator};
 
 /// True for a node kind that is a type.
 pub(super) fn is_type(kind: SyntaxKind) -> bool {
