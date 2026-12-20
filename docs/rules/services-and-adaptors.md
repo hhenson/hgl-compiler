@@ -250,7 +250,7 @@ analyser: planned
 
 analyser: planned
 
-- Enforces whole-value crossing on `request`, `subscribe` keys and `channel` transfers.
+- Enforces whole-value crossing on `request`, `subscribe` keys and `channel` sends; an arrival may be partial.
 
 ## SVC-37
 

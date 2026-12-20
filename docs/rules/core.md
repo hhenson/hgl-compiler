@@ -1851,7 +1851,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Retains one connection per parameterized channel holding the last value sent.
+- Retains a separate last-sent connection per instance of a channel with a parameter.
 
 ## CSVC-34
 
