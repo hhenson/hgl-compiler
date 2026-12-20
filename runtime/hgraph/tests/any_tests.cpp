@@ -2,6 +2,7 @@
 #include <hglrt/any.h>
 #include <hglrt/collections.h>
 #include <hglrt/failure.h>
+#include <hglrt/parent_order.h>
 
 #include <doctest/doctest.h>
 
