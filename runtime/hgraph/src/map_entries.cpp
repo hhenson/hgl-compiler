@@ -39,6 +39,11 @@ void withdraw(const hgraph::TSOutputView& target) {
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
     const auto output = target.as_window();
+    // A sampled collection can leave a gap at a formerly live position.
+    // SDK reconciliation invalidates that position but retains its ring.
+    if (!output.empty()) {
+        window_invalidate(output);
+    }
     if (source.size() > 1) {
         hgraph::TSCheckpointImage history;
         history.schema = target.schema();
@@ -52,6 +57,26 @@ void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputV
         hgraph::restore_ts_checkpoint(target.data_view(), history);
     }
     output.begin_mutation(target.evaluation_time()).push(source.delta_value());
+}
+
+// TYPE-16, MAP-10. Membership changes include keys with no valid value.
+// Only the modified entries need their window histories updated.
+void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto input = source.as_dict();
+    const auto output = target.as_dict();
+    const auto now = target.evaluation_time();
+    auto mutation = output.begin_mutation(now);
+    for (const auto key : input.removed_keys()) {
+        if (output.contains(key) && !input.contains(key)) {
+            static_cast<void>(mutation.erase(key));
+        }
+    }
+    for (const auto key : input.added_keys()) {
+        static_cast<void>(mutation.at(key));
+    }
+    for (const auto& [key, child] : input.modified_items()) {
+        forward_map_entry({target.output(), mutation.at(key), now}, child);
+    }
 }
 
 } // namespace
@@ -115,17 +140,23 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         hgraph::forward_delta(target, source);
     } else if (!target.valid() || source.delta_is_sampled_rebind()) {
         publish_map_entry(target, source);
-    } else if (fixed_children(target)) {
-        // CTRL-2, TYPE-11. A field or fixed position can change binding
-        // independently while its siblings continue to take arrivals.
-        for (std::size_t i = 0; i < source.data_view().indexed_child_count(); ++i) {
+    } else if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
+        hgraph::forward_delta(target, source);
+    } else if (target.schema()->kind == hgraph::TSTypeKind::TSD) {
+        forward_dictionary(target, source);
+    } else {
+        // CTRL-2, TYPE-11, TYPE-16c. A field or position can rebind or
+        // withdraw in place while its siblings continue to take arrivals.
+        const auto size = source.data_view().indexed_child_count();
+        if (target.schema()->is_unbounded_tsl() && size != target.data_view().indexed_child_count()) {
+            target.as_list().resize(size);
+        }
+        for (std::size_t i = 0; i < size; ++i) {
             const auto child = source.indexed_child_at(i);
             if (!child.valid() || child.modified() || child.delta_is_sampled_rebind()) {
                 forward_map_entry(target.indexed_child_at(i), child);
             }
         }
-    } else {
-        hgraph::forward_delta(target, source);
     }
 }
 

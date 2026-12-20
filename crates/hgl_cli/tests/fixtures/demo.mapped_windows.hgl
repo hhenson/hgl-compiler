@@ -186,3 +186,57 @@ test forwarded_position_starts_again {
         [1], [1, 2], _, [3], _, [4],
     ]
 }
+
+# TYPE-16c, END-4, END-9, MAP-10. The sibling keeps the growing list
+# valid while position zero withdraws, first at capacity and then below it.
+fn make_growing(x: i64) -> list<rolling_window<i64, 2, 1>> {
+    when {
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>>>(removed: [0]) }
+        return delta<list<rolling_window<i64, 2, 1>>>(updated: {0: x, 1: 9})
+    }
+}
+
+fn pass(member: i64, values: list<rolling_window<i64, 2, 1>>) -> list<rolling_window<i64, 2, 1>> => values
+
+fn first_position(d: list<list<rolling_window<i64, 2, 1>>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[0][0]) { return d[0][0] }
+        return []
+    }
+}
+
+fn positional(items: list<i64>, x: i64) -> list<i64> => first_position(map(pass, items, make_growing(x)))
+
+test growing_position_starts_again {
+    assert eval positional(items: [[7]], x: [1, 2, 0, 3, 0, 4]) == [[1], [1, 2], [], [3], [], [4]]
+}
+
+# TYPE-16c, END-4. An inner fixed position can withdraw without
+# withdrawing the containing element of the growing list.
+fn rows(x: i64) -> list<list<rolling_window<i64, 2, 1>, 2>> {
+    when {
+        if x == 0 {
+            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
+                0: delta<list<rolling_window<i64, 2, 1>, 2>>(removed: [0]),
+            })
+        }
+        return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
+            0: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x, 1: 9}),
+        })
+    }
+}
+
+fn pass_rows(member: i64, values: list<list<rolling_window<i64, 2, 1>, 2>>) -> list<list<rolling_window<i64, 2, 1>, 2>> => values
+
+fn first_cell(d: list<list<list<rolling_window<i64, 2, 1>, 2>>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[0][0][0]) { return d[0][0][0] }
+        return []
+    }
+}
+
+fn nested_positions(items: list<i64>, x: i64) -> list<i64> => first_cell(map(pass_rows, items, rows(x)))
+
+test nested_position_starts_again {
+    assert eval nested_positions(items: [[7]], x: [1, 2, 0, 3]) == [[1], [1, 2], [], [3]]
+}

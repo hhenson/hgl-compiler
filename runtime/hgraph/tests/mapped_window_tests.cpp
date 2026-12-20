@@ -99,6 +99,55 @@ TEST_CASE("a forwarded fixed result discards its windows on withdrawal (END-4, E
     CHECK(snapshots == std::vector<list<i64>>{{1}, {-1}, {1, 2}, {-1, -2}, {3}, {-3}});
 }
 
+using Rows = hgraph::TSD<i64, Fixed>;
+
+struct RowTicks {
+    static constexpr auto name = "test::row_ticks";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<Rows> out) {
+        if (tick.value() < 0) {
+            static_cast<void>(out.erase(1));
+        } else if (tick.value() == 0) {
+            hglrt::window_invalidate(out[1][0]);
+        } else {
+            out[1][0].push(tick.value());
+            out[1][1].push(9);
+        }
+    }
+};
+
+struct ObserveRows {
+    static constexpr auto name = "test::observe_rows";
+
+    static void eval(hgraph::In<"rows", Rows> rows) {
+        if (!rows.contains(1)) {
+            CHECK(rows.structure_modified());
+            snapshots.emplace_back();
+            return;
+        }
+        const auto row = rows[1];
+        REQUIRE(row[1].valid());
+        if (row[0].valid()) {
+            snapshots.push_back(hglrt::window_value(row[0]));
+            REQUIRE_FALSE(snapshots.back().empty());
+            CHECK(hglrt::fn_delta_value(row[0]) == snapshots.back().back());
+        } else {
+            CHECK_FALSE(row[1].modified());
+            snapshots.emplace_back();
+        }
+    }
+};
+
+TEST_CASE("a forwarded dictionary distinguishes position withdrawal from key removal (END-4, MAP-10)") {
+    snapshots.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto rows = hgraph::wire<RowTicks>(wiring, replayed(wiring, Dense<i64>{1, 2, 0, 3, -1, 4}));
+        auto copy = hgraph::wire<hglrt::keyed_detail::MapChildForward<Rows>>(wiring, rows.as<Rows>());
+        hgraph::wire<ObserveRows>(wiring, copy.as<Rows>());
+    });
+    CHECK(snapshots == std::vector<list<i64>>{{1}, {1, 2}, {}, {3}, {}, {4}});
+}
+
 using Growing = hgraph::TSL<Window>;
 
 struct Positions {
@@ -108,12 +157,18 @@ struct Positions {
         if (!out.valid()) {
             out.resize(1);
         }
-        out[0].push(tick.value());
+        if (tick.value() == 0) {
+            out.resize(2);
+            hglrt::window_invalidate(out[0]);
+            out[1].push(9);
+        } else {
+            out[0].push(tick.value());
+        }
     }
 };
 
-// CTRL-2. Only the growing list changes its binding. Its window still
-// has a real arrival at the producer on each of the two sample cycles.
+// CTRL-2. Only the growing list changes its binding. The new list
+// may hold a coincident arrival or a gap at the old position.
 struct SelectPositions {
     static constexpr auto name = "test::select_positions";
 
@@ -129,23 +184,36 @@ struct ObservePositions {
     static constexpr auto name = "test::observe_positions";
 
     static void eval(hgraph::In<"values", Growing> values) {
-        REQUIRE(values.size() == 1);
+        if (values.size() == 2) {
+            REQUIRE(values[1].valid());
+        } else {
+            REQUIRE(values.size() == 1);
+        }
+        if (!values[0].valid()) {
+            snapshots.emplace_back();
+            return;
+        }
         snapshots.push_back(hglrt::window_value(values[0]));
         CHECK(hglrt::has_delta(values[0]) == (snapshots.size() == 3));
     }
 };
 
-TEST_CASE("a forwarded growing list samples every window on rebind (TYPE-11, CTRL-2, END-3)") {
+std::vector<list<i64>> switch_positions(const Dense<i64>& ticks) {
     snapshots.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
         auto left = hgraph::wire<Positions>(wiring, replayed(wiring, Dense<i64>{10}));
-        auto right = hgraph::wire<Positions>(wiring, replayed(wiring, Dense<i64>{20, 40, 50}));
+        auto right = hgraph::wire<Positions>(wiring, replayed(wiring, ticks));
         auto choice = hgraph::wire<SelectPositions>(wiring, replayed(wiring, Dense<i64>{1, 2}),
                                                      left.as<Growing>(), right.as<Growing>());
         auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<Growing>());
         hgraph::wire<ObservePositions>(wiring, copy);
     });
-    CHECK(snapshots == std::vector<list<i64>>{{10}, {20, 40}, {20, 40, 50}});
+    return snapshots;
+}
+
+TEST_CASE("a forwarded growing list samples every window on rebind (TYPE-11, CTRL-2, END-3)") {
+    CHECK(switch_positions(Dense<i64>{20, 40, 50}) == std::vector<list<i64>>{{10}, {20, 40}, {20, 40, 50}});
+    CHECK(switch_positions(Dense<i64>{20, 0, 50}) == std::vector<list<i64>>{{10}, {}, {50}});
 }
 
 using Mixed = hgraph::TSB<"Mixed", hgraph::Field<"outside", Window>, hgraph::Field<"own", Window>,

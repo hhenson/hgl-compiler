@@ -170,7 +170,7 @@ struct publisher<S> {
 /// and lets a same-cycle push carry its own delta. Replacing with an empty
 /// sample would mark that push as part of a sample too (TYPE-11).
 inline void window_invalidate(const hgraph::TSWOutputView& window) {
-    if (!window.valid()) {
+    if (!window.valid() && window.empty()) {
         return;
     }
     const auto now = window.evaluation_time();
