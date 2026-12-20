@@ -451,34 +451,35 @@ fn locate(directory: &Path, address: &str) -> String {
     }
 }
 
-/// `path` with a verbatim Windows prefix (`\\?\C:` or `\\?\UNC\server\share`)
-/// converted to its ordinary spelling and `.` components dropped. `..` is kept
-/// so a link earlier in the path is not bypassed, matching `file_length.rs`.
+/// Convert only a verbatim Windows disk or UNC prefix (`\\?\C:` or
+/// `\\?\UNC\server\share`) to its ordinary spelling, preserving the rest of the
+/// joined path as written so git sees `./`, trailing `/`, and `..` unchanged.
 fn plain_path(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::Prefix(prefix) => plain.push(plain_prefix(prefix)),
-            Component::CurDir => {}
-            other => plain.push(other.as_os_str()),
-        }
-    }
-    plain
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return path.to_path_buf();
+    };
+    let Some(mut plain) = plain_prefix(prefix) else {
+        return path.to_path_buf();
+    };
+    // Append the raw remainder via `OsString` so `PathBuf::push` does not insert a separator.
+    plain.push(parts.as_path());
+    PathBuf::from(plain)
 }
 
-/// The non-verbatim spelling of a Windows path prefix. Other prefixes, and all
-/// components on other platforms, stay as written.
-fn plain_prefix(prefix: PrefixComponent<'_>) -> OsString {
+/// The ordinary spelling of a verbatim Windows disk or UNC prefix, or `None`
+/// when `prefix` is already ordinary or has no ordinary form.
+fn plain_prefix(prefix: PrefixComponent<'_>) -> Option<OsString> {
     match prefix.kind() {
-        Prefix::VerbatimDisk(disk) => OsString::from(format!("{}:", char::from(disk))),
+        Prefix::VerbatimDisk(disk) => Some(OsString::from(format!("{}:", char::from(disk)))),
         Prefix::VerbatimUNC(server, share) => {
             let mut unc = OsString::from(r"\\");
             unc.push(server);
             unc.push(r"\");
             unc.push(share);
-            unc
+            Some(unc)
         }
-        _ => prefix.as_os_str().to_owned(),
+        _ => None,
     }
 }
 
@@ -752,7 +753,14 @@ mod tests {
             locate(dir, "git@example.com:team/pricing"),
             "git@example.com:team/pricing"
         );
-        assert_eq!(Path::new(&locate(dir, "./pricing")), dir.join("pricing"));
+        // Compare strings, not `Path`: `Path` equality ignores `.` and trailing `/`.
+        for address in ["./pricing", "rates/"] {
+            assert_eq!(
+                locate(dir, address),
+                dir.join(address).display().to_string(),
+                "{address}"
+            );
+        }
     }
 
     /// hgl-compiler#2039: `find_manifest` canonicalizes to a verbatim `\\?\`
@@ -765,6 +773,10 @@ mod tests {
         assert_eq!(locate(project, "./rates"), r"C:\work\project\rates");
         assert_eq!(locate(project, "../rates"), r"C:\work\rates");
         assert_eq!(locate(project, r"\\?\C:\libs\rates"), r"C:\libs\rates");
+        assert_eq!(
+            locate(project, r"\\?\C:\libs\.\rates\"),
+            r"C:\libs\.\rates\"
+        );
         assert_eq!(
             locate(Path::new(r"\\?\UNC\server\share\project"), "../rates"),
             r"\\server\share\rates"
