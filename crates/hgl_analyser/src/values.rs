@@ -44,13 +44,13 @@ use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, ReportedPart,
     Role,
 };
+pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use anonymous::Anonymous;
 use control::label;
 use env::{BodyKind, Env, InstanceInputs};
 use selection::Candidate;
-pub(crate) use tables::InstanceSites;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
@@ -130,7 +130,7 @@ mod lifting;
 mod members;
 mod operands;
 mod written;
-pub(crate) use operands::ReadSources;
+pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
