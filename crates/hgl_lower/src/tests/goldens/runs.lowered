@@ -589,7 +589,13 @@ run @0:643..672 simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:663..664, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:663..664,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -597,7 +603,13 @@ run @0:643..672 simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(3)), ty: Scalar(I64), at: @0:669..670, category: Value },
+              Expr {
+                kind: Literal(Int(3)),
+                ty: Scalar(I64),
+                at: @0:669..670,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -617,7 +629,13 @@ run @0:643..672 simulation
           }
         [1] default:
           DefaultExpr {
-            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            value: Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:137..138,
+              category: Value,
+              widened: false,
+            },
             locals: [],
           }
   record i64 core.record`i64`
@@ -632,13 +650,26 @@ run @0:697..725 simulation
               Expr {
                 kind: Sequence(
                   [
-                    Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:718..719, category: Value },
-                    Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:721..722, category: Value },
+                    Expr {
+                      kind: Literal(Int(1)),
+                      ty: Scalar(I64),
+                      at: @0:718..719,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(2)),
+                      ty: Scalar(I64),
+                      at: @0:721..722,
+                      category: Value,
+                      widened: false,
+                    },
                   ],
                 ),
                 ty: List { element: Scalar(I64), size: None },
                 at: @0:717..723,
                 category: Value,
+                widened: false,
               },
             ),
             publication: Whole,
@@ -667,14 +698,26 @@ run @0:858..884 simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:878..879, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:878..879,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:881..882, category: Value },
+              Expr {
+                kind: Literal(Int(2)),
+                ty: Scalar(I64),
+                at: @0:881..882,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -694,7 +737,13 @@ run @0:858..884 simulation
           }
         [1] default:
           DefaultExpr {
-            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            value: Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:137..138,
+              category: Value,
+              widened: false,
+            },
             locals: [],
           }
   record i64 core.record`i64`
@@ -707,6 +756,7 @@ run @0:896..920 simulation
           ty: Trace { cell: Scalar(I64), style: Some(Dense) },
           at: @0:915..919,
           category: Value,
+          widened: false,
         }
   run -> %0
     %0: i64 = call m.scaled [0] (p0@0 in#0, p1 default p1 [1] const i64 @0:123..129) @0:896..920
@@ -723,7 +773,13 @@ run @0:896..920 simulation
           }
         [1] default:
           DefaultExpr {
-            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            value: Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:137..138,
+              category: Value,
+              widened: false,
+            },
             locals: [],
           }
   record i64 core.record`i64`
@@ -760,6 +816,7 @@ run @0:942..985 sequenced simulation
                                 ty: Scalar(I64),
                                 at: @0:981..982,
                                 category: Value,
+                                widened: false,
                               },
                             ),
                             publication: Whole,
@@ -769,6 +826,7 @@ run @0:942..985 sequenced simulation
                       ty: Trace { cell: Scalar(I64), style: Some(Dense) },
                       at: @0:980..983,
                       category: Value,
+                      widened: false,
                     },
                   },
                 ],
@@ -780,6 +838,7 @@ run @0:942..985 sequenced simulation
               ty: Scalar(I64),
               at: @0:961..984,
               category: Connection,
+              widened: false,
             },
             config: [],
             inherited: None,
@@ -788,11 +847,18 @@ run @0:942..985 sequenced simulation
           ty: Trace { cell: Scalar(I64), style: Some(Dense) },
           at: @0:961..984,
           category: Value,
+          widened: false,
         }
   in#1 = held i64 default p1 [0]
       [0] default:
         DefaultExpr {
-          value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+          value: Expr {
+            kind: Literal(Int(2)),
+            ty: Scalar(I64),
+            at: @0:137..138,
+            category: Value,
+            widened: false,
+          },
           locals: [],
         }
   run -> %0
@@ -817,7 +883,13 @@ run @0:961..984 simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:981..982, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:981..982,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -837,7 +909,13 @@ run @0:961..984 simulation
           }
         [1] default:
           DefaultExpr {
-            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            value: Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:137..138,
+              category: Value,
+              widened: false,
+            },
             locals: [],
           }
   record i64 core.record`i64`
@@ -850,7 +928,13 @@ run @0:1080..1103 sequenced simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1100..1101, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:1100..1101,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -880,6 +964,7 @@ run @0:1080..1103 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:414..415,
                     category: Value,
+                    widened: false,
                   },
                 },
                 Argument {
@@ -890,6 +975,7 @@ run @0:1080..1103 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:418..419,
                     category: Value,
+                    widened: false,
                   },
                 },
               ],
@@ -901,6 +987,7 @@ run @0:1080..1103 sequenced simulation
             ty: Scalar(I64),
             at: @0:414..419,
             category: Value,
+            widened: false,
           },
           locals: [],
         }
@@ -953,6 +1040,7 @@ run @0:1080..1103 sequenced simulation
                             ty: Scalar(I64),
                             at: @0:1099..1102,
                             category: Value,
+                            widened: false,
                           },
                         },
                         Argument {
@@ -963,6 +1051,7 @@ run @0:1080..1103 sequenced simulation
                             ty: Scalar(I64),
                             at: @0:1080..1103,
                             category: Value,
+                            widened: false,
                           },
                         },
                       ],
@@ -974,6 +1063,7 @@ run @0:1080..1103 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:1080..1103,
                     category: Value,
+                    widened: false,
                   },
                 ),
                 at: @0:1080..1103,
@@ -989,14 +1079,26 @@ run @0:1115..1141 simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1135..1136, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:1135..1136,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(7)), ty: Scalar(I64), at: @0:1138..1139, category: Value },
+              Expr {
+                kind: Literal(Int(7)),
+                ty: Scalar(I64),
+                at: @0:1138..1139,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -1041,6 +1143,7 @@ run @0:1298..1362 sequenced simulation
                   ty: Scalar(Duration),
                   at: @0:1311..1314,
                   category: Value,
+                  widened: false,
                 },
               },
               Argument {
@@ -1068,6 +1171,7 @@ run @0:1298..1362 sequenced simulation
                           ty: Scalar(I64),
                           at: @0:1318..1319,
                           category: Value,
+                          widened: false,
                         },
                       },
                       Argument {
@@ -1078,6 +1182,7 @@ run @0:1298..1362 sequenced simulation
                           ty: Scalar(I64),
                           at: @0:1322..1323,
                           category: Value,
+                          widened: false,
                         },
                       },
                     ],
@@ -1089,6 +1194,7 @@ run @0:1298..1362 sequenced simulation
                   ty: Scalar(I64),
                   at: @0:1318..1323,
                   category: Value,
+                  widened: false,
                 },
               },
             ],
@@ -1100,6 +1206,7 @@ run @0:1298..1362 sequenced simulation
           ty: Scalar(Duration),
           at: @0:1311..1324,
           category: Value,
+          widened: true,
         }
   in#0 = replay i64 core.replay`i64` cells [0] @0:1340..1346
       [0] cells:
@@ -1107,14 +1214,26 @@ run @0:1298..1362 sequenced simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1341..1342, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:1341..1342,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:1344..1345, category: Value },
+              Expr {
+                kind: Literal(Int(2)),
+                ty: Scalar(I64),
+                at: @0:1344..1345,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -1138,7 +1257,13 @@ run @0:1298..1362 sequenced simulation
               Argument {
                 parameter: Some(0),
                 pack: None,
-                value: Expr { kind: Local(0), ty: Scalar(I64), at: @0:1356..1357, category: Value },
+                value: Expr {
+                  kind: Local(0),
+                  ty: Scalar(I64),
+                  at: @0:1356..1357,
+                  category: Value,
+                  widened: false,
+                },
               },
               Argument {
                 parameter: Some(1),
@@ -1148,6 +1273,7 @@ run @0:1298..1362 sequenced simulation
                   ty: Scalar(I64),
                   at: @0:1360..1361,
                   category: Value,
+                  widened: false,
                 },
               },
             ],
@@ -1159,6 +1285,7 @@ run @0:1298..1362 sequenced simulation
           ty: Scalar(I64),
           at: @0:1356..1361,
           category: Value,
+          widened: false,
         }
   run -> %0
     %0: i64 = call m.scaled [0] (p0@0 in#0, p1@1 in#1 const i64 @0:123..129) sequenced @0:1298..1362
@@ -1199,6 +1326,7 @@ run @0:1384..1430 sequenced simulation
                   ty: Scalar(Duration),
                   at: @0:1397..1400,
                   category: Value,
+                  widened: false,
                 },
               },
               Argument {
@@ -1226,6 +1354,7 @@ run @0:1384..1430 sequenced simulation
                           ty: Scalar(I64),
                           at: @0:1404..1405,
                           category: Value,
+                          widened: false,
                         },
                       },
                       Argument {
@@ -1236,6 +1365,7 @@ run @0:1384..1430 sequenced simulation
                           ty: Scalar(I64),
                           at: @0:1408..1409,
                           category: Value,
+                          widened: false,
                         },
                       },
                     ],
@@ -1247,6 +1377,7 @@ run @0:1384..1430 sequenced simulation
                   ty: Scalar(I64),
                   at: @0:1404..1409,
                   category: Value,
+                  widened: false,
                 },
               },
             ],
@@ -1258,6 +1389,7 @@ run @0:1384..1430 sequenced simulation
           ty: Scalar(Duration),
           at: @0:1397..1410,
           category: Value,
+          widened: true,
         }
   in#0 = replay i64 core.replay`i64` cells [0] @0:1426..1429
       [0] cells:
@@ -1265,7 +1397,13 @@ run @0:1384..1430 sequenced simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1427..1428, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:1427..1428,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -1295,6 +1433,7 @@ run @0:1384..1430 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:414..415,
                     category: Value,
+                    widened: false,
                   },
                 },
                 Argument {
@@ -1305,6 +1444,7 @@ run @0:1384..1430 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:418..419,
                     category: Value,
+                    widened: false,
                   },
                 },
               ],
@@ -1316,6 +1456,7 @@ run @0:1384..1430 sequenced simulation
             ty: Scalar(I64),
             at: @0:414..419,
             category: Value,
+            widened: false,
           },
           locals: [],
         }
@@ -1368,6 +1509,7 @@ run @0:1384..1430 sequenced simulation
                             ty: Scalar(I64),
                             at: @0:1426..1429,
                             category: Value,
+                            widened: false,
                           },
                         },
                         Argument {
@@ -1378,6 +1520,7 @@ run @0:1384..1430 sequenced simulation
                             ty: Scalar(I64),
                             at: @0:1384..1430,
                             category: Value,
+                            widened: false,
                           },
                         },
                       ],
@@ -1389,6 +1532,7 @@ run @0:1384..1430 sequenced simulation
                     ty: Scalar(I64),
                     at: @0:1384..1430,
                     category: Value,
+                    widened: false,
                   },
                 ),
                 at: @0:1384..1430,
@@ -1400,21 +1544,39 @@ run @0:1384..1430 sequenced simulation
 run @0:1596..1635 simulation
   bounds length=value [0] inherited run_config#0
       [0] value:
-        Expr { kind: Literal(Duration(2)), ty: Scalar(Duration), at: @0:1609..1612, category: Value }
+        Expr {
+          kind: Literal(Duration(2)),
+          ty: Scalar(Duration),
+          at: @0:1609..1612,
+          category: Value,
+          widened: true,
+        }
   in#0 = replay i64 core.replay`i64` cells [0] @0:1628..1634
       [0] cells:
         [
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(1)), ty: Scalar(I64), at: @0:1629..1630, category: Value },
+              Expr {
+                kind: Literal(Int(1)),
+                ty: Scalar(I64),
+                at: @0:1629..1630,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:1632..1633, category: Value },
+              Expr {
+                kind: Literal(Int(2)),
+                ty: Scalar(I64),
+                at: @0:1632..1633,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
@@ -1434,7 +1596,13 @@ run @0:1596..1635 simulation
           }
         [1] default:
           DefaultExpr {
-            value: Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:137..138, category: Value },
+            value: Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:137..138,
+              category: Value,
+              widened: false,
+            },
             locals: [],
           }
   record i64 core.record`i64`

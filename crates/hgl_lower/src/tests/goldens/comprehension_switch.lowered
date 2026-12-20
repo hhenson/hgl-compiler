@@ -550,13 +550,26 @@ run @0:676..732 sequenced simulation
               Expr {
                 kind: Sequence(
                   [
-                    Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:692..693, category: Value },
-                    Expr { kind: Literal(Int(4)), ty: Scalar(I64), at: @0:695..696, category: Value },
+                    Expr {
+                      kind: Literal(Int(2)),
+                      ty: Scalar(I64),
+                      at: @0:692..693,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(4)),
+                      ty: Scalar(I64),
+                      at: @0:695..696,
+                      category: Value,
+                      widened: false,
+                    },
                   ],
                 ),
                 ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
                 at: @0:691..697,
                 category: Value,
+                widened: false,
               },
             ),
             publication: Whole,
@@ -567,13 +580,26 @@ run @0:676..732 sequenced simulation
               Expr {
                 kind: Sequence(
                   [
-                    Expr { kind: Literal(Int(6)), ty: Scalar(I64), at: @0:700..701, category: Value },
-                    Expr { kind: Literal(Int(8)), ty: Scalar(I64), at: @0:703..704, category: Value },
+                    Expr {
+                      kind: Literal(Int(6)),
+                      ty: Scalar(I64),
+                      at: @0:700..701,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(8)),
+                      ty: Scalar(I64),
+                      at: @0:703..704,
+                      category: Value,
+                      widened: false,
+                    },
                   ],
                 ),
                 ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
                 at: @0:699..705,
                 category: Value,
+                widened: false,
               },
             ),
             publication: Whole,
@@ -585,21 +611,39 @@ run @0:676..732 sequenced simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Bool(true)), ty: Scalar(Bool), at: @0:709..713, category: Value },
+              Expr {
+                kind: Literal(Bool(true)),
+                ty: Scalar(Bool),
+                at: @0:709..713,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Bool(false)), ty: Scalar(Bool), at: @0:715..720, category: Value },
+              Expr {
+                kind: Literal(Bool(false)),
+                ty: Scalar(Bool),
+                at: @0:715..720,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
         ]
   in#2 = held i64 value [0]
       [0] value:
-        Expr { kind: Literal(Int(0)), ty: Scalar(I64), at: @0:730..731, category: Value }
+        Expr {
+          kind: Literal(Int(0)),
+          ty: Scalar(I64),
+          at: @0:730..731,
+          category: Value,
+          widened: false,
+        }
   run -> %0
     %0: list<i64, 2> = call m.selected [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2 const i64 @0:198..203) sequenced @0:676..732
         [0] callee:
@@ -625,13 +669,26 @@ run @0:764..827 sequenced simulation
               Expr {
                 kind: Sequence(
                   [
-                    Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:787..788, category: Value },
-                    Expr { kind: Literal(Int(4)), ty: Scalar(I64), at: @0:790..791, category: Value },
+                    Expr {
+                      kind: Literal(Int(2)),
+                      ty: Scalar(I64),
+                      at: @0:787..788,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(4)),
+                      ty: Scalar(I64),
+                      at: @0:790..791,
+                      category: Value,
+                      widened: false,
+                    },
                   ],
                 ),
                 ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
                 at: @0:786..792,
                 category: Value,
+                widened: false,
               },
             ),
             publication: Whole,
@@ -642,13 +699,26 @@ run @0:764..827 sequenced simulation
               Expr {
                 kind: Sequence(
                   [
-                    Expr { kind: Literal(Int(6)), ty: Scalar(I64), at: @0:795..796, category: Value },
-                    Expr { kind: Literal(Int(8)), ty: Scalar(I64), at: @0:798..799, category: Value },
+                    Expr {
+                      kind: Literal(Int(6)),
+                      ty: Scalar(I64),
+                      at: @0:795..796,
+                      category: Value,
+                      widened: false,
+                    },
+                    Expr {
+                      kind: Literal(Int(8)),
+                      ty: Scalar(I64),
+                      at: @0:798..799,
+                      category: Value,
+                      widened: false,
+                    },
                   ],
                 ),
                 ty: List { element: Scalar(I64), size: Some(Constant { text: "2", value: Int(2) }) },
                 at: @0:794..800,
                 category: Value,
+                widened: false,
               },
             ),
             publication: Whole,
@@ -660,21 +730,39 @@ run @0:764..827 sequenced simulation
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Bool(true)), ty: Scalar(Bool), at: @0:804..808, category: Value },
+              Expr {
+                kind: Literal(Bool(true)),
+                ty: Scalar(Bool),
+                at: @0:804..808,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
           Cell {
             time: None,
             value: Some(
-              Expr { kind: Literal(Bool(false)), ty: Scalar(Bool), at: @0:810..815, category: Value },
+              Expr {
+                kind: Literal(Bool(false)),
+                ty: Scalar(Bool),
+                at: @0:810..815,
+                category: Value,
+                widened: false,
+              },
             ),
             publication: Whole,
           },
         ]
   in#2 = held i64 value [0]
       [0] value:
-        Expr { kind: Literal(Int(0)), ty: Scalar(I64), at: @0:825..826, category: Value }
+        Expr {
+          kind: Literal(Int(0)),
+          ty: Scalar(I64),
+          at: @0:825..826,
+          category: Value,
+          widened: false,
+        }
   run -> %0
     %0: list<i64, 2> = call m.nested_selected [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2 const i64 @0:410..415) sequenced @0:764..827
         [0] callee:
