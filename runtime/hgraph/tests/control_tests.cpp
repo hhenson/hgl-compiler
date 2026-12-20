@@ -14,6 +14,12 @@
 #include <utility>
 #include <vector>
 
+/// Fails during deferred child composition as generated code on an HGL line does.
+void fails_while_building_child();
+
+/// Raises a retained error that already carries an original context.
+void raises_retained_in_child(const hglrt::error& retained);
+
 namespace {
 
 using hglrt::i64;
@@ -91,12 +97,6 @@ std::optional<hgraph::SwitchBranchGraph> deferred_forwarding(hgraph::Wiring&) {
     return branch;
 }
 
-/// Fails during deferred child composition as generated code on an HGL line does.
-void fails_while_building_child();
-
-/// Raises a retained error that already carries an original context.
-void raises_retained_in_child(const hglrt::error& retained);
-
 struct StopTracker {
     bool started = false;
     bool stopped = false;
@@ -106,12 +106,13 @@ StopTracker* active_tracker = nullptr;
 
 struct TrackedLifecycle {
     static constexpr auto name = "test::tracked_lifecycle";
-    static void start() {
+    static void start(hgraph::DateTime) {
         if (active_tracker != nullptr) {
             active_tracker->started = true;
         }
     }
-    static void stop() {
+    static void eval(hgraph::DateTime) {}
+    static void stop(hgraph::DateTime) {
         if (active_tracker != nullptr) {
             active_tracker->stopped = true;
         }
