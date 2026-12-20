@@ -14,7 +14,7 @@ parser: partial
 
 - Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
-- Left: `publish` (#2009), and the shapes of items 1 to 5 and 8 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
+- Left: `publish` and item 8 (one parameter, no result; #2009); the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
 
 analyser: planned
 
