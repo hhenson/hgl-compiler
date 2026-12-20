@@ -374,12 +374,13 @@ impl Emitter<'_> {
                         }
                     }
                     None => {
+                        let updated_ref = printer.last_ref.take();
                         text.push_str(&format!("{indent}{name} = {port};\n"));
                         // CTRL-14, TIME-10, FN-16: update the variable's
                         // reference route on rebinding so a later `ref` reader
                         // never keeps observing the previous endpoint.
                         if let Some(ref_var) = scope.ref_ports.get(&local) {
-                            let updated = printer.last_ref.as_deref().unwrap_or(&name);
+                            let updated = updated_ref.as_deref().unwrap_or(&name);
                             text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
                         }
                     }

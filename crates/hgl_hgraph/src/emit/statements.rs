@@ -121,11 +121,11 @@ impl<'b> Scope<'b> {
     }
 
     /// A child scope over the same body, sharing `parent`'s precomputed
-    /// duplicate-name flags in O(1).
+    /// duplicate-name flags in O(1). Child `compose` functions cannot access
+    /// enclosing reference-route parameters, so `ref_ports` starts empty
+    /// (CTRL-2).
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
-        let mut child = Self::with_names(program, parent.body, parent.local_names.clone());
-        child.ref_ports = parent.ref_ports.clone();
-        child
+        Self::with_names(program, parent.body, parent.local_names.clone())
     }
 
     /// The C++ identifier of local binding `id` in this body (UNIT-10, UNIT-12).

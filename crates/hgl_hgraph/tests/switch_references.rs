@@ -293,6 +293,48 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { presence_pair(probe, p) } else { read_ord(probe, p.left) }\n",
         "}\n",
         "\n",
+        "fn nested_alias_value_only(open: bool, show: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open {\n",
+        "        presence_pair(probe, p)\n",
+        "    } else {\n",
+        "        if show {\n",
+        "            let y = p\n",
+        "            read_ord(probe, y.left)\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn assign_dual_to_captured_var(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    var p = raw\n",
+        "    let q = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        p = q\n",
+        "        presence_pair(probe, p) || read_ord(probe, q.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn record_pair_presence(probe: i64, ref p: Pair) {\n",
+        "    inject global_state\n",
+        "    when modified(probe) { put(global_state, \"seen_pair\", valid(p)) }\n",
+        "}\n",
+        "\n",
+        "fn first_pair(a: Pair, b: Pair) -> Pair => a\n",
+        "\n",
+        "fn tap_pair(probe: i64, p: Pair) -> Pair {\n",
+        "    record_pair_presence(probe, p)\n",
+        "    return p\n",
+        "}\n",
+        "\n",
+        "fn wrap_tap_pair(probe: i64, p: Pair) -> Pair => first_pair(p, tap_pair(probe, p))\n",
+        "\n",
+        "fn wrap_tap_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        let _w = wrap_tap_pair(probe, p)\n",
+        "        read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
         "fn same_branch_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
         "    if open {\n",
         "        let a = presence_pair(probe, p)\n",
@@ -494,6 +536,29 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         direct_id_body.contains("ref_temp_")
             && direct_id_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_temp_"),
         "direct_id_pair_in_projecting_arm:\n{direct_id_body}"
+    );
+    // CTRL-2: nested child `compose` starts with empty `ref_ports`, so a
+    // value-only inner arm never reads an undeclared outer `ref_` parameter.
+    let nested_alias_body = namespace_body(&cpp, "namespace n_::nested_alias_value_only_hgl\n");
+    assert!(
+        !nested_alias_body.contains("ref_alias_"),
+        "expected value-only inner alias not to emit ref_alias_:\n{nested_alias_body}"
+    );
+    // CTRL-14, TIME-10: assigning a dual-routed local to a captured `var`
+    // mirrors and preserves the RHS reference route.
+    let assign_dual_body = namespace_body(&cpp, "namespace n_::assign_dual_to_captured_var_hgl\n");
+    assert!(
+        assign_dual_body.contains("ref_alias_")
+            && assign_dual_body.contains(" = ref_")
+            && assign_dual_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_alias_"),
+        "expected assign_dual_to_captured_var to preserve RHS ref:\n{assign_dual_body}"
+    );
+    // EXPR-2, TIME-10: pure-return check rejects a wrapper whose sibling
+    // argument has internal `ref` demand, so the wrapper receives the ref route.
+    let wrap_tap_body = namespace_body(&cpp, "namespace n_::wrap_tap_in_projecting_arm_hgl\n");
+    assert!(
+        wrap_tap_body.contains("wrap_tap_pair_hgl(wiring_, probe_hgl, ref_"),
+        "expected wrap_tap_pair_hgl to receive ref route:\n{wrap_tap_body}"
     );
     // CTRL-15: fixed-list loop and comprehension keep a value slot beside the ref slot.
     for name in ["mixed_list_ref_and_for", "mixed_list_ref_and_comprehension"] {

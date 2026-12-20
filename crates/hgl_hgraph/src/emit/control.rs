@@ -859,7 +859,7 @@ impl Emitter<'_> {
                 &schemas,
                 &ref_bindings,
                 &branch_ref_ports,
-                &switch_refs.preserved,
+                inputs,
             )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
@@ -1086,7 +1086,7 @@ impl Emitter<'_> {
         schemas: &[String],
         ref_bindings: &[(usize, String, String, String)],
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
-        preserved: &std::collections::BTreeSet<usize>,
+        inputs: &[usize],
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1165,18 +1165,12 @@ impl Emitter<'_> {
         context.owns_result = branch.body.built.on_activation();
         context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
-        for &local in preserved {
-            branch_scope.ref_ports.remove(&local);
-        }
-        for &local in &branch.declares {
-            branch_scope.ref_ports.remove(&local);
-        }
         for (&local, ref_port) in branch_ref_ports {
             branch_scope.ref_ports.insert(local, ref_port.clone());
         }
-        // Keep a mutable ref-route mirror for any connection `var` declared
-        // inside a projecting branch so reassignments from dual-routed locals
-        // preserve their reference route (CTRL-14, TIME-10, FN-16).
+        // Keep a mutable ref-route mirror for any connection `var` declared or
+        // captured inside a projecting branch so reassignments from dual-routed
+        // locals preserve their reference route (CTRL-14, TIME-10, FN-16).
         if !branch_ref_ports.is_empty() {
             for &var in &branch.declares {
                 if locals[var].kind == LocalKind::Var
@@ -1188,6 +1182,20 @@ impl Emitter<'_> {
                         "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
                     ));
                     branch_scope.ref_ports.insert(var, ref_alias);
+                }
+            }
+            for &local in inputs {
+                if locals[local].kind == LocalKind::Var
+                    && !branch_ref_ports.contains_key(&local)
+                    && !branch.declares.contains(&local)
+                    && let Some(schema) = self.temporal_schema(&locals[local].ty, locals[local].at)
+                {
+                    let port = scope.local(local);
+                    let ref_alias = names::temporary("ref_alias", self.temporary());
+                    text.push_str(&format!(
+                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias} = {port};\n"
+                    ));
+                    branch_scope.ref_ports.insert(local, ref_alias);
                 }
             }
         }

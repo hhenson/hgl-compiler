@@ -1444,264 +1444,288 @@ pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) 
     if !call.publishes.is_empty() {
         return None;
     }
-    let mut active = BTreeSet::new();
+    let mut analysis = PureReturnAnalysis::new(program, instances);
     match &call.callee {
         Callee::Anonymous(function) if !function.template.value => {
             let signature = anonymous_signature(function);
-            pure_body_return_param(
-                program,
-                instances,
+            analysis.body(
                 CalleeKey::Anonymous(std::ptr::from_ref(function) as usize),
                 &signature,
                 &function.body,
-                &mut active,
             )
         }
         _ => match (call.instance, call.callee.declaration()) {
             (Some(index), _) => {
                 let instance = instances.at(index)?;
-                if instance
-                    .expectations
-                    .as_ref()
-                    .is_some_and(|lines| !lines.lines.is_empty())
-                {
-                    return None;
-                }
-                let (module, declaration) = instance.key().declaration;
-                let phase = program.modules[module]
-                    .phases
-                    .get(declaration)
-                    .copied()
-                    .flatten();
-                if phase != Some(Phase::Graph) {
-                    return None;
-                }
-                pure_body_return_param(
-                    program,
-                    instances,
-                    CalleeKey::Instance(std::ptr::from_ref(instance) as usize),
-                    &instance.signature,
-                    &instance.body,
-                    &mut active,
-                )
+                analysis.instance(instance)
             }
-            (None, Some((module, declaration))) => {
-                pure_declared_return_param(program, instances, module, declaration, &mut active)
-            }
+            (None, Some((module, declaration))) => analysis.declared(module, declaration),
             _ => None,
         },
     }
 }
 
-fn pure_declared_return_param(
-    program: &Program,
-    instances: &Instances,
-    module: usize,
-    declaration: usize,
-    active: &mut BTreeSet<CalleeKey>,
-) -> Option<usize> {
-    let decl_module = &program.modules[module];
-    if !matches!(
-        decl_module.declarations[declaration].kind,
-        DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::Implementation(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    if decl_module
-        .expectations
-        .get(declaration)
-        .is_some_and(|lines| !lines.lines.is_empty())
-    {
-        return None;
-    }
-    if decl_module.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-        return None;
-    }
-    let Some(Detail::Callable(signature)) = decl_module.details.get(declaration) else {
-        return None;
-    };
-    let body = decl_module
-        .bodies
-        .get(declaration)
-        .and_then(Option::as_ref)?;
-    pure_body_return_param(
-        program,
-        instances,
-        CalleeKey::Declared(module, declaration),
-        signature,
-        body,
-        active,
-    )
+/// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): checks
+/// every evaluated argument of nested calls and caches completed callee
+/// summaries so shared call DAGs stay linear.
+struct PureReturnAnalysis<'a> {
+    program: &'a Program,
+    instances: &'a Instances,
+    memo: HashMap<CalleeKey, Option<usize>>,
+    active: BTreeSet<CalleeKey>,
+    cycle_hit: bool,
+    #[cfg(test)]
+    body_visits: usize,
 }
 
-fn pure_body_return_param(
-    program: &Program,
-    instances: &Instances,
-    key: CalleeKey,
-    signature: &Signature,
-    body: &Body,
-    active: &mut BTreeSet<CalleeKey>,
-) -> Option<usize> {
-    let result = signature.result.as_ref()?;
-    if !can_wrap_ref(result) || !active.insert(key) {
-        return None;
-    }
-    let mut aliases = HashMap::new();
-    for (index, param) in signature.parameters.iter().enumerate() {
-        if !param.constant && can_wrap_ref(&param.ty) {
-            aliases.insert(index, index);
+impl<'a> PureReturnAnalysis<'a> {
+    fn new(program: &'a Program, instances: &'a Instances) -> Self {
+        Self {
+            program,
+            instances,
+            memo: HashMap::new(),
+            active: BTreeSet::new(),
+            cycle_hit: false,
+            #[cfg(test)]
+            body_visits: 0,
         }
     }
-    let mut returned = None;
-    for stmt in &body.statements {
-        match stmt {
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } => {
-                let declared = body.locals.get(*local)?;
-                if declared.kind == hgl_analyser::LocalKind::Var
-                    || value.widened
-                    || is_nullable_widening(&value.ty, &declared.ty)
-                {
-                    active.remove(&key);
-                    return None;
-                }
-                let Some(param) = pure_expr_param(program, instances, value, &aliases, active)
-                else {
-                    active.remove(&key);
-                    return None;
-                };
-                aliases.insert(*local, param);
+
+    fn declared(&mut self, module: usize, declaration: usize) -> Option<usize> {
+        let decl_module = &self.program.modules[module];
+        if !matches!(
+            decl_module.declarations[declaration].kind,
+            DeclarationKind::Function(Role::Temporal)
+                | DeclarationKind::Implementation(Role::Temporal, _)
+        ) {
+            return None;
+        }
+        if decl_module
+            .expectations
+            .get(declaration)
+            .is_some_and(|lines| !lines.lines.is_empty())
+        {
+            return None;
+        }
+        if decl_module.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
+            return None;
+        }
+        let Some(Detail::Callable(signature)) = decl_module.details.get(declaration) else {
+            return None;
+        };
+        let body = decl_module
+            .bodies
+            .get(declaration)
+            .and_then(Option::as_ref)?;
+        self.body(CalleeKey::Declared(module, declaration), signature, body)
+    }
+
+    fn instance(&mut self, instance: &'a Instance) -> Option<usize> {
+        if instance
+            .expectations
+            .as_ref()
+            .is_some_and(|lines| !lines.lines.is_empty())
+        {
+            return None;
+        }
+        let (module, declaration) = instance.key().declaration;
+        if self.program.modules[module]
+            .phases
+            .get(declaration)
+            .copied()
+            .flatten()
+            != Some(Phase::Graph)
+        {
+            return None;
+        }
+        self.body(
+            CalleeKey::Instance(std::ptr::from_ref(instance) as usize),
+            &instance.signature,
+            &instance.body,
+        )
+    }
+
+    fn body(&mut self, key: CalleeKey, signature: &Signature, body: &Body) -> Option<usize> {
+        if let Some(&cached) = self.memo.get(&key) {
+            return cached;
+        }
+        if !self.active.insert(key) {
+            self.cycle_hit = true;
+            return None;
+        }
+        #[cfg(test)]
+        {
+            self.body_visits += 1;
+        }
+        let outer_cycle = self.cycle_hit;
+        self.cycle_hit = false;
+        let result = self.compute_body(signature, body);
+        self.active.remove(&key);
+        let local_cycle = self.cycle_hit;
+        self.cycle_hit |= outer_cycle;
+        if !local_cycle {
+            self.memo.insert(key, result);
+        }
+        result
+    }
+
+    fn compute_body(&mut self, signature: &Signature, body: &Body) -> Option<usize> {
+        let result = signature.result.as_ref()?;
+        if !can_wrap_ref(result) {
+            return None;
+        }
+        let mut aliases = HashMap::new();
+        for (index, param) in signature.parameters.iter().enumerate() {
+            if !param.constant && can_wrap_ref(&param.ty) {
+                aliases.insert(index, index);
             }
-            Stmt::Return {
-                value: Some(value), ..
-            } => {
-                if value.widened || is_nullable_widening(&value.ty, result) {
-                    active.remove(&key);
-                    return None;
+        }
+        let mut returned = None;
+        for stmt in &body.statements {
+            match stmt {
+                Stmt::Declare {
+                    local,
+                    value: Some(value),
+                } => {
+                    let declared = body.locals.get(*local)?;
+                    if declared.kind == hgl_analyser::LocalKind::Var
+                        || value.widened
+                        || is_nullable_widening(&value.ty, &declared.ty)
+                    {
+                        return None;
+                    }
+                    let param = self.expr_param(value, &aliases)?;
+                    aliases.insert(*local, param);
                 }
-                let Some(param) = pure_expr_param(program, instances, value, &aliases, active)
-                else {
-                    active.remove(&key);
-                    return None;
-                };
-                if returned.is_some_and(|prev| prev != param) {
-                    active.remove(&key);
-                    return None;
+                Stmt::Return {
+                    value: Some(value), ..
+                } => {
+                    if value.widened || is_nullable_widening(&value.ty, result) {
+                        return None;
+                    }
+                    let param = self.expr_param(value, &aliases)?;
+                    if returned.is_some_and(|prev| prev != param) {
+                        return None;
+                    }
+                    returned = Some(param);
                 }
-                returned = Some(param);
+                _ => return None,
+            }
+        }
+        returned
+    }
+
+    fn callee_param(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<(usize, Option<&'a Instance>, Option<Signature>)> {
+        match callee {
+            Callee::Anonymous(function) if !function.template.value => {
+                let sig = anonymous_signature(function);
+                let target = self.body(
+                    CalleeKey::Anonymous(std::ptr::from_ref(function) as usize),
+                    &sig,
+                    &function.body,
+                )?;
+                Some((target, None, Some(sig)))
             }
             _ => {
-                active.remove(&key);
-                return None;
+                let (module, declaration) = callee.declaration()?;
+                if self.instances.instanced_call(self.program, callee) {
+                    let instance = self.instances.find_call(self.program, callee, arguments)?;
+                    let target = self.instance(instance)?;
+                    Some((target, Some(instance), None))
+                } else {
+                    let target = self.declared(module, declaration)?;
+                    let sig = match self.program.modules[module].details.get(declaration) {
+                        Some(Detail::Callable(sig)) => Some(sig.clone()),
+                        _ => None,
+                    };
+                    Some((target, None, sig))
+                }
             }
         }
     }
-    active.remove(&key);
-    returned
-}
 
-fn pure_expr_param(
-    program: &Program,
-    instances: &Instances,
-    expr: &Expr,
-    aliases: &HashMap<usize, usize>,
-    active: &mut BTreeSet<CalleeKey>,
-) -> Option<usize> {
-    if expr.widened {
-        return None;
-    }
-    match &expr.kind {
-        ExprKind::Local(local) => aliases.get(local).copied(),
-        ExprKind::Block {
-            statements,
-            value: Some(tail),
-        } if statements.is_empty() => pure_expr_param(program, instances, tail, aliases, active),
-        ExprKind::Call {
-            callee,
-            arguments,
-            lifted: false,
-            text: None,
-            ..
-        } => {
-            let (target, instance, signature) = match callee {
-                Callee::Anonymous(function) if !function.template.value => {
-                    let sig = anonymous_signature(function);
-                    let target = pure_body_return_param(
-                        program,
-                        instances,
-                        CalleeKey::Anonymous(std::ptr::from_ref(function) as usize),
-                        &sig,
-                        &function.body,
-                        active,
-                    )?;
-                    (target, None, Some(sig))
-                }
-                _ => {
-                    let (module, declaration) = callee.declaration()?;
-                    if instances.instanced_call(program, callee) {
-                        let instance = instances.find_call(program, callee, arguments)?;
-                        if instance
-                            .expectations
-                            .as_ref()
-                            .is_some_and(|lines| !lines.lines.is_empty())
+    fn expr_param(&mut self, expr: &Expr, aliases: &HashMap<usize, usize>) -> Option<usize> {
+        if expr.widened {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Local(local) => aliases.get(local).copied(),
+            ExprKind::Block {
+                statements,
+                value: Some(tail),
+            } if statements.is_empty() => self.expr_param(tail, aliases),
+            ExprKind::Call {
+                callee,
+                arguments,
+                lifted: false,
+                text: None,
+                ..
+            } => {
+                let (target, instance, signature) = self.callee_param(callee, arguments)?;
+                let mut returned = None;
+                for arg in arguments {
+                    let param = instance.map_or_else(
+                        || arg.parameter.filter(|_| arg.pack.is_none()),
+                        |item| item.parameter(arg),
+                    );
+                    if param == Some(target) {
+                        let param_ty = instance
+                            .and_then(|item| item.signature.parameters.get(target))
+                            .or_else(|| {
+                                signature
+                                    .as_ref()
+                                    .and_then(|sig| sig.parameters.get(target))
+                            })
+                            .map(|p| &p.ty);
+                        if arg.value.widened
+                            || param_ty.is_some_and(|to| is_nullable_widening(&arg.value.ty, to))
                         {
                             return None;
                         }
-                        let (m, d) = instance.key().declaration;
-                        if program.modules[m].phases.get(d).copied().flatten() != Some(Phase::Graph)
-                        {
-                            return None;
-                        }
-                        let target = pure_body_return_param(
-                            program,
-                            instances,
-                            CalleeKey::Instance(std::ptr::from_ref(instance) as usize),
-                            &instance.signature,
-                            &instance.body,
-                            active,
-                        )?;
-                        (target, Some(instance), None)
-                    } else {
-                        let target = pure_declared_return_param(
-                            program,
-                            instances,
-                            module,
-                            declaration,
-                            active,
-                        )?;
-                        let sig = match program.modules[module].details.get(declaration) {
-                            Some(Detail::Callable(sig)) => Some(sig.clone()),
-                            _ => None,
-                        };
-                        (target, None, sig)
+                        returned = Some(self.expr_param(&arg.value, aliases)?);
+                    } else if !self.is_pure_arg(&arg.value) {
+                        // EXPR-2, TIME-10: sibling arguments must also be pure
+                        // so internal `ref` demand on any argument is never
+                        // overridden by the value-route forwarding shortcut.
+                        return None;
                     }
                 }
-            };
-            let arg = arguments.iter().find(|arg| {
-                instance.map_or_else(
-                    || arg.parameter.filter(|_| arg.pack.is_none()),
-                    |item| item.parameter(arg),
-                ) == Some(target)
-            })?;
-            let param_ty = instance
-                .and_then(|item| item.signature.parameters.get(target))
-                .or_else(|| {
-                    signature
-                        .as_ref()
-                        .and_then(|sig| sig.parameters.get(target))
-                })
-                .map(|p| &p.ty);
-            if arg.value.widened
-                || param_ty.is_some_and(|to| is_nullable_widening(&arg.value.ty, to))
-            {
-                return None;
+                returned
             }
-            pure_expr_param(program, instances, &arg.value, aliases, active)
+            _ => None,
         }
-        _ => None,
+    }
+
+    fn is_pure_arg(&mut self, expr: &Expr) -> bool {
+        if expr.widened {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Literal(_)
+            | ExprKind::Constant { .. }
+            | ExprKind::Local(_)
+            | ExprKind::GenericValue { .. }
+            | ExprKind::EnumMember { .. } => true,
+            ExprKind::Block {
+                statements,
+                value: Some(tail),
+            } if statements.is_empty() => self.is_pure_arg(tail),
+            ExprKind::Call {
+                callee,
+                arguments,
+                lifted: false,
+                text: None,
+                ..
+            } => {
+                self.callee_param(callee, arguments).is_some()
+                    && arguments.iter().all(|arg| self.is_pure_arg(&arg.value))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1733,5 +1757,70 @@ fn output_target(output: &Output, scope: usize) -> Option<DemandNode> {
         Output::Var(local) => Some(DemandNode::Local(*local)),
         Output::Value { name, .. } => Some(DemandNode::Temp(scope, name.0)),
         Output::Returned(_) => Some(DemandNode::Return),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_analyser::{ParsedFile, analyse};
+    use hgl_diagnostics::Diagnostics;
+    use hgl_lexer::{lex, literal};
+    use hgl_parser::{Entry, Limits, parse};
+    use hgl_source::SourceMap;
+
+    #[test]
+    fn pure_return_memoizes_shared_call_dag() {
+        let mut src = String::from(
+            "module review.dag\n\
+             struct Pair { left: i64\n right: i64 }\n\
+             fn f0(p: Pair) -> Pair => p\n",
+        );
+        for level in 1..=20 {
+            src.push_str(&format!(
+                "fn f{level}(p: Pair) -> Pair => f{prev}(f{prev}(p))\n",
+                prev = level - 1
+            ));
+        }
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let mut parsed = Vec::new();
+        for (name, text) in [("review.dag.hgl", src.as_str())]
+            .into_iter()
+            .chain(hgl_analyser::CORE_FILES.iter().copied())
+        {
+            let file = sources.add(name, text).unwrap();
+            let tokens = lex(&sources, file, &mut diagnostics);
+            literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+            let tree = parse(
+                &sources,
+                file,
+                &tokens,
+                Entry::SourceFile,
+                Limits::default(),
+                &mut diagnostics,
+            );
+            parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        }
+        let program = analyse(&parsed, &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+        let instances = Instances::default();
+        let module = program
+            .modules
+            .iter()
+            .position(|m| m.path == "review.dag")
+            .unwrap();
+        let decl = program.modules[module]
+            .declarations
+            .iter()
+            .position(|d| d.name == "f20")
+            .unwrap();
+        let mut analysis = PureReturnAnalysis::new(&program, &instances);
+        assert_eq!(analysis.declared(module, decl), Some(0));
+        assert_eq!(
+            analysis.body_visits, 21,
+            "expected one visit per callee f0..f20, got {}",
+            analysis.body_visits
+        );
     }
 }
