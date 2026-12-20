@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 85
+largest_cycle = 86
 modes_writers = 14
 program_writers = 26
 results_writers = 13
@@ -44,6 +44,7 @@ results_writers = 13
 "types" = 3
 "hir" = 3
 "program" = 3
+"program_tables" = 3
 "selections" = 3
 "instance_set" = 3
 "canonical" = 3
@@ -196,17 +197,11 @@ results_writers = 13
 "program" = 1
 
 [exceptions."program"]
-"const_inputs" = 5
 "declared" = 2
-"key_types" = 1
-"layout_queries" = 2
-"obligations" = 1
-"type_values" = 1
+"layout_queries" = 1
 "values/candidates" = 2
 "values/graph_instance" = 1
-"values/operands" = 1
 "values/part_equalities" = 5
-"values/tables" = 1
 
 [exceptions."read"]
 "values/type_queries" = 2
@@ -306,10 +301,10 @@ results_writers = 13
 "values/requirements" = 1
 
 [exceptions."values/control"]
-"obligations" = 2
+"obligations" = 1
 
 [exceptions."values/deltas"]
-"obligations" = 2
+"obligations" = 1
 "values/calls" = 2
 "values/expressions" = 2
 "values/inference" = 1
@@ -328,7 +323,7 @@ results_writers = 13
 "values/dependent_packs" = 1
 
 [exceptions."values/expectations"]
-"obligations" = 5
+"obligations" = 1
 
 [exceptions."values/expressions"]
 "instance" = 2
@@ -412,10 +407,10 @@ results_writers = 13
 "values/readings" = 1
 
 [exceptions."values/part_equalities"]
-"obligations" = 2
+"obligations" = 1
 
 [exceptions."values/provisional_types"]
-"obligations" = 2
+"obligations" = 1
 "values/members" = 1
 
 [exceptions."values/read_flow"]
@@ -452,7 +447,7 @@ results_writers = 13
 
 [exceptions."values/symbols"]
 "instance" = 1
-"obligations" = 2
+"obligations" = 1
 "values/control" = 1
 "values/evals" = 3
 "values/expressions" = 3
