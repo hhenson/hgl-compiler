@@ -130,3 +130,64 @@ fn the_word_that_opens_a_line_links_to_nothing() {
         "{page}"
     );
 }
+
+/// #1521, SDOC-4: the JSON path requests no signature projection, which
+/// only the HTML site reads. The counts come from the writers themselves, the
+/// site being the positive control, and the JSON keeps every default,
+/// initializer and candidate.
+#[test]
+fn json_requests_no_signature_projection_and_keeps_every_field() {
+    let (program, sources) = checked(concat!(
+        "module m\n",
+        "export const n: i64 = 7\n",
+        "export const anonymous: i64 = (fn(n: i64) => n)(n) + n\n",
+        "export const fn with_default(value: i64 = (fn(n: i64) => n)(n)) -> i64 => value\n",
+        "export struct Pair {\n    first: i64 = n\n    second: i64\n}\n",
+        "export operator choose<T>(value: T) -> i64\n",
+        "impl const fn choose(value: i64) -> i64 => value\n",
+        "test works { assert true }\n",
+    ));
+    hgl_doc::take();
+    let mut written = Vec::new();
+    hgl_doc::write_json(&mut written, &program, &sources, |_| "m.hgl".into(), true).unwrap();
+    let json = hgl_doc::take();
+    hgl_doc::build_site(&program, &sources, |_| "m.hgl".into(), true);
+    let site = hgl_doc::take();
+    assert_eq!(json.projected, 0, "the JSON path projects no signature");
+    assert!(site.projected > 0, "the HTML site does: {site:?}");
+    // The analyser's classification of each header is not skipped.
+    assert!(json.classified > 0);
+    assert_eq!(json.classified, site.classified);
+
+    let model: Value = serde_json::from_slice(&written).unwrap();
+    let module = model["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|module| module["name"] == "m")
+        .unwrap();
+    let declaration = |name: &str| {
+        module["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|declaration| declaration["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(
+        declaration("anonymous")["value"],
+        "(fn(n: i64) => n)(n) + n"
+    );
+    assert_eq!(
+        declaration("with_default")["parameters"][0]["default"],
+        "(fn(n: i64) => n)(n)"
+    );
+    assert_eq!(declaration("Pair")["members"][0]["default"], "n");
+    assert_eq!(
+        declaration("choose")["candidates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
