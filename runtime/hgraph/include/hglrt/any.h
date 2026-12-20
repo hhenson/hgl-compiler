@@ -88,7 +88,8 @@ consteval std::string_view trait_type_id() {
 /// reach it, avoiding exponential specialization on diamond struct graphs.
 /// Visited nodes are keyed by `source_location::function_name()` rather than
 /// pointer equality to avoid a GCC 15 `-fsanitize=address` `consteval` bug;
-/// the visited lookup scans prior IDs in O(V^2) comparisons.
+/// the visited lookup scans prior IDs across all pushed child edges
+/// (O(V*(E+1)) comparisons).
 struct trait_node {
     bool base;
     std::string_view id;
@@ -580,8 +581,8 @@ namespace detail {
 /// including through `abstract_fields<T>::types` and `recursive<U>` payloads
 /// even when absent at runtime (TYPE-1). Shares one `trait_node_holder` per
 /// distinct type to avoid exponential template instantiations on cyclic and
-/// diamond struct graphs (visited lookup is O(V^2) ID comparisons); stops at
-/// `any` and concrete children of abstract structs, which `value_holds_f64`
+/// diamond struct graphs (visited lookup is O(V*(E+1)) ID comparisons); stops
+/// at `any` and concrete children of abstract structs, which `value_holds_f64`
 /// checks at runtime.
 template <class T>
 struct type_holds_f64

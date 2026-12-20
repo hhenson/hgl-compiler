@@ -185,8 +185,10 @@ impl Emitter<'_> {
                     };
                 }
                 // A value of a type that is no `T?` is never null; it is
-                // still evaluated, for what it does.
-                if !matches!(tested.ty, Type::Nullable(_)) {
+                // still evaluated, for what it does. `delta<any?>.value` and
+                // an `any` field of a struct delta are `std::optional<any>`
+                // in C++ even though the analyser drops `?` on `any` (TYPE-16c).
+                if !matches!(tested.ty, Type::Nullable(_)) && !self.is_optional_any_field(tested) {
                     let tested = self.expression(scope, tested);
                     return format!("(static_cast<void>({tested}), {is_not})");
                 }
@@ -733,14 +735,44 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// True where `expr` reads `delta<any?>.value` or an `any` field of a
+    /// struct delta, whose C++ type is `std::optional<hglrt::any>` even though
+    /// `hgl_analyser` drops `?` on `any` via `fit::nullable` (TYPE-16c, TYPE-16g).
+    pub(super) fn is_optional_any_field(&self, expr: &Expr) -> bool {
+        let ExprKind::Field { base, member } = &expr.kind else {
+            return false;
+        };
+        let Type::Delta(of) = &base.ty else {
+            return false;
+        };
+        match &**of {
+            Type::Nullable(inner) if *member == 0 => **inner == Type::Scalar(Scalar::Any),
+            Type::Named {
+                kind: hgl_analyser::NamedKind::Struct,
+                ..
+            } => self
+                .program
+                .field_types(of)
+                .and_then(|fields| fields.get(*member).cloned())
+                .is_some_and(|ty| ty == Type::Scalar(Scalar::Any)),
+            _ => false,
+        }
+    }
+
     /// Checks `any` / `any?` conversions that `hgl_analyser` currently
     /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
     /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
     /// unboxing `any` into a narrower type. Returns `false` after reporting.
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
+        let opt_any = Type::Nullable(Box::new(Type::Scalar(Scalar::Any)));
+        let value_ty = if self.is_optional_any_field(value) {
+            &opt_any
+        } else {
+            &value.ty
+        };
         self.check_any_type(
             expected,
-            &value.ty,
+            value_ty,
             matches!(value.kind, ExprKind::Literal(Value::Null)),
             value.at,
         )
@@ -761,6 +793,8 @@ impl Emitter<'_> {
         let is_delta_any =
             |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
         let is_delta_opt_any = |ty: &Type| matches!(ty, Type::Delta(inner) if is_opt_any(inner));
+        let is_opt_delta_opt_any =
+            |ty: &Type| matches!(ty, Type::Nullable(inner) if is_delta_opt_any(inner));
         if is_any(expected) {
             if is_null {
                 self.refuse(
@@ -790,8 +824,9 @@ impl Emitter<'_> {
             return false;
         }
         // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
-        // (and `delta<any>`) without unboxing. An implicit non-`any` value
-        // cannot chain through `any` into C++'s `nullable_delta<any, any>`.
+        // (and `delta<any>` and `delta<any?>?`) without unboxing. An implicit
+        // non-`any` value cannot chain through `any` into C++'s
+        // `nullable_delta<any, any>` (or `optional<nullable_delta<any, any>>`).
         if is_delta_opt_any(expected)
             && *value_ty != *expected
             && *value_ty != Type::Unknown
@@ -804,11 +839,26 @@ impl Emitter<'_> {
             );
             return false;
         }
+        if let Type::Nullable(inner) = expected
+            && is_delta_opt_any(inner)
+            && !is_null
+            && *value_ty != *expected
+            && *value_ty != **inner
+            && *value_ty != Type::Unknown
+            && !is_any(value_ty)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
         if is_any(value_ty)
             && *expected != Type::Unknown
             && !is_any(expected)
             && !is_opt_any(expected)
             && !is_delta_any(expected)
+            && !is_opt_delta_opt_any(expected)
         {
             self.refuse(
                 at,
@@ -917,6 +967,8 @@ impl Emitter<'_> {
         if (!is_any(&left.ty) && !is_any(&right.ty))
             || matches!(left.ty, Type::Nullable(_))
             || matches!(right.ty, Type::Nullable(_))
+            || self.is_optional_any_field(left)
+            || self.is_optional_any_field(right)
         {
             return None;
         }

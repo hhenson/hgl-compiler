@@ -7652,3 +7652,85 @@ fn round_three_any_delta_boolean_and_range_guards() {
         );
     }
 }
+
+/// TYPE-14, TYPE-16c, TYPE-16g.3 (#1296 round 4): optional `delta<any?>?`
+/// refuses implicit non-`any` values while admitting `any`, and reading
+/// `delta<any?>.value` or an `any` field of a struct delta checks
+/// `.has_value()` against `null` rather than folding to false.
+#[test]
+fn round_four_optional_any_delta_and_null_reads() {
+    let refused = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct OptRow {\n",
+                "    x: any?\n",
+                "}\n",
+                "struct Row {\n",
+                "    x: any\n",
+                "}\n",
+                "const fn bad_row_i64(p: i64) -> delta<OptRow> => delta<OptRow>(x: p)\n",
+                "const fn bad_opt_delta_i64(p: i64) -> delta<any?>? => p\n",
+                "const fn bad_opt_delta_any_opt(p: any?) -> delta<any?>? => p\n",
+                "const fn bad_unbox_delta_value(d: delta<any?>) -> any => d.value\n",
+                "const fn bad_unbox_row_delta(d: delta<Row>) -> any => d.x\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `i64` to `delta<any?>?`", 2),
+        ("a conversion from `any?` to `delta<any?>?`", 1),
+        ("a conversion from `any?` to `any`", 2),
+    ] {
+        let actual = refused
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual >= count,
+            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            refused.reported
+        );
+    }
+
+    let ok = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct OptRow {\n",
+                "    x: any?\n",
+                "}\n",
+                "struct Row {\n",
+                "    x: any\n",
+                "}\n",
+                "const fn any_in_opt_row(p: any) -> delta<OptRow> => delta<OptRow>(x: p)\n",
+                "const fn null_in_opt_row() -> delta<OptRow> => delta<OptRow>(x: null)\n",
+                "const fn any_in_opt_delta(p: any) -> delta<any?>? => p\n",
+                "const fn missing_value(d: delta<any?>) -> bool => d.value == null\n",
+                "const fn present_value(d: delta<any?>) -> bool => d.value != null\n",
+                "const fn missing_row_field(d: delta<Row>) -> bool => d.x == null\n",
+                "const fn read_delta_value(d: delta<any?>) -> any? => d.value\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(ok.reported, Vec::<String>::new());
+    let unit = &ok
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("return (!((d_hgl).value).has_value());")
+            && unit.contains("return ((d_hgl).value).has_value();")
+            && unit.contains("return (!((d_hgl).x_hgl).has_value());")
+            && unit.contains("return p_hgl;"),
+        "expected optional has_value() checks and direct any -> delta<any?>? return:\n{unit}"
+    );
+}
