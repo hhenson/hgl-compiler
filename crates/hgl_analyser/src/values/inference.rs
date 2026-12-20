@@ -16,7 +16,7 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
-use super::shared_packs::SharedPack;
+use super::shared_packs::{Reflections, SharedPack};
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -1230,7 +1230,8 @@ impl<'a> Typer<'a> {
             dependent_slot(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
-        let mut assigned = self.assign_dependent(name, list, slots, takes, aside, dependent);
+        let (mut assigned, computed) =
+            self.assign_dependent(name, list, slots, takes, aside, dependent);
         // FN-8: an argument the assignment rejected, given twice for
         // one, is not in the pack declared for the callback either.
         let mut rejected_dependent =
@@ -1760,6 +1761,7 @@ impl<'a> Typer<'a> {
         // argument that reflects it, and the others are held to it.
         let mut uncaptured: Vec<usize> = type_packs
             .iter()
+            .filter(|pack| pack.reflected.is_some())
             .map(|pack| pack.parameter)
             .filter(|parameter| captures.iter().all(|pack| pack.parameter != *parameter))
             .collect();
@@ -1769,12 +1771,23 @@ impl<'a> Typer<'a> {
             .into_iter()
             .map(|pack| self.settle_shared_pack(list, &shared, pack))
             .collect();
-        shared_packs.extend(
-            uncaptured
-                .into_iter()
-                .filter_map(|parameter| self.settle_reflections(list, &shared, parameter)),
-        );
+        let mut from_values = Vec::new();
+        let mut open = Vec::new();
+        for &parameter in &uncaptured {
+            match self.settle_reflections(list, &shared, parameter, slots, computed) {
+                Reflections::Bound(pack, held) => shared_packs.push((pack, held)),
+                Reflections::Open(prefixes) => {
+                    open.extend(prefixes);
+                    if slots.iter().any(|slot| slot.type_pack == Some(parameter)) {
+                        from_values.push(parameter);
+                    }
+                }
+            }
+        }
         drop(shared);
+        // GEN-17: only accepted prefixes can give the values a place.
+        type_packs.retain(|pack| !uncaptured.contains(&pack.parameter));
+        type_packs.extend(open);
         for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
             // declared order binds it whole, and the others are held to it.
@@ -1802,21 +1815,24 @@ impl<'a> Typer<'a> {
                             .collect();
                         let length = match forwarded {
                             Some(caller) => {
-                                self.check_written_out_count(
-                                    list,
-                                    &generics[pack.parameter].name,
-                                    caller,
-                                    &given,
-                                );
+                                if !computed {
+                                    self.check_written_out_count(
+                                        list,
+                                        &generics[pack.parameter].name,
+                                        caller,
+                                        &given,
+                                    );
+                                }
                                 caller.1.filter(|most| *most == caller.0)
                             }
                             None => {
                                 let length = pack.types.len() as u64;
-                                self.check_pack_count(
+                                self.check_value_pack_count(
                                     list,
                                     &generics[pack.parameter].name,
                                     (length, Some(length)),
                                     &given,
+                                    computed,
                                 );
                                 Some(length)
                             }
@@ -1912,12 +1928,6 @@ impl<'a> Typer<'a> {
                 let written_types = written_pack
                     .filter(|(generic, _)| slots[index].type_pack == Some(*generic))
                     .map(|(_, types)| types);
-                let bound_types = slots[index].type_pack.and_then(|generic| {
-                    type_packs
-                        .iter()
-                        .find(|bound| bound.parameter == generic)
-                        .map(|bound| bound.types.as_slice())
-                });
                 // GEN-29a (proposed), condition 2, and GEN-32: where the
                 // types expand a pack of the caller's, the argument has the
                 // type at its place among them: `Us[1]` for the second
@@ -1941,9 +1951,15 @@ impl<'a> Typer<'a> {
                         types.get(position).cloned()
                     }
                 };
-                let written_type = written_types
-                    .and_then(at_place)
-                    .or_else(|| bound_types.and_then(at_place));
+                // GEN-2, GEN-17: the first callback to fix an input
+                // supplies its type. A later one may fix more inputs.
+                let written_type = written_types.and_then(at_place).or_else(|| {
+                    let generic = slots[index].type_pack?;
+                    type_packs
+                        .iter()
+                        .filter(|bound| bound.parameter == generic)
+                        .find_map(|bound| at_place(&bound.types))
+                });
                 let written_type = written_type.as_ref();
                 let mut resolved_type = |ty| {
                     let ty = pack_types.project(ty, &map).unwrap_or_else(|missing| {
@@ -2163,6 +2179,14 @@ impl<'a> Typer<'a> {
                     if cells.iter().all(|cell| cell.value.is_none()));
             !empty_trace
         });
+        // GEN-2, GEN-17: move the accepted prefixes out of the complete
+        // bindings. The caller fills in the remaining types from values.
+        let value_prefixes = type_packs
+            .extract_if(.., |pack| from_values.contains(&pack.parameter))
+            .collect();
+        // GEN-2, GEN-17: without values the first accepted callback
+        // supplies the forwarded pack in declaration order.
+        type_packs.dedup_by_key(|pack| pack.parameter);
         Inferred {
             arguments,
             checked,
@@ -2173,6 +2197,7 @@ impl<'a> Typer<'a> {
             fallback,
             contextual,
             missing_pack_context,
+            value_prefixes,
             type_packs,
             rejected_dependent,
         }
@@ -2435,6 +2460,8 @@ pub(super) struct Inferred {
     /// Generic packs with an element that has no type of its own
     /// (GEN-8, ERR-2), even when an instance selects other argument types.
     pub(super) missing_pack_context: Vec<usize>,
+    /// Fixed leading inputs of callbacks whose tails are supplied by values.
+    pub(super) value_prefixes: Vec<hir::TypePackArgument>,
     /// Packs determined by static callback reflection (GEN-17).
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// True when a pack declared for a callback rejected its arguments

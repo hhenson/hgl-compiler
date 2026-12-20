@@ -457,10 +457,13 @@ impl<'a> Typer<'a> {
         aside: &[&str],
     ) -> Vec<Assigned> {
         self.assign_dependent(callee, list, slots, takes, aside, None)
+            .0
     }
 
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
+    /// Also return whether a computed spread still has entries to supply
+    /// so inference checks the same partial assignment (FN-19).
     pub(super) fn assign_dependent(
         &mut self,
         callee: &TokenSite,
@@ -469,7 +472,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
         dependent: Option<usize>,
-    ) -> Vec<Assigned> {
+    ) -> (Vec<Assigned>, bool) {
         let what = takes.noun();
         let callee_at = if list.view().keyed() {
             list.list_at()
@@ -736,15 +739,15 @@ impl<'a> Typer<'a> {
                     &pack_locations[index],
                 );
             }
-            let (minimum, maximum) = slots[index].pack_bounds;
-            self.check_pack_count(
+            self.check_value_pack_count(
                 list,
                 slots[index].name,
-                (if computed { 0 } else { minimum }, maximum),
+                slots[index].pack_bounds,
                 &pack_locations[index],
+                computed,
             );
         }
-        arguments
+        (arguments, computed)
     }
 
     /// GEN-8 and FN-19: an ordinary pack entry is a runtime value,
@@ -765,6 +768,24 @@ impl<'a> Typer<'a> {
             ),
             "GEN-8",
         ));
+    }
+
+    /// FN-19, GEN-7: a deferred computed spread can still supply missing
+    /// entries. Written values already count against the maximum.
+    pub(super) fn check_value_pack_count(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        (minimum, maximum): (u64, Option<u64>),
+        given: &[Location],
+        computed: bool,
+    ) {
+        self.check_pack_count(
+            list,
+            name,
+            (if computed { 0 } else { minimum }, maximum),
+            given,
+        );
     }
 
     /// GEN-10 and the owner's decision on #336: blame the first excess

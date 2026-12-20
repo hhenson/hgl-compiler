@@ -1251,12 +1251,60 @@ impl<'a> Typer<'a> {
             return Err(Vec::new());
         }
         // GEN-2, GEN-17: the callbacks that reflect one pack are held to
-        // one another and to the values the call gives it; the first to
-        // settle it stands, and a callback that forwards a pack of its own
-        // settles nothing. The public signature states that they share it:
+        // one another and to the tuples and values the call gives it.
+        // A callback that forwards its own pack fixes a prefix and bounds
+        // the width. The public signature states that they share it:
         // a call whose callbacks or values disagree has no candidate, even
         // where a candidate takes its own types.
-        let mut held = Vec::new();
+        let mut found: Vec<_> = operator_generics.iter().cloned().map(Some).collect();
+        let mut requested = None;
+        for index in 0..public.generics.len() {
+            if resolved.packs.iter().any(|pack| pack.parameter == index) {
+                super::shared_packs::reflected_tuple_input(
+                    public,
+                    given,
+                    &slots,
+                    &resolved.packs,
+                    index,
+                    &mut found,
+                    |input, pattern| {
+                        if !input.by_place {
+                            return false;
+                        }
+                        // EXPR-5, GEN-5: try the whole tuple with all the
+                        // requested packs, before input inference changes
+                        // any sibling binding in `found`.
+                        let (map, packs) = requested.get_or_insert_with(|| {
+                            let map: Vec<_> = public
+                                .generics
+                                .iter()
+                                .zip(operator_generics)
+                                .filter(|(generic, _)| {
+                                    !matches!(generic.kind, GenericKind::Pack { .. })
+                                })
+                                .map(|(generic, argument)| (generic.at, argument))
+                                .collect();
+                            let (_, packs) = self.public_packs(public, operator_generics.to_vec());
+                            (map, packs)
+                        });
+                        PackTypes::new(&public.generics, packs)
+                            .project(pattern, map)
+                            .is_ok_and(|place| self.fits_argument_place(input, &place, true))
+                    },
+                );
+            }
+        }
+        let mut held = super::inference::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &self.env.signature.generics,
+        );
+        held.retain(|capture| {
+            resolved
+                .packs
+                .iter()
+                .any(|pack| pack.parameter == capture.parameter)
+        });
         for (slot, parameter) in public.parameters.iter().enumerate() {
             let Some(generic) = type_pack(parameter, &public.generics) else {
                 continue;
@@ -1273,23 +1321,38 @@ impl<'a> Typer<'a> {
                         .map_or(crate::hir::PackKey::Position(position), |name| {
                             crate::hir::PackKey::Name(name.to_string())
                         });
-                    (key, argument.ty().clone())
+                    // GEN-3, GEN-4, EXPR-5: supply the leading places
+                    // before deciding if the public pack is known.
+                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
+                        .map(|ty| self.without_empty_splices_in(ty))
+                        .unwrap_or_else(|| argument.ty().clone());
+                    (key, ty)
                 })
                 .collect();
-            if entries.iter().all(|(_, ty)| whole(ty)) {
+            if entries.iter().all(|(_, ty)| whole(ty))
+                && !held.iter().any(|pack| pack.parameter == generic)
+            {
                 held.push(crate::hir::TypePackArgument::keyed(generic, entries));
             }
         }
-        if super::candidates::hold_reflected_packs(
+        if let Err(conflict) = self.hold_reflected_packs(
             public,
             given,
             &slots,
             (resolved.packs.clone(), resolved.reflectors.clone()),
             &mut held,
+            None,
         ) {
-            held.sort_by_key(|pack| pack.parameter);
-            resolved.packs = held;
-        } else {
+            if let super::shared_packs::PackConflict::Tuple(at, message) = conflict {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::TYPE_MISMATCH,
+                    at,
+                    message,
+                    "GEN-17",
+                ));
+                return Err(Vec::new());
+            }
             let wanted = super::candidates::Wanted {
                 place: None,
                 among: None,
@@ -1305,6 +1368,8 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
             return Err(Vec::new());
         }
+        held.sort_by_key(|pack| pack.parameter);
+        resolved.packs = held;
         let at = Location::new(self.env.file, name.span);
         let packs = PackTypes::new(&public.generics, &resolved.packs);
         // GEN-10: an `any` on the operator declaration binds an

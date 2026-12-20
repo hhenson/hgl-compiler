@@ -42,8 +42,8 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::arguments::Takes;
 use super::callback_evidence::{CallbackEvidence, ResultRequirement};
 use super::dependent_packs::{
-    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflected_bounds,
-    reflects, specialize_named_pack,
+    InferredInputs, InputMatch, PackTypes, dependent_slot, operator_packs, reflects,
+    specialize_named_pack,
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
@@ -923,13 +923,17 @@ impl<'a> Typer<'a> {
                     };
                     callbacks = std::mem::take(&mut resolved.callbacks);
                     inferred_inputs = resolved.inferred.take();
-                    if !hold_reflected_packs(
-                        signature,
-                        given,
-                        &slots,
-                        (resolved.packs, resolved.reflectors),
-                        &mut type_packs,
-                    ) {
+                    if self
+                        .hold_reflected_packs(
+                            signature,
+                            given,
+                            &slots,
+                            (resolved.packs, resolved.reflectors),
+                            &mut type_packs,
+                            candidate.kind.role(),
+                        )
+                        .is_err()
+                    {
                         continue;
                     }
                     type_packs.sort_by_key(|pack| pack.parameter);
@@ -1851,7 +1855,12 @@ impl<'a> Typer<'a> {
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
     /// widenings. Nullable widening includes `delta<V>` to `delta<V?>`
     /// (TYPE-16). Literal precision is settled before admission.
-    fn argument_widening(&self, argument: &Given, expected: &Type, widening: bool) -> Option<bool> {
+    pub(super) fn argument_widening(
+        &self,
+        argument: &Given,
+        expected: &Type,
+        widening: bool,
+    ) -> Option<bool> {
         if !whole(expected) {
             return None;
         }
@@ -2881,55 +2890,74 @@ impl<'a> Typer<'a> {
                     sequence_readings::compatible(self.env.program, given, public, ty)
                 }) && self.fits_argument_place(given, ty, widening)
             }
-            _ => {
-                // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
-                // list of the same element type in a value candidate, or at a
-                // temporal candidate's `const` parameter given a construction-
-                // time value. Generic value parameters (`Place::Generic`) keep
-                // exact size identity.
-                self.admits(ty, given.ty())
-                    // TYPE-12: "`signal` is a complete temporal input
-                    // constraint with no readable payload", so in a graph
-                    // a temporal candidate's `signal` place, an option
-                    // among them, takes any connection, as a function's
-                    // does (`fit_input`).
-                    || !value_candidate
-                        && self.composes(&given.value)
-                        && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
-                            self.admits(expected, ty)
-                        })
-                    || (value_candidate
-                        || constant && self.category(&given.value) == hir::ValueCategory::Value)
-                        && place.parameter().is_some()
-                        && fixed_list_for_unsized(ty, given.ty())
-                    // TYPE-11, FN-12: an unsized `list<T>` parameter of a
-                    // value candidate accepts a window's connection in
-                    // composition as the list it holds; the candidate is
-                    // lifted over it.
-                    || value_candidate
-                        && place.parameter().is_some()
-                        && self.lifted_window(ty, true, &given.value, Takes::Parameters)
-                    // TYPE-9, FN-12: so a parameter of a value candidate
-                    // accepts an atomic given to its complete ordinary
-                    // payload (`lifted_atomic`).
-                    || value_candidate
-                        && place.parameter().is_some()
-                        && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
-                    || converting
-                        && place.parameter().is_some()
-                        && given.explicit.is_none()
-                        && self.taken(ty, given.ty()).is_some()
-                    || widening
-                        && given.explicit.is_none()
-                        && is_integer_literal(&given.value)
-                        && accepts_float(ty)
-            }
+            _ => self.typed_argument_admits(
+                given,
+                place,
+                ty,
+                (widening, converting),
+                value_candidate,
+                constant,
+            ),
         }
+    }
+
+    /// GEN-5, ERR-12, ERR-15, FN-12: the allowed reads of an already
+    /// typed argument, also used for a forwarded callback's leading inputs.
+    pub(super) fn typed_argument_admits(
+        &self,
+        given: &Given,
+        place: Place,
+        ty: &Type,
+        (widening, converting): (bool, bool),
+        value_candidate: bool,
+        constant: bool,
+    ) -> bool {
+        // TYPE-10: an unsized `list<T>` parameter accepts a fixed-size
+        // list of the same element type in a value candidate, or at a
+        // temporal candidate's `const` parameter given a construction-
+        // time value. Generic value parameters (`Place::Generic`) keep
+        // exact size identity.
+        self.admits(ty, given.ty())
+            // TYPE-12: "`signal` is a complete temporal input
+            // constraint with no readable payload", so in a graph
+            // a temporal candidate's `signal` place, an option
+            // among them, takes any connection, as a function's
+            // does (`fit_input`).
+            || !value_candidate
+                && self.composes(&given.value)
+                && crate::signals::crosses(ty, given.ty(), &|expected, ty| {
+                    self.admits(expected, ty)
+                })
+            || (value_candidate
+                || constant && self.category(&given.value) == hir::ValueCategory::Value)
+                && place.parameter().is_some()
+                && fixed_list_for_unsized(ty, given.ty())
+            // TYPE-11, FN-12: an unsized `list<T>` parameter of a
+            // value candidate accepts a window's connection in
+            // composition as the list it holds; the candidate is
+            // lifted over it.
+            || value_candidate
+                && place.parameter().is_some()
+                && self.lifted_window(ty, true, &given.value, Takes::Parameters)
+            // TYPE-9, FN-12: so a parameter of a value candidate
+            // accepts an atomic given to its complete ordinary
+            // payload (`lifted_atomic`).
+            || value_candidate
+                && place.parameter().is_some()
+                && self.lifted_atomic(ty, true, &given.value, Takes::Parameters)
+            || converting
+                && place.parameter().is_some()
+                && given.explicit.is_none()
+                && self.taken(ty, given.ty()).is_some()
+            || widening
+                && given.explicit.is_none()
+                && is_integer_literal(&given.value)
+                && accepts_float(ty)
     }
 
     /// Candidate-only context may choose a collection reading or extent.
     /// It cannot provide the schema for a shorthand struct construction.
-    fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
+    pub(super) fn fits_argument_place(&mut self, given: &Given, ty: &Type, widening: bool) -> bool {
         let Some(source) = &given.node else {
             return false;
         };
@@ -5458,116 +5486,6 @@ fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a T
     }
 }
 
-/// GEN-2, GEN-17, FN-8, GEN-10: put the packs a candidate's callbacks
-/// reflect ([`operator_packs`]) into `type_packs`, holding them to one
-/// another. The first callback in declared order that reflects all of a
-/// pack binds it, keys included. Each later one that does so must have
-/// as many types, each agreeing where both are whole, and a positional
-/// pack of the same generic must be given as many arguments. A callback
-/// that forwards a pack of its own, or is not read yet, settles nothing
-/// and takes no settled pack's place; once another settles the width, it
-/// is held to the bounds its function type states. False where the
-/// candidate is no candidate for the call.
-pub(super) fn hold_reflected_packs(
-    signature: &Signature,
-    given: &[Given],
-    slots: &[Option<usize>],
-    (packs, reflectors): (Vec<hir::TypePackArgument>, Vec<Option<usize>>),
-    type_packs: &mut Vec<hir::TypePackArgument>,
-) -> bool {
-    let generics = &signature.generics;
-    let mut bound: Vec<hir::TypePackArgument> = Vec::new();
-    let mut open: Vec<(usize, (u64, Option<u64>))> = Vec::new();
-    // GEN-10: the widths the call's values settled before any
-    // callback was read; a forwarding callback is held to them too.
-    let mut settled: Vec<(usize, u64)> = type_packs
-        .iter()
-        .filter(|pack| pack.forwarded_from.is_none() && pack.reflected.is_none())
-        .map(|pack| (pack.parameter, pack.types.len() as u64))
-        .collect();
-    // Each slot that takes a pack settles its width on its own: the
-    // positional one and the named one.
-    for (slot, parameter) in signature.parameters.iter().enumerate() {
-        if let Some(pack) = type_pack(parameter, generics) {
-            let width = slots.iter().filter(|given| **given == Some(slot)).count();
-            settled.push((pack, width as u64));
-        }
-    }
-    let reflectors = reflectors.into_iter().chain(std::iter::repeat(None));
-    for (pack, reflector) in packs.into_iter().zip(reflectors) {
-        let Some(callback) = reflector else {
-            type_packs.retain(|current| current.parameter != pack.parameter);
-            type_packs.push(pack);
-            continue;
-        };
-        let actual = match &given[callback].value.ty {
-            Type::Function(actual) => Some(actual),
-            _ => None,
-        };
-        if !actual.is_some_and(|actual| actual.named_pack.is_none()) {
-            if actual.is_some()
-                && let Some(slot) = slots[callback]
-                && let Type::Function(template) = &signature.parameters[slot].ty
-                && let Some(reflects) = &template.named_pack
-            {
-                open.push((
-                    pack.parameter,
-                    reflected_bounds(reflects, &generics[pack.parameter]),
-                ));
-            }
-            if !type_packs
-                .iter()
-                .any(|current| current.parameter == pack.parameter)
-            {
-                type_packs.push(pack);
-            }
-            continue;
-        }
-        if let Some(first) = bound.iter().find(|first| first.parameter == pack.parameter) {
-            let agrees = first.types.len() == pack.types.len()
-                && first.types.iter().zip(&pack.types).all(|(left, right)| {
-                    !super::fit::whole(left) || !super::fit::whole(right) || agree(left, right)
-                });
-            if !agrees {
-                return false;
-            }
-            continue;
-        }
-        let values: Vec<usize> = signature
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, parameter)| type_pack(parameter, generics) == Some(pack.parameter))
-            .map(|(slot, _)| slot)
-            .collect();
-        // FN-8, GEN-10: each slot that takes the pack, the positional one
-        // and the named one, is given as many arguments as the pack has
-        // types, as a function call holds it.
-        let width = pack.types.len();
-        if values
-            .iter()
-            .any(|slot| slots.iter().filter(|given| **given == Some(*slot)).count() != width)
-        {
-            return false;
-        }
-        bound.push(pack.clone());
-        type_packs.retain(|current| current.parameter != pack.parameter);
-        type_packs.push(pack);
-    }
-    open.into_iter().all(|(parameter, (low, high))| {
-        let within = |width: u64| width >= low && high.is_none_or(|high| width <= high);
-        // The width an exact callback settled, else each the values settled
-        // in their positional and named slots (FN-8, GEN-10).
-        match bound.iter().find(|pack| pack.parameter == parameter) {
-            Some(pack) => within(pack.types.len() as u64),
-            None => settled
-                .iter()
-                .filter(|(settled, _)| *settled == parameter)
-                .all(|(_, width)| within(*width)),
-        }
-    })
-}
-
 /// Infer a candidate's generic parameters from the requested result and
 /// the arguments known so far. Unresolved parameters can still provide
 /// the known parts of a function template (FN-17, GEN-2, GEN-6).
@@ -5660,15 +5578,34 @@ fn candidate_bindings(
     let mut by_argument = vec![false; generics.len()];
     let mut type_packs = Vec::new();
     let mut tuple_inputs = Vec::new();
-    for (index, parameter) in signature.parameters.iter().enumerate() {
+    // GEN-5, GEN-17: the result can give a tuple literal its place.
+    // Only inputs can supply the reflected pack itself.
+    let mut reflected_slots = Vec::new();
+    for parameter in &signature.parameters {
         if let Type::Function(template) = &parameter.ty
             && let Some(reflects) = &template.named_pack
             && let Some(slot) = generics
                 .iter()
                 .position(|generic| generic.at == reflects.at)
         {
-            found[slot] = Some(Argument::Type(Type::Unknown));
+            if reflected_slots.contains(&slot) {
+                continue;
+            }
+            if found[slot].is_some() {
+                let slots: Vec<_> = bound.iter().map(|place| place.parameter()).collect();
+                // GEN-5, EXPR-5: a sibling pack may be supplied by a
+                // later input. Keep the requested places provisionally
+                // until all inputs have been inferred and fitted.
+                if super::shared_packs::operator_tuple(signature, &slots, slot)
+                    .is_none_or(|(_, argument)| !given[argument].by_place)
+                {
+                    found[slot] = None;
+                }
+            }
+            reflected_slots.push(slot);
         }
+    }
+    for (index, parameter) in signature.parameters.iter().enumerate() {
         let arguments = given
             .iter()
             .zip(bound)
@@ -5789,6 +5726,9 @@ fn candidate_bindings(
         type_packs.retain(|other| other.parameter != pack.parameter);
         type_packs.push(pack);
     }
+    for slot in reflected_slots {
+        found[slot] = Some(Argument::Type(Type::Unknown));
+    }
     type_packs.sort_by_key(|pack| pack.parameter);
     // A generic value parameter's own type may name a type parameter:
     // the `T` of `<T, const fallback: T>`. What the call gives it says
@@ -5896,15 +5836,16 @@ fn candidate_bindings(
             &slots,
         )
         .ok()?;
-        if !hold_reflected_packs(
-            signature,
-            given,
-            &slots,
-            (reflected.packs, reflected.reflectors),
-            &mut type_packs,
-        ) {
-            return None;
-        }
+        typer
+            .hold_reflected_packs(
+                signature,
+                given,
+                &slots,
+                (reflected.packs, reflected.reflectors),
+                &mut type_packs,
+                declaration.kind.role(),
+            )
+            .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
     let bind = |found: &mut [Option<Argument>]| {

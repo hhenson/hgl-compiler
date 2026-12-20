@@ -1,6 +1,6 @@
 //! One type pack that a call's function arguments and its tuple both name:
-//! `f: const fn(...{Ps}) -> R` and `given: tuple<Ps>` (GEN-17, GEN-10),
-//! or that several function arguments name with no tuple.
+//! `f: const fn(...{Ps}) -> R` and `given: tuple<...Ps>` (GEN-17, GEN-10),
+//! or that callbacks share with other callbacks or positional and named values.
 //! Part of the typing pass ([`super`]).
 //!
 //! The first source in declared parameter order binds the pack whole, and
@@ -9,14 +9,16 @@
 
 use hgl_diagnostics::{Category, Location};
 
-use super::arguments::Assigned;
+use super::arguments::{Assigned, Slot};
+use super::candidates::{Given, Place};
 use super::dependent_packs::reflected_bounds;
 use super::fit::whole;
-use super::inference::tuple_pack_cardinality;
+use super::inference::{has_tuple_equation, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer};
 use crate::declared::mentions;
 use crate::hir::{Expr, PackKey, TypePackArgument};
-use crate::types::{GenericKind, GenericParameter, Type};
+use crate::program::Role;
+use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
 use crate::{codes, error};
 
 /// What a call gave one pack, as the parameters and arguments say it.
@@ -37,6 +39,29 @@ pub(super) struct SharedPack<'a> {
     pub(super) widths: Vec<(Location, usize)>,
 }
 
+/// The widths that meet both bounds (GEN-10).
+fn intersect(left: (u64, Option<u64>), right: (u64, Option<u64>)) -> (u64, Option<u64>) {
+    (left.0.max(right.0), left.1.into_iter().chain(right.1).min())
+}
+
+/// What the accepted callbacks contribute before value arguments are fitted.
+pub(super) enum Reflections {
+    /// The first complete binding and whether its width has been checked.
+    Bound(TypePackArgument, bool),
+    /// Only these prefixes may supply types to the value arguments.
+    Open(Vec<TypePackArgument>),
+}
+
+/// GEN-10: a concrete callback already checked this generic width.
+fn concrete_checked(shared: &SharedPack<'_>, parameter: usize, width: u64) -> bool {
+    shared.reflections.iter().any(|pack| {
+        pack.parameter == parameter
+            && pack.reflected.is_some()
+            && pack.forwarded_from.is_none()
+            && pack.types.len() as u64 == width
+    })
+}
+
 /// A function argument whose type reflects the pack.
 struct Callback<'a> {
     /// Its parameter.
@@ -52,6 +77,14 @@ struct Callback<'a> {
 }
 
 impl Callback<'_> {
+    /// The receiver's function type, before applying the generic bound.
+    fn template<'a>(&self, shared: &'a SharedPack<'_>) -> Option<&'a crate::ReflectedPack> {
+        let Type::Function(function) = shared.patterns[self.slot] else {
+            return None;
+        };
+        function.named_pack.as_ref()
+    }
+
     /// The types it reflected, when the call settles all of them.
     fn exact(&self) -> Option<&TypePackArgument> {
         self.reflected.filter(|reflected| {
@@ -107,8 +140,7 @@ impl Shape {
 
     /// Some length is admitted by both.
     fn lengths_meet(&self, other: &Shape) -> bool {
-        let low = self.range.0.max(other.range.0);
-        let high = self.range.1.into_iter().chain(other.range.1).min();
+        let (low, high) = intersect(self.range, other.range);
         high.is_none_or(|high| low <= high)
     }
 
@@ -118,13 +150,12 @@ impl Shape {
     /// length they share is one, a position counted from the start in one
     /// and from the end in the other is the same position. A type not yet
     /// whole is left to its place.
-    fn meets(&self, other: &Shape) -> bool {
-        let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || left == right;
+    fn meets(&self, other: &Shape, agrees: fn(&Type, &Type) -> bool) -> bool {
+        let same = |left: &Type, right: &Type| !whole(left) || !whole(right) || agrees(left, right);
         if !self.lengths_meet(other) {
             return false;
         }
-        let low = self.range.0.max(other.range.0);
-        let high = self.range.1.into_iter().chain(other.range.1).min();
+        let (low, high) = intersect(self.range, other.range);
         if let Some(length) = high.filter(|high| *high == low) {
             // Only the positions either source settles are compared, never
             // every position of a long pack.
@@ -249,8 +280,7 @@ fn settled_range(sources: &[Source], reported: &[Location]) -> (u64, Option<u64>
         if source.at.is_some_and(|at| reported.contains(&at)) {
             continue;
         }
-        let low = range.0.max(source.shape.range.0);
-        let high = range.1.into_iter().chain(source.shape.range.1).min();
+        let (low, high) = intersect(range, source.shape.range);
         if high.is_none_or(|high| low <= high) {
             range = (low, high);
         }
@@ -281,8 +311,37 @@ impl Typer<'_> {
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
     ) -> (TypePackArgument, bool) {
-        let at = shared.generics[pack.parameter].at;
-        let (pack, mut held, settled) = self.settle_sources(shared, pack);
+        let generic = &shared.generics[pack.parameter];
+        let mut callbacks = self.callbacks_of(shared, generic.at, pack.parameter);
+        // GEN-10, ERR-9: an impossible callback gives a tuple neither
+        // a place nor a width. Report it before comparing the sources.
+        let mut rejected = false;
+        callbacks.retain(|callback| {
+            let Some(reflection) = callback.reflected else {
+                return false;
+            };
+            if reflection.forwarded_from.is_none() {
+                return true;
+            }
+            let Some(template) = callback.template(shared) else {
+                return true;
+            };
+            let bounds = reflected_bounds(template, generic);
+            let range = intersect(callback.range, bounds);
+            if range.1.is_some_and(|high| high < range.0) {
+                let (low, high) = intersect(callback.range, template.bounds);
+                if high.is_some_and(|high| high < low)
+                    || !callback.zero_tail
+                    || !concrete_checked(shared, pack.parameter, callback.range.0)
+                {
+                    self.impossible_callback(callback.at, &generic.name);
+                }
+                rejected = true;
+                return false;
+            }
+            true
+        });
+        let (pack, mut held, settled) = self.settle_sources(shared, pack, &callbacks);
         // GEN-10: a function that forwards a pack of its own reflected no
         // count, so the width the call settled is held to the bounds here,
         // the function type's own among them, once. A forwarded tuple whose
@@ -303,39 +362,59 @@ impl Typer<'_> {
             }
         };
         if let Some(width) = width {
-            let generic = &shared.generics[pack.parameter];
-            let callbacks = self.callbacks_of(shared, at, pack.parameter);
-            // A function that forwards nothing has held this width to the
-            // generic's bound at its own argument already.
-            held |= callbacks.iter().any(|callback| {
-                callback.reflected.is_some_and(|reflected| {
-                    reflected.forwarded_from.is_none() && reflected.types.len() as u64 == width
-                })
-            });
-            for callback in callbacks {
-                let Some(reflected) = callback.reflected else {
+            held |= self.hold_callback_width(list, shared, pack.parameter, &callbacks, width);
+        } else if let Some(mut range) = settled {
+            // An open tuple can still rule out every width that the
+            // template admits, even though no single width was settled.
+            for callback in &callbacks {
+                let Some(template) = callback.template(shared) else {
                     continue;
                 };
-                if reflected.forwarded_from.is_none() {
-                    continue;
+                range = intersect(range, reflected_bounds(template, generic));
+                if range.1.is_some_and(|high| high < range.0) {
+                    self.impossible_callback(callback.at, &generic.name);
+                    rejected = true;
+                    break;
                 }
-                let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied()
-                else {
-                    continue;
-                };
-                let Some(reflects) = &function.named_pack else {
-                    continue;
-                };
-                let bounds = if held {
-                    reflects.bounds
-                } else {
-                    reflected_bounds(reflects, generic)
-                };
-                held = true;
-                self.check_pack_width(list, &generic.name, bounds, width, |_| callback.at);
             }
         }
-        (pack, held)
+        (pack, held || rejected)
+    }
+
+    /// GEN-10: a concrete callback has already checked the generic's
+    /// bound at its own argument. Each forwarding callback also has
+    /// its own template bound, including one with an empty tail.
+    fn hold_callback_width(
+        &mut self,
+        list: &SourceUse,
+        shared: &SharedPack<'_>,
+        parameter: usize,
+        callbacks: &[Callback<'_>],
+        width: u64,
+    ) -> bool {
+        let generic = &shared.generics[parameter];
+        // A concrete callback checked the count even if a different
+        // input type subsequently ruled it out as a binding.
+        let mut held = concrete_checked(shared, parameter, width);
+        for callback in callbacks {
+            let Some(reflected) = callback.reflected else {
+                continue;
+            };
+            if reflected.forwarded_from.is_none() {
+                continue;
+            }
+            let Some(reflects) = callback.template(shared) else {
+                continue;
+            };
+            let bounds = if held {
+                reflects.bounds
+            } else {
+                reflected_bounds(reflects, generic)
+            };
+            held = true;
+            self.check_pack_width(list, &generic.name, bounds, width, |_| callback.at);
+        }
+        held
     }
 
     /// Settle the pack from its sources, and say whether a reflection that
@@ -346,16 +425,11 @@ impl Typer<'_> {
         &mut self,
         shared: &SharedPack<'_>,
         pack: TypePackArgument,
+        callbacks: &[Callback<'_>],
     ) -> (TypePackArgument, bool, Option<(u64, Option<u64>)>) {
         let at = shared.generics[pack.parameter].at;
         let name = shared.generics[pack.parameter].name.clone();
-        let callbacks = self.callbacks_of(shared, at, pack.parameter);
-        // ERR-9: a function argument that did not read as one reflects
-        // nothing, and its own error stands alone.
-        if !callbacks
-            .iter()
-            .any(|callback| callback.reflected.is_some())
-        {
+        if callbacks.is_empty() {
             return (pack, false, None);
         }
         // A splice no length can fill takes no place in the tuple (GEN-10).
@@ -366,7 +440,7 @@ impl Typer<'_> {
             .filter(|(_, pattern, _)| mentions(pattern, &[at]))
             .collect();
         let tuple = evidence.iter().map(|(slot, ..)| *slot).min();
-        let (pack, tuple) = self.first_whole_tuple(shared, &evidence, pack, at, tuple);
+        let (mut pack, tuple) = self.first_whole_tuple(shared, &evidence, pack, at, tuple);
         let lead = callbacks.iter().find(|callback| callback.exact().is_some());
         let tuple_first = match (tuple, lead) {
             (Some(tuple), Some(lead)) => tuple < lead.slot,
@@ -384,8 +458,8 @@ impl Typer<'_> {
                 .collect(),
             _ => Vec::new(),
         };
-        let pack = self.fit_leading(pack, &leading);
-        let sources = self.sources_of(shared, &callbacks, &pack, tuple);
+        self.fit_leading(&mut pack, &leading);
+        let sources = self.sources_of(shared, callbacks, &pack, tuple);
         let reported = self.hold_sources(&sources, &name);
         let range = Some(settled_range(&sources, &reported));
         let complete = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
@@ -429,61 +503,102 @@ impl Typer<'_> {
         }
     }
 
-    /// Hold the function arguments that reflect `parameter`, where no tuple
-    /// captures it, to one another: the first in declared order binds the
-    /// pack, and each later one is held to it and reported once at its own
-    /// argument (GEN-2, GEN-17). Gives the pack the first one binds, when
-    /// it settles all of it and none disagrees, with whether that function
-    /// read the pack's width (GEN-10). A function that forwards a pack of
-    /// its own is then held to the bounds its function type states, as
-    /// [`Typer::settle_shared_pack`] holds it.
+    /// GEN-10: no count of the other arguments can satisfy this callback.
+    fn impossible_callback(&mut self, at: Location, name: &str) {
+        self.results.diagnostics.emit(error(
+            Category::Type,
+            codes::PACK_CARDINALITY,
+            at,
+            format!("the forwarded bounds for pack `{name}` admit no length"),
+            "GEN-10",
+        ));
+    }
+
+    /// GEN-2, GEN-17: keep the first complete binding even if another
+    /// argument disagrees. A rejected callback supplies neither a binding
+    /// nor a place for a later value (ERR-9).
     pub(super) fn settle_reflections(
         &mut self,
         list: &SourceUse,
         shared: &SharedPack<'_>,
         parameter: usize,
-    ) -> Option<(TypePackArgument, bool)> {
+        slots: &[Slot<'_>],
+        computed: bool,
+    ) -> Reflections {
         let generic = &shared.generics[parameter];
-        let (at, name) = (generic.at, generic.name.clone());
-        let callbacks = self.callbacks_of(shared, at, parameter);
-        let mut sources = self.callback_sources(&callbacks);
-        sources.sort_by_key(|source| source.order);
-        if !self.hold_sources(&sources, &name).is_empty() {
-            return None;
-        }
-        let (pack, mut read) = callbacks
-            .iter()
-            .find_map(|callback| Some((callback.bound()?, !callback.zero_tail)))?;
-        // An empty splice in a tuple it takes is no place (GEN-10).
-        let pack = self.without_nested_splices(pack);
-        // GEN-10: the function that binds the pack held its width to the
-        // generic's bound at its own argument; each forwarding one is held
-        // to its own function type's.
-        for callback in &callbacks {
-            if callback
-                .reflected
-                .is_none_or(|reflected| reflected.forwarded_from.is_none())
-                || callback.zero_tail
+        let mut callbacks = self.callbacks_of(shared, generic.at, parameter);
+        // GEN-10: the caller and its own function type can already
+        // disagree, before any other argument constrains the pack.
+        callbacks.retain(|callback| {
+            if callback.reflected.is_some()
+                && callback.range.1.is_some_and(|high| high < callback.range.0)
             {
-                continue;
+                self.impossible_callback(callback.at, &generic.name);
+                return false;
             }
-            let Some(Type::Function(function)) = shared.patterns.get(callback.slot).copied() else {
-                continue;
-            };
-            let Some(reflects) = &function.named_pack else {
-                continue;
-            };
-            let bounds = if read {
-                reflects.bounds
-            } else {
-                reflected_bounds(reflects, generic)
-            };
-            // The generic's bound is held once; a later forwarding
-            // function is held to its own alone.
-            read = true;
-            self.check_pack_count(list, &name, bounds, &vec![callback.at; pack.types.len()]);
+            callback.reflected.is_some()
+        });
+        let sources = self.callback_sources(&callbacks);
+        let reported = self.hold_sources(&sources, &generic.name);
+        callbacks.retain(|callback| !reported.contains(&callback.at));
+        if let Some(pack) = callbacks.iter().find_map(Callback::bound) {
+            let pack = self.without_nested_splices(pack);
+            let held = self.hold_callback_width(
+                list,
+                shared,
+                parameter,
+                &callbacks,
+                pack.types.len() as u64,
+            );
+            return Reflections::Bound(pack, held);
         }
-        Some((pack, read))
+
+        // FN-8, GEN-10: each value slot supplies a width. Assignment
+        // already checked the generic's bound on those values.
+        let mut range = settled_range(&sources, &reported);
+        for callback in &callbacks {
+            let Some(template) = callback.template(shared) else {
+                continue;
+            };
+            let bounds = reflected_bounds(template, generic);
+            let (low, high) = intersect(range, bounds);
+            // The callbacks must admit a width before any values can
+            // supply it. Never check the values against an empty range.
+            if let Some(high) = high
+                && high < low
+            {
+                let count = range.0.max(high);
+                self.check_pack_width(list, &generic.name, bounds, count, |excess| {
+                    // The callback supplying the excess input may differ
+                    // from the one whose template limits the count.
+                    callbacks
+                        .iter()
+                        .find(|source| source.range.0 > excess as u64)
+                        .map_or(callback.at, |source| source.at)
+                });
+                return Reflections::Open(Vec::new());
+            }
+            // Assignment already checked the generic on the values.
+            range = intersect(range, template.bounds);
+        }
+        for (slot, input) in slots.iter().enumerate() {
+            if input.type_pack == Some(parameter) {
+                let given: Vec<_> = shared
+                    .assigned
+                    .iter()
+                    .filter(|entry| entry.slot == Some(slot))
+                    .map(|entry| entry.value.at())
+                    .collect();
+                self.check_value_pack_count(list, &generic.name, range, &given, computed);
+            }
+        }
+        Reflections::Open(
+            callbacks
+                .into_iter()
+                .filter_map(|callback| callback.reflected.cloned())
+                .map(|pack| self.without_nested_splices(pack))
+                .collect(),
+        )
     }
 
     /// Whether `ty` stands for several types: a pack, not an ordinary parameter.
@@ -497,11 +612,7 @@ impl Typer<'_> {
     /// place of the tuple's at those positions, the first function to settle
     /// a position deciding it. Only the types before the tuple's first
     /// forwarded pack have a position the call knows.
-    fn fit_leading(
-        &self,
-        mut pack: TypePackArgument,
-        leading: &[&TypePackArgument],
-    ) -> TypePackArgument {
+    fn fit_leading(&self, pack: &mut TypePackArgument, leading: &[&TypePackArgument]) {
         let known = pack
             .types
             .iter()
@@ -516,7 +627,6 @@ impl Typer<'_> {
                 }
             }
         }
-        pack
     }
 
     /// Whether `ty` is a forwarded pack whose bounds allow no type, a
@@ -643,6 +753,26 @@ impl Typer<'_> {
         pack: &TypePackArgument,
         tuple: Option<usize>,
     ) -> Vec<Source> {
+        let tuple_at = tuple.and_then(|slot| {
+            shared
+                .assigned
+                .iter()
+                .find(|entry| entry.slot == Some(slot))
+                .map(|entry| entry.value.at())
+        });
+        let mut sources = vec![Source {
+            order: tuple,
+            at: tuple_at,
+            tuple: true,
+            shape: self.tuple_shape(pack),
+        }];
+        sources.extend(self.callback_sources(callbacks));
+        sources.sort_by_key(|source| source.order);
+        sources
+    }
+
+    /// Known positions and widths in a tuple capture (GEN-10).
+    fn tuple_shape(&self, pack: &TypePackArgument) -> Shape {
         let enclosing = &self.env.signature.generics;
         // Only a pack stands for several types; an ordinary parameter is
         // one. A pack of one width moves the types after it by that width,
@@ -679,27 +809,12 @@ impl Typer<'_> {
             }
             found
         };
-        let tuple_at = tuple.and_then(|slot| {
-            shared
-                .assigned
-                .iter()
-                .find(|entry| entry.slot == Some(slot))
-                .map(|entry| entry.value.at())
-        });
-        let mut sources = vec![Source {
-            order: tuple,
-            at: tuple_at,
-            tuple: true,
-            shape: Shape {
-                front: settled(&mut pack.types.iter()),
-                back: settled(&mut pack.types.iter().rev()),
-                range: tuple_pack_cardinality(pack, enclosing, self.env.program),
-                open: pack.types.iter().any(|ty| self.is_pack_marker(ty)),
-            },
-        }];
-        sources.extend(self.callback_sources(callbacks));
-        sources.sort_by_key(|source| source.order);
-        sources
+        Shape {
+            front: settled(&mut pack.types.iter()),
+            back: settled(&mut pack.types.iter().rev()),
+            range: tuple_pack_cardinality(pack, enclosing, self.env.program),
+            open: pack.types.iter().any(|ty| self.is_pack_marker(ty)),
+        }
     }
 
     /// What each function argument that read as one says of the pack.
@@ -708,19 +823,7 @@ impl Typer<'_> {
             .iter()
             .filter_map(|callback| {
                 let reflected = callback.reflected?;
-                // An empty splice in a tuple it takes is no place (GEN-10).
-                let types: Vec<Type> = reflected
-                    .types
-                    .iter()
-                    .map(|ty| self.without_empty_splices_in(ty))
-                    .collect();
-                let mut shape = Shape::written(&types);
-                shape.range = callback.range;
-                // What a forwarded pack follows is settled only from the start.
-                if reflected.forwarded_from.is_some() && !callback.zero_tail {
-                    shape.back.clear();
-                    shape.open = true;
-                }
+                let shape = self.reflected_shape(reflected, callback.range);
                 Some(Source {
                     order: Some(callback.slot),
                     at: Some(callback.at),
@@ -773,7 +876,7 @@ impl Typer<'_> {
                 let meets = if later.tuple && !earlier.tuple && !later.shape.open {
                     earlier.shape.lengths_meet(&later.shape)
                 } else {
-                    earlier.shape.meets(&later.shape)
+                    earlier.shape.meets(&later.shape, Type::eq)
                 };
                 if meets {
                     continue;
@@ -795,18 +898,41 @@ impl Typer<'_> {
         reported
     }
 
-    /// The lengths a sequence of types admits, a forwarded pack counting
-    /// as every length its bounds allow (GEN-10).
-    fn pack_range(&self, types: &[Type], forwarded: Option<Location>) -> (u64, Option<u64>) {
-        let enclosing = &self.env.signature.generics;
-        let mut shape = TypePackArgument::positional(0, types.to_vec());
-        if let Some(generic) = forwarded.and_then(|at| enclosing.iter().find(|g| g.at == at)) {
-            shape.types.push(Type::Parameter {
-                name: generic.name.clone(),
-                at: generic.at,
-            });
+    /// GEN-10, FN-17: add the fixed suffix to the lengths admitted
+    /// both by the caller's pack and by its callback's own template.
+    fn reflection_range(
+        &self,
+        reflected: &TypePackArgument,
+        own: (u64, Option<u64>),
+    ) -> (u64, Option<u64>) {
+        let fixed = reflected.types.len() as u64;
+        let Some(source) = reflected.forwarded_from else {
+            return (fixed, Some(fixed));
+        };
+        let caller =
+            super::requirements::type_pack_bounds(self.env.program, source).unwrap_or((0, None));
+        let (low, high) = intersect(caller, own);
+        (
+            fixed.saturating_add(low),
+            high.map(|high| fixed.saturating_add(high)),
+        )
+    }
+
+    /// A forwarded pack settles positions only from the start, unless
+    /// the tail is known to be empty (GEN-10, GEN-17).
+    fn reflected_shape(&self, reflected: &TypePackArgument, range: (u64, Option<u64>)) -> Shape {
+        let types: Vec<_> = reflected
+            .types
+            .iter()
+            .map(|ty| self.without_empty_splices_in(ty))
+            .collect();
+        let mut shape = Shape::written(&types);
+        if range != shape.range {
+            shape.back.clear();
+            shape.open = true;
+            shape.range = range;
         }
-        tuple_pack_cardinality(&shape, enclosing, self.env.program)
+        shape
     }
 
     /// The function arguments of the call that name the pack, with what
@@ -858,23 +984,9 @@ impl Typer<'_> {
                         _ => None,
                     });
                 let own = admits.unwrap_or((0, None));
-                let (range, zero_tail) = match reflected.forwarded_from {
-                    None => {
-                        let count = reflected.types.len() as u64;
-                        ((count, Some(count)), false)
-                    }
-                    Some(forwarded) => {
-                        let (low, high) = self.pack_range(&reflected.types, Some(forwarded));
-                        let fixed = reflected.types.len() as u64;
-                        let range = (
-                            low.max(own.0.saturating_add(fixed)),
-                            high.into_iter()
-                                .chain(own.1.map(|high| high.saturating_add(fixed)))
-                                .min(),
-                        );
-                        (range, range == (fixed, Some(fixed)))
-                    }
-                };
+                let range = self.reflection_range(reflected, own);
+                let fixed = reflected.types.len() as u64;
+                let zero_tail = reflected.forwarded_from.is_some() && range == (fixed, Some(fixed));
                 Callback {
                     slot,
                     at: shared.assigned[position].value.at(),
@@ -884,6 +996,184 @@ impl Typer<'_> {
                 }
             })
             .collect()
+    }
+
+    /// FN-1, TYPE-12: a public operator has no role. Keep a typed
+    /// argument that either role can take until the candidate is known.
+    /// Candidate fitting reads contextual arguments (EXPR-5).
+    fn forwarded_input_admits(
+        &self,
+        value: &Given,
+        place: Place,
+        expected: &Type,
+        constant: bool,
+        role: Option<Role>,
+    ) -> bool {
+        if value.by_place || !whole(value.ty()) || !whole(expected) {
+            return true;
+        }
+        let admits = |role| {
+            self.typed_argument_admits(
+                value,
+                place,
+                expected,
+                (true, true),
+                role == Role::Value,
+                constant,
+            )
+        };
+        match role {
+            Some(role) => admits(role),
+            None => admits(Role::Value) || admits(Role::Temporal),
+        }
+    }
+
+    /// GEN-2, GEN-10, GEN-17, FN-8, FN-17: check the public signature
+    /// and each candidate against the same sources. A callback with an
+    /// open tail constrains the pack without replacing a settled binding.
+    pub(super) fn hold_reflected_packs(
+        &self,
+        signature: &Signature,
+        given: &[Given],
+        slots: &[Option<usize>],
+        (packs, reflectors): (Vec<TypePackArgument>, Vec<Option<usize>>),
+        type_packs: &mut Vec<TypePackArgument>,
+        role: Option<Role>,
+    ) -> Result<(), PackConflict> {
+        let generics = &signature.generics;
+        let mut seen: Vec<(usize, Shape)> = Vec::new();
+        let mut tuple_conflict = None;
+        for (pack, reflector) in packs.into_iter().zip(reflectors) {
+            let index = pack.parameter;
+            let Some(callback) = reflector else {
+                type_packs.retain(|current| current.parameter != index);
+                type_packs.push(pack);
+                continue;
+            };
+            let Type::Function(actual) = &given[callback].value.ty else {
+                // A provisional callback is read again after selection.
+                if !type_packs.iter().any(|current| current.parameter == index) {
+                    type_packs.push(pack);
+                }
+                continue;
+            };
+            let slot = slots[callback].ok_or(PackConflict::Candidate)?;
+            let Type::Function(template) = &signature.parameters[slot].ty else {
+                return Err(PackConflict::Candidate);
+            };
+            let reflects = template
+                .named_pack
+                .as_ref()
+                .ok_or(PackConflict::Candidate)?;
+            let generic = &generics[index];
+            let own = actual
+                .named_pack
+                .as_ref()
+                .map_or((0, None), |tail| tail.bounds);
+            let range = self.reflection_range(&pack, own);
+            let mut shape = self.reflected_shape(&pack, range);
+            shape.range = intersect(range, reflected_bounds(reflects, generic));
+            if shape.range.1.is_some_and(|high| high < shape.range.0) {
+                return Err(PackConflict::Candidate);
+            }
+
+            // GEN-17: a later tuple is not responsible for a conflict
+            // between two callbacks that precede it.
+            let mut bound = false;
+            for (_, earlier) in seen.iter().filter(|(parameter, _)| *parameter == index) {
+                if !earlier.meets(&shape, crate::declared::agree) {
+                    return Err(PackConflict::Candidate);
+                }
+                bound |= !earlier.open;
+            }
+            let mut pack = self.without_nested_splices(pack);
+            // FN-8: count positional and named slots separately, even
+            // when one of them has no entries.
+            for (position, parameter) in signature.parameters.iter().enumerate() {
+                if type_pack(parameter, generics) == Some(index) {
+                    let values = given
+                        .iter()
+                        .zip(slots)
+                        .filter(|(_, slot)| **slot == Some(position))
+                        .map(|(value, _)| value);
+                    let count = values.clone().count() as u64;
+                    if count < shape.range.0 || shape.range.1.is_some_and(|high| count > high) {
+                        return Err(PackConflict::Candidate);
+                    }
+                    // GEN-17, EXPR-5: a forwarding callback supplies a
+                    // place for the leading values.
+                    if shape.open
+                        && values
+                            .zip(&pack.types)
+                            .enumerate()
+                            .any(|(entry, (value, expected))| {
+                                !self.forwarded_input_admits(
+                                    value,
+                                    Place::Pack(position, entry),
+                                    expected,
+                                    parameter.constant,
+                                    role,
+                                )
+                            })
+                    {
+                        return Err(PackConflict::Candidate);
+                    }
+                }
+            }
+            // With a concrete callback, ordinary candidate fitting checks
+            // the tuple against its inputs, including contextual literals
+            // (EXPR-5). Only a forwarding callback needs the tuple's width.
+            if pack.forwarded_from.is_some()
+                && let Some(capture) = type_packs
+                    .iter_mut()
+                    .find(|current| current.parameter == index && current.reflected.is_none())
+                && let Some((tuple, argument)) = operator_tuple(signature, slots, index)
+            {
+                // EXPR-5, GEN-2: a literal after the callback takes its
+                // leading places from it. Leave its width intact and let
+                // candidate fitting check the literal in those places.
+                if slot < tuple && given[argument].by_place {
+                    self.fit_leading(capture, &[&pack]);
+                }
+                let tuple_shape = self.tuple_shape(capture);
+                // Keep the first tuple conflict until the remaining
+                // callbacks have also been checked against one another.
+                if tuple_conflict.is_none() && !shape.meets(&tuple_shape, crate::declared::agree) {
+                    let later = if slot < tuple { argument } else { callback };
+                    tuple_conflict = Some(PackConflict::Tuple(
+                        given[later].value.at,
+                        format!(
+                            "the tuple gives pack `{}` {}, but the callback takes {}",
+                            generic.name,
+                            tuple_shape.describe(),
+                            shape.describe()
+                        ),
+                    ));
+                }
+            }
+            if shape.open && operator_tuple(signature, slots, index).is_none() {
+                for values in type_packs
+                    .iter_mut()
+                    .filter(|values| values.parameter == index && values.reflected.is_none())
+                {
+                    for (ty, expected) in values.types.iter_mut().zip(&pack.types) {
+                        if whole(expected) {
+                            *ty = expected.clone();
+                        }
+                    }
+                }
+            }
+            if !bound && !shape.open {
+                // An empty forwarded tail leaves just the fixed inputs.
+                pack.forwarded_from = None;
+                type_packs.retain(|current| current.parameter != index);
+                type_packs.push(pack);
+            } else if !type_packs.iter().any(|current| current.parameter == index) {
+                type_packs.push(pack);
+            }
+            seen.push((index, shape));
+        }
+        tuple_conflict.map_or(Ok(()), Err)
     }
 }
 
@@ -939,4 +1229,109 @@ fn pack_of(
     }
     let taken = types[before..types.len() - after].to_vec();
     taken.iter().all(whole).then_some(taken)
+}
+
+/// GEN-2, GEN-17: the first forwarding callback to fix this position
+/// decides its type. Values supply only the remaining positions.
+pub(super) fn fixed_input(
+    prefixes: &[TypePackArgument],
+    parameter: usize,
+    position: usize,
+) -> Option<&Type> {
+    prefixes
+        .iter()
+        .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
+        .find_map(|pack| pack.types.get(position).filter(|ty| whole(ty)))
+}
+
+/// The declared tuple slot and the corresponding written argument that
+/// supplied a reflected pack to an operator (GEN-10, GEN-17).
+pub(super) fn operator_tuple(
+    signature: &Signature,
+    slots: &[Option<usize>],
+    index: usize,
+) -> Option<(usize, usize)> {
+    let generics = &signature.generics;
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .find_map(|(position, parameter)| {
+            if !has_tuple_equation(&parameter.ty, generics)
+                || !mentions(&parameter.ty, &[generics[index].at])
+            {
+                return None;
+            }
+            let argument = slots.iter().position(|slot| *slot == Some(position))?;
+            Some((position, argument))
+        })
+}
+
+/// GEN-2b.1, GEN-5, GEN-17: a requested result supplies places for
+/// a tuple literal, never the width or the types of an independent input.
+/// Recompute the capture from the argument before comparing callbacks.
+pub(super) fn reflected_tuple_input(
+    signature: &Signature,
+    given: &[Given],
+    slots: &[Option<usize>],
+    reflections: &[TypePackArgument],
+    index: usize,
+    found: &mut [Option<Argument>],
+    takes_place: impl FnOnce(&Given, &Type) -> bool,
+) {
+    let requested = found[index].take();
+    let Some((slot, argument)) = operator_tuple(signature, slots, index) else {
+        return;
+    };
+    let input = &given[argument];
+    // GEN-3, GEN-10: solve the tuple equations without result widths
+    // first. A later tuple or a concrete sibling callback can determine
+    // the split even when the requested result has the wrong length.
+    let generics = &signature.generics;
+    let mut inferred = vec![None; generics.len()];
+    for pack in reflections {
+        if pack.parameter != index && pack.forwarded_from.is_none() {
+            inferred[pack.parameter]
+                .get_or_insert_with(|| Argument::Type(Type::Tuple(pack.types.clone())));
+        }
+    }
+    let tuples: Vec<_> = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| has_tuple_equation(&parameter.ty, generics))
+        .filter_map(|(position, parameter)| {
+            let argument = slots.iter().position(|slot| *slot == Some(position))?;
+            Some((&parameter.ty, given[argument].ty()))
+        })
+        .collect();
+    super::inference::settle_tuple_inputs(&tuples, generics, &mut inferred);
+    // Only an unresolved split needs the other requested pack widths.
+    if inferred[index].is_none() {
+        inferred.clone_from_slice(found);
+        super::inference::infer(
+            &signature.parameters[slot].ty,
+            input.ty(),
+            generics,
+            &mut inferred,
+        );
+    }
+    found[index] = inferred[index].take();
+    // EXPR-5: the public check must establish that the literal fits
+    // before using its contextual types to diagnose a callback.
+    if let Some(Argument::Type(Type::Tuple(types))) = &requested
+        && let Some(Argument::Type(Type::Tuple(actual))) = &found[index]
+        && types.len() == actual.len()
+        && takes_place(input, &signature.parameters[slot].ty)
+    {
+        found[index] = requested;
+    }
+}
+
+/// Why a shared reflected pack rules out an operator reading (GEN-17).
+pub(super) enum PackConflict {
+    /// The callbacks or value slots cannot share a pack.
+    Candidate,
+    /// A tuple and a callback disagree at this argument.
+    Tuple(Location, String),
 }
