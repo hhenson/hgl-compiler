@@ -1,0 +1,410 @@
+//! The lock `hgl.lock` (LIB-10): its types, its text, and whether it is in
+//! step with the manifest.
+
+use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use toml::Value;
+
+use crate::error::{Error, Reader, Warning};
+use crate::manifest::{Entries, Manifest, Requirement, entries};
+use crate::release::Release;
+
+/// How a locked library is named, and what fixes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A release: its tag, the address and the commit the tag was at.
+    Release {
+        /// The release.
+        release: Release,
+        /// The address it was fetched from.
+        git: String,
+        /// The commit of the tag.
+        commit: String,
+    },
+    /// A `rev`: the commit named, the address and the commit.
+    Rev {
+        /// The commit as the manifest names it.
+        rev: String,
+        /// The address it was fetched from.
+        git: String,
+        /// The commit.
+        commit: String,
+    },
+    /// A tree on the machine, read where it lies. Its own `[dependencies]` as
+    /// resolved are kept, since the tree is live (LIB-10).
+    Path {
+        /// The path as the project's manifest writes it.
+        path: PathBuf,
+        /// That library's `[dependencies]`.
+        dependencies: Entries,
+    },
+}
+
+/// One `[[library]]` of the lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Library {
+    /// The library's name.
+    pub name: String,
+    /// How it is named and what fixes it.
+    pub source: Source,
+    /// Reached only through the project's `[test-dependencies]`.
+    pub test: bool,
+}
+
+/// The lock: what the project's two tables were resolved from, and the
+/// libraries of the build.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lock {
+    /// The project's `[dependencies]` as they were resolved.
+    pub dependencies: Entries,
+    /// The project's `[test-dependencies]` as they were resolved.
+    pub test_dependencies: Entries,
+    /// One entry for each library of the build.
+    pub libraries: Vec<Library>,
+}
+
+impl Lock {
+    /// The lock for `project` resolved to `libraries` (see
+    /// [`resolve`](crate::resolve)).
+    pub fn new(project: &Manifest, libraries: Vec<Library>) -> Lock {
+        Lock {
+            dependencies: project.dependencies.clone(),
+            test_dependencies: project.test_dependencies.clone(),
+            libraries,
+        }
+    }
+
+    /// Reads the lock `text` that came from `file`.
+    pub fn parse(file: &Path, text: &str) -> Result<(Lock, Vec<Warning>), Error> {
+        let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+            Error::new(file, None, format!("is not valid TOML: {}", e.message()))
+        })?;
+        let mut reader = Reader::new(file);
+        let mut lock = Lock {
+            dependencies: Entries::new(),
+            test_dependencies: Entries::new(),
+            libraries: Vec::new(),
+        };
+        for (key, value) in &table {
+            match key.as_str() {
+                "project" => read_project(&mut reader, value, &mut lock)?,
+                "library" => lock.libraries = read_libraries(&mut reader, value)?,
+                _ => reader.unknown(key.clone()),
+            }
+        }
+        Ok((lock, reader.warnings))
+    }
+
+    /// The lock's text: the same bytes for the same content, whatever order
+    /// the libraries are held in (LIB-10).
+    pub fn write(&self) -> String {
+        let mut out = String::new();
+        for (table, held) in [
+            ("project.dependencies", &self.dependencies),
+            ("project.test-dependencies", &self.test_dependencies),
+        ] {
+            if !held.is_empty() {
+                section(&mut out, &format!("[{table}]"));
+                write_entries(&mut out, held);
+            }
+        }
+        let mut libraries: Vec<&Library> = self.libraries.iter().collect();
+        libraries.sort_by(|a, b| a.name.cmp(&b.name));
+        for library in libraries {
+            section(&mut out, "[[library]]");
+            write_library(&mut out, library);
+        }
+        out
+    }
+}
+
+/// Starts a table, with a blank line before it unless it is first.
+fn section(out: &mut String, header: &str) {
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(header);
+    out.push('\n');
+}
+
+/// A TOML string, quoted and escaped.
+fn quoted(text: &str) -> String {
+    Value::String(text.to_owned()).to_string()
+}
+
+/// A TOML key, bare where it may be.
+fn key(name: &str) -> String {
+    let bare = !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if bare { name.to_owned() } else { quoted(name) }
+}
+
+/// A table's entries, one line each, in name order, in the forms of LIB-7.
+fn write_entries(out: &mut String, entries: &Entries) {
+    for (name, requirement) in entries {
+        let value = match requirement {
+            Requirement::Release { git: None, release } => quoted(&release.to_string()),
+            Requirement::Release {
+                git: Some(git),
+                release,
+            } => format!(
+                "{{ git = {}, release = {} }}",
+                quoted(git),
+                quoted(&release.to_string())
+            ),
+            Requirement::Rev { git: None, rev } => format!("{{ rev = {} }}", quoted(rev)),
+            Requirement::Rev {
+                git: Some(git),
+                rev,
+            } => format!("{{ git = {}, rev = {} }}", quoted(git), quoted(rev)),
+            Requirement::Path { path } => {
+                format!("{{ path = {} }}", quoted(&path.to_string_lossy()))
+            }
+        };
+        let _ = writeln!(out, "{} = {value}", key(name));
+    }
+}
+
+/// The keys of one `[[library]]`.
+fn write_library(out: &mut String, library: &Library) {
+    let _ = writeln!(out, "name = {}", quoted(&library.name));
+    match &library.source {
+        Source::Release {
+            release,
+            git,
+            commit,
+        } => {
+            let _ = writeln!(out, "release = {}", quoted(&release.to_string()));
+            let _ = writeln!(out, "git = {}", quoted(git));
+            let _ = writeln!(out, "commit = {}", quoted(commit));
+        }
+        Source::Rev { rev, git, commit } => {
+            let _ = writeln!(out, "rev = {}", quoted(rev));
+            let _ = writeln!(out, "git = {}", quoted(git));
+            let _ = writeln!(out, "commit = {}", quoted(commit));
+        }
+        Source::Path { path, .. } => {
+            let _ = writeln!(out, "path = {}", quoted(&path.to_string_lossy()));
+        }
+    }
+    if library.test {
+        out.push_str("test = true\n");
+    }
+    if let Source::Path { dependencies, .. } = &library.source
+        && !dependencies.is_empty()
+    {
+        out.push_str("\n[library.dependencies]\n");
+        write_entries(out, dependencies);
+    }
+}
+
+/// `[project]`: the two tables of the project's manifest.
+fn read_project(reader: &mut Reader, value: &Value, lock: &mut Lock) -> Result<(), Error> {
+    let Value::Table(table) = value else {
+        return Err(reader.refuse("project", "must be a table"));
+    };
+    for (name, value) in table {
+        let full = format!("project.{name}");
+        match name.as_str() {
+            "dependencies" => lock.dependencies = entries(reader, &full, value)?,
+            "test-dependencies" => lock.test_dependencies = entries(reader, &full, value)?,
+            _ => reader.unknown(full),
+        }
+    }
+    Ok(())
+}
+
+/// The list of `[[library]]` tables.
+fn read_libraries(reader: &mut Reader, value: &Value) -> Result<Vec<Library>, Error> {
+    let Value::Array(items) = value else {
+        return Err(reader.refuse("library", "must be a list of `[[library]]` tables"));
+    };
+    let mut libraries: Vec<Library> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let library = read_library(reader, &format!("library[{index}]"), item)?;
+        if libraries.iter().any(|held| held.name == library.name) {
+            return Err(reader.refuse(
+                &format!("library[{index}].name"),
+                format!("`{}` is locked twice", library.name),
+            ));
+        }
+        libraries.push(library);
+    }
+    Ok(libraries)
+}
+
+/// One `[[library]]`; `at` is its key, such as `library[2]`.
+fn read_library(reader: &mut Reader, at: &str, value: &Value) -> Result<Library, Error> {
+    let Value::Table(table) = value else {
+        return Err(reader.refuse(at, "must be a table"));
+    };
+    let mut text: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut test = false;
+    let mut dependencies = None;
+    for (name, value) in table {
+        let full = format!("{at}.{name}");
+        match (name.as_str(), value) {
+            ("name" | "release" | "rev" | "git" | "commit" | "path", Value::String(s)) => {
+                text.insert(name, s);
+            }
+            ("name" | "release" | "rev" | "git" | "commit" | "path", _) => {
+                return Err(reader.refuse(&full, "must be a string"));
+            }
+            ("test", Value::Boolean(flag)) => test = *flag,
+            ("test", _) => return Err(reader.refuse(&full, "must be true or false")),
+            ("dependencies", value) => dependencies = Some(entries(reader, &full, value)?),
+            _ => reader.unknown(full),
+        }
+    }
+    let field = |name: &str| text.get(name).map(|s| (*s).to_owned());
+    let need =
+        |name: &str| field(name).ok_or_else(|| reader.refuse(at, format!("has no `{name}`")));
+    let library_name = need("name")?;
+    let release = match field("release") {
+        Some(s) => {
+            Some(Release::parse(&s).map_err(|m| reader.refuse(&format!("{at}.release"), m))?)
+        }
+        None => None,
+    };
+    let source = match (release, field("rev"), field("path")) {
+        (None, None, Some(path)) => {
+            if let Some(extra) = ["git", "commit"].into_iter().find(|k| text.contains_key(k)) {
+                return Err(reader.refuse(at, format!("has `path` with `{extra}`")));
+            }
+            Source::Path {
+                path: PathBuf::from(path),
+                dependencies: dependencies.take().unwrap_or_default(),
+            }
+        }
+        (Some(release), None, None) => Source::Release {
+            release,
+            git: need("git")?,
+            commit: need("commit")?,
+        },
+        (None, Some(rev), None) => Source::Rev {
+            rev,
+            git: need("git")?,
+            commit: need("commit")?,
+        },
+        _ => {
+            return Err(reader.refuse(at, "needs exactly one of `release`, `rev` and `path`"));
+        }
+    };
+    if dependencies.is_some() {
+        return Err(reader.refuse(
+            &format!("{at}.dependencies"),
+            "is only for a `path` library",
+        ));
+    }
+    Ok(Library {
+        name: library_name,
+        source,
+        test,
+    })
+}
+
+/// Why a lock is not in step with the manifest (LIB-10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutOfStep {
+    /// There is no lock, and the manifest names libraries.
+    NoLock,
+    /// An entry of one of the project's tables differs, or is in only one of
+    /// the lock and the manifest.
+    Entry {
+        /// `dependencies` or `test-dependencies`.
+        table: &'static str,
+        /// The library's name.
+        name: String,
+    },
+    /// The caller gave no manifest for a `path` library of the lock.
+    PathManifestMissing {
+        /// The library's name.
+        name: String,
+    },
+    /// A `path` library's `[dependencies]` differ from the lock's.
+    PathDependencies {
+        /// The library's name.
+        name: String,
+    },
+}
+
+impl fmt::Display for OutOfStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OutOfStep::NoLock => write!(f, "there is no hgl.lock"),
+            OutOfStep::Entry { table, name } => {
+                write!(f, "`{table}.{name}` is not as hgl.lock was resolved")
+            }
+            OutOfStep::PathManifestMissing { name } => {
+                write!(
+                    f,
+                    "the manifest of the `path` library `{name}` was not read"
+                )
+            }
+            OutOfStep::PathDependencies { name } => write!(
+                f,
+                "the `[dependencies]` of the `path` library `{name}` are not as hgl.lock was resolved"
+            ),
+        }
+    }
+}
+
+/// Whether the lock is in step with the manifests as they are now (LIB-10).
+///
+/// It is when its `[project]` tables have the same entries as `project` has,
+/// compared as values, and each `path` library's `dependencies` are the
+/// same as that library's manifest has. `paths` holds the manifest of each
+/// `path` library, by name. Nothing is read: a release is fixed by its tag and
+/// a `rev` by its commit, so no other manifest counts. A missing lock is in
+/// step with a manifest that names no library.
+pub fn check_in_step(
+    lock: Option<&Lock>,
+    project: &Manifest,
+    paths: &BTreeMap<String, Manifest>,
+) -> Result<(), OutOfStep> {
+    let Some(lock) = lock else {
+        return if project.dependencies.is_empty() && project.test_dependencies.is_empty() {
+            Ok(())
+        } else {
+            Err(OutOfStep::NoLock)
+        };
+    };
+    for (table, held, now) in [
+        ("dependencies", &lock.dependencies, &project.dependencies),
+        (
+            "test-dependencies",
+            &lock.test_dependencies,
+            &project.test_dependencies,
+        ),
+    ] {
+        if let Some(name) = differing_entry(held, now) {
+            return Err(OutOfStep::Entry { table, name });
+        }
+    }
+    for library in &lock.libraries {
+        let Source::Path { dependencies, .. } = &library.source else {
+            continue;
+        };
+        let name = library.name.clone();
+        let Some(manifest) = paths.get(&name) else {
+            return Err(OutOfStep::PathManifestMissing { name });
+        };
+        if *dependencies != manifest.dependencies {
+            return Err(OutOfStep::PathDependencies { name });
+        }
+    }
+    Ok(())
+}
+
+/// The first name, in name order, whose entry is not the same in both.
+fn differing_entry(held: &Entries, now: &Entries) -> Option<String> {
+    held.keys()
+        .chain(now.keys())
+        .filter(|name| held.get(*name) != now.get(*name))
+        .min()
+        .cloned()
+}
