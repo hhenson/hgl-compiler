@@ -121,7 +121,7 @@ impl Keys {
         let mut read_slots = HashSet::new();
         for key in &self.values {
             key.walk(&mut |part| {
-                if let ExprKind::Local(slot) = part.kind {
+                if let ExprKind::Local(slot) | ExprKind::Narrowed(slot) = part.kind {
                     read_slots.insert(slot);
                 }
             });
@@ -363,7 +363,7 @@ fn project(
     spend(remaining)?;
     let read = |value: &Expr| project(program, value, bindings, remaining);
     let kind = match &value.kind {
-        ExprKind::Local(slot) => {
+        ExprKind::Local(slot) | ExprKind::Narrowed(slot) => {
             return match bindings {
                 Bindings::Given(_, fixed) => {
                     let value = fixed.get(*slot)?.value.as_ref()?;

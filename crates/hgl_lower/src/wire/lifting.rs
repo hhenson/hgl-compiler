@@ -487,7 +487,7 @@ fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
 }
 
 fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
-    if let ExprKind::Local(local) = value.kind
+    if let ExprKind::Local(local) | ExprKind::Narrowed(local) = value.kind
         && value.is_connection()
         && matches!(value.ty, Type::Nullable(_))
     {

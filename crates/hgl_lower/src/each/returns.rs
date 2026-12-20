@@ -194,7 +194,7 @@ impl Written<'_> {
                 let mut reads = false;
                 sequence.walk_nodes(&mut |node| {
                     if let Node::Expression(Expr {
-                        kind: ExprKind::Local(local),
+                        kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
                         ..
                     }) = node
                     {

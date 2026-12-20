@@ -381,7 +381,8 @@ fn lower_statement(
             value,
             at,
         } => {
-            let ExprKind::Local(local) = place.place_root().kind else {
+            let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = place.place_root().kind
+            else {
                 return Ok(None);
             };
             if !(site.is_connection)(local) {
@@ -509,7 +510,7 @@ impl<'a, 'p> Builder<'a, 'p> {
         }
         // CTRL-15: a child can take a loop key as a connection.
         if expr.is_connection()
-            || matches!(expr.kind, ExprKind::Local(local) if (self.site.is_connection)(local))
+            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
         {
             return self.port(expr);
         }
@@ -550,10 +551,10 @@ impl<'a, 'p> Builder<'a, 'p> {
             return result;
         }
         match &expr.kind {
-            ExprKind::Local(local) if (site.is_connection)(*local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
                 let declared = &site.locals[*local].ty;
-                if matches!(declared, Type::Nullable(inner) if **inner == expr.ty) {
+                if expr.is_narrowed() {
                     return Ok(self.refined(expr, *local, declared));
                 }
                 Ok(Operand::Local { local: *local })
@@ -577,7 +578,9 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Capture(call) => self.capture(expr, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
-                    ExprKind::Local(id) if (site.is_connection)(id) => Operand::Local { local: id },
+                    ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {
+                        Operand::Local { local: id }
+                    }
                     ExprKind::Capture(_) => self.port(capture)?,
                     _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
                 };

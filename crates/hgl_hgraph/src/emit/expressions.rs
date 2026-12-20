@@ -57,29 +57,26 @@ impl Emitter<'_> {
         }
         // The temporal forms, and the reads of a hook, are the dispatch
         // point's (`forms`), which a construct lane adds to.
-        if let ExprKind::Local(local) = value.kind
-            && let Some(written) = self.reader_value(scope, local, &value.ty, value.at)
+        if let Some(local) = value.local_read()
+            && let Some(written) = self.reader_value(scope, local, value.is_narrowed(), value.at)
         {
             return written;
         }
         if let Some(written) = self.form_expression(scope, value) {
             return written;
         }
-        if matches!(value.kind, ExprKind::Local(_) | ExprKind::Constant { .. }) {
+        if matches!(
+            value.kind,
+            ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::Constant { .. }
+        ) {
             scope.read = true;
         }
         match &value.kind {
             ExprKind::Literal(literal) => self.literal(literal, &value.ty, value.at),
-            ExprKind::Local(local) => {
-                let declared = &scope.body.locals[*local];
-                let name = scope.local(*local);
-                // ERR-12: a binding a test has proved is not null is read
-                // as its payload's type there.
-                match &declared.ty {
-                    Type::Nullable(payload) if **payload == value.ty => format!("(*{name})"),
-                    _ => name,
-                }
-            }
+            ExprKind::Local(local) => scope.local(*local),
+            // ERR-12: a binding a test has proved is not null is read as
+            // its payload, which the optional it holds gives.
+            ExprKind::Narrowed(local) => format!("(*{})", scope.local(*local)),
             // UNIT-13: "The constant has that one value wherever it is
             // read". Its value is made where it is first read, so a read
             // can fail. A later argument's failure cannot take precedence
@@ -164,7 +161,7 @@ impl Emitter<'_> {
                 // ERR-12: a binding a test has proved is not null is read
                 // as its payload's type; it is tested as the optional it
                 // is declared.
-                if let ExprKind::Local(local) = tested.kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = tested.kind
                     && matches!(scope.body.locals[local].ty, Type::Nullable(_))
                 {
                     scope.read = true;
@@ -536,7 +533,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &Scope,
         local: usize,
-        ty: &Type,
+        narrowed: bool,
         at: Location,
     ) -> Option<String> {
         let form = self.input_reader(local)?.clone();
@@ -544,8 +541,9 @@ impl Emitter<'_> {
         let name = scope.local(local);
         let value = self.temporal_read(&underlying.input, &name, at);
         let value = self.apply_reader_chain(&form.reads, &value);
+        // ERR-12: a read a test proved is not null is the reader's payload.
         Some(match &form.reads.last()?.ty {
-            Type::Nullable(payload) if **payload == *ty => format!("(*({value}))"),
+            Type::Nullable(_) if narrowed => format!("(*({value}))"),
             _ => value,
         })
     }

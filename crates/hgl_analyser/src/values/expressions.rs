@@ -1072,8 +1072,12 @@ impl<'a> Typer<'a> {
                 ..value.clone()
             };
         }
+        // ERR-12: a binding a test proved is not null is read as its
+        // payload, which the read records (`ExprKind::Narrowed`).
         let kind = if present && !whole(&ty) && self.deferred_presence(local) {
             ExprKind::DeferredPresent(local)
+        } else if present && matches!(self.flow.locals[local].ty, Type::Nullable(_)) {
+            ExprKind::Narrowed(local)
         } else {
             ExprKind::Local(local)
         };

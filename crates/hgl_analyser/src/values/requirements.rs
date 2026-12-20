@@ -5395,7 +5395,7 @@ fn changed_result_source(
     let mut initializers = HashMap::new();
     hir::walk_statement_nodes(&body.statements, &mut |node| match node {
         hir::Node::Expression(Expr {
-            kind: ExprKind::Local(local),
+            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             at,
             ..
         }) if matches!(body.locals[*local].kind, LocalKind::Let | LocalKind::Var) => {

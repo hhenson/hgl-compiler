@@ -299,7 +299,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             argument.value.walk(&mut |part| {
-                if let ExprKind::Local(local) = &part.kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = &part.kind
                     && matches!(
                         self.flow.locals[*local].kind,
                         LocalKind::Inject(injected) if injected != Injectable::RunConfig
@@ -337,7 +337,7 @@ impl<'a> Typer<'a> {
             .is_some_and(|argument| {
                 matches!(
                     &argument.value.kind,
-                    ExprKind::Local(local)
+                    ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if self.flow.locals[*local].kind
                             == LocalKind::Inject(Injectable::GlobalState)
                 )

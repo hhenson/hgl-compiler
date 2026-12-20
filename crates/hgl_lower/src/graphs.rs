@@ -65,7 +65,7 @@ pub fn key_read_as_value(program: &Program, key: usize, body: &[Stmt]) -> Option
     let mut given = Vec::new();
     walk_statement_nodes(body, &mut |node| match node {
         Node::Expression(Expr {
-            kind: ExprKind::Local(local),
+            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             at,
             ..
         }) if *local == key => reads.push(*at),
@@ -97,7 +97,7 @@ pub fn key_read_as_value(program: &Program, key: usize, body: &[Stmt]) -> Option
                     });
                 if temporal
                     && taken
-                    && matches!(argument.value.kind, ExprKind::Local(local) if local == key)
+                    && matches!(argument.value.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if local == key)
                 {
                     given.push(argument.value.at);
                 }
@@ -293,7 +293,9 @@ fn returning_argument<'e>(
         // EXPR-2: an argument that acts or can fail stays before the
         // condition.
         match value.kind {
-            ExprKind::Local(local) if !may_fail(value) => earlier.push(local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) if !may_fail(value) => {
+                earlier.push(local)
+            }
             ExprKind::Literal(_) if !may_fail(value) => {}
             _ => return None,
         }
@@ -455,7 +457,7 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
         Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => assigned.push(*local),
         Node::Statement(Stmt::AssignPlace { place, .. }) => {
-            if let ExprKind::Local(local) = place.place_root().kind {
+            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.place_root().kind {
                 assigned.push(local);
             }
         }
@@ -485,7 +487,7 @@ pub fn named_in(node: hgl_analyser::hir::Node, read: &mut Vec<usize>, declared: 
         }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => read.push(*local),
         Node::Expression(Expr {
-            kind: ExprKind::Local(local),
+            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             ..
         }) => read.push(*local),
         Node::Expression(Expr {

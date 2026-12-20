@@ -4174,7 +4174,7 @@ pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
             ..
         }) => {
             let (initializer, local) = match value.kind {
-                ExprKind::Local(local) => {
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                     counts[local].1 += 1;
                     (initializers[local], Some(local))
                 }
@@ -4194,7 +4194,8 @@ pub(super) fn record_tag_tests(body: &hir::Body, selections: &mut [Selecting]) {
             }
         }
         hir::Node::Expression(Expr {
-            kind: ExprKind::Local(local) | ExprKind::DeferredPresent(local),
+            kind:
+                ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::DeferredPresent(local),
             ..
         }) => counts[*local].0 += 1,
         hir::Node::Expression(Expr {
@@ -4429,7 +4430,7 @@ pub(crate) fn select_in_instance(
     });
     if !retagged.is_empty() {
         hir::walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Local(local) = expression.kind
+            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
                 && retagged.contains(&local)
             {
                 expression.ty = typer.flow.locals[local].ty.clone();
