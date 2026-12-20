@@ -45,6 +45,10 @@ use stamp::{PreviousBuild, Stamp};
 pub struct Hgraph;
 
 impl TargetDriver for Hgraph {
+    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
+        hgl_hgraph::CALLABLE_LIMITS
+    }
+
     fn emit(
         &self,
         program: &Program,

@@ -54,7 +54,7 @@ pub const TARGET: &str = "hgraph";
 
 /// FN-17: bound the copied callable bodies, their nesting and how many
 /// deeper requests a declaration can make along one request chain.
-const CALLABLE_LIMITS: CallableLimits = CallableLimits {
+pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 200_000,
     depth: 512,
     growth: 64,
