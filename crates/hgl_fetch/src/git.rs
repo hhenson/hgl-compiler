@@ -4,8 +4,11 @@
 //! one found from the current directory, and gives, on failure, git's own
 //! last line. Nothing here knows the cache or the lock.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+use hgl_manifest::Release;
 
 /// What to fetch: a release's tag, or one commit.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +36,11 @@ pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
 /// Runs `git` with `arguments` in `directory`, and gives its standard
 /// output, or git's last line on standard error.
 fn run(directory: &Path, arguments: &[&str]) -> Result<String, String> {
+    run_bytes(directory, arguments).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Keep the original bytes when reading a candidate's manifest.
+fn run_bytes(directory: &Path, arguments: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command
         .current_dir(directory)
@@ -41,6 +49,8 @@ fn run(directory: &Path, arguments: &[&str]) -> Result<String, String> {
         .args(arguments)
         // A repository that asks for a password fails instead of waiting.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // LIB-7: restrict the transports even if git's configuration allows others.
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh:file")
         .stdin(Stdio::null());
     for variable in REPOSITORY_VARIABLES {
         command.env_remove(variable);
@@ -49,7 +59,7 @@ fn run(directory: &Path, arguments: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|error| format!("git cannot be run: {error}"))?;
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(output.stdout);
     }
     Err(
         last_line(&String::from_utf8_lossy(&output.stderr)).map_or_else(
@@ -90,41 +100,67 @@ pub(crate) fn init(git_dir: &Path, commit: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The commit that the tag `tag` at `address` names, peeled through an
-/// annotated tag; `None` where there is no such tag. `probe` is a new bare
-/// repository made for this, so that no remote of a repository around it is
-/// taken for the address.
-pub(crate) fn tag_commit(probe: &Path, address: &str, tag: &str) -> Result<Option<String>, String> {
-    let direct = format!("refs/tags/{tag}");
-    let peeled = format!("{direct}^{{}}");
-    let directory = probe.parent().unwrap_or(probe);
-    let listed = run(
-        directory,
-        &[
-            "--git-dir",
-            text(probe)?,
-            "ls-remote",
-            "--",
-            address,
-            &direct,
-            &peeled,
-        ],
-    )?;
-    let mut found = None;
+/// Lists release tags in numeric order (LIB-8). Plain fetch asks only for
+/// its declared tag, while add and update ask for all tags (LIB-12).
+pub(crate) fn releases(
+    probe: &Path,
+    address: &str,
+    only: Option<Release>,
+) -> Result<BTreeMap<Release, String>, String> {
+    let mut args = vec!["--git-dir", ".", "ls-remote", "--tags", "--", address];
+    let (direct, peeled);
+    if let Some(release) = only {
+        direct = format!("refs/tags/{release}");
+        peeled = format!("{direct}^{{}}");
+        args.extend([direct.as_str(), peeled.as_str()]);
+    }
+    Ok(release_tags(&run(probe, &args)?))
+}
+
+/// An annotated tag has two rows. Prefer its peeled commit in either order.
+fn release_tags(listed: &str) -> BTreeMap<Release, String> {
+    let mut tags = BTreeMap::new();
     for line in listed.lines() {
-        let Some((object, name)) = line.split_once('\t') else {
+        let Some((object, reference)) = line.split_once('\t') else {
             continue;
         };
-        // An annotated tag is listed twice: as itself, and peeled to the
-        // commit, which is the one a lock holds.
-        if name == peeled {
-            return Ok(Some(object.to_ascii_lowercase()));
-        }
-        if name == direct {
-            found = Some(object.to_ascii_lowercase());
+        let Some(tag) = reference.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let peeled = tag.strip_suffix("^{}");
+        let Ok(release) = Release::parse(peeled.unwrap_or(tag)) else {
+            continue;
+        };
+        if peeled.is_some() {
+            tags.insert(release, object.to_ascii_lowercase());
+        } else {
+            tags.entry(release)
+                .or_insert_with(|| object.to_ascii_lowercase());
         }
     }
-    Ok(found)
+    tags
+}
+
+/// Reads the tagged manifest without checking out any library files (LIB-12).
+/// The peeled commit lets the subsequent fetch detect a moving tag (LIB-10).
+pub(crate) fn candidate(
+    git_dir: &Path,
+    address: &str,
+    tag: &str,
+) -> Result<(String, String), String> {
+    let commit = fetch_object(git_dir, address, Want::Tag(tag))?;
+    let bytes = run_bytes(
+        git_dir,
+        &[
+            "--git-dir",
+            ".",
+            "cat-file",
+            "blob",
+            &format!("{commit}:hgl.toml"),
+        ],
+    )?;
+    let text = String::from_utf8(bytes).map_err(|_| "hgl.toml is not UTF-8".to_owned())?;
+    Ok((commit, text))
 }
 
 /// Fetches `want` from `address` alone, with no history, into the bare
@@ -137,6 +173,7 @@ pub(crate) fn fetch_tree(
     address: &str,
     want: Want,
 ) -> Result<String, String> {
+    let commit = fetch_object(git_dir, address, want)?;
     let directory = git_dir.parent().unwrap_or(git_dir);
     let git_dir = text(git_dir)?;
     let tree = text(tree)?;
@@ -145,27 +182,6 @@ pub(crate) fn fetch_tree(
         all.extend_from_slice(arguments);
         run(directory, &all)
     };
-    let (refspec, object) = match want {
-        Want::Tag(tag) => (
-            format!("+refs/tags/{tag}:refs/tags/{tag}"),
-            format!("refs/tags/{tag}^{{commit}}"),
-        ),
-        Want::Commit(commit) => (commit.to_owned(), format!("{commit}^{{commit}}")),
-    };
-    in_repository(&[
-        "fetch",
-        "--quiet",
-        "--depth",
-        "1",
-        "--no-tags",
-        "--",
-        address,
-        &refspec,
-    ])?;
-    let commit = in_repository(&["rev-parse", "--verify", "--quiet", &object])
-        .map_err(|_| format!("{object} is not a commit"))?
-        .trim()
-        .to_ascii_lowercase();
     // `read-tree` fills the index from the commit and `checkout-index`
     // writes it out; neither runs a hook.
     in_repository(&["read-tree", &commit])?;
@@ -173,9 +189,57 @@ pub(crate) fn fetch_tree(
     Ok(commit)
 }
 
+/// Fetches a single tag or commit into the bare repository, without history.
+fn fetch_object(git_dir: &Path, address: &str, want: Want) -> Result<String, String> {
+    let (refspec, object) = match want {
+        Want::Tag(tag) => (
+            format!("+refs/tags/{tag}:refs/tags/{tag}"),
+            format!("refs/tags/{tag}^{{commit}}"),
+        ),
+        Want::Commit(commit) => (commit.to_owned(), format!("{commit}^{{commit}}")),
+    };
+    run(
+        git_dir,
+        &[
+            "--git-dir",
+            ".",
+            "fetch",
+            "--quiet",
+            "--depth",
+            "1",
+            "--no-tags",
+            "--",
+            address,
+            &refspec,
+        ],
+    )?;
+    let commit = run(
+        git_dir,
+        &[
+            "--git-dir",
+            ".",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &object,
+        ],
+    )
+    .map_err(|_| format!("{object} is not a commit"))?;
+    Ok(commit.trim().to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::last_line;
+    use super::{last_line, release_tags};
+
+    /// LIB-8: the release order is numeric. A branch or a prefixed tag is no release.
+    #[test]
+    fn only_release_tags_are_candidates() {
+        let tags = release_tags(
+            "a\trefs/tags/2026.1.9\nb\trefs/heads/2026.2.1\nc\trefs/tags/v2026.2.1\nd\trefs/tags/2026.1.10^{}\ne\trefs/tags/2026.1.10\n",
+        );
+        assert_eq!(tags.into_values().rev().collect::<Vec<_>>(), ["d", "a"]);
+    }
 
     #[test]
     fn the_last_line_that_is_not_blank_is_given() {

@@ -265,6 +265,26 @@ that adds a file to core fails it until the list has the file.
 
 ## Fetching libraries
 
+Only `hgl add` and `hgl update` choose releases by compiler version
+(LIB-12, LIB-13). Both find the project as `hgl fetch` does, edit
+`hgl.toml`, then fetch under the same project lock.
+
+- `hgl add std` writes a short release entry in `[dependencies]`. Only
+  std has a built-in address (LIB-4, LIB-14).
+- `hgl add --git ADDRESS` writes a git and release entry there. It takes
+  the name from the selected tag's `[library]` table (LIB-7, LIB-16).
+  Adding an existing dependency fails without replacing it.
+- `hgl update` raises release entries in both dependency tables, leaving
+  `path` and `rev` entries alone. `hgl update NAME` limits the change to
+  one library. Neither lowers a minimum.
+
+The commands list release tags with `git ls-remote`, order them numerically
+(LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
+the first library whose `compiler` is absent or at most the installed
+release (FND-12). A failed selection leaves both files alone. The manifest
+editor uses TOML source ranges to keep comments and order. A later fetch
+failure leaves the edited manifest in place for `hgl fetch` to retry.
+
 `hgl fetch` finds `hgl.toml` from the current directory upward, resolves
 it with `hgl_manifest`, and makes sure the tree of each library that is
 not a `path` entry is in the cache; then it writes `hgl.lock` beside the
