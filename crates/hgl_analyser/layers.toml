@@ -53,6 +53,7 @@ results_writers = 13
 "lookup" = 3
 # 4 Names
 "assemble" = 4
+"services" = 4
 "declare" = 4
 "imports" = 4
 "error_codes" = 4

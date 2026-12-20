@@ -232,6 +232,31 @@ define_syntax_kinds! {
         /// `test { ... }`: an unnamed context holding helpers and tests
         TestContext,
 
+        // ---- Services (services-and-adaptors.md) ----
+        /// `export feed ticks() -> Tick`, or a `subscribe`, `request` or
+        /// `channel`: an interface, a name with a signature (SVC-2)
+        InterfaceDecl,
+        /// `export adaptor fix serves ticks, quotes { ... }` (SVC-10)
+        AdaptorDecl,
+        /// `export native adaptor socket{host: str} serves wire`, with a
+        /// contract body in the part that implements it (SVC-30)
+        NativeAdaptorDecl,
+        /// `serves ticks, market::quotes, latest<T>` after an adaptor's
+        /// head
+        ServesClause,
+        /// `market::quotes` or `latest<T>`: one interface a `serves`
+        /// names
+        Served,
+        /// `bind{max_pending: 8} market::fix_socket{port: 1} at "b"`:
+        /// the choice of an adaptor, in an application or a test (SVC-11)
+        BindStmt,
+        /// `market::fix_socket{port: 1}`: the adaptor a `bind` names,
+        /// with its options
+        BindTarget,
+        /// `quotes{path: "venue.b"}` given as an argument, with no call
+        /// (SVC-3a)
+        InterfaceReference,
+
         // ---- Types (types-and-values.md) ----
         /// `i64`, `str`, `datetime` and the other reserved type names
         ScalarType,

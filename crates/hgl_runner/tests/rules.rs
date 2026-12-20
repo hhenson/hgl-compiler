@@ -1963,3 +1963,42 @@ fn a_file_owned_case_is_declaration_owned() {
     assert_eq!(ran.stopped, NONE);
     assert_eq!(ran.cases, ["not-run executable examples.shared::live"]);
 }
+
+/// TST-12, TST-13: an interface, an adaptor and a test that holds one
+/// and its `bind` each own a case (SVC-2, SVC-10, SVC-11). Left out, the
+/// construct is no part of the surviving source, so the report that the
+/// analyser does not check it yet (hgl-compiler#1995) stops nothing; put
+/// back, it is that case's.
+#[test]
+fn a_services_construct_owns_a_case() {
+    let ran = run_all(&[(
+        "cases.hgl",
+        concat!(
+            "module examples.services\n",
+            "# expect-error(parse, \"syntax.expected_token\")\n",
+            "export feed ticks( -> i64\n",
+            "\n",
+            "const fn one() -> i64 => 1\n",
+            "\n",
+            "test stubbed {\n",
+            "    adaptor echo serves other {\n",
+            "        other = 1\n",
+            "    }\n",
+            "    bind echo\n",
+            "    # expect-error(parse, \"string.unknown_escape\")\n",
+            "    assert \"a\\q\" == \"a\"\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(ran.stopped, NONE);
+    assert_eq!(
+        ran.cases,
+        [
+            "failed rejection cases.hgl:3 feed ticks",
+            "  unexpected module/services.unsupported cases.hgl:3:1",
+            "failed rejection examples.services::stubbed",
+            "  unexpected module/services.unsupported cases.hgl:8:5",
+            "  unexpected module/services.unsupported cases.hgl:11:5",
+        ]
+    );
+}

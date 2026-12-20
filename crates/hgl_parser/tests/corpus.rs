@@ -41,13 +41,9 @@ const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
-const EXPLANATIONS_SERVICES: &str = "hgl_spec/explanations/services-and-adaptors.md";
-
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
-
-const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
 const PENDING: &[Pending] = &[
     Pending {
@@ -99,46 +95,6 @@ const PENDING: &[Pending] = &[
         file: MAPPING,
         opening: "export enum Join { inner, outer, left }",
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
-    },
-    Pending {
-        file: EXPLANATIONS_SERVICES,
-        opening: "module market",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: EXPLANATIONS_SERVICES,
-        opening: "application desk.live",
-        reason: "SVC-11, SVC-20: `bind` statement syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export feed ticks() -> Tick",
-        reason: "SVC-1 to SVC-31: services and adaptors declaration syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "application examples.market.live",
-        reason: "SVC-11: `bind` statement syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export subscribe latest<T>(key: str) -> T",
-        reason: "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "module examples.services.desk",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "module examples.services.wire",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "module examples.services.wire part provider",
-        reason: "SVC-30: `native adaptor` syntax",
     },
 ];
 
