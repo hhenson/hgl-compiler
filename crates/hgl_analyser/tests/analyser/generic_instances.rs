@@ -4563,6 +4563,139 @@ fn late(rest: &str) -> common::Checked {
     module(&format!("{LATE_PREAMBLE}{rest}"))
 }
 
+/// GEN-2b, GEN-10: the split decided by the result binds both U and Ps.
+#[test]
+fn settled_pack_keeps_the_scalar_from_the_same_tuple_split() {
+    let checked = late(concat!(
+        "native const fn f<U, ...As, ...Ps>(x: tuple<...As, U, ...Ps>) -> tuple<...As>\n",
+        "    requires each T in types(Ps) { T == i64 }\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let x: tuple<i64> = f((1, chosen, chosen))\n",
+        "    return true\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-8: even without a requirement the tuple can delay judgement of N.
+#[test]
+fn settled_pack_reports_an_unbound_const_without_requirements() {
+    let checked = late(concat!(
+        "native const fn g<const N: i64, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return g((chosen,))\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 type/generic.unresolved GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10b, ERR-9: the only witness may settle late. Only a failed match
+/// rejects the call, with the requirement as the sole diagnostic.
+#[test]
+fn settled_pack_waits_for_the_only_witness_in_value_arguments() {
+    let checked = late(concat!(
+        "native const fn f<U, ...Ps>(xs: ...Ps) -> bool\n",
+        "    requires any T in types(Ps) { T == tuple<U, i64> }\n",
+        "fn accepted<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { (1, 1) }\n",
+        "    return f(chosen)\n",
+        "}\n",
+        "fn rejected<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f(chosen)\n",
+        "}\n",
+        "fn admitted() -> bool => accepted(1)\n",
+        "fn refused() -> bool => rejected(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:16:25 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10b, GEN-3c.3: N from the settled pack supplies M by equality.
+#[test]
+fn settled_pack_propagates_a_const_binding_through_value_equality() {
+    let checked = late(concat!(
+        "native const fn f<const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, pair))\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2d, GEN-10b: a pack binding takes precedence over a default.
+/// A dependent default reads the binding the call actually took.
+#[test]
+fn settled_pack_binds_before_dependent_defaults() {
+    let checked = late(concat!(
+        "native const fn f<const N: i64 = 3, const M: i64 = N, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<i64, N> }\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, pair))\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let mut settled = 0;
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    generics,
+                    type_packs,
+                    ..
+                },
+            ..
+        } = &value.kind
+            && let [pack] = type_packs.as_slice()
+        {
+            assert!(!pack.infer_from_arguments);
+            for argument in &generics[..2] {
+                assert!(
+                    matches!(argument, Argument::Constant(c) if matches!(c.value, ConstantValue::Int(2))),
+                    "{argument:?}"
+                );
+            }
+            settled += 1;
+        }
+    });
+    assert_eq!(settled, 1);
+}
+
+/// GEN-3c.3: a value equality can unlock a second binding by an any.
+#[test]
+fn settled_pack_revisits_quantifiers_after_a_value_equality() {
+    let checked = late(concat!(
+        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
+        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, pair, (pair, true)))\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-2b, GEN-3: a pack the expected result fixes is kept when the call
 /// settles, so the other tuple equation splits and the `requires` is judged.
 #[test]

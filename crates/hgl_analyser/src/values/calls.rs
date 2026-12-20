@@ -1986,51 +1986,44 @@ impl<'a> Typer<'a> {
                 && pack.types.iter().any(|ty| !whole(ty));
             type_packs[index] = Some(pack);
         }
-        // GEN-3, GEN-10: positive existential equalities can settle
-        // the result's otherwise unresolved type from the first match.
         let known_packs: Vec<_> = type_packs.iter().flatten().cloned().collect();
-        // GEN-10b: a binding made from a pack whose members are not all
-        // typed could take a later member for the first match, so it waits
-        // for the settled pack (`settle_function_call`).
         let pack_pending = known_packs.iter().any(|pack| pack.infer_from_arguments);
-        let mut deferred: Vec<Location> = Vec::new();
-        if pack_pending {
-            let mut trial = found.clone();
-            super::quantifiers::bind(program, callee, generics, &known_packs, &mut trial);
-            deferred = generics
-                .iter()
-                .zip(found.iter().zip(&trial))
-                .filter(|(_, (now, bound))| now.is_none() && bound.is_some())
-                .map(|(generic, _)| generic.at)
-                .collect();
+        // GEN-10b, ERR-9: even the only witness of an `any` can still be
+        // unknown. Neither a trial binding nor its absence decides the call.
+        let wait_for_pack =
+            pack_pending && (unknown || callee.written_condition(program).is_some());
+        if wait_for_pack {
+            // GEN-2d: contextual defaults and values derived from them
+            // must leave room for bindings from the settled arguments.
+            for (value, provisional) in found.iter_mut().zip(&fallback) {
+                if *provisional {
+                    *value = None;
+                }
+            }
+            self.generic_values(name, callee, generics, (&values, &[]), &mut found);
         } else {
             super::quantifiers::bind(program, callee, generics, &known_packs, &mut found);
+            self.function_law_defaults(
+                (module, declaration),
+                signature,
+                &arguments,
+                &defaulted,
+                &mut found,
+            );
+            self.generic_values(name, callee, generics, (&values, &[]), &mut found);
+            self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
+            let unresolved_defaults: Vec<usize> = defaultable
+                .into_iter()
+                .filter(|&index| fallback[index])
+                .collect();
+            self.generic_values(
+                name,
+                callee,
+                generics,
+                (&[], &unresolved_defaults),
+                &mut found,
+            );
         }
-        self.apply_law_defaults(
-            (module, declaration),
-            signature,
-            &defaulted,
-            &mut found,
-            &|typer, parameter, law| {
-                arguments
-                    .iter()
-                    .find(|argument| argument.parameter == Some(parameter))
-                    .and_then(|argument| typer.law_value(law, &argument.value))
-            },
-        );
-        self.generic_values(name, callee, generics, (&values, &[]), &mut found);
-        self.generic_value_equalities(callee, generics, &mut found, &mut fallback);
-        let unresolved_defaults: Vec<usize> = defaultable
-            .into_iter()
-            .filter(|&index| fallback[index])
-            .collect();
-        self.generic_values(
-            name,
-            callee,
-            generics,
-            (&[], &unresolved_defaults),
-            &mut found,
-        );
 
         if !faulty && self.results.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics
@@ -2093,7 +2086,6 @@ impl<'a> Typer<'a> {
                     })
             })
             .map(|((generic, _), _)| generic)
-            .filter(|generic| !deferred.contains(&generic.at))
             .filter(|generic| {
                 !place_unknown
                     || !signature
@@ -2103,7 +2095,8 @@ impl<'a> Typer<'a> {
             })
             .map(|generic| generic.name.as_str())
             .collect();
-        let judged = !faulty && self.results.diagnostics.len() == reported && !unknown;
+        let judged =
+            !faulty && self.results.diagnostics.len() == reported && !unknown && !wait_for_pack;
         let at = Location::new(self.env.file, Span::new(name.span.start, list.span().end));
         let requires_rejects = judged
             && !unresolved.is_empty()
@@ -2243,6 +2236,16 @@ impl<'a> Typer<'a> {
             && !defer_pack_members
         {
             self.check_pack_call_parts(at, (module, declaration), (&resolved, &type_packs), &given);
+        }
+        // ERR-9: a rejection already reported here must not be diagnosed
+        // again by the graph when its pack settles.
+        if pack_pending
+            && (faulty
+                || self.results.diagnostics.as_slice()[reported..]
+                    .iter()
+                    .any(|report| report.severity == hgl_diagnostics::Severity::Error))
+        {
+            return (unread_call_kind(arguments), ty);
         }
         // GEN-13, TYPE-18: settlement also follows dependencies inside
         // descriptor constants. Any of these parameters may be left open.
@@ -2414,15 +2417,15 @@ impl<'a> Typer<'a> {
         supplied.sort_by_key(|(slot, _)| *slot);
         let declared = &owner.declarations[*declaration];
         let listed = declared.kind.role() == Some(Role::Value);
-        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
-        let mut unfound: Vec<_> = signature
+        let unfound: Vec<_> = signature
             .generics
             .iter()
             .zip(&found)
             .filter_map(|(generic, found)| found.is_none().then_some(generic.at))
             .collect();
         // GEN-13: a dependent value needs a contextual reading once its
-        // type settles. Recover only defaults whose omission is proven.
+        // type settles. A pending pack already left its fallbacks open.
+        // For a scalar call recover only defaults whose omission is proven.
         let dependent: Vec<_> = signature
             .generics
             .iter()
@@ -2432,7 +2435,7 @@ impl<'a> Typer<'a> {
                     .then_some(index)
             })
             .collect();
-        let defaults = if dependent.is_empty() {
+        let defaults = if pending || dependent.is_empty() {
             None
         } else {
             let Some((name, defaulted)) =
@@ -2445,72 +2448,39 @@ impl<'a> Typer<'a> {
             }
             Some((name, defaulted))
         };
-        for (slot, value) in supplied {
-            let Some(parameter) = signature.parameters.get(slot) else {
-                return false;
-            };
-            if !whole(&value.ty) || self.category(value) == ValueCategory::Unsettled {
-                return false;
-            }
-            let widenable = bare_parameter(&parameter.ty, &signature.generics).filter(|&index| {
-                inferred_here[index]
-                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
-            });
-            if !mentions(&parameter.ty, &unfound) && widenable.is_none() {
-                continue;
-            }
-            let actual = self.inferred_from(listed, value, Takes::Parameters);
-            let actual =
-                self.inference_input(&parameter.ty, &actual, &signature.generics, &found, None);
-            // GEN-2: a later abstract parent can widen a bare
-            // parameter inferred from an earlier argument.
-            if let Some(index) = widenable {
-                if let Some(Argument::Type(decided)) = &found[index]
-                    && self.widens(decided, actual)
-                {
-                    found[index] = Some(Argument::Type(actual.clone()));
-                }
-                continue;
-            }
-            infer(&parameter.ty, actual, &signature.generics, &mut found);
-            unfound = signature
-                .generics
-                .iter()
-                .zip(&found)
-                .filter_map(|(generic, found)| found.is_none().then_some(generic.at))
-                .collect();
-        }
         let mut packs = type_packs.clone();
-        let was_pending = packs.iter().any(|pack| pack.infer_from_arguments);
-        if was_pending && !self.settle_type_packs(signature, arguments, &mut packs, listed) {
+        if !self.settle_inputs(
+            signature, supplied, listed, &mut found, &mut packs, arguments,
+        ) {
             return false;
         }
-        // GEN-10b: a quantified requirement binds from the settled pack.
-        if was_pending {
-            super::quantifiers::bind(
-                self.env.program,
-                declared,
-                &signature.generics,
+        if pending {
+            let before = self.results.diagnostics.len();
+            self.complete_pack_bindings(
+                call.at,
+                (*module, *declaration),
+                signature,
+                arguments,
                 &packs,
                 &mut found,
             );
-        }
-        if found.iter().any(Option::is_none) {
-            if was_pending
-                && !unfound.is_empty()
-                && self.report_unresolved_after_pack(
-                    call.at,
-                    (*module, *declaration),
-                    &found,
-                    &packs,
-                )
-            {
+            if self.results.diagnostics.len() != before {
                 call.kind = ExprKind::Unread;
                 return true;
             }
-            return false;
         }
-        if !was_pending && !self.settle_type_packs(signature, arguments, &mut packs, listed) {
+        if found.iter().any(Option::is_none) {
+            if pending {
+                self.report_unresolved_after_pack(
+                    call.at,
+                    (*module, *declaration),
+                    signature,
+                    &found,
+                    &packs,
+                );
+                call.kind = ExprKind::Unread;
+                return true;
+            }
             return false;
         }
         let Some(sources) = contextual
@@ -2585,7 +2555,7 @@ impl<'a> Typer<'a> {
                     .filter(|slot| **slot == argument.parameter)
                     .count();
                 arguments_before.push(argument.parameter);
-                if was_pending
+                if pending
                     && tuple_fed[index]
                     && let Some(ty) = packs
                         .iter()
@@ -2685,6 +2655,10 @@ impl<'a> Typer<'a> {
                 pack_types.written_member_fault(self.env.program, owner, *declaration, &map)
             {
                 self.pack_member_fault(call.at, &missing);
+            } else if pending
+                && self.function_laws_met(call.at, callee, &resolved, &packs, arguments)
+            {
+                // GEN-18 checked the condition with the settled function identities.
             } else if packs.is_empty() {
                 *defer_pack_members = !self.requires_met(call.at, callee, &resolved);
             } else {
@@ -2832,35 +2806,91 @@ impl<'a> Typer<'a> {
         self.check_answers(&answers, at);
     }
 
-    /// GEN-8, GEN-10 and FN-8: an inferred pack keeps its capture order
-    /// and any types already known. A written pack keeps all its types.
-    fn settle_type_packs(
+    /// GEN-2b, GEN-10: scalar and pack bindings share a single inference
+    /// table. A decided sibling supplies its width before any tuple splits.
+    fn settle_inputs(
         &self,
         signature: &Signature,
-        arguments: &[hir::Argument],
-        packs: &mut [hir::TypePackArgument],
+        supplied: Vec<(usize, &Expr)>,
         listed: bool,
+        found: &mut [Option<Argument>],
+        packs: &mut [hir::TypePackArgument],
+        arguments: &[hir::Argument],
     ) -> bool {
-        // GEN-2b: a pack already decided, as by the expected result.
-        let siblings: Vec<hir::TypePackArgument> = packs
-            .iter()
-            .filter(|pack| {
-                !pack.infer_from_arguments
-                    && pack.forwarded_from.is_none()
-                    && pack.types.iter().all(whole)
-            })
-            .cloned()
-            .collect();
-        for pack in packs {
+        for pack in packs.iter() {
             if pack.infer_from_arguments {
-                // GEN-2, GEN-17: a tuple that captures the pack is its
-                // source, whether or not a value parameter shares it.
-                if tuple_supplies(signature, arguments, pack.parameter) {
-                    if !self.settle_tuple_pack(signature, arguments, pack, listed, &siblings) {
-                        return false;
-                    }
-                    continue;
+                found[pack.parameter] = None;
+            } else if pack.forwarded_from.is_none() && pack.types.iter().all(whole) {
+                found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+            }
+        }
+        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
+        let mut evidence = Vec::new();
+        for (slot, value) in supplied {
+            let Some(parameter) = signature.parameters.get(slot) else {
+                return false;
+            };
+            if !whole(&value.ty) || self.category(value) == ValueCategory::Unsettled {
+                return false;
+            }
+            let widenable = bare_parameter(&parameter.ty, &signature.generics).filter(|&index| {
+                inferred_here[index]
+                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
+            });
+            let tuple = has_tuple_equation(&parameter.ty, &signature.generics);
+            if !tuple
+                && widenable.is_none()
+                && !signature
+                    .generics
+                    .iter()
+                    .zip(found.iter())
+                    .any(|(generic, value)| {
+                        value.is_none() && mentions(&parameter.ty, &[generic.at])
+                    })
+            {
+                continue;
+            }
+            let actual = self.inferred_from(listed, value, Takes::Parameters);
+            let actual =
+                self.inference_input(&parameter.ty, &actual, &signature.generics, found, None);
+            // GEN-2: a later abstract parent can widen a bare
+            // parameter inferred from an earlier argument.
+            if let Some(index) = widenable {
+                if let Some(Argument::Type(decided)) = &found[index]
+                    && self.widens(decided, actual)
+                {
+                    found[index] = Some(Argument::Type(actual.clone()));
                 }
+                continue;
+            }
+            infer(&parameter.ty, actual, &signature.generics, found);
+            if tuple {
+                evidence.push((&parameter.ty, actual.clone()));
+            }
+        }
+        let inputs: Vec<_> = evidence
+            .iter()
+            .map(|(pattern, actual)| (*pattern, actual))
+            .collect();
+        settle_tuple_inputs(&inputs, &signature.generics, found);
+        let captured =
+            tuple_pack_bindings(&signature.generics, found, &self.env.signature.generics);
+        // GEN-10, FN-8: a supplied tuple decides a shared pack. Without
+        // one the values supply its entries in capture order.
+        for pack in packs {
+            if pack.infer_from_arguments && tuple_supplies(signature, arguments, pack.parameter) {
+                let Some(binding) = captured
+                    .iter()
+                    .find(|binding| binding.parameter == pack.parameter)
+                else {
+                    return false;
+                };
+                if binding.types.len() != pack.types.len() {
+                    return false;
+                }
+                pack.types.clone_from(&binding.types);
+            } else if pack.infer_from_arguments {
+                found[pack.parameter] = Some(Argument::Type(Type::Unknown));
                 let Some(slot) = signature.parameters.iter().position(|parameter| {
                     type_pack(parameter, &signature.generics) == Some(pack.parameter)
                 }) else {
@@ -2890,25 +2920,96 @@ impl<'a> Typer<'a> {
         true
     }
 
-    /// GEN-3, GEN-8, ERR-9: where a pack has settled and a generic is still
-    /// unresolved, a rejected `requires` is the one report, else the generic
-    /// is. A generic with no `requires` to bind it was reported where the call
-    /// was read. True where the call was reported.
+    /// GEN-18: a law default reads the actual function supplied at this call.
+    fn function_law_defaults(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        defaulted: &[usize],
+        found: &mut [Option<Argument>],
+    ) {
+        self.apply_law_defaults(
+            callee,
+            signature,
+            defaulted,
+            found,
+            &|typer, parameter, law| {
+                arguments
+                    .iter()
+                    .find(|argument| argument.parameter == Some(parameter))
+                    .and_then(|argument| typer.law_value(law, &argument.value))
+            },
+        );
+    }
+
+    /// GEN-10b, GEN-3c.3, GEN-2d: the first matching member can supply a
+    /// value another equality or default depends on. Written values were
+    /// read at the call. Only fallbacks were left open for this pass.
+    fn complete_pack_bindings(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) {
+        let program = self.env.program;
+        let declared = &program.modules[callee.0].declarations[callee.1];
+        let generics = &signature.generics;
+        self.bind_pack_requirements(callee, signature, packs, found);
+        let defaults: Vec<_> = generics
+            .iter()
+            .enumerate()
+            .filter_map(|(index, generic)| {
+                (found[index].is_none() && generic_default(program, declared, generic).is_some())
+                    .then_some(index)
+            })
+            .collect();
+        if !defaults.is_empty() {
+            self.function_law_defaults(callee, signature, arguments, &defaults, found);
+            self.generic_defaults(at, declared, generics, &defaults, found);
+            self.bind_pack_requirements(callee, signature, packs, found);
+        }
+    }
+
+    /// GEN-3c.3: a value equality can supply the last known part of
+    /// another existential pattern. Each pass can only fill empty slots.
+    fn bind_pack_requirements(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        packs: &[hir::TypePackArgument],
+        found: &mut [Option<Argument>],
+    ) {
+        let program = self.env.program;
+        let declared = &program.modules[callee.0].declarations[callee.1];
+        let generics = &signature.generics;
+        let mut fallback = vec![false; generics.len()];
+        let mut missing = found.iter().filter(|entry| entry.is_none()).count();
+        while missing > 0 {
+            super::quantifiers::bind(program, declared, generics, packs, found);
+            self.generic_value_equalities(declared, generics, found, &mut fallback);
+            let remaining = found.iter().filter(|entry| entry.is_none()).count();
+            if remaining == missing {
+                break;
+            }
+            missing = remaining;
+        }
+    }
+
+    /// GEN-3, GEN-8, ERR-9: a rejected requirement takes precedence.
+    /// Otherwise report the remaining names once, even without a condition.
     fn report_unresolved_after_pack(
         &mut self,
         at: Location,
         callee: (usize, usize),
+        signature: &Signature,
         found: &[Option<Argument>],
         packs: &[hir::TypePackArgument],
-    ) -> bool {
-        let program = self.env.program;
-        let declared = &program.modules[callee.0].declarations[callee.1];
-        let Detail::Callable(signature) = &program.modules[callee.0].details[callee.1] else {
-            return false;
-        };
-        if declared.written_condition(program).is_none() {
-            return false;
-        }
+    ) {
+        let declared = &self.env.program.modules[callee.0].declarations[callee.1];
         if !self.pack_requires_rejects(at, callee, found, packs) {
             let names: Vec<String> = signature
                 .generics
@@ -2930,73 +3031,6 @@ impl<'a> Typer<'a> {
                 "GEN-8",
             ));
         }
-        true
-    }
-
-    /// GEN-3, GEN-10: a pack that a tuple parameter captures, `tuple<...Ps>`,
-    /// takes its types from the settled argument for that parameter. False
-    /// where an argument is yet to settle or does not give the pack.
-    fn settle_tuple_pack(
-        &self,
-        signature: &Signature,
-        arguments: &[hir::Argument],
-        pack: &mut hir::TypePackArgument,
-        listed: bool,
-        siblings: &[hir::TypePackArgument],
-    ) -> bool {
-        let mut found = vec![None; signature.generics.len()];
-        for sibling in siblings
-            .iter()
-            .filter(|sibling| sibling.parameter != pack.parameter)
-        {
-            found[sibling.parameter] = Some(Argument::Type(Type::Tuple(sibling.types.clone())));
-        }
-        // GEN-2b, GEN-12: the arguments are read in declaration order, as
-        // the call first read them, and every tuple equation takes part:
-        // one pack can only be split by the others (GEN-3).
-        let mut supplied: Vec<(usize, &hir::Argument)> = arguments
-            .iter()
-            .filter_map(|argument| Some((argument.parameter?, argument)))
-            .filter(|(slot, _)| *slot < signature.parameters.len())
-            .collect();
-        supplied.sort_by_key(|(slot, _)| *slot);
-        let mut evidence = Vec::new();
-        for (slot, argument) in supplied {
-            let parameter = &signature.parameters[slot];
-            if !has_tuple_equation(&parameter.ty, &signature.generics) {
-                continue;
-            }
-            if !whole(&argument.value.ty) {
-                continue;
-            }
-            let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
-            let actual =
-                self.inference_input(&parameter.ty, &actual, &signature.generics, &found, None);
-            infer(&parameter.ty, actual, &signature.generics, &mut found);
-            evidence.push((&parameter.ty, actual.clone()));
-        }
-        let evidence: Vec<_> = evidence
-            .iter()
-            .map(|(pattern, actual)| (*pattern, actual))
-            .collect();
-        settle_tuple_inputs(&evidence, &signature.generics, &mut found);
-        let captured = tuple_pack_bindings(
-            &signature.generics,
-            &mut found,
-            &self.env.signature.generics,
-        );
-        let Some(settled) = captured
-            .into_iter()
-            .find(|captured| captured.parameter == pack.parameter)
-        else {
-            return false;
-        };
-        if settled.types.len() != pack.types.len() || !settled.types.iter().all(whole) {
-            return false;
-        }
-        pack.types = settled.types;
-        pack.infer_from_arguments = false;
-        true
     }
 
     /// Defaults omitted from the original named call (GEN-8). A written

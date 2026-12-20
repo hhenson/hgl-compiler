@@ -37,6 +37,18 @@ enum CallbackOrder {
     Shared { index: usize, input: SourceUse },
 }
 
+/// GEN-13: substitute known generics into a value parameter's declared
+/// type. An unresolved parameter leaves its place unknown.
+fn generic_value_place(pattern: &Type, own: &[Location], found: &[Option<Argument>]) -> Type {
+    let unknown = Argument::Type(Type::Unknown);
+    let map: Vec<_> = own
+        .iter()
+        .copied()
+        .zip(found.iter().map(|value| value.as_ref().unwrap_or(&unknown)))
+        .collect();
+    placed(substitute_within(pattern, &map), own)
+}
+
 impl<'a> Typer<'a> {
     /// FN-17 and GEN-2: the type of the function given can complete its
     /// receiving template, including a result the template leaves open.
@@ -523,20 +535,6 @@ impl<'a> Typer<'a> {
         found: &mut [Option<Argument>],
     ) {
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
-        // The type of the generic value parameter at `index`, with what
-        // has been found in place; `Type::Unknown` where it still names
-        // a parameter nothing has resolved.
-        let type_of = |index: usize, found: &[Option<Argument>]| {
-            let GenericKind::Value(pattern) = &generics[index].kind else {
-                return Type::Unknown;
-            };
-            let resolved: Vec<Argument> = found
-                .iter()
-                .map(|found| found.clone().unwrap_or(Argument::Type(Type::Unknown)))
-                .collect();
-            let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
-            placed(substitute_within(pattern, &map), &own)
-        };
         // GEN-12: in the order they are declared, whatever order the
         // call writes them in.
         let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
@@ -546,7 +544,7 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let place = format!("the generic value parameter `{}`", generics[*index].name);
-            let expected = type_of(*index, found);
+            let expected = generic_value_place(pattern, &own, found);
             if self
                 .env
                 .program
@@ -573,7 +571,7 @@ impl<'a> Typer<'a> {
                 // of: what it is given says.
                 let value = self.read_source(node, Some(&Type::Unknown));
                 infer(pattern, &value.ty, generics, found);
-                let expected = type_of(*index, found);
+                let expected = generic_value_place(pattern, &own, found);
                 self.fit(value, &expected, &place);
                 expected
             };
@@ -589,6 +587,28 @@ impl<'a> Typer<'a> {
                 }));
             }
         }
+        if !defaulted.is_empty() {
+            self.generic_defaults(
+                Location::new(self.env.file, callee.span),
+                declaration,
+                generics,
+                defaulted,
+                found,
+            );
+        }
+    }
+
+    /// GEN-2d, GEN-13: apply the defaults left after inference. A graph
+    /// can do this at the settled call without rereading written values.
+    pub(super) fn generic_defaults(
+        &mut self,
+        at: Location,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        defaulted: &[usize],
+        found: &mut [Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         for &index in defaulted {
             let generic = &generics[index];
             let GenericKind::Value(declared) = &generic.kind else {
@@ -606,7 +626,7 @@ impl<'a> Typer<'a> {
             // reported there (`signatures`). One whose type names a
             // type parameter is of it for one call and not another: the
             // `2` of `<T, const fallback: T = 2>` is no `str`.
-            let expected = type_of(index, found);
+            let expected = generic_value_place(declared, &own, found);
             match self.unfit_default(&default, &expected, declared) {
                 Some(Ok(value)) => {
                     // The default as a value of the type the call
@@ -622,7 +642,7 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics.emit(error(
                         Category::Type,
                         codes::TYPE_MISMATCH,
-                        Location::new(self.env.file, callee.span),
+                        at,
                         format!(
                             "this leaves `{}` to its default, {described}, and `{}` is \
                              `{expected}` here",
