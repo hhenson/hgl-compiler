@@ -7653,12 +7653,43 @@ fn round_three_any_delta_boolean_and_range_guards() {
     }
 }
 
-/// TYPE-14, TYPE-16c, TYPE-16g.3 (#1296 round 4): optional `delta<any?>?`
-/// refuses implicit non-`any` values while admitting `any`, and reading
-/// `delta<any?>.value` or an `any` field of a struct delta checks
-/// `.has_value()` against `null` rather than folding to false.
+/// TYPE-14, TYPE-16c, TYPE-16g.3, TYPE-18, EXPR-6, OPS-5 (#1296 rounds 4-5):
+/// `hgl_analyser` keeps `any?` on `delta<any?>.value` and on `any` fields of
+/// struct deltas, so `type(...)` reports `"any?"`, `== null` checks
+/// `.has_value()`, and `!` / `-> i64` / `-> any` refuse. Optional
+/// `delta<any?>?` refuses implicit non-`any` values while admitting `any`.
 #[test]
 fn round_four_optional_any_delta_and_null_reads() {
+    let analyser_rejected = [
+        "const fn neg(d: delta<any?>) -> bool => !d.value\n",
+        "const fn n(d: delta<any?>) -> i64 => d.value\n",
+        "struct Row { x: any }\nconst fn neg_row(d: delta<Row>) -> bool => !d.x\n",
+        "struct Row { x: any }\nconst fn n_row(d: delta<Row>) -> i64 => d.x\n",
+    ];
+    for snippet in analyser_rejected {
+        let source = format!("module m\n{snippet}");
+        let (_, _, diagnostics) = read_program(
+            [("m.hgl", source.as_str())]
+                .into_iter()
+                .chain(hgl_analyser::CORE_FILES),
+        );
+        if diagnostics.has_errors() {
+            continue;
+        }
+        let emitted = emit_with(
+            &[("m.hgl", source.as_str())],
+            &hgl_hgraph::runtime::provides,
+        );
+        assert!(
+            emitted.reported.iter().any(|message| {
+                message.contains("a conversion from `any` to ")
+                    || message.contains("a conversion from `any?` to ")
+            }),
+            "expected analyser or hgraph to reject `{snippet}`, got {:?}",
+            emitted.reported
+        );
+    }
+
     let refused = emit_with(
         &[(
             "m.hgl",
@@ -7714,6 +7745,8 @@ fn round_four_optional_any_delta_and_null_reads() {
                 "const fn present_value(d: delta<any?>) -> bool => d.value != null\n",
                 "const fn missing_row_field(d: delta<Row>) -> bool => d.x == null\n",
                 "const fn read_delta_value(d: delta<any?>) -> any? => d.value\n",
+                "const fn tag_value(d: delta<any?>) -> str => convert<str>(type(d.value))\n",
+                "const fn tag_row(d: delta<Row>) -> str => convert<str>(type(d.x))\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -7730,7 +7763,8 @@ fn round_four_optional_any_delta_and_null_reads() {
         unit.contains("return (!((d_hgl).value).has_value());")
             && unit.contains("return ((d_hgl).value).has_value();")
             && unit.contains("return (!((d_hgl).x_hgl).has_value());")
-            && unit.contains("return p_hgl;"),
-        "expected optional has_value() checks and direct any -> delta<any?>? return:\n{unit}"
+            && unit.contains("return p_hgl;")
+            && unit.contains("\"any?\""),
+        "expected optional has_value() checks, type \"any?\", and direct any -> delta<any?>? return:\n{unit}"
     );
 }

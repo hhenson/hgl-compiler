@@ -435,9 +435,7 @@ impl Emitter<'_> {
             }
             if nullable_any_delta {
                 let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
-                let is_nullable = matches!(argument.value.ty, Type::Nullable(_))
-                    || self.is_optional_any_field(&argument.value);
-                nullable_any_arg = Some((is_null, is_nullable));
+                nullable_any_arg = Some((is_null, matches!(argument.value.ty, Type::Nullable(_))));
                 if is_null {
                     given.push(Given {
                         slot,
