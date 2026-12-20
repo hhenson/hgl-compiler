@@ -4,6 +4,7 @@
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
 #include <hgraph/types/time_series/ts_data/ops.h>
+#include <hgraph/types/time_series/ts_output/forwarding.h>
 
 namespace hglrt::keyed_detail {
 namespace {
@@ -16,13 +17,15 @@ void clear_withdrawn_windows(const hgraph::TSOutputView& target) {
         return;
     }
     if (schema->kind == hgraph::TSTypeKind::TSW) {
-        if (!target.valid() && !target.as_window().empty()) {
-            // TYPE-16c. The removal was already published. A mutation's
-            // clear() would mark the enclosing row modified again and
-            // cancel its removal. Clear only the owned window storage.
-            const auto& data = target.data_view();
+        // TYPE-16c, MAP-10. A map writer can be a link to its parent's
+        // slot. Even clear_impl on that link publishes a modification,
+        // reviving an empty window or cancelling an enclosing row removal.
+        // Only the owner's storage operation is silent.
+        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+        if (owner.bound() && !owner.forwarding() && !owner.valid() && !owner.as_window().empty()) {
+            const auto& data = owner.data_view();
             const auto& ops = static_cast<const hgraph::TSWDataOps&>(data.ops());
-            ops.clear_impl(ops.context, data.mutable_data(), target.evaluation_time());
+            ops.clear_impl(ops.context, data.mutable_data(), owner.evaluation_time());
         }
     } else if (schema->kind == hgraph::TSTypeKind::TSD) {
         const auto dict = target.as_dict();
@@ -52,7 +55,9 @@ void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputV
         }
         history.payload = values.build();
         history.last_modified_time = history.window_times.back();
-        hgraph::restore_ts_checkpoint(target.data_view(), history);
+        // Restore into the same owned storage that receives the arrival.
+        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+        hgraph::restore_ts_checkpoint(owner.data_view(), history);
     }
     output.begin_mutation(target.evaluation_time()).push(source.delta_value());
 }
