@@ -1,0 +1,50 @@
+//! Counts of the signature work a documentation run requests, so a test
+//! can show that the JSON path skips the HTML-only projection (#1521). It
+//! is part of the documentation stage and compiles to nothing unless the
+//! `probe` feature is on, which only this crate's tests turn on.
+
+#[cfg(feature = "probe")]
+use std::cell::Cell;
+
+/// The signature work requested on this thread since the last [`take`].
+#[cfg(feature = "probe")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Written views read from the analyser, which classify each header's
+    /// name sites.
+    pub classified: usize,
+    /// Signatures split into display text and reference sites.
+    pub projected: usize,
+}
+
+#[cfg(feature = "probe")]
+thread_local! {
+    // A `Cell` of a `Copy` value needs no lock; each test thread has its own.
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { classified: 0, projected: 0 }) };
+}
+
+/// Gives the counts for this thread and starts them again from zero.
+#[cfg(feature = "probe")]
+pub fn take() -> Counts {
+    COUNTS.take()
+}
+
+/// Notes one written view read from the analyser.
+pub(crate) fn classified() {
+    #[cfg(feature = "probe")]
+    COUNTS.with(|counts| {
+        let mut now = counts.get();
+        now.classified += 1;
+        counts.set(now);
+    });
+}
+
+/// Notes one signature projected into display parts.
+pub(crate) fn projected() {
+    #[cfg(feature = "probe")]
+    COUNTS.with(|counts| {
+        let mut now = counts.get();
+        now.projected += 1;
+        counts.set(now);
+    });
+}
