@@ -907,7 +907,7 @@ impl<'a> Reader<'a> {
                 declaration: *declaration,
                 member: *member,
             },
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 let locals = self.locals.ok_or(Unread)?;
                 let (_, value) = locals.iter().find(|(id, _)| id == local).ok_or(Unread)?;
                 return self.read(value, next, generics);
@@ -1880,8 +1880,7 @@ fn is_builtin_comparison_body(
             let Some((BinaryOperator::Or, left, right)) = expr.kind.binary() else {
                 return false;
             };
-            let is_outcome =
-                |target: &Expr| matches!(target.kind, ExprKind::Local(id) if id == *outcome);
+            let is_outcome = |target: &Expr| matches!(target.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == *outcome);
             let first = cmp_outcome_member_check(program, core, left, is_outcome);
             let second = cmp_outcome_member_check(program, core, right, is_outcome);
             let expected_order = if op == BinaryOperator::LessEqual {
@@ -2111,8 +2110,8 @@ fn is_cmp_outcome_of_compare(
     };
     first.parameter == Some(inner_lhs)
         && second.parameter == Some(inner_rhs)
-        && matches!(first.value.kind, ExprKind::Local(id) if id == lhs)
-        && matches!(second.value.kind, ExprKind::Local(id) if id == rhs)
+        && matches!(first.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == lhs)
+        && matches!(second.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == rhs)
 }
 
 /// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
@@ -2155,7 +2154,7 @@ fn is_forwarded_comparison_call(
         let Some(slot) = argument.parameter else {
             return false;
         };
-        let ExprKind::Local(local) = argument.value.kind else {
+        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = argument.value.kind else {
             return false;
         };
         if slot == inner_lhs {
@@ -2341,7 +2340,7 @@ pub(crate) fn demands(
             }
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
-                    matches!(read.kind, ExprKind::Local(_))
+                    matches!(read.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
                         && program
                             .local_binding(owner, read.at)
                             .is_some_and(|at| slots.contains_key(at))
@@ -2660,7 +2659,9 @@ impl Program {
                 .iter()
                 .filter_map(|argument| {
                     match argument.value.kind {
-                        ExprKind::Local(local) => Some((argument.parameter, local)),
+                        ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                            Some((argument.parameter, local))
+                        }
                         _ => None,
                     }
                 })
@@ -2835,15 +2836,18 @@ fn same_store_entry(
     // Compare source-known strings independently of their spelling and order.
     // A named constant is no more fixed than its inlined primitive expression.
     if first.ty == Type::Scalar(Scalar::Str)
-        && !matches!(first.kind, ExprKind::Local(_))
-        && !matches!(second.kind, ExprKind::Local(_))
+        && !matches!(first.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
+        && !matches!(second.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
         && let Some(equal) = same_known_store_entry(program, first, second, depth, remaining)
     {
         return equal;
     }
     let mut same = |a: &Expr, b: &Expr| same_store_entry(program, a, b, depth - 1, remaining);
     match (&first.kind, &second.kind) {
-        (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
+        (
+            ExprKind::Local(a) | ExprKind::Narrowed(a),
+            ExprKind::Local(b) | ExprKind::Narrowed(b),
+        ) => a == b,
         (ExprKind::Literal(a), ExprKind::Literal(b))
             if !matches!(a, Value::Type(_) | Value::Str(_)) =>
         {
@@ -3408,7 +3412,9 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
                         .then(|| sources[*slot].clone())
                 });
                 let source = earlier.unwrap_or_else(|| match &argument.kind {
-                    ExprKind::Local(local) => StoreSource::Parameter(*local),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                        StoreSource::Parameter(*local)
+                    }
                     ExprKind::Literal(Value::Str(text)) => StoreSource::Literal(text.clone()),
                     _ if same_store_entry(
                         program,
@@ -3432,7 +3438,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
             // Equal expressions on an entry edge can alias, but an expression
             // evaluated anew inside the cycle is still not plain forwarding.
             let forwarded = argument_for(slot).and_then(|argument| match argument.kind {
-                ExprKind::Local(local)
+                ExprKind::Local(local) | ExprKind::Narrowed(local)
                     if signature
                         .parameters
                         .get(local)
@@ -3671,7 +3677,7 @@ fn slots_read(
     value.walk(&mut |value| {
         if matches!(
             value.kind,
-            ExprKind::Local(_) | ExprKind::DeferredPresent(_)
+            ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_)
         ) && let Some(location) = program.local_binding(owner, value.at)
             && let Some(slot) = slots.get(location)
         {

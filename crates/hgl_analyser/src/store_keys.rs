@@ -132,7 +132,7 @@ impl Program {
                 }
             } else if let Some(slot) = declared.get(&part.at) {
                 slots.insert(*slot);
-            } else if let ExprKind::Local(slot) = part.kind
+            } else if let ExprKind::Local(slot) | ExprKind::Narrowed(slot) = part.kind
                 && slot < parameters.len()
             {
                 slots.insert(slot);

@@ -287,6 +287,7 @@ impl Captures {
                     }
                     ExprKind::ListComprehension { names, .. } => names.iter_mut().for_each(change),
                     ExprKind::Local(local)
+                    | ExprKind::Narrowed(local)
                     | ExprKind::EndpointOf(local)
                     | ExprKind::BoundChild(local) => {
                         read(local, &mut unsupported);

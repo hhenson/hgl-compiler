@@ -501,7 +501,7 @@ impl Emitter<'_> {
         place: &Expr,
     ) -> Option<(String, String)> {
         match &place.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 scope.read = true;
                 Some((String::new(), scope.local(*local)))
             }

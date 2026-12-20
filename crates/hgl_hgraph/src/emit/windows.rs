@@ -196,7 +196,9 @@ fn selects(handler: &Handler, out: usize) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(&tested, &mut |value| {
         found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) => *local == out,
+            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
+                *local == out
+            }
             ExprKind::Endpoint {
                 inputs: Some(inputs),
                 ..
@@ -422,7 +424,7 @@ impl Family for Windows {
             // TYPE-11: a read of a window's value in a hook, as its
             // temporal form reads it. The read is typed as the `list<V>`
             // it gives.
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 let ty = window_type(emitter, locals, *local)?;
                 scope.read = true;
                 scope.acted = true;
@@ -472,7 +474,7 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                if let ExprKind::Local(local) = read.kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind
                     && window_type(emitter, locals, local)
                         .is_none_or(|ty| window(emitter, &ty).is_none())
                 {
@@ -481,7 +483,9 @@ impl Family for Windows {
                     );
                 }
                 let view = match read.kind {
-                    ExprKind::Local(local) => emitter.observation_view(locals, local)?,
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                        emitter.observation_view(locals, local)?
+                    }
                     _ => emitter.read_endpoint_view(scope, read)?,
                 };
                 scope.read = true;

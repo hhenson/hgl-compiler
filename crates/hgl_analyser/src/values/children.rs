@@ -190,7 +190,7 @@ impl Typer<'_> {
         match &value.kind {
             // A `T?` is no collection, though a test against null has
             // refined the read to its T (ERR-12): it publishes whole.
-            ExprKind::Local(local)
+            ExprKind::Local(local) | ExprKind::Narrowed(local)
                 if self.is_temporal_input(*local) && collection(&self.flow.locals[*local].ty) =>
             {
                 Some((
@@ -411,7 +411,7 @@ impl Typer<'_> {
             return false;
         }
         match &value.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
                     && matches!(
                         self.flow.locals[*local].ty.omission_removed(),
@@ -439,7 +439,7 @@ impl Typer<'_> {
             return false;
         }
         match &value.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 (self.is_temporal_input(*local) || Some(*local) == self.flow.out)
                     && can_be_partial(self.flow.locals[*local].ty.omission_removed())
             }
@@ -457,7 +457,7 @@ impl Typer<'_> {
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
-            ExprKind::Local(local) => Some(*local) == self.flow.out,
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local) == self.flow.out,
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
             _ => false,
         }
@@ -632,6 +632,7 @@ impl Typer<'_> {
         let mut outer = true;
         read.walk(&mut |part| {
             if let ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
             | ExprKind::BoundChild(local)
             | ExprKind::EndpointOf(local) = part.kind
             {

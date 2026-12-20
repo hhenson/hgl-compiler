@@ -49,7 +49,8 @@ impl Optimisations {
         }
         let core = program.core()?;
         let (left, rhs) = string_add(program, core, value)?;
-        if !matches!(left.kind, ExprKind::Local(target) if target == *local) {
+        if !matches!(left.kind, ExprKind::Local(target) | ExprKind::Narrowed(target) if target == *local)
+        {
             return None;
         }
 
@@ -59,7 +60,7 @@ impl Optimisations {
             if let Some((left, right)) = string_add(program, core, part) {
                 pending.extend([right, left]);
             } else if matches!(part.kind, ExprKind::Literal(Value::Str(_)))
-                || matches!(part.kind, ExprKind::Local(read) if read != *local)
+                || matches!(part.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read != *local)
             {
                 // Locals hold independent values. The copy pass keeps an
                 // earlier let independent even when it originally read this var.

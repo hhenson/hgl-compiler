@@ -172,6 +172,7 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
         | ExprKind::Constant { .. }
         | ExprKind::Endpoint { .. }
         | ExprKind::Local(_)
+        | ExprKind::Narrowed(_)
         | ExprKind::PackEntry { .. }
         | ExprKind::DeferredPackRead
         | ExprKind::DeferredPackKeyLoop
@@ -431,7 +432,8 @@ fn stages_writes(selected: &[(&Handler<'_>, Location)], out: usize) -> bool {
                 );
             }
             Node::Expression(Expr {
-                kind: ExprKind::Local(local) | ExprKind::EndpointOf(local),
+                kind:
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local),
                 ..
             }) if *local == out => eligible = false,
             _ => {}
@@ -702,7 +704,7 @@ impl Family for Keyed {
 fn nested_dictionary_entry(emitter: &Emitter, child: &Expr) -> bool {
     matches!(
         child.place_root().kind,
-        ExprKind::Local(local) if emitter.role(local) == Role::Input
+        ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Input
     ) && matches!(
         &child.kind,
         ExprKind::Index { base, .. }
@@ -744,7 +746,7 @@ fn entry_of(
 /// itself an index of it.
 fn root(base: &Expr) -> Option<(usize, bool)> {
     match &base.kind {
-        ExprKind::Local(local) => Some((*local, false)),
+        ExprKind::Local(local) | ExprKind::Narrowed(local) => Some((*local, false)),
         ExprKind::Index { base, .. } => root(base).map(|(local, _)| (local, true)),
         _ => None,
     }

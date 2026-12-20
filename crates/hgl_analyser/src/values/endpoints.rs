@@ -1030,7 +1030,9 @@ pub(crate) fn node_endpoint_reads(
     walk_statement_nodes(&body.statements, &mut |node| {
         if !pending && let Node::Expression(value) = node {
             pending = match &value.kind {
-                ExprKind::Local(local) => depends_on_shape(*local, false),
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                    depends_on_shape(*local, false)
+                }
                 ExprKind::Endpoint {
                     operation: EndpointOperation::DeltaValue,
                     inputs: Some(inputs),

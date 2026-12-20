@@ -479,7 +479,7 @@ impl Emitter<'_> {
                 None => self.missing(side.at, "this trace"),
             },
             // A `let` that holds a trace, read as it is.
-            ExprKind::Local(_) => self.expression(scope, side),
+            _ if side.local_read().is_some() => self.expression(scope, side),
             _ => self.missing(side.at, "a comparison of this trace"),
         }
     }
