@@ -390,6 +390,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             },
             outcome,
         )
@@ -502,6 +503,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
             return (unread, Outcome::Value(Type::Unknown), node.used);
         };
@@ -585,6 +587,7 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown,
                     at,
                     category: ValueCategory::Value,
+                    widened: false,
                 },
                 outcome,
                 node.used,
@@ -759,6 +762,18 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) => ty.clone(),
             Outcome::Nothing | Outcome::Returns | Outcome::Null => Type::Unknown,
         };
+        // TYPE-14: a branch that is a `T` where the `if` is a `T?` is
+        // widened at the branch's value.
+        if matches!(ty, Type::Nullable(_)) {
+            if matches!(then.outcome, Outcome::Value(_)) {
+                widen_tail(&mut then.value, &ty);
+            }
+            if let Some(other) = &mut other
+                && matches!(other.outcome, Outcome::Value(_))
+            {
+                widen_tail(&mut other.value, &ty);
+            }
+        }
         // CTRL-10: record the surviving branch from the same outcomes
         // that decide the source's type. A dead tail is no branch value.
         let inference = match (
@@ -783,6 +798,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             },
             outcome,
             node.used,
@@ -799,9 +815,11 @@ impl<'a> Typer<'a> {
             return Type::Unknown;
         }
         if agree(&first, &second) || self.admits(&first, &second) {
+            widen_tail(other, &first);
             return first;
         }
         if self.admits(&second, &first) {
+            widen_tail(then, &second);
             return second;
         }
         let float = Type::Scalar(Scalar::F64);
@@ -1070,6 +1088,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             });
         };
         let name_at = Location::new(self.env.file, name.span);
@@ -1111,6 +1130,7 @@ impl<'a> Typer<'a> {
             ty: sequence.ty.clone(),
             at: sequence.at,
             category: ValueCategory::Value,
+            widened: false,
         };
         self.flow.locals.push(Local {
             name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
@@ -1147,6 +1167,7 @@ impl<'a> Typer<'a> {
                     ty: name_ty,
                     at: name_at,
                     category: ValueCategory::Value,
+                    widened: false,
                 }),
             }];
             if let Some(value) = names.get(1) {
@@ -1166,6 +1187,7 @@ impl<'a> Typer<'a> {
                         ty,
                         at: value_at,
                         category: ValueCategory::Value,
+                        widened: false,
                     }),
                 });
             }
@@ -1222,6 +1244,7 @@ impl<'a> Typer<'a> {
             ty,
             at: node.at(),
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         (read, outcome, node.used)
     }
@@ -1310,6 +1333,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at: node.at(),
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         };
         let mut bound = |node: &SourceUse, name: &str| {
@@ -1333,6 +1357,7 @@ impl<'a> Typer<'a> {
             },
             at: node.at(),
             category: ValueCategory::Value,
+            widened: false,
         }
     }
 
@@ -1850,6 +1875,7 @@ impl<'a> Typer<'a> {
                             ty: Type::Unknown,
                             at: written.at(),
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         }
                     } else {
                         self.expression(&written, Some(&of))
@@ -2057,6 +2083,7 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         ty: Type::Unknown,
         at,
         category: ValueCategory::Value,
+        widened: false,
     })
 }
 
@@ -2134,6 +2161,21 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     }
 }
 
+/// TYPE-14: marks the value a branch ends in as widened to `ty`, looking
+/// through the blocks that hold it.
+///
+/// Each block on the way is marked too: a selection reads a branch
+/// through one block less than the branch is written in.
+pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+    super::fit::mark_widened(branch, ty);
+    if let ExprKind::Block {
+        value: Some(tail), ..
+    } = &mut branch.kind
+    {
+        widen_tail(tail, ty);
+    }
+}
+
 /// The block `branch` with its value, an integer literal, widened to an
 /// `f64` (EXPR-5); `None` when its value is no integer literal.
 fn widened_block(branch: &Expr) -> Option<Expr> {
@@ -2153,6 +2195,7 @@ fn widened_block(branch: &Expr) -> Option<Expr> {
         ty: float.clone(),
         at: value.at,
         category: ValueCategory::Unsettled,
+        widened: false,
     };
     Some(Expr {
         kind: ExprKind::Block {
@@ -2162,6 +2205,7 @@ fn widened_block(branch: &Expr) -> Option<Expr> {
         ty: float,
         at: branch.at,
         category: ValueCategory::Unsettled,
+        widened: false,
     })
 }
 

@@ -1,6 +1,5 @@
 //! Reads and type views on inputs of graph calls in lowering (ERR-12, TYPE-14).
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, ExprKind, Raise};
 
 /// A call's recorded input read and the parameter it supplies.
@@ -36,17 +35,4 @@ pub fn reader_inner(value: &Expr) -> Option<&Expr> {
 /// form stays with its producer.
 pub fn reader_operand(value: &Expr) -> &Expr {
     reader_inner(value).map_or(value, reader_operand)
-}
-
-/// The T of `expected` where it is `T?` and `given` is that T, so that a
-/// connection of `given` is widened where one of `expected` is taken
-/// (TYPE-14). A `T?` that only marks a temporal parameter that may be left
-/// out (`Type::omission_removed`) is no nullable, and is not widened to.
-pub fn widened_from<'t>(given: &Type, expected: &'t Type) -> Option<&'t Type> {
-    match expected.omission_removed() {
-        Type::Nullable(inner) if !matches!(given, Type::Nullable(_)) && **inner == *given => {
-            Some(inner)
-        }
-        _ => None,
-    }
 }

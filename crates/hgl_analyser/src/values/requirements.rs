@@ -3828,23 +3828,13 @@ pub(super) fn instances_hold(
                         "this destination in the generic graph is checked for this instance",
                     ),
                 ] {
-                    let mut elsewhere = Diagnostics::new();
-                    for report in reports.as_slice() {
-                        if diagnostics.as_slice().contains(report) {
-                            continue;
-                        }
-                        if let Some(call) = selected_call_for_connection(selecting, report) {
-                            rejected_calls.record(
-                                program,
-                                &chain,
-                                call,
-                                vec![report.clone()],
-                                diagnostics,
-                            );
-                        } else {
-                            elsewhere.emit(report.clone());
-                        }
-                    }
+                    let elsewhere = rejected_calls.graph_reports(
+                        program,
+                        &chain,
+                        selecting,
+                        reports,
+                        diagnostics,
+                    );
                     super::lifting::report_instance_checks(&elsewhere, &from, diagnostics, message);
                 }
             }
@@ -4092,12 +4082,7 @@ pub(super) fn instances_hold(
                             };
                             typer.fit_selected_result(
                                 call,
-                                Expr {
-                                    kind,
-                                    ty,
-                                    at: call.at,
-                                    category: ValueCategory::Unsettled,
-                                },
+                                Expr::unsettled(kind, ty, call.at),
                                 |ty| placed(substitute_within(ty, &map), &declared),
                             );
                             let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();
@@ -4520,6 +4505,38 @@ struct InstanceCallRejections {
 }
 
 impl InstanceCallRejections {
+    /// GEN-7p: report graph faults that name the making instances and
+    /// leave the other checks at their graph destinations.
+    fn graph_reports(
+        &mut self,
+        program: &Program,
+        chain: &InstanceChain,
+        selecting: &[super::candidates::Selecting],
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) -> Diagnostics {
+        let mut elsewhere = Diagnostics::new();
+        for report in reports.as_slice() {
+            if diagnostics.as_slice().contains(report) {
+                continue;
+            }
+            // GEN-7i: a bound that settles in a graph names the same
+            // instances as a bound checked by rereading a value body.
+            if report.code == Code::Catalogued(codes::LIST_INDEX) {
+                emit_instance_report(
+                    report.clone(),
+                    &chain.paths(program, chain.from),
+                    diagnostics,
+                );
+            } else if let Some(call) = selected_call_for_connection(selecting, report) {
+                self.record(program, chain, call, vec![report.clone()], diagnostics);
+            } else {
+                elsewhere.emit(report.clone());
+            }
+        }
+        elsewhere
+    }
+
     fn record(
         &mut self,
         program: &Program,

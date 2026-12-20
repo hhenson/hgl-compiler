@@ -588,6 +588,7 @@ impl Typer<'_> {
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }
             }
             Some(Child::Named(path)) => {

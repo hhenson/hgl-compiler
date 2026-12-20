@@ -337,6 +337,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at: comprehension.at(),
                 category: ValueCategory::Unsettled,
+                widened: false,
             }));
             BoundPack::Deferred
         }
@@ -391,6 +392,7 @@ impl<'a> Typer<'a> {
                 ty: Type::list(element, None),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             });
         };
         let entries: Vec<_> = inputs
@@ -405,6 +407,7 @@ impl<'a> Typer<'a> {
                 ty: payload(&entry.ty),
                 at,
                 category: local_category,
+                widened: false,
             })
             .collect();
         if input && !entries.is_empty() {
@@ -427,6 +430,7 @@ impl<'a> Typer<'a> {
             ty: Type::list(element, size),
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         })
     }
 
@@ -831,6 +835,7 @@ impl<'a> Typer<'a> {
                         ty: self.flow.locals[*entry].ty.clone(),
                         at,
                         category: self.flow.locals[*entry].category,
+                        widened: false,
                     },
                 }));
                 continue;
@@ -868,6 +873,7 @@ impl<'a> Typer<'a> {
                     ty,
                     at: source.at(),
                     category,
+                    widened: false,
                 };
                 forwarded.push(ForwardedArgument {
                     key,
@@ -2037,6 +2043,7 @@ mod tests {
                         ty: Type::Scalar(Scalar::I64),
                         at,
                         category: ValueCategory::Value,
+                        widened: false,
                     })],
                 },
                 captures: Vec::new(),

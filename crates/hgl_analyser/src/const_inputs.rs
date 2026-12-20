@@ -445,6 +445,7 @@ impl Program {
                         ty: parameter.ty.clone(),
                         at: parameter.at,
                         category: ValueCategory::Value,
+                        widened: false,
                     }
                 } else {
                     return Err(Unread);
@@ -1138,6 +1139,7 @@ impl<'a> Reader<'a> {
             at: expression.at,
             ty: expression.ty.clone(),
             category: ValueCategory::Value,
+            widened: false,
         })
     }
 
@@ -1507,6 +1509,7 @@ impl<'a> Reader<'a> {
             at: value.at,
             ty: value.ty.clone(),
             category: ValueCategory::Value,
+            widened: false,
         })
     }
 
@@ -3712,6 +3715,7 @@ mod tests {
             at: program.modules[0].declarations[declaration].at,
             ty: Type::Scalar(Scalar::Str),
             category: ValueCategory::Value,
+            widened: false,
         };
         let read = |budget| {
             let mut reader = Reader::new(&program);
@@ -3804,6 +3808,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            widened: false,
         };
         let dictionary_type = Type::Dict {
             key: Box::new(Type::Scalar(Scalar::I64)),
@@ -3819,6 +3824,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: dictionary_type.clone(),
             category: ValueCategory::Value,
+            widened: false,
         };
         let key_of = |value: &Expr| {
             let mut output = String::new();
@@ -3837,6 +3843,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: Type::Scalar(Scalar::Str),
             category: ValueCategory::Value,
+            widened: false,
         };
         let outer = Expr {
             kind: ExprKind::Pairs(vec![(overwritten, pattern)]),
@@ -3846,6 +3853,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
                 value: Box::new(Type::Scalar(Scalar::Str)),
             },
             category: ValueCategory::Value,
+            widened: false,
         };
         let found = Reader::new(&program)
             .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
@@ -4016,6 +4024,7 @@ const OK: bool = 1.0 == 1
                         at: program.modules[user_module].declarations[0].at,
                         ty: Type::Scalar(Scalar::I64),
                         category: ValueCategory::Value,
+                        widened: false,
                     },
                 }],
                 form: Form::Named,
@@ -4026,6 +4035,7 @@ const OK: bool = 1.0 == 1
             at: program.modules[user_module].declarations[0].at,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            widened: false,
         };
         assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
     }

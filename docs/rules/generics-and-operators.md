@@ -161,6 +161,7 @@ analyser: partial
 - A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
 - A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). An `expect` line's use of such a result is left to the instances too, which read their lines again (FN-20, `values/expectations.rs`, hgl-compiler#1882). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
+- I5 checks fixed-list brackets when a generic value parameter determines the size or index. An out-of-range constant reports `list.index` at the call and names the instance (GEN-7i, EXPR-7).
 - A composition loop over a generic collection records an I6 obligation. Each instance checks the count against its destination and keeps the loop bindings ordinary (EXPR-17). For a module constant passed by name the analyser follows its initializer.
 - Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16). A standalone `for key in arg_keys(Ps)` composes its body once per key, in the pack's order, only in the instance that supplies the pack; each pass is its own body, an outer `var` carries across passes, and the key reads as its constant there (GEN-17).
 
@@ -425,9 +426,10 @@ analyser: partial
 
 ## GEN-21
 
-analyser: planned
+analyser: partial
 
-- Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
+- In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
+- Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
 
@@ -442,8 +444,7 @@ hgraph: partial
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
 - Left: writes through list and dictionary indices or atomic fields, live indices into
-  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only) and compile-time bounds checks for fixed lists (#1275)
-  remain open.
+  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only).
 
 ## GEN-22
 
@@ -530,9 +531,10 @@ analyser: done
 
 ## GEN-33
 
-analyser: planned
+analyser: partial
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- The proposed `type/list.index` points to the out-of-range constant in a fixed-list bracket read or assignment (EXPR-7, GEN-21).
+- Left: explicit calls of the indexing operators and their options.
 
 ## GEN-34
 

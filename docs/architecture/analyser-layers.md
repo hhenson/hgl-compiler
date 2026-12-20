@@ -43,7 +43,7 @@ clean-up itself.
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice |
 | 5 | Constants | The value of a compile-time constant; an operator's laws |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node |
-| 7 | Typing: state | The state of one read: locals and what is proved of them, modes, results and their undo journal, solver and selection state |
+| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
 | 8 | Typing: type relations | Whether a value fits a place, result forms, deltas, sizes, connections |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs |
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given |
