@@ -68,6 +68,31 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "export enum Join { inner, outer, left }",
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "struct Event {",
+        "SVC-51: `publish` declaration syntax (#2009)",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "export publish audit(event: Event)",
+        "SVC-53: `publish` declaration syntax (#2009)",
+    ),
+    (
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "export publish recent(prices: rolling_window<f64, 3>)",
+        "SVC-53: `publish` declaration syntax (#2009)",
+    ),
+    (
+        "hgl_core/spec/services.md",
+        "export publish recent(prices: rolling_window<f64, 3>)",
+        "CSVC-5, CSVC-44, CSVC-46: `publish` declaration syntax (#2009)",
+    ),
+    (
+        "hgl_core/spec/services.md",
+        "export publish quotes(prices: rolling_window<f64, 10us>)",
+        "CSVC-5: `publish` declaration syntax (#2009)",
+    ),
 ];
 
 /// Returns the expected `(line, code)` `parse/...` annotations in `name`

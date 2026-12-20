@@ -351,6 +351,10 @@ hgraph: partial
   and a struct that holds one, is declined as a temporal value (#1815).
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).
+  A reader given a window by what it holds (a branch's start, the join of a
+  `publish`'s entry, a feedback's first delivery) reads it as modified with no
+  delta unless a value arrives with what is held (at the last two, never at a
+  branch's start); #2012 owns the two new places.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12
