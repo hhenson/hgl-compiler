@@ -4575,6 +4575,218 @@ fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
     ))
 }
 
+/// FN-8, TYPE-14: contextual entries take the individual types of a
+/// shared pack, whether the entire tuple or just one member settles late.
+#[test]
+fn settled_pack_rejects_null_at_a_non_nullable_entry() {
+    let declaration = "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool requires each T in types(Ps) { T == str } => true";
+    for (chosen, call) in [
+        ("(1, \"x\")", "f(chosen, null, \"x\")"),
+        ("1", "f((chosen,), null)"),
+    ] {
+        let checked = late_pack_call(declaration, chosen, call);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:24 type/type.mismatch TYPE-14"],
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-8, TYPE-14, GEN-10: reading a named pack entry cannot strand
+/// a later contextual argument in written order.
+#[test]
+fn settled_pack_reads_named_null_and_the_following_argument() {
+    let checked = late(concat!(
+        "const fn f<...Ps>(tag: tuple<...Ps>, extra: tuple<...Ps>?, xs: ...{Ps}) -> bool => true\n",
+        "fn wrapper<T>(const input: T, const x: i64?) -> bool {\n",
+        "    let chosen = if predicate(input) { (x, 1) }\n",
+        "    return f(a: null, tag: chosen, extra: null, b: 1)\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1, null)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let mut types = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: Callee::Function { type_packs, .. },
+            arguments,
+            ..
+        } = &value.kind
+            && !type_packs.is_empty()
+        {
+            types.extend(
+                arguments
+                    .iter()
+                    .map(|argument| argument.value.ty.to_string()),
+            );
+        }
+    });
+    assert_eq!(
+        types,
+        ["i64?", "tuple<i64?, i64>", "tuple<i64?, i64>?", "i64"]
+    );
+}
+
+/// GEN-3, EXPR-9: contextual collections wait for the tuple capture.
+#[test]
+fn settled_pack_judges_requirements_beside_empty_collections() {
+    for (ty, leaf) in [
+        ("list<tuple<...Ps>>", "[]"),
+        ("dict<str, tuple<...Ps>>", "{:}"),
+    ] {
+        let declaration = format!(
+            "const fn f<...Ps>(tag: tuple<...Ps>, extra: {ty}) -> bool requires each T in types(Ps) {{ T == str }} => true"
+        );
+        let checked = late_pack_call(&declaration, "1", &format!("f((chosen,), {leaf})"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+            "{leaf}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10b, EXPR-9, TYPE-7: the only type for a leaf can come from an any.
+#[test]
+fn settled_pack_reads_leaves_after_the_witness_binds() {
+    for (ty, leaf) in [("list<U>", "[]"), ("set<U>", "{,}"), ("U", ".buy")] {
+        let declaration = format!(
+            "enum Side {{ buy, sell }}\nnative const fn f<U, ...Ps>(tag: tuple<...Ps>, extra: {ty}) -> bool requires any T in types(Ps) {{ T == tuple<U, i64> }}"
+        );
+        let call = format!("f((chosen,), {leaf})");
+        let checked = late_pack_call(&declaration, "1", &call);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+            "{leaf}\n{}",
+            checked.report
+        );
+        let checked = late_pack_call(&declaration, "(Side.buy, 1)", &call);
+        assert_eq!(checked.summary(), NONE, "{leaf}\n{}", checked.report);
+    }
+}
+
+/// GEN-10, FN-8, EXPR-9: an empty sequence gives no tuple evidence.
+/// The named values supply the pack that gives the sequence its place.
+#[test]
+fn settled_pack_uses_values_beside_an_empty_sequence() {
+    let declaration = "const fn f<...Ps>(tags: list<tuple<...Ps>>, xs: ...{Ps}) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "1", "f([], item: chosen)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9: no late input can give the empty list a type here.
+#[test]
+fn settled_pack_keeps_the_error_for_an_empty_sequence_alone() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tags: list<tuple<...Ps>>) -> bool => true",
+        "1",
+        "f([])",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:10 type/sequence.context_type EXPR-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8, EXPR-9: one entry cannot give another its type.
+#[test]
+fn settled_pack_keeps_the_error_for_an_untyped_value_entry() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(xs: ...Ps) -> bool => true",
+        "1",
+        "f(1, [])",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:13 type/sequence.context_type EXPR-9"],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9: an unrelated pack gives the empty list no element type.
+#[test]
+fn settled_pack_does_not_hide_an_unrelated_empty_argument() {
+    for requirement in [
+        "",
+        " requires each T in types(Ps) { T == i64 }",
+        " requires any T in types(Ps) { T == i64 }",
+    ] {
+        let checked = late_pack_call(
+            &format!("const fn f<U, ...Ps>(tags: list<U>, xs: ...Ps) -> bool{requirement} => true"),
+            "1",
+            "f([], 1)",
+        );
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:10 type/sequence.context_type EXPR-9"],
+            "{requirement}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10b, ERR-9: if known values supply no witness for the
+/// contextual argument, the requirement still rejects the call.
+#[test]
+fn settled_pack_checks_the_witness_from_an_already_typed_value() {
+    let checked = late_pack_call(
+        "native const fn f<U, ...Ps>(tags: list<U>, xs: ...Ps) -> bool requires any T in types(Ps) { T == tuple<U, i64> }",
+        "1",
+        "f([], 1)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, FN-8: the value arguments may already be typed.
+#[test]
+fn settled_pack_checks_a_known_value_beside_an_empty_argument() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tags: list<tuple<...Ps>>, xs: ...{Ps}) -> bool requires each T in types(Ps) { T == str } => true",
+        "1",
+        "f([], item: 1)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, EXPR-9: an empty packed value takes its place from a
+/// tuple capture, and is not itself evidence for that capture.
+#[test]
+fn settled_pack_replays_a_contextual_sequence_in_a_value_pack() {
+    let declaration = "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool => true";
+    for (chosen, call) in [("1", "f((chosen,), [])"), ("(1, 2)", "f(chosen, [], 2)")] {
+        let checked = late_pack_call(declaration, chosen, call);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:24 type/type.mismatch EXPR-5"],
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-2d, GEN-3c.3: the default of N binds K, which supplies M's default.
 #[test]
 fn settled_pack_retries_a_default_after_an_equality() {

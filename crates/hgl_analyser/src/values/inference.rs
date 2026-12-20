@@ -1915,6 +1915,48 @@ impl<'a> Typer<'a> {
             .filter(|(_, found)| found.is_none())
             .map(|(generic, _)| generic.at)
             .collect();
+        // FN-8, GEN-10: a tuple can be pending as a whole or have
+        // unfinished members. Values are collected after this pass.
+        // They can supply a pack to a sibling parameter, but cannot
+        // give another entry in the same value pack its type (GEN-8).
+        let generic_body = !self.env.signature.generics.is_empty();
+        let program = self.env.program;
+        let empty_has_context = |pattern: &Type, value_pack: Option<usize>| {
+            let Some((module, declaration, _)) = *callable else {
+                return false;
+            };
+            if !generic_body {
+                return false;
+            }
+            let mut evidence = Vec::new();
+            for (index, generic) in generics.iter().enumerate() {
+                if !matches!(generic.kind, GenericKind::Pack { .. }) {
+                    continue;
+                }
+                let from_tuple = late.contains(&generic.at)
+                    || type_packs
+                        .iter()
+                        .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
+                let from_values = value_pack != Some(index)
+                    && assigned.iter().any(|entry| {
+                        entry
+                            .slot
+                            .is_some_and(|slot| slots[slot].type_pack == Some(index))
+                            && !needs_argument_place(&entry.value)
+                    });
+                if from_tuple || from_values {
+                    evidence.push(generic.at);
+                }
+            }
+            !evidence.is_empty()
+                && (mentions(pattern, &evidence)
+                    || pack_can_bind(
+                        program,
+                        &program.modules[module].declarations[declaration],
+                        pattern,
+                        &unfound,
+                    ))
+        };
         let mut contextual = Vec::new();
         let mut missing_pack_context = Vec::new();
         let mut checked = callable.map_or_else(Default::default, |(module, declaration, _)| {
@@ -2029,8 +2071,9 @@ impl<'a> Typer<'a> {
                             && missing.peek().is_some()
                             && missing.all(|at| late.contains(at))
                     };
-                // TYPE-14, GEN-10b: null contributes no evidence. Its place
-                // can come from a pack or from a witness in that pack.
+                // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
+                // from a pack or a witness in it. An empty collection
+                // still needs its EXPR-9 report if no input can help.
                 let depends_on_instance = depends_on_instance
                     || self.modes.graph
                         && assigned.forwarded.is_none()
@@ -2039,7 +2082,12 @@ impl<'a> Typer<'a> {
                         && generics
                             .iter()
                             .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                        && written_null(&node.ungrouped());
+                        && {
+                            let leaf = node.ungrouped();
+                            takes_its_type(&leaf)
+                                || leaf.empty_collection()
+                                    && empty_has_context(pattern, slot.type_pack)
+                        };
                 // A place whose type names a parameter nothing resolved
                 // is not known, and where the call is settled it never
                 // will be. Its argument is then read as one of which
@@ -2360,6 +2408,45 @@ impl<'a> Typer<'a> {
         }
         false
     }
+}
+
+/// GEN-3, GEN-10b: a positive binding can supply a contextual type
+/// indirectly. An unrelated requirement gives an empty collection no
+/// place (EXPR-9). Test only for potential bindings, leaving the actual
+/// choice of witness to `quantifiers::bind` once the pack settles.
+fn pack_can_bind(
+    program: &Program,
+    declaration: &Declaration,
+    pattern: &Type,
+    unfound: &[Location],
+) -> bool {
+    let Some(condition) = declaration.written_condition(program) else {
+        return false;
+    };
+    let mut conjuncts = Vec::new();
+    super::quantifiers::positive(&condition, &mut conjuncts);
+    let missing: Vec<_> = unfound
+        .iter()
+        .copied()
+        .filter(|at| mentions(pattern, &[*at]))
+        .collect();
+    let needed = |operand: &SourceUse| {
+        program
+            .written_of(operand.owner, operand.used)
+            .is_some_and(|written| mentions(&written.ty, &missing))
+    };
+    conjuncts.iter().any(|term| {
+        let relation = term
+            .iteration_body()
+            .unwrap_or_else(|| term.clone())
+            .condition_term();
+        let Some((left, right)) = relation.predicate_pair() else {
+            return false;
+        };
+        needed(&left)
+            || needed(&right)
+            || right.constraint_set() && right.parts().any(|part| needed(&part))
+    })
 }
 
 /// Whether an argument has no complete type without its expected place.

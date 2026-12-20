@@ -1917,7 +1917,7 @@ impl<'a> Typer<'a> {
                 && !written_pack
                     .as_ref()
                     .is_some_and(|pack| pack.parameter == index)
-                && tuple_supplies(signature, &arguments, index)
+                && tuple_supplies(signature, &arguments, &contextual, index)
         };
         // FN-8 and GEN-10: collect the individual types in capture order.
         for (slot, parameter) in slots.iter().enumerate() {
@@ -1996,7 +1996,8 @@ impl<'a> Typer<'a> {
                 && !written_pack
                     .as_ref()
                     .is_some_and(|written| written.parameter == index)
-                && !missing_pack_context.contains(&index)
+                // FN-8: a contextual value needs the tuple's capture,
+                // so it cannot prevent that capture from settling.
                 && pack.types.iter().any(|ty| !whole(ty));
             type_packs[index] = Some(pack);
         }
@@ -2396,7 +2397,19 @@ impl<'a> Typer<'a> {
             .iter()
             .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
             .count();
-        let pending = type_packs.len() < pack_count
+        let tuple_fed: Vec<_> = signature
+            .generics
+            .iter()
+            .enumerate()
+            .map(|(index, generic)| {
+                matches!(generic.kind, GenericKind::Pack { .. })
+                    && tuple_supplies(signature, arguments, contextual, index)
+            })
+            .collect();
+        // EXPR-9, GEN-10b: even already typed values can supply the
+        // pack after a contextual argument had to wait for its type.
+        let pending = !contextual.is_empty() && pack_count > 0
+            || type_packs.len() < pack_count
             || type_packs.iter().any(|pack| pack.infer_from_arguments);
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
@@ -2406,7 +2419,7 @@ impl<'a> Typer<'a> {
                 // existing pack's types are separate from its placeholder.
                 if type_packs.iter().any(|pack| pack.parameter == index) {
                     found.push(Some(argument.clone()));
-                } else if tuple_supplies(signature, arguments, index) {
+                } else if tuple_fed[index] {
                     found.push(None);
                 } else {
                     return false;
@@ -2481,7 +2494,12 @@ impl<'a> Typer<'a> {
         };
         let mut packs = type_packs.clone();
         if !self.settle_inputs(
-            signature, supplied, listed, &mut found, &mut packs, arguments,
+            signature,
+            supplied,
+            listed,
+            &mut found,
+            &mut packs,
+            (arguments, &tuple_fed),
         ) {
             return false;
         }
@@ -2577,48 +2595,38 @@ impl<'a> Typer<'a> {
         // Category recording rebuilds captures from the completed callbacks.
         arguments.retain(written);
         let mut sources = sources.into_iter().peekable();
-        let mut arguments_before = Vec::new();
-        let tuple_fed: Vec<bool> = (0..signature.generics.len())
-            .map(|index| tuple_supplies(signature, arguments, index))
-            .collect();
+        let mut positions = vec![0; signature.parameters.len()];
         for (position, argument) in arguments.iter_mut().enumerate() {
-            let parameter =
-                &signature.parameters[argument.parameter.expect("the call binds each argument")];
-            // Graph destinations fit heterogeneous pack elements using
-            // their own types in capture order (FN-8, GEN-10).
-            if let Some(index) = type_pack(parameter, &signature.generics) {
-                // GEN-2, GEN-10: where a tuple decided the pack, the
-                // values that share it are held to its types.
-                let at = arguments_before
-                    .iter()
-                    .filter(|slot| **slot == argument.parameter)
-                    .count();
-                arguments_before.push(argument.parameter);
-                if pending
-                    && tuple_fed[index]
-                    && let Some(ty) = packs
-                        .iter()
-                        .find(|pack| pack.parameter == index)
-                        .and_then(|pack| pack.types.get(at))
-                    && !matches!(ty, Type::Function(_))
-                    && !self.lifted_window(ty, listed, &argument.value, Takes::Parameters)
-                    && !self.lifted_atomic(ty, listed, &argument.value, Takes::Parameters)
-                    && argument.value.ty != *ty
-                {
-                    let place = format!("the parameter `{}`", parameter.name);
-                    argument.value = self.fit_input(argument.value.clone(), ty, &place);
+            let slot = argument.parameter.expect("the call binds each argument");
+            let parameter = &signature.parameters[slot];
+            // EXPR-2, FN-8: consume each contextual source in written
+            // order, including entries of a heterogeneous value pack.
+            let source = sources.next_if(|(source, _)| source.position == position);
+            let ty = if let Some(index) = type_pack(parameter, &signature.generics) {
+                let at = positions[slot];
+                positions[slot] += 1;
+                // GEN-2, GEN-10: fit a shared value against the tuple's
+                // settled element, just as for an ordinary parameter.
+                if source.is_none() && !(pending && tuple_fed[index]) {
+                    continue;
                 }
-                continue;
-            }
-            arguments_before.push(argument.parameter);
-            let ty = placed(
-                pack_types
-                    .project(&parameter.ty, &map)
-                    .unwrap_or(Type::Unknown),
-                &own,
-            );
-            if let Some((source, node)) = sources.next_if(|(source, _)| source.position == position)
-            {
+                let Some(ty) = packs
+                    .iter()
+                    .find(|pack| pack.parameter == index)
+                    .and_then(|pack| pack.types.get(at))
+                else {
+                    continue;
+                };
+                ty.clone()
+            } else {
+                placed(
+                    pack_types
+                        .project(&parameter.ty, &map)
+                        .unwrap_or(Type::Unknown),
+                    &own,
+                )
+            };
+            if let Some((source, node)) = source {
                 if !self.may_reread() {
                     continue;
                 }
@@ -2854,7 +2862,7 @@ impl<'a> Typer<'a> {
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
-        arguments: &[hir::Argument],
+        (arguments, tuple_fed): (&[hir::Argument], &[bool]),
     ) -> bool {
         for pack in packs.iter() {
             if pack.infer_from_arguments {
@@ -2917,7 +2925,7 @@ impl<'a> Typer<'a> {
         // GEN-10, FN-8: a supplied tuple decides a shared pack. Without
         // one the values supply its entries in capture order.
         for pack in packs.iter_mut() {
-            if pack.infer_from_arguments && tuple_supplies(signature, arguments, pack.parameter) {
+            if pack.infer_from_arguments && tuple_fed[pack.parameter] {
                 let Some(binding) = captured
                     .iter()
                     .find(|binding| binding.parameter == pack.parameter)
@@ -3222,11 +3230,20 @@ impl<'a> Typer<'a> {
 
 /// GEN-2, UNIT-8: true where an argument is given for a tuple parameter
 /// of `signature` that captures the pack `index`, as `tuple<...Ps>` does.
-/// An omitted tuple or a literal null supplies no pack (TYPE-14).
-fn tuple_supplies(signature: &Signature, arguments: &[hir::Argument], index: usize) -> bool {
+/// A contextual argument takes its type from the pack and gives it
+/// no evidence (EXPR-9, TYPE-14).
+fn tuple_supplies(
+    signature: &Signature,
+    arguments: &[hir::Argument],
+    contextual: &[hir::ContextualArgument],
+    index: usize,
+) -> bool {
     let at = signature.generics[index].at;
-    arguments.iter().any(|argument| {
-        !matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
+    arguments.iter().enumerate().any(|(position, argument)| {
+        contextual
+            .binary_search_by_key(&position, |source| source.position)
+            .is_err()
+            && !matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
             && argument
                 .parameter
                 .and_then(|slot| signature.parameters.get(slot))
@@ -3272,10 +3289,12 @@ fn function_pair(
     (value, temporal)
 }
 
-/// A named function call with a fixed generic or a pack still to infer.
+/// GEN-10, EXPR-9: a named call can still need inference or a
+/// contextual argument's place from a newly collected value pack.
 pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, .. }, .. }
-        if type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
+    matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, contextual, .. }, .. }
+        if !contextual.is_empty() && !type_packs.is_empty()
+            || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
             || generics.iter().enumerate().any(|(index, argument)|
                 matches!(argument, Argument::Type(Type::Unknown))
                     && !type_packs.iter().any(|pack| pack.parameter == index)))
