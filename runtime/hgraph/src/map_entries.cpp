@@ -1,4 +1,4 @@
-// MAP-10, TYPE-11, END-3. Materialise a newly published map entry.
+// MAP-10, TYPE-11, END-3. Materialise and update a mapped child's result.
 // An entry can contain both sampled windows and the child's own arrivals.
 #include <hglrt/keyed.h>
 
@@ -6,6 +6,33 @@
 
 namespace hglrt::keyed_detail {
 namespace {
+
+bool fixed_children(const hgraph::TSOutputView& target) {
+    const auto* schema = target.schema();
+    return schema->kind == hgraph::TSTypeKind::TSB ||
+           (schema->kind == hgraph::TSTypeKind::TSL && !schema->is_unbounded_tsl());
+}
+
+// END-4, END-9. Invalidation drops dynamic members but reuses fixed
+// storage. Discard the windows there before withdrawing their parent.
+void withdraw(const hgraph::TSOutputView& target) {
+    if (!target.valid()) {
+        return;
+    }
+    if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
+        window_invalidate(target.as_window());
+        return;
+    }
+    if (fixed_children(target) && target.schema()->contains_window()) {
+        for (std::size_t i = 0; i < target.data_view().indexed_child_count(); ++i) {
+            const auto child = target.indexed_child_at(i);
+            if (child.schema()->contains_window()) {
+                withdraw(child);
+            }
+        }
+    }
+    static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
+}
 
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
@@ -41,9 +68,9 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
             publish_arrival(target, window);
             return;
         }
-    } else if (schema->contains_window()) {
-        // Decide separately at each window. Sampling a whole composite
-        // would turn every arrival in it into a replacement.
+    } else if (schema->contains_window() && !source.delta_is_sampled_rebind()) {
+        // CTRL-2. A dynamic collection owns its children. Only its root
+        // knows about a rebind. Descend only when it was not sampled.
         if (schema->kind == hgraph::TSTypeKind::TSD) {
             auto mutation = target.as_dict().begin_mutation(now);
             const auto input = source.as_dict();
@@ -78,6 +105,27 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     // MAP-10, TIME-7: an empty dictionary is itself a publication.
     if (schema->kind == hgraph::TSTypeKind::TSD && !target.valid()) {
         target.as_dict().begin_mutation(now).touch();
+    }
+}
+
+void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    if (!source.valid()) {
+        withdraw(target);
+    } else if (!target.schema()->contains_window()) {
+        hgraph::forward_delta(target, source);
+    } else if (!target.valid() || source.delta_is_sampled_rebind()) {
+        publish_map_entry(target, source);
+    } else if (fixed_children(target)) {
+        // CTRL-2, TYPE-11. A field or fixed position can change binding
+        // independently while its siblings continue to take arrivals.
+        for (std::size_t i = 0; i < source.data_view().indexed_child_count(); ++i) {
+            const auto child = source.indexed_child_at(i);
+            if (!child.valid() || child.modified() || child.delta_is_sampled_rebind()) {
+                forward_map_entry(target.indexed_child_at(i), child);
+            }
+        }
+    } else {
+        hgraph::forward_delta(target, source);
     }
 }
 

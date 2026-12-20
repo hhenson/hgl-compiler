@@ -972,6 +972,10 @@ template <class K, class V>
 struct publisher<hgraph::TSD<K, V>> : keyed_detail::KeyedPublisher<hgraph::TSD<K, V>> {};
 
 namespace keyed_detail {
+/// MAP-10, TYPE-11: keep an owned map result in step with its source
+/// across withdrawals, republications and changes of binding.
+void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 // An explicit lifecycle key can outlive a split entry. A compiled child
 // that gives its boundary port needs a node to publish that withdrawal.
 template <class V>
@@ -985,11 +989,7 @@ struct MapChildForward {
                 return out.base();
             }
         }();
-        if (source.valid()) {
-            hgraph::forward_delta(output, source.base());
-        } else if (output.valid()) {
-            static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
-        }
+        forward_map_entry(output, source.base());
     }
 };
 
@@ -1048,7 +1048,7 @@ struct PublishedMapEntries {
                 const bool published = result.contains(key);
                 hgraph::TSOutputView entry{endpoint.output(), mutation.at(key), now};
                 if (published) {
-                    hgraph::forward_delta(entry, source);
+                    forward_map_entry(entry, source);
                 } else {
                     publish_map_entry(entry, source);
                 }

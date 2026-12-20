@@ -1171,7 +1171,9 @@ hgraph: partial
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
 - On first publication or republication, the dictionary holds the child's
-  window history and carries any arrival of the child's own (#2035).
+  window history and carries any arrival of the child's own. A change of
+  binding samples the new collection's windows. A forwarded window loses
+  its history on withdrawal (CTRL-2, END-4, END-9, #2035).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370).
 

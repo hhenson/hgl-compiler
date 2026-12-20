@@ -169,8 +169,7 @@ struct publisher<S> {
 /// it first. A clear discards the samples without reporting an eviction
 /// and lets a same-cycle push carry its own delta. Replacing with an empty
 /// sample would mark that push as part of a sample too (TYPE-11).
-template <window_view E>
-void window_invalidate(const E& window) {
+inline void window_invalidate(const hgraph::TSWOutputView& window) {
     if (!window.valid()) {
         return;
     }
