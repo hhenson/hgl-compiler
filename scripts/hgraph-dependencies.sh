@@ -65,6 +65,18 @@ stamp_field() {
     printf '%s\n' "$value"
 }
 
+# Checks the build type ($2) of a text stamp ($1). Keep the key so a
+# blank or duplicate line cannot look like the omission Release requires.
+stamp_matches_build() {
+    local lines
+    lines=$(sed -n '/^build-type=/p' "$1") || return 1
+    if [[ $2 == Release ]]; then
+        [[ -z $lines ]]
+    else
+        [[ $lines == "build-type=$2" ]]
+    fi
+}
+
 # Succeeds where the SDK stamp STAMP ($1), the hgl-sdk.txt
 # provision-hgraph-sdk.sh writes, names hgraph TAG ($2) at COMMIT ($3), built
 # without Arrow, as the build type BUILD ($4: Debug, or Release where not
@@ -92,13 +104,7 @@ require_hgraph_stamp() {
             return 1
         fi
     done
-    # A Release build's stamp has no build-type line; any other has one.
-    if grep -q -- '^build-type=' "$stamp"; then
-        value=$(stamp_field "$stamp" build-type) || value=
-    else
-        value=Release
-    fi
-    if [[ $value != "$build" ]]; then
+    if ! stamp_matches_build "$stamp" "$build"; then
         echo "$stamp is not stamped as one $build build" >&2
         return 1
     fi
