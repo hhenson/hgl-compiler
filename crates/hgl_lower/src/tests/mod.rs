@@ -17,12 +17,19 @@ mod selection;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.
+///
+/// Every file's line breaks are made `\n` first. Core's files come from the
+/// `spec/hgl_core` submodule, which this repository's `.gitattributes` does
+/// not reach, so a Windows checkout may hold them with CRLF. The goldens keep
+/// byte offsets and line numbers into those files, and a CRLF would shift
+/// every one of them (#2044).
 fn program(files: &[(&str, &str)]) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
     for &(name, text) in files.iter().chain(&hgl_analyser::CORE_FILES) {
-        let file = sources.add(name, text).expect("a distinct fixture path");
+        let text = text.replace("\r\n", "\n");
+        let file = sources.add(name, &text).expect("a distinct fixture path");
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
