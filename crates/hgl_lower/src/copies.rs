@@ -82,7 +82,7 @@ impl Copies {
     /// those of each part.
     pub fn places(&self, program: &Program, locals: &[Local], value: &Expr) -> Vec<usize> {
         match &value.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 if is_place(locals, *local) {
                     vec![*local]
                 } else {
@@ -179,7 +179,7 @@ impl Copies {
             found
         };
         match &value.kind {
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 if is_place(locals, *local)
                     || self.copied.contains(local)
                     || self.own.contains(local)
@@ -528,7 +528,9 @@ pub fn is_place(locals: &[Local], local: usize) -> bool {
 /// The place a written place is inside: `rows` for `rows[0].orders`.
 pub fn place_of(locals: &[Local], place: &Expr) -> Option<usize> {
     match place.place_root().kind {
-        ExprKind::Local(local) if is_place(locals, local) => Some(local),
+        ExprKind::Local(local) | ExprKind::Narrowed(local) if is_place(locals, local) => {
+            Some(local)
+        }
         _ => None,
     }
 }
@@ -721,6 +723,7 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::Endpoint { .. }
         | ExprKind::PackedEndpoint { .. }
         | ExprKind::Local(_)
+        | ExprKind::Narrowed(_)
         | ExprKind::PackEntry { .. }
         | ExprKind::DeferredPackRead
         | ExprKind::DeferredPackKeyLoop

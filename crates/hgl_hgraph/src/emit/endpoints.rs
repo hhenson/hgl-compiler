@@ -109,7 +109,9 @@ impl Emitter<'_> {
     ) -> Option<String> {
         let lib = runtime::NAMESPACE;
         match &endpoint.kind {
-            ExprKind::Local(local) => self.view(&scope.body.locals, *local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                self.view(&scope.body.locals, *local)
+            }
             ExprKind::BoundChild(local) => {
                 let name = scope.local(*local);
                 Some(format!("{name}({where_})"))
@@ -252,7 +254,7 @@ impl Family for Endpoints {
                 scope.acted = true;
                 Some(format!("::{lib}::checked_whole_result({view})"))
             }
-            ExprKind::Local(local) => match emitter.role(*local) {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => match emitter.role(*local) {
                 // TIME-1: a payload read, as the input's temporal form
                 // reads it.
                 Role::Input => {
@@ -260,7 +262,7 @@ impl Family for Endpoints {
                     scope.acted = true;
                     let declared = &locals[*local];
                     let view = scope.local(*local);
-                    if declared.ty != value.ty {
+                    if value.is_narrowed() {
                         return Some(
                             emitter.missing(value.at, "a read of an input narrowed by a test"),
                         );
@@ -278,9 +280,10 @@ impl Family for Endpoints {
                         &declared.ty,
                         &scope.local(*local),
                     );
-                    Some(match &declared.ty {
-                        Type::Nullable(payload) if **payload == value.ty => format!("(*{read})"),
-                        _ => read,
+                    Some(if value.is_narrowed() {
+                        format!("(*{read})")
+                    } else {
+                        read
                     })
                 }
                 // TIME-7: scalar writes update the output view used by the hook.
@@ -421,7 +424,7 @@ impl Family for Endpoints {
 fn collection_out_child(emitter: &Emitter<'_>, locals: &[Local], value: &Expr) -> bool {
     matches!(
         value.place_root().kind,
-        ExprKind::Local(local)
+        ExprKind::Local(local) | ExprKind::Narrowed(local)
             if emitter.role(local) == Role::Out
                 && matches!(locals[local].ty, Type::Dict { .. } | Type::List { .. })
     )

@@ -513,6 +513,7 @@ impl<'a> Typer<'a> {
                 && matches!(
                     root.kind,
                     ExprKind::Local(_)
+                        | ExprKind::Narrowed(_)
                         | ExprKind::DeferredPresent(_)
                         | ExprKind::Constant { .. }
                         | ExprKind::PackEntry { .. }
@@ -532,7 +533,7 @@ impl<'a> Typer<'a> {
             let assignable = !read_only
                 && matches!(
                     &root.kind,
-                    ExprKind::Local(local) if matches!(
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) if matches!(
                         self.flow.locals[*local].kind,
                         LocalKind::Var | LocalKind::State | LocalKind::Cache
                     )
@@ -551,7 +552,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             match &root.kind {
-                ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
+                ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::DeferredPresent(local) => {
                     let declared = &self.flow.locals[*local];
                     if !matches!(
                         declared.kind,
@@ -587,7 +588,7 @@ impl<'a> Typer<'a> {
                     } else {
                         // The call assigns the place, and is held to
                         // what an assignment there is.
-                        let inside = !matches!(&argument.value.kind, ExprKind::Local(_));
+                        let inside = !matches!(&argument.value.kind, ExprKind::Local(_) | ExprKind::Narrowed(_));
                         assigned.push((*local, at, inside));
                     }
                 }
@@ -816,7 +817,7 @@ impl<'a> Typer<'a> {
     /// supplies constants from active unrolled passes to range bounds.
     pub(super) fn is_fixed(&self, value: &Expr, range_bindings: &[LocalId]) -> bool {
         fixed_expression(value, &|read| {
-            if let ExprKind::Local(local) = read.kind {
+            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind {
                 return range_bindings.contains(&local)
                     || self
                         .env
@@ -920,7 +921,7 @@ pub(crate) fn fixed_expression(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bo
         | ExprKind::EnumMember { .. }
         | ExprKind::GenericValue { .. }
         | ExprKind::Constant { .. } => true,
-        ExprKind::Local(_) => fixed_binding(value),
+        ExprKind::Local(_) | ExprKind::Narrowed(_) => fixed_binding(value),
         ExprKind::Field { .. } | ExprKind::Index { .. } => fixed_read(value, fixed_binding),
         ExprKind::Widen(inner) => fixed(inner),
         // ERR-12 and ERR-15 read the argument's existing value.

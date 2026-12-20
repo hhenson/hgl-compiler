@@ -603,9 +603,10 @@ fn close(
             return;
         };
         match &expression.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) | ExprKind::BoundChild(local) => {
-                captured(*local)
-            }
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::EndpointOf(local)
+            | ExprKind::BoundChild(local) => captured(*local),
             ExprKind::PackEntry { pack, key } => capture_entry(*pack, key, &expression.ty),
             ExprKind::Endpoint {
                 inputs: Some(locals),
@@ -616,7 +617,7 @@ fn close(
             // ERR-14: a child bound in the helper needs the endpoint
             // of the captured parent. An ordinary snapshot loses validity.
             ExprKind::ChildEndpointOf(child) if value => {
-                if let ExprKind::Local(local) = child.place_root().kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = child.place_root().kind
                     && local < first
                 {
                     endpoints.insert(local);
@@ -647,7 +648,7 @@ fn close(
     });
     if !endpoints.is_empty() {
         walk_statements_mut(&mut body.statements, &mut |expression| {
-            if let ExprKind::Local(local) = expression.kind
+            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind
                 && endpoints.contains(&local)
                 && !matches!(expression.ty, Type::Endpoint(_))
             {

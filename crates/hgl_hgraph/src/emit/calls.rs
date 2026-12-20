@@ -119,7 +119,7 @@ impl Emitter<'_> {
         let mut checked_read = false;
         if self.temporal.is_some() {
             value.walk(&mut |expression| {
-                if let ExprKind::Local(local) = expression.kind {
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind {
                     checked_read |= self.role(local) == super::nodes::Role::Out
                         || self.input_reader(local).is_some();
                 }
@@ -428,7 +428,7 @@ impl Emitter<'_> {
                 // A hidden FN-14 capture passes the selector itself,
                 // without checking its position or reading its payload (ERR-14).
                 let value = match argument.value.kind {
-                    ExprKind::Local(local) => Some(scope.local(local)),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(scope.local(local)),
                     ExprKind::EndpointOf(local) => self.view(&scope.body.locals, local),
                     _ => None,
                 };
@@ -949,7 +949,7 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
 fn reads_local(value: &Expr, local: usize) -> bool {
     let mut found = false;
     value.walk(&mut |expression| {
-        found |= matches!(expression.kind, ExprKind::Local(read) if read == local);
+        found |= matches!(expression.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read == local);
     });
     found
 }

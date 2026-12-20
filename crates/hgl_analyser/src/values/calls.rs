@@ -1558,7 +1558,7 @@ impl<'a> Typer<'a> {
             && let Some(input) = self
                 .input_of(child)
                 .or_else(|| match child.place_root().kind {
-                    ExprKind::Local(local) => Some(local),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
                     _ => None,
                 })
             && self.designates(input)

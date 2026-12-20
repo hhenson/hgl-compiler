@@ -1746,7 +1746,7 @@ impl<'a> Typer<'a> {
                     callee: Callee::Unread,
                     ..
                 } if open(&value.ty) => false,
-                ExprKind::Local(_) | ExprKind::Call { .. } => {
+                ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::Call { .. } => {
                     !whole(&value.ty) || self.category(value) == ValueCategory::Unsettled
                 }
                 _ => false,

@@ -1245,7 +1245,7 @@ pub(super) fn child_loop_return(at: Location) -> Diagnostic {
 /// declared with, and not of the type a hook reads it as: an atomic's
 /// V (TYPE-9), or the type under a `?` that marks omission (TYPE-14).
 fn root_as_declared(place: &mut Expr, locals: &[Local]) {
-    if let ExprKind::Local(local) = place.kind {
+    if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.kind {
         place.ty = locals[local].ty.clone();
         return;
     }
