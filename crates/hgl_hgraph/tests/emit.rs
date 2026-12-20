@@ -7603,3 +7603,52 @@ fn round_two_any_positions_delta_and_abstract_fields() {
         "expected abstract_fields trait for Quote:\n{types}"
     );
 }
+
+/// TYPE-14, TYPE-16, TYPE-16g.3, EXPR-6, EXPR-16, EXPR-17, OPS-5, TST-4
+/// (#1296 round 3): implicit non-`any` into `delta<any?>`, `any` in non-`any`
+/// delta properties, Boolean operators/`assert`, and range bounds refuse
+/// before emitting C++.
+#[test]
+fn round_three_any_delta_boolean_and_range_guards() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Row {\n",
+                "    x: i64\n",
+                "}\n",
+                "const fn implicit_i64_to_delta_opt(p: i64) -> delta<any?> => p\n",
+                "const fn any_in_i64_delta(p: any) -> delta<i64?> => delta<i64?>(value: p)\n",
+                "const fn any_in_struct_delta(p: any) -> delta<Row> => delta<Row>(x: p)\n",
+                "const fn bad_not(p: any) -> i64 => if !p { 1 } else { 0 }\n",
+                "const fn bad_and(p: any) -> bool => p && true\n",
+                "const fn bad_or(p: any) -> bool => false || p\n",
+                "const fn bad_range_upper(n: any) -> list<i64> => [for i in 0..<n: i]\n",
+                "const fn bad_range_lower(n: any) -> list<i64> => [for i in n..<5: i]\n",
+                "test bad_assert {\n",
+                "    let p: any = true\n",
+                "    assert p\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `i64` to `delta<any?>`", 1),
+        ("a conversion from `any` to `i64?`", 2),
+        ("a conversion from `any` to `bool`", 4),
+        ("a conversion from `any` to `i64`", 2),
+    ] {
+        let actual = emitted
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual >= count,
+            "expected at least {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            emitted.reported
+        );
+    }
+}

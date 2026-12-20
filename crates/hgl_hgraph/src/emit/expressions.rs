@@ -128,6 +128,11 @@ impl Emitter<'_> {
                 right,
                 ..
             } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), left)
+                    || !self.check_any_conversion(&Type::Scalar(Scalar::Bool), right)
+                {
+                    return "0".to_string();
+                }
                 let symbol = operator.symbol();
                 let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
                 let left = self.expression(scope, left);
@@ -196,6 +201,9 @@ impl Emitter<'_> {
                 operator: UnaryOperator::Not,
                 operand,
             } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), operand) {
+                    return "0".to_string();
+                }
                 let operand = self.expression(scope, operand);
                 format!("(!{operand})")
             }
@@ -752,6 +760,7 @@ impl Emitter<'_> {
             |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
         let is_delta_any =
             |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
+        let is_delta_opt_any = |ty: &Type| matches!(ty, Type::Delta(inner) if is_opt_any(inner));
         if is_any(expected) {
             if is_null {
                 self.refuse(
@@ -781,7 +790,20 @@ impl Emitter<'_> {
             return false;
         }
         // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
-        // (and `delta<any>`) without unboxing.
+        // (and `delta<any>`) without unboxing. An implicit non-`any` value
+        // cannot chain through `any` into C++'s `nullable_delta<any, any>`.
+        if is_delta_opt_any(expected)
+            && *value_ty != *expected
+            && *value_ty != Type::Unknown
+            && !is_any(value_ty)
+        {
+            let shown: &dyn std::fmt::Display = if is_null { &"null" } else { value_ty };
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[shown, expected]),
+            );
+            return false;
+        }
         if is_any(value_ty)
             && *expected != Type::Unknown
             && !is_any(expected)

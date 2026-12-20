@@ -325,57 +325,72 @@ impl Emitter<'_> {
         let Some(ty) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
-        // Each property's type, and what it is when it is left out.
-        let empty: Vec<(String, String)> = match &**of {
+        // Each property's type (C++ and HGL), and what it is when left out.
+        let (empty, property_types): (Vec<(String, String)>, Vec<Type>) = match &**of {
             Type::Set(element) => {
-                let Some(set) = self.written_type(&Type::Set(element.clone()), value.at) else {
+                let set_ty = Type::Set(element.clone());
+                let Some(set) = self.written_type(&set_ty, value.at) else {
                     return "0".to_string();
                 };
-                vec![
-                    (set.clone(), format!("{set}{{}}")),
-                    (set.clone(), format!("{set}{{}}")),
-                ]
+                (
+                    vec![
+                        (set.clone(), format!("{set}{{}}")),
+                        (set.clone(), format!("{set}{{}}")),
+                    ],
+                    vec![set_ty.clone(), set_ty],
+                )
             }
             Type::Dict { key, value: held } => {
-                let updated = Type::Dict {
+                let updated_ty = Type::Dict {
                     key: key.clone(),
                     value: Box::new(Type::delta((**held).clone())),
                 };
+                let removed_ty = Type::Set(key.clone());
                 let (Some(updated), Some(removed)) = (
-                    self.written_type(&updated, value.at),
-                    self.written_type(&Type::Set(key.clone()), value.at),
+                    self.written_type(&updated_ty, value.at),
+                    self.written_type(&removed_ty, value.at),
                 ) else {
                     return "0".to_string();
                 };
-                vec![
-                    (updated.clone(), format!("{updated}{{}}")),
-                    (removed.clone(), format!("{removed}{{}}")),
-                ]
+                (
+                    vec![
+                        (updated.clone(), format!("{updated}{{}}")),
+                        (removed.clone(), format!("{removed}{{}}")),
+                    ],
+                    vec![updated_ty, removed_ty],
+                )
             }
             Type::List { element, .. } => {
                 let position = Box::new(Type::Scalar(hgl_analyser::Scalar::I64));
-                let updated = Type::Dict {
+                let updated_ty = Type::Dict {
                     key: position.clone(),
                     value: Box::new(Type::delta((**element).clone())),
                 };
+                let removed_ty = Type::Set(position.clone());
                 let (Some(updated), Some(removed)) = (
-                    self.written_type(&updated, value.at),
-                    self.written_type(&Type::Set(position), value.at),
+                    self.written_type(&updated_ty, value.at),
+                    self.written_type(&removed_ty, value.at),
                 ) else {
                     return "0".to_string();
                 };
-                vec![
-                    (updated.clone(), format!("{updated}{{}}")),
-                    (removed.clone(), format!("{removed}{{}}")),
-                    (
-                        "::std::optional<::hgraph::Int>".to_string(),
-                        "::std::nullopt".to_string(),
-                    ),
-                ]
+                (
+                    vec![
+                        (updated.clone(), format!("{updated}{{}}")),
+                        (removed.clone(), format!("{removed}{{}}")),
+                        (
+                            "::std::optional<::hgraph::Int>".to_string(),
+                            "::std::nullopt".to_string(),
+                        ),
+                    ],
+                    vec![updated_ty, removed_ty, Type::Nullable(position)],
+                )
             }
-            Type::Nullable(_) => vec![(ty.clone(), String::new())],
+            Type::Nullable(inner) => (
+                vec![(ty.clone(), String::new())],
+                vec![property_type(inner)],
+            ),
             Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
-                vec![(ty.clone(), String::new())]
+                (vec![(ty.clone(), String::new())], vec![(**inner).clone()])
             }
             Type::Named {
                 kind: NamedKind::Struct,
@@ -385,13 +400,16 @@ impl Emitter<'_> {
                     return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION);
                 };
                 let mut properties = Vec::new();
+                let mut types = Vec::new();
                 for field in &fields {
-                    let Some(property) = self.written_type(&property_type(field), value.at) else {
+                    let prop_ty = property_type(field);
+                    let Some(property) = self.written_type(&prop_ty, value.at) else {
                         return "0".to_string();
                     };
                     properties.push((property, "::std::nullopt".to_string()));
+                    types.push(prop_ty);
                 }
-                properties
+                (properties, types)
             }
             _ => return self.missing_reason(value.at, &reasons::DELTA_CONSTRUCTION),
         };
@@ -412,11 +430,10 @@ impl Emitter<'_> {
             let Some(slot) = argument.parameter.filter(|&slot| slot < empty.len()) else {
                 return self.missing_reason(argument.value.at, &reasons::UNKNOWN_DELTA_ARGUMENT);
             };
+            if !self.check_any_conversion(&property_types[slot], &argument.value) {
+                return "0".to_string();
+            }
             if nullable_any_delta {
-                let opt_any = Type::Nullable(Box::new(Type::Scalar(hgl_analyser::Scalar::Any)));
-                if !self.check_any_conversion(&opt_any, &argument.value) {
-                    return "0".to_string();
-                }
                 let is_null = matches!(argument.value.kind, ExprKind::Literal(Value::Null));
                 nullable_any_arg = Some((is_null, matches!(argument.value.ty, Type::Nullable(_))));
                 if is_null {

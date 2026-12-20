@@ -205,6 +205,11 @@ impl Emitter<'_> {
         upper: &Expr,
         binding: &str,
     ) -> String {
+        if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), lower)
+            || !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), upper)
+        {
+            return "for (;;) { break;".to_string();
+        }
         let start = names::temporary("range_start", self.temporary());
         let limit = names::temporary("range_limit", self.temporary());
         let cursor = names::temporary("range_value", self.temporary());
@@ -668,6 +673,10 @@ impl Emitter<'_> {
                 text.push_str(&format!("{indent}}}\n"));
             }
             Stmt::Assert { condition, .. } if scope.testing => {
+                if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::Bool), condition)
+                {
+                    return;
+                }
                 let condition = self.expression(scope, condition);
                 let check = names::testing("check");
                 text.push_str(&format!("{indent}{check}({condition});\n"));

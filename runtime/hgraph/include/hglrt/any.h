@@ -85,9 +85,10 @@ consteval std::string_view trait_type_id() {
 
 /// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). Each distinct
 /// type `T` instantiates one `trait_node_holder` regardless of how many paths
-/// reach it, avoiding exponential instantiation on diamond struct graphs.
+/// reach it, avoiding exponential specialization on diamond struct graphs.
 /// Visited nodes are keyed by `source_location::function_name()` rather than
-/// pointer equality to avoid a GCC 15 `-fsanitize=address` `consteval` bug.
+/// pointer equality to avoid a GCC 15 `-fsanitize=address` `consteval` bug;
+/// the visited lookup scans prior IDs in O(V^2) comparisons.
 struct trait_node {
     bool base;
     std::string_view id;
@@ -577,9 +578,11 @@ namespace detail {
 
 /// True when `T` itself is `f64` or statically holds `f64` at any depth,
 /// including through `abstract_fields<T>::types` and `recursive<U>` payloads
-/// even when absent at runtime (TYPE-1). Shares one `trait_node` per type so
-/// cyclic and diamond struct graphs stay linear; stops at `any` and concrete
-/// children of abstract structs, which `value_holds_f64` checks at runtime.
+/// even when absent at runtime (TYPE-1). Shares one `trait_node_holder` per
+/// distinct type to avoid exponential template instantiations on cyclic and
+/// diamond struct graphs (visited lookup is O(V^2) ID comparisons); stops at
+/// `any` and concrete children of abstract structs, which `value_holds_f64`
+/// checks at runtime.
 template <class T>
 struct type_holds_f64
     : std::bool_constant<trait_reach<true>(&trait_node_holder<f64_tag, std::remove_cvref_t<T>>::value)> {};

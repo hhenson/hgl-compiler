@@ -579,7 +579,7 @@ TEST_CASE("TYPE-1: recursive structs detect absent f64 cycles and terminate on s
     }
 }
 
-TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graphs stay linear") {
+TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graphs avoid blow-up") {
     static_assert(hglrt::detail::type_holds_f64<hglrt::list<AbstractQuote>>::value);
     hglrt::set<any> abstract_set;
     try {
@@ -589,7 +589,7 @@ TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graph
         CHECK(failure.error().code == hglrt::codes::key_unstable);
     }
 
-    // 25 levels x 2 branches = 2^24 paths; linear with shared trait_node.
+    // 25 levels x 2 branches = 2^24 paths; one trait_node_holder per distinct type.
     using HotDiamond = Diamond<24, 0, true>;
     using ColdDiamond = Diamond<24, 0, false>;
     static_assert(hglrt::detail::type_holds_f64<HotDiamond>::value);
