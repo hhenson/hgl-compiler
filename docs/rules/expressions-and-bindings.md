@@ -128,6 +128,7 @@ hgraph: partial
 analyser: partial
 
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length, read by the one reader (`constant`): a literal, a constant of a module, and a constant expression of those. An index that is no constant or is outside the tuple is `tuple.index`; one that is a connection is `connection.as_constant` (FN-3, #1611)
+- A bracket read or assignment on `list<V, N>` or `atomic<list<V, N>>` checks the same integer constants as a tuple. Positions from `-N` through `N - 1` are in range. Others report `list.index` at the index, including every constant position for an empty fixed list (GEN-21, GEN-33). A generic size or index waits for its instance (GEN-7i).
 - When a graph's deferred collection type settles, its bracket reads get the element type and take the implicit reads needed by the base, index or key (GEN-7, ERR-12, ERR-15).
 - A tuple that settles in an instance checks the same constant index and bounds, and so does a known tuple's index whose category awaited selection (FN-3, GEN-7). A nullable or result index is checked as the payload it reads (ERR-12, ERR-15). A checked position is recorded as its integer value.
 - A graph member read with a deferred base retains its member name until selection can check the field or property and its implicit reads (GEN-7, ERR-12, ERR-15).
@@ -164,8 +165,6 @@ hgraph: partial
   The emitter reports an unresolved tuple position defensively.
 - Left: Reports a child of a growing list at a connection-valued index in a
   graph and other unsupported endpoint operations and projection forms.
-  Compile-time rejection of an out-of-range constant fixed-list index is
-  pending (GEN-21).
 
 ## EXPR-8
 
