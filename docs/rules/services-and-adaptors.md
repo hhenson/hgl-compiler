@@ -30,7 +30,7 @@ analyser: planned
 
 - Reads a `feed` call with no input as one shared connection per bound instance.
 
-transpiler: planned
+hgraph: planned
 
 - Shares one `feed` stream across every client of a bound instance.
 
@@ -40,7 +40,7 @@ analyser: planned
 
 - Types a `subscribe` call by its key and output.
 
-transpiler: planned
+hgraph: planned
 
 - Shares one `subscribe` stream across clients with equal keys on an instance.
 
@@ -50,7 +50,7 @@ analyser: planned
 
 - Requires an atomic argument on a `request` call.
 
-transpiler: planned
+hgraph: planned
 
 - Issues one request per tick and delivers its response or cancels on removal or run end.
 
@@ -62,7 +62,7 @@ analyser: planned
 
 ## SVC-8
 
-transpiler: planned
+hgraph: planned
 
 - Delivers at most one response per cycle to each `request` call in FIFO best-effort order.
 
@@ -138,13 +138,13 @@ analyser: planned
 
 ## SVC-18
 
-transpiler: planned
+hgraph: planned
 
 - Sends channel values without implicit delivery receipts.
 
 ## SVC-19
 
-transpiler: planned
+hgraph: planned
 
 - Delivers channel arrivals in arrival order in cycles starting after they become pending.
 
@@ -154,7 +154,7 @@ parser: planned
 
 - Parses `max_pending` in `bind` configuration.
 
-transpiler: planned
+hgraph: planned
 
 - Bounds native adaptor pending arrival queues by `max_pending`.
 
@@ -166,7 +166,7 @@ analyser: planned
 
 ## SVC-22
 
-transpiler: planned
+hgraph: planned
 
 - Ranks adaptor output nodes before client readers in the same cycle, except graph-answered responses.
 
@@ -218,7 +218,7 @@ analyser: planned
 
 ## SVC-31
 
-transpiler: planned
+hgraph: planned
 
 - Emits native adaptor bindings conforming to Core's services contract (`CSVC-9`).
 
@@ -236,7 +236,7 @@ analyser: planned
 
 ## SVC-34
 
-transpiler: planned
+hgraph: planned
 
 - Starts HGL-served channel status as `connected` and applies simulated status updates.
 
@@ -254,7 +254,7 @@ analyser: planned
 
 ## SVC-37
 
-transpiler: planned
+hgraph: planned
 
 - Tracks a `subscribe` client's result dynamically by its key connection (`TIME-10`).
 

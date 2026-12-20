@@ -10,7 +10,7 @@
 //!   entries to add;
 //! * every entry names a known stage and state, and no entry is repeated;
 //! * an entry marked `done` or `partial` names a rule that its stage's
-//!   code cites;
+//!   code cites: its crates' Rust, and the C++ of its runtime library;
 //! * the entries of one rule are together and a family's rules are in
 //!   order;
 //! * once both pins participate, their two shared rule-head scripts are
@@ -34,13 +34,14 @@ use common::{scratch, workspace};
 ///
 /// A stage with no crate yet has an empty list. Marking one of its rows
 /// `done` or `partial` fails until its crates are added here.
-const STAGES: [(&str, &[&str]); 10] = [
+const STAGES: [(&str, &[&str]); 11] = [
     ("lexer", &["hgl_source", "hgl_lexer"]),
     ("parser", &["hgl_parser"]),
     ("formatter", &[]),
     ("analyser", &["hgl_analyser"]),
     ("optimiser", &["hgl_lower"]),
-    ("transpiler", &["hgl_lower", "hgl_hgraph"]),
+    ("lowering", &["hgl_lower"]),
+    ("hgraph", &["hgl_hgraph"]),
     ("runner", &["hgl_runner"]),
     (
         "driver",
@@ -49,6 +50,14 @@ const STAGES: [(&str, &[&str]); 10] = [
     ("diagnostics", &["hgl_diagnostics"]),
     ("docs", &["hgl_doc"]),
 ];
+
+/// The stages whose runtime library is part of them, each with the
+/// library's directory under the workspace root. Its C++ sources and
+/// tests cite the rules they implement as the crates' Rust does.
+const LIBRARIES: [(&str, &str); 1] = [("hgraph", "runtime/hgraph")];
+
+/// The extensions of the C++ files of a runtime library.
+const CPP: [&str; 2] = ["h", "cpp"];
 
 /// The states an entry may have.
 const STATES: [&str; 4] = ["done", "partial", "planned", "unscheduled"];
@@ -106,8 +115,9 @@ fn differing_rule_head_script(spec: &Path, core: &Path) -> Option<&'static str> 
     None
 }
 
-/// Every `.rs` file under `directory`, at any depth.
-fn rust_files_under(directory: &Path) -> Vec<PathBuf> {
+/// Every file under `directory`, at any depth, whose extension is one of
+/// `extensions`.
+fn files_under(directory: &Path, extensions: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
     // A list of directories still to visit stands in for recursion.
     let mut pending = vec![directory.to_path_buf()];
@@ -118,7 +128,10 @@ fn rust_files_under(directory: &Path) -> Vec<PathBuf> {
             let path = entry.expect("a directory entry").path();
             if path.is_dir() {
                 pending.push(path);
-            } else if path.extension().is_some_and(|found| found == "rs") {
+            } else if path
+                .extension()
+                .is_some_and(|found| extensions.iter().any(|wanted| found == *wanted))
+            {
                 found.push(path);
             }
         }
@@ -405,7 +418,16 @@ fn a_done_or_partial_row_names_a_rule_its_stage_cites() {
         // Every rule ID mentioned in the stage's source and tests.
         let mut cited = BTreeSet::new();
         for name in crates {
-            for file in rust_files_under(&root.join("crates").join(name)) {
+            for file in files_under(&root.join("crates").join(name), &["rs"]) {
+                cited.extend(rules_mentioned(&read(&file)));
+            }
+        }
+        let library = LIBRARIES
+            .iter()
+            .find(|(owner, _)| *owner == stage)
+            .map(|(_, directory)| *directory);
+        if let Some(directory) = library {
+            for file in files_under(&root.join(directory), &CPP) {
                 cited.extend(rules_mentioned(&read(&file)));
             }
         }
@@ -414,7 +436,7 @@ fn a_done_or_partial_row_names_a_rule_its_stage_cites() {
                 assert!(
                     cited.contains(&row.rule),
                     "{}: {} is `{}` in stage `{stage}`, \
-                     but no file under {crates:?} cites it",
+                     but no file under {crates:?} or {library:?} cites it",
                     row.at,
                     row.rule,
                     row.state
