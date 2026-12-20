@@ -437,6 +437,7 @@ dependencies = [
  "blake3",
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_doc",
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",

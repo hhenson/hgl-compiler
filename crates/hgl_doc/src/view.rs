@@ -11,6 +11,8 @@ use hgl_analyser::{Declaration, DeclarationKind, Module, ModuleFile, Program, Te
 use hgl_diagnostics::Location;
 use hgl_source::Span;
 
+use crate::probe;
+
 pub(crate) use comment::{CommentDocumentation, Fence, Markdown};
 pub(crate) use signature::{SignaturePart, WrittenSignature};
 
@@ -64,7 +66,10 @@ impl ItemDocumentation {
         Self {
             signature: match signatures {
                 Signatures::Skip => Vec::new(),
-                Signatures::Project => signature::read(item, slice),
+                Signatures::Project => {
+                    probe::projected();
+                    signature::read(item, slice)
+                }
             },
             comment: item
                 .comment
@@ -91,6 +96,7 @@ pub(crate) fn declaration(
     declaration: &Declaration,
     signatures: Signatures,
 ) -> DeclarationDocumentation {
+    probe::classified();
     let view = declaration.written(program);
     let slice = |span| {
         declaration
@@ -142,6 +148,7 @@ pub(crate) fn declaration(
 
 /// Gives an authored test's signature and comment (SDOC-4).
 pub(crate) fn test(program: &Program, test: &Test, signatures: Signatures) -> ItemDocumentation {
+    probe::classified();
     ItemDocumentation::read(
         &test.written(program).item,
         |span| test.written_slice(program, span).expect("test span"),
@@ -162,6 +169,7 @@ pub(crate) fn module_file(
     program: &Program,
     part: &ModuleFile,
 ) -> (Location, Option<CommentDocumentation>) {
+    probe::classified();
     let view = part.written(program);
     (
         view.path,
@@ -178,6 +186,7 @@ pub(crate) fn error_codes(
         return HashMap::new();
     };
     let part = &module.files[first.file];
+    probe::classified();
     part.written(program)
         .error_codes
         .into_iter()

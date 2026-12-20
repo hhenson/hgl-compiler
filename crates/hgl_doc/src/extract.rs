@@ -13,6 +13,7 @@ use crate::model::{
     Bounds, Declaration, ErrorCode, Generic, Interface, Model, Module, Parameter, Part, ResultType,
     SCHEMA_VERSION, Source,
 };
+use crate::probe;
 use crate::view::{self, ItemDocumentation, SignaturePart, Signatures, WrittenParameter};
 
 /// An analysed declaration's module and declaration indices.
@@ -296,7 +297,10 @@ impl<'a, F: Fn(FileId) -> String> MemberContainer<'a, '_, '_, F> {
         let written = written.unwrap_or_else(|| ItemDocumentation {
             signature: match self.reader.signatures {
                 Signatures::Skip => Vec::new(),
-                Signatures::Project => vec![SignaturePart::Text(name.to_owned())],
+                Signatures::Project => {
+                    probe::projected();
+                    vec![SignaturePart::Text(name.to_owned())]
+                }
             },
             comment: None,
             initializer: None,
@@ -418,21 +422,4 @@ fn written_parameter(parameter: Option<WrittenParameter>) -> (Option<String>, Op
     parameter.map_or((None, None), |parameter| {
         (Some(parameter.text), parameter.default)
     })
-}
-
-/// The number of signature parts the model carries, over every
-/// declaration, member and candidate. It shows whether the HTML-only
-/// signature projection was built.
-pub(crate) fn signature_parts(model: &Model<'_>) -> usize {
-    fn parts(items: &[Declaration<'_>]) -> usize {
-        items
-            .iter()
-            .map(|item| item.signature.len() + parts(&item.members) + parts(&item.candidates))
-            .sum()
-    }
-    model
-        .modules
-        .iter()
-        .map(|module| parts(&module.declarations))
-        .sum()
 }

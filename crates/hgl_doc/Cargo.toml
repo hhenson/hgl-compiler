@@ -18,5 +18,12 @@ hgl_analyser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[features]
+# Counts the signature work a run requests, for this crate's tests (#1521).
+probe = []
+
+[dev-dependencies]
+hgl_doc = { workspace = true, features = ["probe"] }
+
 [lints]
 workspace = true
