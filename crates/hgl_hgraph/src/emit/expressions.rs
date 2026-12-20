@@ -208,8 +208,9 @@ impl Emitter<'_> {
                 };
                 self.constructed(scope, &ty, entries)
             }
-            // TYPE-14, OPS-2: a `T?` compared with a `T`, which the
-            // analyser leaves to its symbol (`composites`).
+            // TYPE-8, TYPE-14, OPS-2: an `any` compared with another
+            // `any` or boxed value (TYPE-8), or a `T?` compared with a
+            // `T` (TYPE-14), which the analyser leaves to its symbol.
             ExprKind::Binary {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
@@ -217,9 +218,13 @@ impl Emitter<'_> {
                 test_candidates,
             } => {
                 let equal = *operator == BinaryOperator::Equal;
-                match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
-                    Some(written) => written,
-                    None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
+                if let Some(written) = self.any_equality(scope, equal, left, right) {
+                    written
+                } else {
+                    match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
+                        Some(written) => written,
+                        None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
+                    }
                 }
             }
             ExprKind::ListComprehension {
@@ -659,6 +664,58 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// `left == right` or `left != right` where at least one operand is
+    /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
+    /// order follows EXPR-2: when either side runs statements or both may
+    /// fail, both operands are held in source order first.
+    fn any_equality(
+        &mut self,
+        scope: &mut Scope,
+        equal: bool,
+        left: &Expr,
+        right: &Expr,
+    ) -> Option<String> {
+        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
+        if (!is_any(&left.ty) && !is_any(&right.ty))
+            || matches!(left.ty, Type::Nullable(_))
+            || matches!(right.ty, Type::Nullable(_))
+        {
+            return None;
+        }
+        // Check both operand types before emitting a box constructor so an
+        // unsupported operand refuses cleanly without a duplicate diagnostic.
+        if self.written_type(&left.ty, left.at).is_none()
+            || self.written_type(&right.ty, right.at).is_none()
+        {
+            return Some("0".to_string());
+        }
+        let symbol = if equal { "==" } else { "!=" };
+        let ordered = changes(left)
+            || changes(right)
+            || (self.may_fail_here(left) && self.may_fail_here(right));
+        let left_text = self.expression(scope, left);
+        let right_text = self.expression(scope, right);
+        let boxed = |ty: &Type, text: String| {
+            if is_any(ty) {
+                text
+            } else {
+                format!("::{}::any({text})", runtime::NAMESPACE)
+            }
+        };
+        let left_boxed = boxed(&left.ty, left_text);
+        let right_boxed = boxed(&right.ty, right_text);
+        if !ordered {
+            return Some(format!("({left_boxed} {symbol} {right_boxed})"));
+        }
+        let first = names::temporary("left", self.temporary());
+        let second = names::temporary("right", self.temporary());
+        let any_type = format!("::{}::any", runtime::NAMESPACE);
+        scope.acted = true;
+        Some(format!(
+            "[&] {{ const {any_type} {first} = {left_boxed}; const {any_type} {second} = {right_boxed}; return {first} {symbol} {second}; }}()"
+        ))
+    }
+
     /// True where an element read of the list `base` at `index` holds the
     /// list, then the index, before it reads, so that they are evaluated in
     /// that order (EXPR-2): where either runs statements, which may change

@@ -19,8 +19,8 @@ hgraph: partial
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
-- Left: Ordinary types without a C++ representation are reported. Boxed `any`
-  is pending under TYPE-8.
+- Left: Ordinary types without a C++ representation are reported. Temporal
+  `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
 ## TYPE-2
 
@@ -155,9 +155,28 @@ analyser: planned
 
 - Typing of `any`
 
-hgraph: planned
+hgraph: partial
 
-- The value representation for boxed `any` is pending.
+- Value-code `any` maps to `hglrt::any` (deep-copied owned value with its exact
+  contained HGL type; signed C++ integer literals normalize to `i64`; equality
+  across contained types is false; empty and populated boxes remain distinct;
+  `any` excludes `null`, `std::optional` and `any` from its converting
+  constructor so `any?` keeps `null`, empty and populated distinct) and `any?`
+  maps to `std::optional<hglrt::any>`.
+- Value-code `==` and `!=` where an operand is `any` (and neither is `null` or
+  nullable) evaluate operands in source order (EXPR-2) and box the non-`any`
+  operand as `hglrt::any`.
+- `key_hash` rejects an `any` holding `f64` (statically or dynamically) as a set
+  element or dictionary key with `key.unstable` (TYPE-1). Missing equality or
+  hash capabilities inside `any` fail instead of inventing one.
+- `by_value` excludes `any`; `configuration::direct` excludes `any`;
+  `nodes::holds_f64` treats `any` as potentially holding `f64`.
+- Left: analyser typing of `any` (`any? == any?`, `any? == any`,
+  `list<any> == list<any>`, unboxing, `NullRead` for `any? -> any`, rejecting
+  `any == null` and non-callable operations), custom `eq_` inside boxed structs,
+  empty-box syntax and semantics (no spec form yet), `format` of `any`, and
+  temporal `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed
+  `any`.
 
 ## TYPE-9
 

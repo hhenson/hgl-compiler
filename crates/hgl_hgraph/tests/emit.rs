@@ -7264,3 +7264,133 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
         "expected branch local and forwarded capture to keep distinct identities:\n{unit}"
     );
 }
+
+/// TYPE-8, TYPE-14 (#1296): value-code `any` and `any?` emit as
+/// `::hglrt::any` (passed by reference, not by value) and
+/// `::std::optional<::hglrt::any>`, with explicit boxing for non-`any`
+/// operands of `==` / `!=` and source-order holding when both may fail.
+#[test]
+fn any_and_nullable_any_emit_in_value_code() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Holder {\n",
+                "    v: any\n",
+                "    o: any? = null\n",
+                "}\n",
+                "const fn k_eq(p: any) -> bool => p == p\n",
+                "const fn k_lit(p: any) -> bool => p == 1\n",
+                "const fn k_rev(p: any) -> bool => 1 != p\n",
+                "const fn k_opt(p: any? = null) -> bool => p == null\n",
+                "const fn k_local() -> any? {\n",
+                "    let x: any? = 1\n",
+                "    return x\n",
+                "}\n",
+                "const fn k_ordered(items: list<i64>, a: any) -> bool => items[0] == a && a == items[1]\n",
+                "const fn k_both_fail(items: list<i64>) -> bool {\n",
+                "    let a: any = items[0]\n",
+                "    return a == items[1]\n",
+                "}\n",
+                "const fn first_any(items: list<i64>) -> any => items[0]\n",
+                "const fn k_two_fail(items: list<i64>) -> bool => first_any(items) == items[1]\n",
+                "test t {\n",
+                "    assert k_eq(1) == true\n",
+                "    assert k_opt() == true\n",
+                "    assert k_local() != null\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::Bool k_eq_hgl([[maybe_unused]] const ::hglrt::any& p_hgl)")
+            && unit.contains("return (p_hgl == p_hgl);"),
+        "expected k_eq to pass any by const ref and compare directly:\n{unit}"
+    );
+    assert!(
+        unit.contains("return (p_hgl == ::hglrt::any(1));")
+            && unit.contains("return (::hglrt::any(1) != p_hgl);"),
+        "expected mixed any/value comparisons to box the non-any side:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::any a_hgl = ::hglrt::item(items_hgl, 0);"),
+        "expected boxing a referenced element into `any` to bind by value:\n{unit}"
+    );
+    assert!(
+        unit.contains("const ::hglrt::any left_00_ = ::hgl::m_hgl::m_::first_any_hgl(items_hgl);")
+            && unit.contains(
+                "const ::hglrt::any right_01_ = ::hglrt::any(::hglrt::item(items_hgl, 1));"
+            ),
+        "expected both-failing any equality to hold operands in source order:\n{unit}"
+    );
+    assert!(
+        unit.contains(
+            "::hgraph::Bool k_opt_hgl([[maybe_unused]] const ::std::optional<::hglrt::any>& p_hgl)"
+        ) && unit.contains("return (!p_hgl.has_value());")
+            && unit.contains("const ::std::optional<::hglrt::any> x_hgl = 1;"),
+        "expected any? parameter, null check and local initializer:\n{unit}"
+    );
+}
+
+/// TYPE-8, TYPE-14, NUM-2 (#1296): temporal `any` forms stay refused, and a
+/// node taking `const p: any` wraps its configuration in `configured<any>`
+/// without interning across hidden `f64` zero signs.
+#[test]
+fn temporal_any_stays_refused_and_any_config_is_configured_and_unique() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "fn temporal_any(x: any) -> any => x\n",
+                "fn temporal_opt(x: any?) -> any? => x\n",
+                "fn takes_config(const p: any, x: i64) -> i64 {\n",
+                "    when { return x }\n",
+                "}\n",
+                "fn wire(x: i64) -> i64 => takes_config(0.0, x)\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("temporal value of `any`")),
+        "{:?}",
+        emitted.reported
+    );
+    assert!(
+        emitted
+            .reported
+            .iter()
+            .any(|message| message.contains("temporal value of `any?`")),
+        "{:?}",
+        emitted.reported
+    );
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::configured<::hglrt::any>"),
+        "expected const p: any to use hglrt::configured:\n{unit}"
+    );
+    assert!(
+        unit.contains("wire_unique_") || unit.contains("unique"),
+        "expected const p: any node wiring to disable interning for hidden f64 zero signs:\n{unit}"
+    );
+}

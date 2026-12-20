@@ -280,6 +280,20 @@ impl Emitter<'_> {
                 } else if by_value(self.program, &declared.ty)
                     || scope.copies.copied(*local)
                     || !self.refers(value)
+                    // TYPE-8, TYPE-14: boxing an `i64` (or other value) into
+                    // `any` or `any?` produces a temporary box, so bind it by
+                    // value rather than by reference.
+                    || (declared.ty != value.ty
+                        && matches!(
+                            &declared.ty,
+                            hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Any)
+                        ))
+                    || (declared.ty != value.ty
+                        && matches!(
+                            &declared.ty,
+                            hgl_analyser::Type::Nullable(inner)
+                                if **inner == hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Any)
+                        ))
                 {
                     // A copy, where what it reads could change while it
                     // is in scope; a value of its own, where it is made
