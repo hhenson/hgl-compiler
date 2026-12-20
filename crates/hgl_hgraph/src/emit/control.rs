@@ -784,6 +784,9 @@ impl Emitter<'_> {
             "{}:{what} on line {line}",
             program.modules[self.module].path
         ));
+        // CTRL-2, TIME-10, FN-16: preserve `REF<S>` on captured inputs that
+        // may flow to a `REF` input inside a branch or forwarding graph.
+        let preserved = self.preserved_switch_references(locals, &selection);
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -897,9 +900,16 @@ impl Emitter<'_> {
         for graph in &compiled {
             wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
         }
-        let erased: Vec<String> = ports
+        let erased: Vec<String> = inputs
             .iter()
-            .map(|(port, _)| format!("{port}.erased()"))
+            .zip(&ports)
+            .map(|(local, (port, schema))| {
+                if preserved.contains(local) {
+                    format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
+                } else {
+                    format!("{port}.erased()")
+                }
+            })
             .collect();
         wiring.push_str(&format!(
             "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
