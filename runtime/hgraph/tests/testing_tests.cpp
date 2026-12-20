@@ -253,6 +253,35 @@ TEST_CASE("an ordinary construction failure keeps its message, cause and phase (
     }
 }
 
+TEST_CASE("root construction raising a retained error keeps both contexts (RUN-4, CRUN-6, ERR-8)") {
+    hglrt::error retained = hglrt::make_error("first", "convert.invalid");
+    retained.context = hgraph::ErrorContext{"m::origin@1", "evaluate", start + 2us};
+    const hglrt::testing::Entry entry = [retained](hgraph::Wiring&, datetime) {
+        hglrt::raise(retained);
+    };
+    try {
+        (void)hglrt::testing::run(entry);
+        FAIL("the run did not fail");
+    } catch (const std::exception& failure) {
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        REQUIRE(carried.has_value());
+        CHECK(carried->code == "convert.invalid");
+        REQUIRE(carried->context.has_value());
+        CHECK(carried->context->node == "m::origin@1");
+        CHECK(carried->context->phase == "evaluate");
+        CHECK(carried->context->evaluation_time == start + 2us);
+        const std::optional<hgraph::ErrorContext> construction =
+            hglrt::construction_context(failure);
+        REQUIRE(construction.has_value());
+        CHECK(construction->node == "graph");
+        CHECK(construction->phase == "construction");
+        CHECK(construction->evaluation_time == start);
+        CHECK(hglrt::describe(failure) ==
+              "convert.invalid: first (in m::origin@1, evaluate, at 1970-01-01T00:00:00.000003) "
+              "(while building graph, construction, at 1970-01-01T00:00:00.000001)");
+    }
+}
+
 TEST_CASE("a run in real time starts at the host clock's present (CRUN-2, RUN-3)") {
     const datetime before = std::chrono::floor<hglrt::duration>(hgraph::engine_clock::now());
     const auto [present, none] = hglrt::testing::resolved({}, Mode::real_time);

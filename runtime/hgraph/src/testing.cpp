@@ -2,6 +2,7 @@
 #include "host_state.h"
 #include "nested.h"
 
+#include <hglrt/control.h>
 #include <hglrt/testing.h>
 #include <hglrt/value_text.h>
 
@@ -173,6 +174,115 @@ class UnderWay {
     UnderWay& operator=(const UnderWay&) = delete;
 };
 
+/// Per-run state tracking the active evaluation time when a graph registers
+/// deferred children, so failures while building a selected child keep their
+/// selection time without adding observer overhead to other runs (RUN-4, CRUN-6).
+struct RunClock {
+    explicit RunClock(datetime start) : active_time(start) {}
+    datetime active_time;
+    bool needed = false;
+};
+
+thread_local RunClock* current_clock = nullptr;
+
+class ClockGuard {
+  public:
+    explicit ClockGuard(RunClock& clock) : previous_(current_clock) { current_clock = &clock; }
+    ~ClockGuard() { current_clock = previous_; }
+    ClockGuard(const ClockGuard&) = delete;
+    ClockGuard& operator=(const ClockGuard&) = delete;
+
+  private:
+    RunClock* previous_;
+};
+
+/// Records the latest valid evaluation time seen before each graph lifecycle
+/// step so a deferred child built during selection reports that instant.
+class ConstructionClock final : public hgraph::LifecycleObserver {
+  public:
+    explicit ConstructionClock(RunClock& clock) : clock_(clock) {}
+
+    void on_before_start_graph(const hgraph::GraphView& graph) override { record(graph); }
+    void on_before_graph_evaluation(const hgraph::GraphView& graph) override { record(graph); }
+    void on_before_stop_graph(const hgraph::GraphView& graph) override { record(graph); }
+
+  private:
+    void record(const hgraph::GraphView& graph) noexcept {
+        const datetime when = graph.evaluation_time();
+        if (when >= earliest_start()) {
+            clock_.active_time = when;
+        }
+    }
+
+    RunClock& clock_;
+};
+
+/// Registers `observer` on the executor's shared list for the guarded scope so
+/// `Run` (which keeps the executor alive for its store) holds no dangling pointer.
+class ObserverGuard {
+  public:
+    ObserverGuard(hgraph::GraphExecutorView executor, hgraph::LifecycleObserver* observer)
+        : observers_(executor.graph().lifecycle_observers()), observer_(observer) {
+        if (observer_ != nullptr) {
+            observers_.add(observer_);
+        }
+    }
+    ~ObserverGuard() {
+        if (observer_ != nullptr) {
+            observers_.remove(observer_);
+        }
+    }
+    ObserverGuard(const ObserverGuard&) = delete;
+    ObserverGuard& operator=(const ObserverGuard&) = delete;
+
+  private:
+    hgraph::LifecycleObserverList& observers_;
+    hgraph::LifecycleObserver* observer_;
+};
+
+/// Wraps `failure` with a `ConstructionFailure` naming `graph`, the
+/// `construction` phase and `when`. When `populate_context` is true, fills
+/// `carried->context` only if absent so an original context survives (ERR-4,
+/// ERR-8). Deferred composition leaves `carried->context` untouched until the
+/// failure escapes uncaught to the host.
+[[noreturn]] void rethrow_as_construction(const std::exception_ptr& failure, std::string_view graph,
+                                          datetime when, bool populate_context) {
+    try {
+        std::rethrow_exception(failure);
+    } catch (const std::exception& escaped) {
+        if (const std::optional<hgraph::ErrorContext> existing = construction_context(escaped);
+            existing.has_value()) {
+            if (!populate_context) {
+                std::rethrow_exception(failure);
+            }
+            std::optional<error> carried = carried_error(escaped);
+            if (!carried.has_value()) {
+                carried = make_error(escaped.what());
+            }
+            if (carried->context.has_value()) {
+                std::rethrow_exception(failure);
+            }
+            carried->context = *existing;
+            const auto where = raised_at(escaped).value_or(std::source_location::current());
+            std::throw_with_nested(
+                hglrt::detail::ConstructionFailure(std::move(*carried), where, *existing));
+        }
+        std::optional<error> carried = carried_error(escaped);
+        if (!carried.has_value()) {
+            carried = make_error(escaped.what());
+        }
+        hgraph::ErrorContext construction{std::string{graph}, "construction", when};
+        if (populate_context && !carried->context.has_value()) {
+            carried->context = construction;
+        }
+        const auto where = raised_at(escaped).value_or(std::source_location::current());
+        std::throw_with_nested(
+            hglrt::detail::ConstructionFailure(std::move(*carried), where, std::move(construction)));
+    } catch (...) {
+    }
+    std::rethrow_exception(failure);
+}
+
 } // namespace
 
 void detail::runs_watched(bool watched) noexcept {
@@ -233,6 +343,8 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
     // either": a run with no end ends at the latest end, which hgraph's own
     // last time is later than.
     const datetime end = given_end.value_or(latest_end());
+    RunClock clock(start);
+    const ClockGuard tracking(clock);
     hgraph::GraphExecutorValue executor = [&] {
         try {
             hgraph::Wiring wiring;
@@ -252,26 +364,15 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
             return builder.make_executor();
         } catch (...) {
             // RUN-4 and CRUN-6: this is the run's construction phase. Keep the
-            // original failure nested so its message, code and HGL raise site survive.
-            const std::exception_ptr failure = std::current_exception();
-            try {
-                std::rethrow_exception(failure);
-            } catch (const std::exception& escaped) {
-                std::optional<error> carried = carried_error(escaped);
-                if (!carried.has_value()) {
-                    carried = make_error(escaped.what());
-                }
-                if (!carried->context.has_value()) {
-                    carried->context = hgraph::ErrorContext{"graph", "construction", start};
-                    const auto where = raised_at(escaped).value_or(std::source_location::current());
-                    std::throw_with_nested(Failure(std::move(*carried), where));
-                }
-            } catch (...) {
-            }
-            std::rethrow_exception(failure);
+            // original failure nested so its message, code, original context and
+            // HGL raise site survive.
+            rethrow_as_construction(std::current_exception(), "graph", start, true);
         }
     }();
-    {
+    try {
+        ConstructionClock construction_clock(clock);
+        const ObserverGuard observing(executor.view(),
+                                      clock.needed ? &construction_clock : nullptr);
         const UnderWay registered(executor.view());
         const auto view = executor.view();
         if (end <= start) {
@@ -283,8 +384,41 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
         } else {
             view.run();
         }
+    } catch (...) {
+        // RUN-4 and CRUN-6: populate the error context on an uncaught deferred
+        // child construction failure when none was already attached, keeping
+        // any original context and the separate construction report intact.
+        const std::exception_ptr failure = std::current_exception();
+        try {
+            std::rethrow_exception(failure);
+        } catch (const std::exception& escaped) {
+            if (const std::optional<hgraph::ErrorContext> construction =
+                    construction_context(escaped);
+                construction.has_value()) {
+                rethrow_as_construction(failure, construction->node, construction->evaluation_time,
+                                        true);
+            }
+        } catch (...) {
+        }
+        std::rethrow_exception(failure);
     }
     return Run(start, std::move(executor));
 }
 
 } // namespace hglrt::testing
+
+namespace hglrt::detail {
+
+void mark_deferred_composition() noexcept {
+    if (testing::current_clock != nullptr) {
+        testing::current_clock->needed = true;
+    }
+}
+
+[[noreturn]] void rethrow_construction_failure(std::exception_ptr failure, std::string_view graph) {
+    const datetime when =
+        testing::current_clock != nullptr ? testing::current_clock->active_time : datetime{};
+    testing::rethrow_as_construction(failure, graph, when, false);
+}
+
+} // namespace hglrt::detail
