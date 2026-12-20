@@ -138,7 +138,7 @@ pub(super) const REREADS_PER_NODE: u32 = 16;
 impl<'a> Typer<'a> {
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
-    /// instance a call makes ([`requirements::instances_hold`]).
+    /// instance a call makes ([`super::requirements::instances_hold`]).
     pub(super) fn bare(
         program: &'a Program,
         module: &'a Module,

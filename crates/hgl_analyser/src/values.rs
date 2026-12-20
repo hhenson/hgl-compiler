@@ -188,7 +188,11 @@ use typer::{
 };
 // Named only in doc links of the files under `values`.
 #[cfg(doc)]
-use typer::{Mark, REREADS};
+use {
+    modes::Modes,
+    requirement_solver::Solver,
+    typer::{Mark, REREADS},
+};
 
 /// Walk calls and constructions in a body, including static references
 /// and the independently scoped bodies of anonymous functions.
