@@ -1259,21 +1259,24 @@ impl<'a> Typer<'a> {
                         (default.is_none() && unfound.contains(&generic.at)).then_some(generic.at)
                     })
                     .collect();
-                // GEN-2b: a value may be waiting on an ordinary
-                // argument even when every pack is already known.
-                if unfound
-                    .iter()
-                    .any(|at| late.contains(at) && mentions(pattern, &[*at]))
-                    || !evidence.is_empty()
-                        && (takes_its_type(node)
-                            || pack_can_bind(
-                                program,
-                                &program.modules[module].declarations[declaration],
-                                pattern,
-                                &missing,
-                                &evidence,
-                            ))
-                {
+                // GEN-2b: defer only the components an ordinary input
+                // or a pack can still decide. The others can already
+                // give a sibling argument its context (EXPR-9).
+                let mut reserved = pack_bindings(
+                    program,
+                    &program.modules[module].declarations[declaration],
+                    &missing,
+                    &evidence,
+                );
+                reserved.extend(late.iter().copied());
+                if mentions(pattern, &reserved) || !evidence.is_empty() && takes_its_type(node) {
+                    let mut trial = found.to_vec();
+                    self.probe_written_value(node, pattern, generics, &mut trial);
+                    for ((slot, binding), generic) in found.iter_mut().zip(trial).zip(generics) {
+                        if slot.is_none() && !reserved.contains(&generic.at) {
+                            *slot = binding;
+                        }
+                    }
                     // An implied member has a name, but no enum yet.
                     // Do not propagate that tentative value through
                     // source equalities before the instance fits it.
@@ -1283,28 +1286,39 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            if takes_its_type(node) || !self.may_reread() {
-                continue;
-            }
-            if self
-                .env
-                .program
-                .is_field_name_argument(node.owner, node.used)
-            {
-                // A bare value generic can have type-position syntax. Read
-                // its constant type in the field pass that supplies it.
-                if let Ok(value) = self.typed_value(node.view(), None)
-                    && let Some(ty) = value.ty()
-                {
-                    infer(pattern, ty, generics, found);
-                }
-                continue;
-            }
-            let mark = self.mark();
-            let value = self.read_source(node, Some(&Type::Unknown));
-            infer(pattern, &value.ty, generics, found);
-            self.take_back(mark, false);
+            self.probe_written_value(node, pattern, generics, found);
         }
+    }
+
+    /// GEN-2, GEN-13: learn what a written constant supplies on its
+    /// own. Roll back the read so only the final fit issues diagnostics.
+    pub(super) fn probe_written_value(
+        &mut self,
+        node: &SourceUse,
+        pattern: &Type,
+        generics: &[GenericParameter],
+        found: &mut [Option<Argument>],
+    ) {
+        if takes_its_type(node) || !self.may_reread() {
+            return;
+        }
+        if self
+            .env
+            .program
+            .is_field_name_argument(node.owner, node.used)
+        {
+            // A bare value generic can have type-position syntax.
+            if let Ok(value) = self.typed_value(node.view(), None)
+                && let Some(ty) = value.ty()
+            {
+                infer_complete(pattern, ty, generics, found);
+            }
+            return;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, Some(&Type::Unknown));
+        self.take_back(mark, false);
+        infer_complete(pattern, &value.ty, generics, found);
     }
 
     /// Reads the arguments of a call into places whose types name
@@ -2021,15 +2035,15 @@ impl<'a> Typer<'a> {
                     evidence.push(generic.at);
                 }
             }
-            !evidence.is_empty()
-                && (mentions(pattern, &evidence)
-                    || pack_can_bind(
-                        program,
-                        &program.modules[module].declarations[declaration],
-                        pattern,
-                        &unfound,
-                        &evidence,
-                    ))
+            mentions(
+                pattern,
+                &pack_bindings(
+                    program,
+                    &program.modules[module].declarations[declaration],
+                    &unfound,
+                    &evidence,
+                ),
+            )
         };
         let mut contextual = Vec::new();
         let mut missing_pack_context = Vec::new();
@@ -2179,7 +2193,8 @@ impl<'a> Typer<'a> {
                         && {
                             let leaf = node.ungrouped();
                             takes_its_type(&leaf)
-                                || contains_contextual_leaf(program, &leaf)
+                                || (contains_contextual_leaf(program, &leaf)
+                                    || matches!(slot.ty, Type::Function(_)) && leaf.lambda())
                                     && pack_supplies_context(pattern, slot.type_pack)
                         };
                 // A place whose type names a parameter nothing resolved
@@ -2504,6 +2519,52 @@ impl<'a> Typer<'a> {
     }
 }
 
+/// GEN-2b: an aggregate with a contextual hole may determine a scalar or
+/// one side of a split. Never let a partial binding reserve a slot.
+pub(super) fn infer_complete(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut [Option<Argument>],
+) {
+    if whole(actual) {
+        infer(pattern, actual, generics, found);
+        return;
+    }
+    let mut trial = found.to_vec();
+    infer(pattern, actual, generics, &mut trial);
+    for (slot, binding) in found.iter_mut().zip(trial) {
+        if slot.is_none() && !matches!(&binding, Some(Argument::Type(ty)) if !whole(ty)) {
+            *slot = binding;
+        }
+    }
+}
+
+impl Program {
+    /// GEN-7, FN-17: a contextual pack argument can require settlement
+    /// even if the graph has no operator selections. Check the retained
+    /// call itself because speculative reads can also leave sources.
+    pub(crate) fn has_contextual_pack(&self, (module, declaration): (usize, usize)) -> bool {
+        let unit = &self.modules[module];
+        let Some(Some(body)) = unit.bodies.get(declaration) else {
+            return false;
+        };
+        if !self
+            .graph_sources
+            .contains_key(&unit.declarations[declaration].typing_owner())
+        {
+            return false;
+        }
+        let mut pending = false;
+        hir::walk_statements(&body.statements, &mut |expression| {
+            pending |= matches!(&expression.kind, hir::ExprKind::Call {
+                callee: hir::Callee::Function { contextual, type_packs, .. }, ..
+            } if !contextual.is_empty() && !type_packs.is_empty());
+        });
+        pending
+    }
+}
+
 /// EXPR-8, EXPR-9, TYPE-5: an aggregate or constructor may need
 /// its place only for a nested leaf. Stop at independent expressions.
 fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
@@ -2538,15 +2599,17 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
 /// GEN-3, GEN-10b: follow only positive bindings from a pack with
 /// evidence. Each equality can supply a single missing parameter.
 /// The actual witness is still chosen by `quantifiers::bind`.
-fn pack_can_bind(
+fn pack_bindings(
     program: &Program,
     declaration: &Declaration,
-    pattern: &Type,
     unfound: &[Location],
     evidence: &[Location],
-) -> bool {
+) -> Vec<Location> {
+    if evidence.is_empty() {
+        return Vec::new();
+    }
     let Some(condition) = declaration.written_condition(program) else {
-        return false;
+        return evidence.to_vec();
     };
     let mut conjuncts = Vec::new();
     super::quantifiers::positive(&condition, &mut conjuncts);
@@ -2619,15 +2682,12 @@ fn pack_can_bind(
                 if let Some(at) = missing.next()
                     && missing.next().is_none()
                 {
-                    if mentions(pattern, &[at]) {
-                        return true;
-                    }
                     reachable.push(at);
                 }
             }
         }
         if reachable.len() == before {
-            return false;
+            return reachable;
         }
     }
 }

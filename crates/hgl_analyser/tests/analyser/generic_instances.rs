@@ -5,6 +5,8 @@
 //! it is judged where an instance makes it known. Each test cites its
 //! rule.
 
+mod pack_replay;
+
 use crate::common;
 
 use common::{Checked, body, module};

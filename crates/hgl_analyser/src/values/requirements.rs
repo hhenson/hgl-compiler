@@ -3430,7 +3430,10 @@ pub(super) fn instances_hold(
         .enumerate()
         .flat_map(|(index, module)| {
             (0..module.declarations.len())
-                .filter(|&position| module.selects_per_instance(position))
+                .filter(move |&position| {
+                    module.selects_per_instance(position)
+                        || program.has_contextual_pack((index, position))
+                })
                 .map(move |position| (index, position))
         })
         .chain(passed.keys().copied())
@@ -3582,8 +3585,11 @@ pub(super) fn instances_hold(
             let unit = &program.modules[made.callee.0];
             let graph = unit.phases.get(made.callee.1) == Some(&Some(Phase::Graph));
             let recheck_tests = test_body(made.callee, made.test_candidates);
-            let recheck_graph =
-                graph && (recheck_tests || !selecting.is_empty() || !made.answers.is_empty());
+            let recheck_graph = graph
+                && (recheck_tests
+                    || !selecting.is_empty()
+                    || !made.answers.is_empty()
+                    || program.has_contextual_pack(made.callee));
             // GEN-7: a required call is of its selected candidate's
             // result in the instance, which its requirement may not say.
             let recheck_results = selecting.iter().any(|call| call.result.is_some())

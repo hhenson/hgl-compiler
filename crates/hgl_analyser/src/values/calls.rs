@@ -24,13 +24,13 @@ use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, w
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, bare_parameter, expanded_pack, generic_value_place,
-    has_tuple_equation, infer, infer_from_place, mentions, pack_bounds, placed,
+    has_tuple_equation, infer_complete, infer_from_place, mentions, pack_bounds, placed,
     revisit_tuple_inputs, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role};
 use super::node::RefRead;
+use super::operands::generic_default;
 use super::operands::has_ordered_block;
-use super::operands::{generic_default, takes_its_type};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -49,7 +49,6 @@ use crate::{codes, error, local_error};
 struct DependentValues {
     name: TokenSite,
     supplied: Vec<(usize, SourceUse)>,
-    defaults: Vec<usize>,
 }
 
 /// Maximum cached scope variants per pair call site.
@@ -2503,7 +2502,7 @@ impl<'a> Typer<'a> {
             .collect();
         // GEN-13: retain the written value or recover the default
         // whose type is still provisional. Slots left open for a pack
-        // are handled by complete_pack_bindings below.
+        // are handled by complete_function_bindings below.
         let dependent: Vec<_> = signature
             .generics
             .iter()
@@ -2543,7 +2542,7 @@ impl<'a> Typer<'a> {
         ) {
             return false;
         }
-        if pending {
+        if pending || values.is_some() {
             let before = self.results.diagnostics.len();
             // GEN-10: only new captures still need their bounds checked.
             for pack in &mut packs[type_packs.len()..] {
@@ -2553,7 +2552,7 @@ impl<'a> Typer<'a> {
                 }
             }
             packs.sort_by_key(|pack| pack.parameter);
-            self.complete_pack_bindings(
+            self.complete_function_bindings(
                 call.at,
                 (*module, *declaration),
                 signature,
@@ -2561,13 +2560,6 @@ impl<'a> Typer<'a> {
                 &mut found,
                 values,
             );
-            if self.results.diagnostics.len() != before {
-                call.kind = ExprKind::Unread;
-                return true;
-            }
-        } else if let Some(values) = values {
-            let before = self.results.diagnostics.len();
-            self.fit_dependent_values(declared, signature, values, &mut found);
             if self.results.diagnostics.len() != before {
                 call.kind = ExprKind::Unread;
                 return true;
@@ -3055,7 +3047,13 @@ impl<'a> Typer<'a> {
             } => part(tail),
             ExprKind::Tuple(entries) => Type::Tuple(entries.iter().map(part).collect()),
             ExprKind::Construct { arguments, .. } => self
-                .infer_settled_fields(value.ty.clone(), arguments)
+                .infer_fields_with(value.ty.clone(), arguments, |field| {
+                    Some(if offers_input(field) {
+                        part(field)
+                    } else {
+                        Type::Unknown
+                    })
+                })
                 .unwrap_or_else(|| value.ty.clone()),
             ExprKind::Sequence(entries) => {
                 let element = Box::new(self.contextual_element(entries.iter()));
@@ -3163,41 +3161,9 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// GEN-13, GEN-3c.3: an ordinary input settled after the packs.
-    /// Copy only fitted constants, then fill any remaining omissions.
-    fn fit_dependent_values(
-        &mut self,
-        declared: &crate::program::Declaration,
-        signature: &Signature,
-        mut values: DependentValues,
-        found: &mut [Option<Argument>],
-    ) {
-        let generics = &signature.generics;
-        let before = self.results.diagnostics.len();
-        self.generic_values(
-            &values.name,
-            declared,
-            generics,
-            (&values.supplied, &[]),
-            found,
-        );
-        if self.results.diagnostics.len() != before {
-            return;
-        }
-        self.generic_value_equalities(declared, generics, found, &mut vec![false; generics.len()]);
-        values.defaults.retain(|&index| found[index].is_none());
-        self.generic_values(
-            &values.name,
-            declared,
-            generics,
-            (&[], &values.defaults),
-            found,
-        );
-    }
-
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap.
-    fn complete_pack_bindings(
+    fn complete_function_bindings(
         &mut self,
         at: Location,
         callee: (usize, usize),
@@ -3248,21 +3214,21 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(index, _)| generics[*index].at)
                 .collect();
-            // GEN-2d: a non-contextual written value can decide a
-            // size in its own type before a default has a say.
-            let can_infer = |at| {
-                supplied.iter().any(|(slot, source)| {
-                    let GenericKind::Value(ty) = &generics[*slot].kind else {
-                        return false;
-                    };
-                    !takes_its_type(source) && mentions(ty, &[at])
-                })
-            };
+            // GEN-2d, GEN-13: a sized constant can supply a size,
+            // but an unsized literal needs its default before fitting.
+            for (slot, source) in supplied {
+                if let GenericKind::Value(pattern) = &generics[*slot].kind {
+                    self.probe_written_value(source, pattern, generics, found);
+                }
+            }
+            if missing(found) < before {
+                continue;
+            }
             let defaults: Vec<_> = generics
                 .iter()
                 .enumerate()
                 .filter_map(|(index, generic)| {
-                    if found[index].is_some() || can_infer(generic.at) {
+                    if found[index].is_some() {
                         return None;
                     }
                     let default = generic_default(program, declared, generic)?;
@@ -3282,9 +3248,9 @@ impl<'a> Typer<'a> {
                     continue;
                 }
             }
-            // A written value whose type no other input supplied can
-            // itself decide that type (GEN-13).
-            if let Some(values) = &mut values
+            // No further place can become ready. Read leftovers
+            // once for their own diagnostics (GEN-8, GEN-13).
+            if let Some(values) = values
                 && !values.supplied.is_empty()
             {
                 self.generic_values(
@@ -3294,11 +3260,6 @@ impl<'a> Typer<'a> {
                     (&values.supplied, &[]),
                     found,
                 );
-                values.supplied.clear();
-                if self.results.diagnostics.len() != reported {
-                    return;
-                }
-                continue;
             }
             break;
         }
@@ -3373,16 +3334,17 @@ impl<'a> Typer<'a> {
         let mut values = DependentValues {
             name: callee.name()?,
             supplied: Vec::new(),
-            defaults: Vec::new(),
         };
         let positional = crate::read::generic_entries(call.body(), call.used);
         let entries = self.call_entries(&call);
         let owner = &self.env.program.modules[module];
         let braces_only = dependent_slot(owner, signature).is_some();
-        let declared = &owner.declarations[declaration];
+        let fixed = super::inference::fixed(&signature.generics).count();
         for &index in dependent {
             let generic = &signature.generics[index];
-            if let Some(&used) = positional.get(index) {
+            if index < fixed
+                && let Some(&used) = positional.get(index)
+            {
                 values.supplied.push((index, call.to(used)));
             } else if let Some((_, _, source)) = entries.iter().find(|(brace, name, _)| {
                 (*brace || !braces_only)
@@ -3391,8 +3353,6 @@ impl<'a> Typer<'a> {
                         .is_some_and(|name| name.text.as_ref() == generic.name)
             }) {
                 values.supplied.push((index, source.clone()));
-            } else if generic_default(self.env.program, declared, generic).is_some() {
-                values.defaults.push(index);
             }
         }
         Some(values)
@@ -3597,27 +3557,6 @@ fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
         };
     });
     waiting
-}
-
-/// GEN-2b: a tuple with a contextual hole may determine a scalar or
-/// one side of a split. Never let a partial binding reserve a slot.
-fn infer_complete(
-    pattern: &Type,
-    actual: &Type,
-    generics: &[crate::types::GenericParameter],
-    found: &mut [Option<Argument>],
-) {
-    if whole(actual) {
-        infer(pattern, actual, generics, found);
-        return;
-    }
-    let mut trial = found.to_vec();
-    infer(pattern, actual, generics, &mut trial);
-    for (slot, binding) in found.iter_mut().zip(trial) {
-        if slot.is_none() && !matches!(&binding, Some(Argument::Type(ty)) if !whole(ty)) {
-            *slot = binding;
-        }
-    }
 }
 
 /// GEN-2, UNIT-8: true where an argument supplies a tuple that can
