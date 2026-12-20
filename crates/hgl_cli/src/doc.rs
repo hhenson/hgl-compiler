@@ -19,9 +19,8 @@ mod site;
 /// Arguments of `hgl doc`.
 #[derive(Args)]
 pub(crate) struct DocArgs {
-    /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    pub(crate) project: crate::project::ProjectArgs,
 
     /// The output format. HTML is the default.
     #[arg(long, value_enum, default_value = "html")]
@@ -49,7 +48,7 @@ enum Format {
 /// Analyses a program, then writes its API documentation when the source is accepted.
 pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
     let limits = arguments.limits.limits();
-    let parsed = match parse_program(&arguments.roots, limits, true) {
+    let parsed = match parse_program(&arguments.project.roots, limits, true) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -73,6 +72,7 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
 
     let input_count = parsed.files.len() - parsed.supplied;
     let roots: Vec<_> = arguments
+        .project
         .roots
         .iter()
         .filter(|root| root.is_dir())

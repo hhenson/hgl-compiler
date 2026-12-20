@@ -527,10 +527,13 @@ executable cases: 12 passed, 0 failed, 0 not run
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
 case as `hgl test` does ([TST-13][tests]): the error its annotation
-expects is counted, not reported, and the program is accepted:
+expects is counted and the program is accepted. Run this from the example
+directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
+finds the source without a directory argument. This project uses only
+core and needs no lock file.
 
 ```console
-$ hgl check .
+$ hgl check
 checked 1 file in 1 module: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run

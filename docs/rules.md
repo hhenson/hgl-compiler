@@ -18,6 +18,11 @@ documents: every rule has an entry, no entry names an unknown rule, and a
 conformance claim. A proposed rule is listed like an agreed one; the
 specification says which is which.
 
+The library rules belong to `hgl-project`. The driver implements the
+[project root and compiler checks](architecture/cli.md#project-roots)
+of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
+checks (#1936) and the library management commands (#1926, #1927).
+
 ## Stages
 
 | Stage | Crates | Its part |
