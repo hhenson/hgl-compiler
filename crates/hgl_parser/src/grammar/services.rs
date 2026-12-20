@@ -50,9 +50,10 @@ impl Parser<'_> {
     /// LEX-10: `bind` is a keyword "only where a name follows the word,
     /// at once or after the braces of its own options". So `bind x` and
     /// `bind{max_pending: 8} x` are each a `bind`, and `bind(x)` and
-    /// `bind{limit: 1}(x)` are calls of a name. The name stands on the
-    /// line of the word: after a line break it begins a statement of its
-    /// own (LEX-5). The caller says where a statement or an item begins.
+    /// `bind{limit: 1}(x)` are calls of a name. With no options the name
+    /// stands on the line of the word: after a line break it begins a
+    /// statement of its own (LEX-5). After the options, which finish no
+    /// statement, one line break is crossed and a blank line is not. The caller says where a statement or an item begins.
     pub(crate) fn at_bind(&self) -> bool {
         if !self.at_word("bind") || self.nl_at(1) {
             return false;
@@ -65,7 +66,11 @@ impl Parser<'_> {
                 for offset in 1.. {
                     match self.nth(offset) {
                         LBrace => depth += 1,
-                        RBrace if depth == 1 => return self.named_at(offset + 1),
+                        // The target is required after the options, so
+                        // one line break before it is crossed (LEX-5).
+                        RBrace if depth == 1 => {
+                            return self.nth(offset + 1) == Ident && !self.cut_at(offset + 1);
+                        }
                         RBrace => depth -= 1,
                         Eof => break,
                         _ => {}

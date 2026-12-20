@@ -95,7 +95,7 @@ analyser: planned
 
 parser: partial
 
-- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word or its braces (LEX-10). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
+- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word on its line, or its braces across at most one line break (LEX-10, LEX-5). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
 - A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
 - Left: a `bind` among a module's items is read as one for the analyser to reject (`application.statement`, #1996).
 

@@ -659,3 +659,63 @@ fn a_services_declaration_takes_its_documentation() {
         ]
     );
 }
+
+#[test]
+fn a_blank_line_or_comment_before_a_declaration_begins_it_still() {
+    // LEX-5: only the gap after `export` is checked; a blank line or a
+    // comment line before the word itself separates as before.
+    for gap in ["\n", "# note\n"] {
+        assert_eq!(
+            declarations(&format!(
+                "test t {{\n{gap}adaptor echo serves wire {{ wire = 1 }}\nbind echo\n}}"
+            )),
+            "TestDecl[\"test\" \"t\" Block[\"{\" AdaptorDecl[\"adaptor\" \"echo\" \
+             ServesClause[\"serves\" Served[\"wire\"]] Block[\"{\" AssignStmt[NameExpr[\"wire\"] \
+             \"=\" Literal[\"1\"]] \"}\"]] BindStmt[\"bind\" BindTarget[\"echo\"]] \"}\"]]"
+        );
+        accepted(
+            Entry::SourceFile,
+            &format!("module m\n{gap}feed f() -> i64\n{gap}native adaptor n serves f\n"),
+        );
+    }
+}
+
+#[test]
+fn a_binds_target_may_follow_its_options_on_the_next_line() {
+    // SVC-11: the target is required after `bind`'s options, which
+    // finish no statement, so one line break before it is crossed and a
+    // blank line is not (LEX-5).
+    assert_eq!(
+        declarations("bind{max_pending: 8}\nmarket::socket"),
+        "BindStmt[\"bind\" OperatorConfig[\"{\" ConfigArg[\"max_pending\" \":\" Literal[\"8\"]] \"}\"] \
+         BindTarget[QualifiedName[\"market\" \"::\" \"socket\"]]]"
+    );
+    assert_eq!(
+        declarations("test t {\n    bind{max_pending: 8}\n    echo\n}"),
+        "TestDecl[\"test\" \"t\" Block[\"{\" BindStmt[\"bind\" OperatorConfig[\"{\" \
+         ConfigArg[\"max_pending\" \":\" Literal[\"8\"]] \"}\"] BindTarget[\"echo\"]] \"}\"]]"
+    );
+    assert_eq!(
+        rejected(
+            Entry::Declarations,
+            "bind{max_pending: 8}\n\nmarket::socket"
+        ),
+        ["- 1:1: expected a declaration, found `bind`"]
+    );
+    // A configured call is still a call.
+    assert_eq!(
+        statements("bind{limit: 1}(x)"),
+        "ExprStmt[CallExpr[NameExpr[\"bind\"] OperatorConfig[\"{\" \
+         ConfigArg[\"limit\" \":\" Literal[\"1\"]] \"}\"] ArgList[\"(\" Arg[NameExpr[\"x\"]] \")\"]]]"
+    );
+}
+
+#[test]
+fn a_leading_implied_member_precedes_a_tests_bind() {
+    // TST-3: a `.member` that begins a test's block (LEX-5) is one of its
+    // statements, so a `bind` after it is out of order.
+    assert_eq!(
+        rejected(Entry::Declarations, "test t {\n.buy\nbind echo\n}"),
+        ["TST-3 3:1: a test's `bind` statements precede its other statements"]
+    );
+}

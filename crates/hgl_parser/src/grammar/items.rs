@@ -234,9 +234,11 @@ impl Parser<'_> {
             // and `feed(1)` is a call (a store statement, above).
             // The word, and the name after it, stand on one line; no
             // blank line parts the word from an `export` (LEX-5).
-            Ident if !self.cut_at(n) && self.at_interface_word(n) => Item::Interface,
-            Ident if !self.cut_at(n) && self.at_adaptor_word(n) => Item::Adaptor,
-            Ident if !self.cut_at(n) && self.at_native_adaptor_words(n) => Item::NativeAdaptor,
+            Ident if !(exported && self.cut_at(n)) && self.at_interface_word(n) => Item::Interface,
+            Ident if !(exported && self.cut_at(n)) && self.at_adaptor_word(n) => Item::Adaptor,
+            Ident if !(exported && self.cut_at(n)) && self.at_native_adaptor_words(n) => {
+                Item::NativeAdaptor
+            }
             // `native impl` begins a native candidate of an operator:
             // `impl` is a reserved word, so nothing else follows `native`
             // with it.
@@ -1341,7 +1343,15 @@ impl Parser<'_> {
         // `bind` is read as one wherever a statement of the test begins,
         // so one written later is read, and reported.
         let mut statements = false;
+        // LEX-5: a leading `.member` is read as an expression without the
+        // closure below; a cursor moved past `begin` at its first call
+        // says a statement came first.
+        let begin = self.position;
+        let mut first = true;
         self.block_statements(|parser| {
+            if std::mem::take(&mut first) && parser.position != begin {
+                statements = true;
+            }
             if parser.at_bind() {
                 let start = parser.position;
                 let errors = parser.errors;
