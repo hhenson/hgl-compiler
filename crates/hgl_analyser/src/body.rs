@@ -45,6 +45,7 @@ mod build;
 pub(crate) mod clean;
 pub(crate) mod dump;
 pub(crate) mod input;
+pub(crate) mod operators;
 pub(crate) mod origin;
 pub(crate) mod owner;
 mod selected;
@@ -116,7 +117,7 @@ fn assert_send_sync<T: Send + Sync>() {}
 
 /// Builds the store for `files`: each owner once, in file
 /// order and lexical preorder, each file's examples after its owners.
-fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
+pub(crate) fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
     build::build(files)
 }
 
@@ -125,6 +126,6 @@ fn build(files: &[ParsedFile]) -> std::sync::Arc<BodyStore> {
 /// index answers as `Typer::node_at` does, equal spans and misses
 /// included; every term is reached. Panics on a difference. Debug builds
 /// run it on every new analysis tree.
-fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
+pub(crate) fn verify(store: &BodyStore, files: &[ParsedFile]) -> Stats {
     verify::verify(store, files)
 }

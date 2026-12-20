@@ -1,0 +1,9 @@
+module m
+
+# CTRL-10, CTRL-14: a first binding on each arm of a selection is bound
+# after it, so the later selection's children take `x` (CTRL-7).
+fn chosen(flag: bool, a: i64, b: i64) -> i64 {
+    var x: i64
+    if flag { x = a } else { x = b }
+    return if flag { x } else { b }
+}

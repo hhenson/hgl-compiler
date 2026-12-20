@@ -2,7 +2,7 @@
 // (testing.cpp) share: the line of the statement of the test running, and
 // the stop of a test's runs once its time limit has passed (TST-17); and what
 // the host of an application's executable (application.cpp) shares with
-// them: the stop of its run, as its host stops a run in real time (RUN-3),
+// them: the stop of its run, as its host stops a run in real time (CRUN-2),
 // and how a failure and a results line are written. Private to libhglrt.
 #pragma once
 

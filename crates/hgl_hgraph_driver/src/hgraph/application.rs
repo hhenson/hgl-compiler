@@ -1,5 +1,5 @@
 //! `hgl run --target hgraph`: an application's executable built and run
-//! once (UNIT-14, RUN-1), a stop of its host passed on to it (RUN-3),
+//! once (UNIT-14, RUN-1), a stop of its host passed on to it (CRUN-2),
 //! and what it recorded read back.
 //!
 //! The executable is `run/<application-stem>` of the program's workspace,
@@ -48,7 +48,7 @@ pub(super) enum RanApplication {
         /// text. `None` for an entry with no result.
         output: Option<Vec<(String, String)>>,
         /// True where the run ended because its host asked it to
-        /// (RUN-3), and not at its end.
+        /// (CRUN-2), and not at its end.
         by_host: bool,
     },
     /// The run failed, with what the host said of it. Core's CRUN-6: "A
@@ -59,8 +59,9 @@ pub(super) enum RanApplication {
     NotRun(String),
 }
 
-/// What asks an application's run to stop, as its host (RUN-3: "until
-/// the configuration's end or until its host stops it"). It may be asked
+/// What asks an application's run to stop, as its host (core's CRUN-2: "A
+/// real-time run ... ends there, or when its host stops it if that is
+/// first"). It may be asked
 /// from any thread while the run goes: by what handles an interrupt of
 /// `hgl`, say.
 ///
