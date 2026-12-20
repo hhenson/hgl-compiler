@@ -2190,6 +2190,7 @@ impl<'a> Typer<'a> {
                             ty: Type::Unknown,
                             at,
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         },
                         by_place: false,
                         by_function: true,

@@ -962,6 +962,7 @@ impl Program {
                 ty: ty.clone(),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             })
         };
         match value {
@@ -1018,6 +1019,7 @@ impl Program {
                             ty: (**element).clone(),
                             at,
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         })
                         .collect(),
                 ))

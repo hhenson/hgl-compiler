@@ -34,6 +34,9 @@ pub fn runtime_arguments(arguments: &[Argument]) -> impl Iterator<Item = (usize,
 pub struct OrderedReduction {
     /// The source positions of the list and the seed, in parameter order.
     pub inputs: [usize; 2],
+    /// Whether the seed is a `T` where the accumulator is a `T?` (TYPE-14),
+    /// so that the seed is widened before it enters the child.
+    pub seed_widened: bool,
     /// A call of `f` with the accumulator and member as two connection locals.
     pub combiner: Expr,
 }
@@ -105,6 +108,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
                 ty: parameter.ty().clone(),
                 at: callback.at,
                 category: ValueCategory::Connection,
+                widened: false,
             },
         })
         .collect();
@@ -120,8 +124,18 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         ty: value.ty.clone(),
         at: callback.at,
         category: ValueCategory::Connection,
+        widened: false,
     };
-    Some(OrderedReduction { inputs, combiner })
+    let seed = &arguments[inputs[1]].value;
+    let seed_widened = match accumulator.ty().omission_removed() {
+        Type::Nullable(payload) => !matches!(seed.ty, Type::Nullable(_)) && **payload == seed.ty,
+        _ => false,
+    };
+    Some(OrderedReduction {
+        inputs,
+        seed_widened,
+        combiner,
+    })
 }
 
 /// A checked result-bearing map over split dictionaries, or over one split
@@ -378,6 +392,7 @@ pub fn keyed_map_call(
                 ty: ty.clone(),
                 at: callback.at,
                 category: ValueCategory::Connection,
+                widened: false,
             }),
         });
     }
@@ -397,6 +412,7 @@ pub fn keyed_map_call(
         ty: result.as_ref().clone(),
         at: callback.at,
         category: ValueCategory::Connection,
+        widened: false,
     };
     Some(Ok(KeyedMap {
         positional: key.is_none(),

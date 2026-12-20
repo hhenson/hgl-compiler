@@ -2,7 +2,7 @@
 //! then lower its call in a separate graph with its own temporary names.
 
 use super::calls::Order;
-use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner, reader_operand, widened_from};
+use super::{Builder, Held, Operand, Unwritten, Wired, reader_inner, reader_operand};
 use crate::calls::may_fail;
 use crate::graphs::{composes_store, computed_while_built};
 use crate::reasons;
@@ -136,9 +136,7 @@ impl Builder<'_, '_> {
                 let ty = if reader_inner(arg).is_some() {
                     raw.push(position);
                     &source.ty
-                } else if !lifted
-                    && (!arg.is_connection() || widened_from(&arg.ty, &parameter.ty).is_some())
-                {
+                } else if !lifted && (!arg.is_connection() || arg.widened) {
                     &parameter.ty
                 } else {
                     &arg.ty

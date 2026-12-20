@@ -709,9 +709,27 @@ pub struct Expr {
     /// place ([`crate::Program::make_instance`]); a stage after the analyser
     /// reads it here and works none of it out again.
     pub category: ValueCategory,
+    /// True where the expression is a `T` taken where a `T?` is (TYPE-14:
+    /// "a `T` is a value where a `T?` is expected"). The analyser records
+    /// it where it fits the value to its place; the type and the kind are
+    /// the value's own. A `T?` that only marks a temporal input that may
+    /// be left out (`Type::omission_removed`) is no nullable, and sets none.
+    pub widened: bool,
 }
 
 impl Expr {
+    /// An expression whose value category the analyser has not yet settled,
+    /// and which no `T?` has yet been given a `T` for (TYPE-14).
+    pub(crate) fn unsettled(kind: ExprKind, ty: Type, at: Location) -> Expr {
+        Expr {
+            kind,
+            ty,
+            at,
+            category: ValueCategory::Unsettled,
+            widened: false,
+        }
+    }
+
     /// True where the expression is a connection ([`Expr::category`]).
     pub fn is_connection(&self) -> bool {
         self.category == ValueCategory::Connection
@@ -1686,6 +1704,7 @@ impl AnonymousFunction {
             ty,
             at,
             category: binding.category,
+            widened: false,
         }
     }
 }

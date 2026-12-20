@@ -997,6 +997,7 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
                 payload,
             },
             category: tail.category,
+            widened: false,
         });
     }
     let node = ungrouped(contextual_tail_use(typer, tail)?);

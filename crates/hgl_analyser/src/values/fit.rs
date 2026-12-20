@@ -43,6 +43,7 @@ pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
         },
         at: value.at,
         category: value.category,
+        widened: false,
     })
 }
 
@@ -64,6 +65,25 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
             },
         ) if !matches!(size.value, ConstantValue::Unbounded) && agree(element, actual)
     )
+}
+
+/// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
+/// records it on the value (`Expr::widened`), so that a later stage
+/// compares no types. The `?` that only marks an input that may be left
+/// out is no nullable (`Type::omission_removed`).
+fn mark_widened(value: &mut Expr, expected: &Type) {
+    if let Type::Nullable(payload) = expected.omission_removed()
+        && !matches!(value.ty, Type::Nullable(_))
+        && **payload == value.ty
+    {
+        value.widened = true;
+    }
+}
+
+/// [`mark_widened`] of a value taken by its owner.
+fn mark_widened_value(mut value: Expr, expected: &Type) -> Expr {
+    mark_widened(&mut value, expected);
+    value
 }
 
 /// TYPE-10: when an operand or a component fits a public input pattern, keep
@@ -144,7 +164,7 @@ impl<'a> Typer<'a> {
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }
-        let value = self.endpoint_read_form(value, expected);
+        let mut value = self.endpoint_read_form(value, expected);
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
             return Expr {
@@ -152,6 +172,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Scalar(Scalar::F64),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         }
         // EXPR-5: "Two are the exception, read by the place and not
@@ -161,6 +182,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(expected, &value.ty) {
             return self.take_with(value, taken, context);
         }
+        mark_widened(&mut value, expected);
         self.conforms(&value.ty, expected, value.at, what);
         value
     }
@@ -200,6 +222,7 @@ impl<'a> Typer<'a> {
             ty: result_type,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         if nullable {
             self.take(result, super::forms::Taken::Nullable)
@@ -220,7 +243,7 @@ impl<'a> Typer<'a> {
                 self.admits(expected, ty)
             })
         {
-            return value;
+            return mark_widened_value(value, expected);
         }
         self.fit(value, expected, what)
     }

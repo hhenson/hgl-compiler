@@ -820,6 +820,7 @@ fn returning(value: &Expr) -> Option<Vec<Stmt>> {
                     ty: branch.ty.clone(),
                     at: branch.at,
                     category: branch.category,
+                    widened: false,
                 }))
             };
             Some(vec![Stmt::Expr(Expr {
@@ -832,6 +833,7 @@ fn returning(value: &Expr) -> Option<Vec<Stmt>> {
                 ty: value.ty.clone(),
                 at: value.at,
                 category: value.category,
+                widened: false,
             })])
         }
         ExprKind::Block { value: None, .. }

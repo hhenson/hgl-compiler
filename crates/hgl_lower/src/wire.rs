@@ -20,7 +20,7 @@ pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
-pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
+pub use inputs::{Reading, reader_inner, reader_operand};
 
 use std::borrow::Cow;
 
@@ -482,8 +482,11 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
-        if let Some(inner) = widened_from(&expr.ty, ty) {
-            let of = self.connection(expr, inner);
+        // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
+        // A caller that asks for the `T` itself (a keyed map's key set) takes
+        // it as it is.
+        if expr.widened && matches!(ty, Type::Nullable(_)) {
+            let of = self.connection_value(expr, &expr.ty);
             // CTRL-5, TYPE-14: a refused selection has no result to widen.
             // Keep capture refusals deferred until the target checks the view.
             if let Err(error) = &of
@@ -493,6 +496,11 @@ impl<'a, 'p> Builder<'a, 'p> {
             }
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
+        self.connection_value(expr, ty)
+    }
+
+    /// [`Builder::connection`] of the value itself, with no widening.
+    fn connection_value(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // CTRL-15: a child can take a loop key as a connection.
         if expr.is_connection()
             || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))

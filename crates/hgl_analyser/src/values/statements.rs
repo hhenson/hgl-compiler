@@ -535,6 +535,7 @@ impl<'a> Typer<'a> {
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }
             } else {
                 value
@@ -768,6 +769,7 @@ impl<'a> Typer<'a> {
                     ty: result,
                     at: value.at(),
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 let mut given = self.fit(given, &target, "the type of the `var`");
                 given.at = at;
@@ -1004,6 +1006,7 @@ impl<'a> Typer<'a> {
                     ty: result,
                     at: value.at(),
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 let mut given = self.fit(given, &target.ty, "the type of the place");
                 given.at = at;

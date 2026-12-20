@@ -8,7 +8,7 @@ use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
 use hgl_diagnostics::Location;
 
-use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments, widened_from};
+use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
 use crate::calls::{self, KeyedMapInput, KeyedMapProblem, keyed_map_call, ordered_list_reduction};
 use crate::graphs::callback_built;
 use crate::reasons;
@@ -141,11 +141,13 @@ impl Builder<'_, '_> {
         value: &Expr,
         port: Option<&Type>,
         held: &Held,
+        // TYPE-14: the value is a `T` where the port is a `T?`.
+        widened: bool,
     ) -> Parent {
         let ty = port.unwrap_or(&value.ty);
         let from = if let Some(index) = held.given.iter().position(|&p| p == position) {
             let input = Operand::Input { index };
-            if widened_from(&value.ty, ty).is_some() {
+            if widened {
                 Ok(self.push(
                     value.at,
                     Wired::View {
@@ -224,11 +226,11 @@ impl Builder<'_, '_> {
         for (i, arg) in arguments.iter().enumerate() {
             let v = &arg.value;
             if Some(i) == map.keys {
-                keys = Some(self.parent(i, v, Some(&v.ty), held));
+                keys = Some(self.parent(i, v, Some(&v.ty), held, false));
             } else if Some(i) == map.join && map.keys.is_none() && splits > 1 {
-                join = Some(self.parent(i, v, None, held));
+                join = Some(self.parent(i, v, None, held, false));
             } else if let Some(port) = ports[i] {
-                parents[i] = Some(self.parent(i, v, port.then_some(&v.ty), held));
+                parents[i] = Some(self.parent(i, v, port.then_some(&v.ty), held, false));
             }
         }
         let mut take = |i: usize| parents[i].take().expect("one argument per map slot");
@@ -297,6 +299,7 @@ impl Builder<'_, '_> {
                 v,
                 Some(if i == items { &v.ty } else { accumulator }),
                 held,
+                i == zero && fold.seed_widened,
             )
         };
         let (list, seed) = if items < zero {

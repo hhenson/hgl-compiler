@@ -259,6 +259,7 @@ impl Builder<'_, '_> {
                 ty: read,
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             synthetic.push(Argument {
                 parameter: argument.parameter,
@@ -321,6 +322,7 @@ impl Builder<'_, '_> {
                     ty: ty.clone(),
                     at: value.at,
                     category: ValueCategory::Value,
+                    widened: false,
                 },
             });
             locals.push(Local {
@@ -344,6 +346,7 @@ impl Builder<'_, '_> {
             ty: value.ty.clone(),
             at: value.at,
             category: ValueCategory::Value,
+            widened: false,
         };
         let mut publishes = Vec::new();
         let eval = if let Some(form) = publication {
@@ -409,6 +412,7 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
         ty: form.ty.clone(),
         at: form.at,
         category: ValueCategory::Value,
+        widened: false,
     }
 }
 

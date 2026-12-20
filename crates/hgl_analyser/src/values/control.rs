@@ -390,6 +390,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             },
             outcome,
         )
@@ -502,6 +503,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
             return (unread, Outcome::Value(Type::Unknown), node.used);
         };
@@ -585,6 +587,7 @@ impl<'a> Typer<'a> {
                     ty: Type::Unknown,
                     at,
                     category: ValueCategory::Value,
+                    widened: false,
                 },
                 outcome,
                 node.used,
@@ -783,6 +786,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             },
             outcome,
             node.used,
@@ -1070,6 +1074,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             });
         };
         let name_at = Location::new(self.env.file, name.span);
@@ -1111,6 +1116,7 @@ impl<'a> Typer<'a> {
             ty: sequence.ty.clone(),
             at: sequence.at,
             category: ValueCategory::Value,
+            widened: false,
         };
         self.flow.locals.push(Local {
             name: format!("{FIELD_LOOP_LOCAL_PREFIX}{held}"),
@@ -1147,6 +1153,7 @@ impl<'a> Typer<'a> {
                     ty: name_ty,
                     at: name_at,
                     category: ValueCategory::Value,
+                    widened: false,
                 }),
             }];
             if let Some(value) = names.get(1) {
@@ -1166,6 +1173,7 @@ impl<'a> Typer<'a> {
                         ty,
                         at: value_at,
                         category: ValueCategory::Value,
+                        widened: false,
                     }),
                 });
             }
@@ -1222,6 +1230,7 @@ impl<'a> Typer<'a> {
             ty,
             at: node.at(),
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         (read, outcome, node.used)
     }
@@ -1310,6 +1319,7 @@ impl<'a> Typer<'a> {
                 ty: Type::Unknown,
                 at: node.at(),
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         };
         let mut bound = |node: &SourceUse, name: &str| {
@@ -1333,6 +1343,7 @@ impl<'a> Typer<'a> {
             },
             at: node.at(),
             category: ValueCategory::Value,
+            widened: false,
         }
     }
 
@@ -1850,6 +1861,7 @@ impl<'a> Typer<'a> {
                             ty: Type::Unknown,
                             at: written.at(),
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         }
                     } else {
                         self.expression(&written, Some(&of))
@@ -2057,6 +2069,7 @@ fn pass_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         ty: Type::Unknown,
         at,
         category: ValueCategory::Value,
+        widened: false,
     })
 }
 
@@ -2153,6 +2166,7 @@ fn widened_block(branch: &Expr) -> Option<Expr> {
         ty: float.clone(),
         at: value.at,
         category: ValueCategory::Unsettled,
+        widened: false,
     };
     Some(Expr {
         kind: ExprKind::Block {
@@ -2162,6 +2176,7 @@ fn widened_block(branch: &Expr) -> Option<Expr> {
         ty: float,
         at: branch.at,
         category: ValueCategory::Unsettled,
+        widened: false,
     })
 }
 

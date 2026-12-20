@@ -653,6 +653,12 @@ takes the payload from the optional the local holds where it reads one,
 and does not compare the read's type with the local's. It is a read of the
 local in every other way (`Expr::local_read`).
 
+A `T` taken where a `T?` is (TYPE-14) is marked `Expr::widened`, in `fit`
+and where a reduction's seed meets its accumulator
+(`OrderedReduction::seed_widened`). Lowering builds the view from the mark
+and does not compare the two types. The `?` of a temporal input that may be
+left out is no nullable, so a value given to it is not marked.
+
 What an `inject` binds is recorded on the local's kind
 (`LocalKind::Inject(Injectable)`: `out`, the timer, or another
 capability, TIME-8), so lowering and a transpiler read it there and not

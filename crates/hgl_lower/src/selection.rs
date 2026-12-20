@@ -438,6 +438,7 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     ty: whole.ty.clone(),
                     at: whole.at,
                     category: ValueCategory::Value,
+                    widened: false,
                 })
             };
             let then = continue_block(
@@ -513,6 +514,7 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                         ty: Type::Unknown,
                         category: ValueCategory::Value,
                         at,
+                        widened: false,
                     })
                 };
                 let [then, other] = arms.map(|arm| continue_block(site.program, arm, rest, at));
@@ -527,6 +529,7 @@ pub fn statement(site: &Site, statement: &Stmt, rest: &[Stmt]) -> Lowered {
                     ty: Type::Unknown,
                     category: ValueCategory::Value,
                     at,
+                    widened: false,
                 });
                 Lowered::Continued(statement_block(vec![selected], at))
             }
@@ -667,6 +670,7 @@ fn statement_block(statements: Vec<Stmt>, at: Location) -> Stmt {
         ty: Type::Unknown,
         category: ValueCategory::Value,
         at,
+        widened: false,
     })
 }
 
@@ -1146,6 +1150,7 @@ fn selection(
                                 ty: locals[*var].ty.clone(),
                                 at,
                                 category: locals[*var].category,
+                                widened: false,
                             }));
                         }
                         Output::Returned(_) => {}
