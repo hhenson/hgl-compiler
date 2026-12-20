@@ -4563,6 +4563,212 @@ fn late(rest: &str) -> common::Checked {
     module(&format!("{LATE_PREAMBLE}{rest}"))
 }
 
+/// Check a call whose argument comes from a generic graph (GEN-7).
+fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
+    late(&format!(
+        "{declaration}\n\
+         fn wrapper<T>(const input: T) -> bool {{\n\
+             let chosen = if predicate(input) {{ {chosen} }}\n\
+             return {call}\n\
+         }}\n\
+         fn run_it() -> bool => wrapper(1)\n"
+    ))
+}
+
+/// GEN-2d, GEN-3c.3: the default of N binds K, which supplies M's default.
+#[test]
+fn settled_pack_retries_a_default_after_an_equality() {
+    let checked = late_pack_call(
+        "native const fn f<const N: i64 = 3, const K: i64, const M: i64 = K, ...Ps>(tag: tuple<...Ps>) -> bool requires K == N && each T in types(Ps) { T == i64 }",
+        "1",
+        "f((chosen,))",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-2d, GEN-10b: the default of N enables the any to bind M before
+/// the dependent default of K can be evaluated.
+#[test]
+fn settled_pack_retries_a_default_after_a_quantifier() {
+    let checked = late(concat!(
+        "native const fn f<const N: i64 = 2, const M: i64, const K: i64 = M, ...Ps>(tag: tuple<...Ps>) -> bool\n",
+        "    requires any T in types(Ps) { T == tuple<list<i64, N>, list<i64, M>> }\n",
+        "fn wrapper<T>(const input: T, a: list<i64, 2>, b: list<i64, 3>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, (a, b)))\n",
+        "}\n",
+        "fn run_it(a: list<i64, 2>, b: list<i64, 3>) -> bool => wrapper(1, a, b)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, GEN-10, TYPE-14: null waits for a sibling tuple's capture.
+#[test]
+fn settled_pack_fits_a_null_sibling_after_the_tuple() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tag: tuple<...Ps>, extra: tuple<...Ps>? = null) -> bool requires each T in types(Ps) { T == str } => true",
+        "1",
+        "f((chosen,), null)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10b, TYPE-14: a null fallback takes its type from the witness.
+#[test]
+fn settled_pack_fits_a_null_after_a_quantified_binding() {
+    let declaration = "native const fn f<U, ...Ps>(tag: tuple<...Ps>, fallback: U?) -> bool requires any T in types(Ps) { T == tuple<U, i64> }";
+    let checked = late_pack_call(declaration, "1", "f((chosen,), null)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+    let checked = late_pack_call(declaration, "(1, 1)", "f((chosen,), null)");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let mut fallbacks = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee: Callee::Function { type_packs, .. },
+            arguments,
+            ..
+        } = &value.kind
+            && !type_packs.is_empty()
+        {
+            fallbacks.push(arguments[1].value.ty.to_string());
+        }
+    });
+    assert_eq!(fallbacks, ["i64?"]);
+}
+
+/// GEN-2, FN-8: null gives no tuple evidence for the named value pack.
+#[test]
+fn settled_pack_uses_values_beside_an_explicit_null_tuple() {
+    let checked = late_pack_call(
+        "const fn f<...Ps>(tag: tuple<...Ps>? = null, xs: ...{Ps}) -> bool requires each T in types(Ps) { T == str } => true",
+        "1",
+        "f(null, item: chosen)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-10: a tuple with no provisional width supplies the entire pack.
+#[test]
+fn settled_pack_captures_a_late_whole_tuple() {
+    let declaration = "const fn f<...Ps>(tag: tuple<...Ps>) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "(\"a\", \"b\")", "f(chosen)");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = late_pack_call(declaration, "(1, 2)", "f(chosen)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the first known width is held to the pack's cardinality.
+#[test]
+fn settled_pack_checks_the_width_of_a_late_whole_tuple() {
+    let checked = late_pack_call(
+        "const fn f<...Ps{1}>(tag: tuple<...Ps>) -> bool => true",
+        "(1, 2)",
+        "f(chosen)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 type/pack.cardinality GEN-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3, GEN-10: the tuple that decides a partition can itself arrive late.
+#[test]
+fn settled_pack_splits_a_tuple_after_a_whole_sibling_settles() {
+    let checked = late_pack_call(
+        "const fn f<...As, ...Ps>(joined: tuple<...As, ...Ps>, left: tuple<...As>) -> bool requires each T in types(Ps) { T == str } => true",
+        "(1,)",
+        "f((1, 2), chosen)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10: the late tuple can be nested in a named type.
+#[test]
+fn settled_pack_captures_a_tuple_in_a_struct() {
+    let declaration = "struct Boxed<X> { value: X }\nconst fn f<...Ps>(b: Boxed<tuple<...Ps>>) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "\"a\"", "f(Boxed(value: (chosen, \"x\")))");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = late_pack_call(declaration, "1", "f(Boxed(value: (chosen, \"x\")))");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, GEN-8: both widths can be known before the scalar between them.
+#[test]
+fn settled_pack_revisits_a_scalar_between_decided_packs() {
+    let declaration = "native const fn f<U, ...As, ...Ps>(joined: tuple<...As, U, ...Ps>, left: tuple<...As>, right: tuple<...Ps>) -> bool requires U != str";
+    for call in [
+        "f((1, chosen, 2), (chosen,), (chosen,))",
+        "f((1, 1, 2), (1,), (1,))",
+    ] {
+        let checked = late_pack_call(declaration, "1", call);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// FN-8, GEN-10: known values cannot hide the late tuple that decides
+/// their pack or supply a different number of entries.
+#[test]
+fn settled_pack_judges_a_whole_tuple_shared_with_values() {
+    let declaration = "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...Ps) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "(1, 2)", "f(chosen, 1, 2)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+    let checked = late_pack_call(declaration, "(\"a\", \"b\")", "f(chosen, \"x\")");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 type/pack.cardinality GEN-10"],
+        "{}",
+        checked.report
+    );
+    let named = "const fn f<...Ps>(tag: tuple<...Ps>, xs: ...{Ps}) -> bool requires any k in arg_keys(Ps) { k == \"first\" } => true";
+    let checked = late_pack_call(named, "(1, 2)", "f(chosen, first: 1, second: 2)");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = late_pack_call(named, "(1, 2)", "f(chosen, other: 1, second: 2)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-2b, GEN-10: the split decided by the result binds both U and Ps.
 #[test]
 fn settled_pack_keeps_the_scalar_from_the_same_tuple_split() {

@@ -1907,9 +1907,23 @@ impl<'a> Typer<'a> {
         {
             type_packs[pack.parameter] = Some(pack.clone());
         }
+        // GEN-10: a whole tuple that settles late has no provisional
+        // width. Values sharing the pack must wait for that capture.
+        let late_tuple = |index| {
+            unknown
+                && self.modes.graph
+                && !evaluating
+                && !self.env.signature.generics.is_empty()
+                && !written_pack
+                    .as_ref()
+                    .is_some_and(|pack| pack.parameter == index)
+                && tuple_supplies(signature, &arguments, index)
+        };
         // FN-8 and GEN-10: collect the individual types in capture order.
         for (slot, parameter) in slots.iter().enumerate() {
-            if let Some(index) = parameter.type_pack {
+            if let Some(index) = parameter.type_pack
+                && !late_tuple(index)
+            {
                 type_packs[index].get_or_insert_with(|| {
                     let written = written_pack.as_ref().filter(|pack| pack.parameter == index);
                     let entries: Vec<_> = arguments
@@ -1987,7 +2001,12 @@ impl<'a> Typer<'a> {
             type_packs[index] = Some(pack);
         }
         let known_packs: Vec<_> = type_packs.iter().flatten().cloned().collect();
-        let pack_pending = known_packs.iter().any(|pack| pack.infer_from_arguments);
+        let pack_pending = known_packs.iter().any(|pack| pack.infer_from_arguments)
+            || generics.iter().enumerate().any(|(index, generic)| {
+                matches!(generic.kind, GenericKind::Pack { .. })
+                    && type_packs[index].is_none()
+                    && late_tuple(index)
+            });
         // GEN-10b, ERR-9: even the only witness of an `any` can still be
         // unknown. Neither a trial binding nor its absence decides the call.
         let wait_for_pack =
@@ -2370,16 +2389,28 @@ impl<'a> Typer<'a> {
             return false;
         }
         let mut found = Vec::new();
-        let pending = type_packs.iter().any(|pack| pack.infer_from_arguments);
+        // GEN-10: each pack has one entry, including an empty pack.
+        // A missing entry can still be supplied by a late tuple.
+        let pack_count = signature
+            .generics
+            .iter()
+            .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            .count();
+        let pending = type_packs.len() < pack_count
+            || type_packs.iter().any(|pack| pack.infer_from_arguments);
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
         {
             if matches!(parameter.kind, GenericKind::Pack { .. }) {
-                if !type_packs.iter().any(|pack| pack.parameter == index) {
+                // GEN-10: an absent capture has no known width. An
+                // existing pack's types are separate from its placeholder.
+                if type_packs.iter().any(|pack| pack.parameter == index) {
+                    found.push(Some(argument.clone()));
+                } else if tuple_supplies(signature, arguments, index) {
+                    found.push(None);
+                } else {
                     return false;
                 }
-                // A pack's types are separate from its placeholder.
-                found.push(Some(argument.clone()));
             } else if matches!(argument, Argument::Type(Type::Unknown)) {
                 // GEN-10b: a requirement can bind a const generic from the
                 // settled pack.
@@ -2456,6 +2487,14 @@ impl<'a> Typer<'a> {
         }
         if pending {
             let before = self.results.diagnostics.len();
+            // GEN-10: only new captures still need their bounds checked.
+            for pack in &mut packs[type_packs.len()..] {
+                if !self.check_new_tuple_pack(call.at, signature, arguments, pack) {
+                    call.kind = ExprKind::Unread;
+                    return true;
+                }
+            }
+            packs.sort_by_key(|pack| pack.parameter);
             self.complete_pack_bindings(
                 call.at,
                 (*module, *declaration),
@@ -2814,7 +2853,7 @@ impl<'a> Typer<'a> {
         supplied: Vec<(usize, &Expr)>,
         listed: bool,
         found: &mut [Option<Argument>],
-        packs: &mut [hir::TypePackArgument],
+        packs: &mut Vec<hir::TypePackArgument>,
         arguments: &[hir::Argument],
     ) -> bool {
         for pack in packs.iter() {
@@ -2877,7 +2916,7 @@ impl<'a> Typer<'a> {
             tuple_pack_bindings(&signature.generics, found, &self.env.signature.generics);
         // GEN-10, FN-8: a supplied tuple decides a shared pack. Without
         // one the values supply its entries in capture order.
-        for pack in packs {
+        for pack in packs.iter_mut() {
             if pack.infer_from_arguments && tuple_supplies(signature, arguments, pack.parameter) {
                 let Some(binding) = captured
                     .iter()
@@ -2916,6 +2955,61 @@ impl<'a> Typer<'a> {
                 return false;
             }
             pack.infer_from_arguments = false;
+        }
+        // GEN-10: the whole argument may have settled at once. Keep the
+        // new captures separate until every input has supplied its type.
+        for binding in captured {
+            if !packs.iter().any(|pack| pack.parameter == binding.parameter) {
+                if !binding.types.iter().all(whole) {
+                    return false;
+                }
+                packs.push(binding);
+            }
+        }
+        true
+    }
+
+    /// GEN-10c, FN-8: a tuple first captured in the graph must fit
+    /// its bounds. A shared value pack supplies the keys and must have
+    /// exactly one argument for each captured type.
+    fn check_new_tuple_pack(
+        &mut self,
+        at: Location,
+        signature: &Signature,
+        arguments: &[hir::Argument],
+        pack: &mut hir::TypePackArgument,
+    ) -> bool {
+        let generic = &signature.generics[pack.parameter];
+        if !self.check_tuple_pack(at, generic, pack) {
+            return false;
+        }
+        for (slot, parameter) in signature.parameters.iter().enumerate() {
+            if type_pack(parameter, &signature.generics) != Some(pack.parameter) {
+                continue;
+            }
+            let given: Vec<_> = arguments
+                .iter()
+                .filter(|argument| argument.parameter == Some(slot))
+                .collect();
+            let width = pack.types.len();
+            if given.len() != width {
+                let site = given.get(width).map_or(at, |extra| extra.value.at);
+                let count = width as u64;
+                self.check_pack_count_at(
+                    site,
+                    &generic.name,
+                    (count, Some(count)),
+                    given.len() as u64,
+                );
+                return false;
+            }
+            if parameter.pack == Some(crate::types::Pack::Named) {
+                for (key, argument) in pack.keys.iter_mut().zip(given) {
+                    if let Some(name) = &argument.pack {
+                        key.clone_from(name);
+                    }
+                }
+            }
         }
         true
     }
@@ -2959,7 +3053,7 @@ impl<'a> Typer<'a> {
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
         self.bind_pack_requirements(callee, signature, packs, found);
-        let defaults: Vec<_> = generics
+        let mut defaults: Vec<_> = generics
             .iter()
             .enumerate()
             .filter_map(|(index, generic)| {
@@ -2967,10 +3061,21 @@ impl<'a> Typer<'a> {
                     .then_some(index)
             })
             .collect();
-        if !defaults.is_empty() {
+        // GEN-2d, GEN-3c.3: a default can enable a binding that supplies
+        // another default. Each pass must fill at least one more slot.
+        while !defaults.is_empty() {
+            let before = defaults.len();
+            let reported = self.results.diagnostics.len();
             self.function_law_defaults(callee, signature, arguments, &defaults, found);
             self.generic_defaults(at, declared, generics, &defaults, found);
+            if self.results.diagnostics.len() != reported {
+                break;
+            }
             self.bind_pack_requirements(callee, signature, packs, found);
+            defaults.retain(|&index| found[index].is_none());
+            if defaults.len() == before {
+                break;
+            }
         }
     }
 
@@ -3117,17 +3222,18 @@ impl<'a> Typer<'a> {
 
 /// GEN-2, UNIT-8: true where an argument is given for a tuple parameter
 /// of `signature` that captures the pack `index`, as `tuple<...Ps>` does.
-/// An omitted tuple supplies no pack.
+/// An omitted tuple or a literal null supplies no pack (TYPE-14).
 fn tuple_supplies(signature: &Signature, arguments: &[hir::Argument], index: usize) -> bool {
     let at = signature.generics[index].at;
     arguments.iter().any(|argument| {
-        argument
-            .parameter
-            .and_then(|slot| signature.parameters.get(slot))
-            .is_some_and(|parameter| {
-                has_tuple_equation(&parameter.ty, &signature.generics)
-                    && mentions(&parameter.ty, &[at])
-            })
+        !matches!(argument.value.kind, ExprKind::Literal(hir::Value::Null))
+            && argument
+                .parameter
+                .and_then(|slot| signature.parameters.get(slot))
+                .is_some_and(|parameter| {
+                    has_tuple_equation(&parameter.ty, &signature.generics)
+                        && mentions(&parameter.ty, &[at])
+                })
     })
 }
 

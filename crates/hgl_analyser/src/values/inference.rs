@@ -2029,6 +2029,17 @@ impl<'a> Typer<'a> {
                             && missing.peek().is_some()
                             && missing.all(|at| late.contains(at))
                     };
+                // TYPE-14, GEN-10b: null contributes no evidence. Its place
+                // can come from a pack or from a witness in that pack.
+                let depends_on_instance = depends_on_instance
+                    || self.modes.graph
+                        && assigned.forwarded.is_none()
+                        && !traced
+                        && !whole(&slot.ty)
+                        && generics
+                            .iter()
+                            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+                        && written_null(&node.ungrouped());
                 // A place whose type names a parameter nothing resolved
                 // is not known, and where the call is settled it never
                 // will be. Its argument is then read as one of which
@@ -2733,7 +2744,8 @@ pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bo
     }
 }
 
-/// GEN-3: revisit only tuple equations until no new generic is bound.
+/// GEN-3, GEN-10: revisit tuple equations until no new generic is bound.
+/// Once the widths are known the split can still decide a scalar.
 /// Each pass adds a binding or terminates; it never guesses a partition.
 pub(super) fn settle_tuple_inputs(
     inputs: &[(&Type, &Type)],
@@ -2743,11 +2755,11 @@ pub(super) fn settle_tuple_inputs(
     loop {
         let before = found.iter().filter(|argument| argument.is_some()).count();
         for (pattern, actual) in inputs {
-            if generics.iter().zip(found.iter()).any(|(generic, value)| {
-                value.is_none()
-                    && matches!(generic.kind, GenericKind::Pack { .. })
-                    && mentions(pattern, &[generic.at])
-            }) {
+            if generics
+                .iter()
+                .zip(found.iter())
+                .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
+            {
                 infer(pattern, actual, generics, found);
             }
         }
