@@ -17,7 +17,11 @@
 //!   written as `hgl_analyser::dump_owner` writes it: every instance by
 //!   module, declaration and suffix, with its key, suffix and signature
 //!   (GEN-2, FN-17); then every reader variant by declaration and
-//!   instance (ERR-12, ERR-15).
+//!   instance (ERR-12, ERR-15); then the plan of every eval's run by
+//!   module and test (`=== runs`, CEVAL-1, #1950).
+//! * A run's plan is a `run` line (its place, `sequenced`, its mode),
+//!   then its bounds, each input it gives as `in#i`, its call as a run,
+//!   and what it records.
 //! * A step is one line, its output first: `%3: i64` for a temp,
 //!   `x#2` for a local, `return: i64`, or `_` for none. A child graph,
 //!   a branch or a pass follows it, indented by two spaces.
@@ -43,6 +47,7 @@ use hgl_diagnostics::Location;
 use crate::Lowered;
 use crate::each::{Each, Over};
 use crate::instances::Instances;
+use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
 use crate::selection::{self, Branch, Built, Captures, Graph, Key, Output, Selection, Step};
 use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
@@ -130,6 +135,29 @@ pub fn lowered(lowered: &Lowered) -> String {
             }
         }
     }
+    let _ = writeln!(out, "=== runs {}", lowered.runs.len());
+    for ((module, test), plans) in lowered.runs.tests() {
+        let unit = &program.modules[module];
+        let written = &unit.tests[test];
+        out.push_str(&hgl_analyser::dump_owner(
+            program,
+            module,
+            &format!("test {test}"),
+            &written.name,
+            written.at,
+        ));
+        let locals = unit
+            .test_bodies
+            .get(test)
+            .and_then(Option::as_ref)
+            .map_or(&[][..], |body| body.locals.as_slice());
+        let printer = Printer::new(program)
+            .with_instances(instances)
+            .with_locals(locals);
+        for (_, plan) in plans {
+            out.push_str(&printer.plan(plan));
+        }
+    }
     out
 }
 
@@ -175,6 +203,106 @@ impl<'a> Printer<'a> {
         self.flush(&mut out, 0, line);
         self.steps(&mut out, INDENT, &run.steps);
         out
+    }
+
+    /// A run's plan as [`crate::runs`] gives it (#1950).
+    pub fn plan(&self, plan: &Result<RunPlan, Unwritten>) -> String {
+        let mut out = String::new();
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(error) => {
+                let _ = writeln!(out, "run {}", unwritten(error));
+                return out;
+            }
+        };
+        let mode = match plan.mode {
+            Mode::Simulation => "simulation",
+            Mode::RealTime => "real_time",
+        };
+        let sequenced = if plan.sequenced { " sequenced" } else { "" };
+        let _ = writeln!(out, "run {}{sequenced} {mode}", at(plan.at));
+        let mut line = Line::default();
+        let mut text = String::from("bounds");
+        if !plan.bounds.configured() {
+            text.push_str(" none");
+        }
+        if plan.bounds.sequenced {
+            text.push_str(" sequenced");
+        }
+        for (field, value) in &plan.bounds.given {
+            let value = self.operand(&mut line, value);
+            let _ = write!(text, " {}={value}", field.name());
+        }
+        if let Some(local) = plan.bounds.inherited {
+            let _ = write!(text, " inherited {}", self.local(local));
+        }
+        line.text = text;
+        self.flush(&mut out, INDENT, line);
+        for (index, given) in plan.given.iter().enumerate() {
+            let mut line = Line::default();
+            line.text = match given {
+                Given::Replayed(replayed) => {
+                    let replay = self.core_call(&replayed.replay);
+                    let trace = match &replayed.trace {
+                        Trace::Cells(cells) => format!("cells {}", line.payload("cells", cells)),
+                        Trace::Value(value) => self.operand(&mut line, value),
+                    };
+                    format!(
+                        "in#{index} = replay {} {replay} {trace} {}",
+                        self.ty(&replayed.ty),
+                        at(replayed.at)
+                    )
+                }
+                Given::Held { value, ty } => {
+                    let value = self.operand(&mut line, value);
+                    format!("in#{index} = held {} {value}", self.ty(ty))
+                }
+            };
+            self.flush(&mut out, INDENT, line);
+        }
+        match &plan.call {
+            Ok(run) => {
+                for text in self.run(run).lines() {
+                    let _ = writeln!(out, "{}{text}", pad(INDENT));
+                }
+            }
+            Err(error) => {
+                let mut line = Line::default();
+                line.text = format!("call {}", self.result(&mut line, &Err(error.clone())));
+                self.flush(&mut out, INDENT, line);
+            }
+        }
+        match &plan.record {
+            Some(record) => {
+                let whole = if record.whole { " whole" } else { "" };
+                let _ = writeln!(
+                    out,
+                    "{}record {} {}{whole}",
+                    pad(INDENT),
+                    self.ty(&record.ty),
+                    self.core_call(&record.record)
+                );
+            }
+            None => {
+                let _ = writeln!(out, "{}record none", pad(INDENT));
+            }
+        }
+        out
+    }
+
+    /// An instance of core's `replay` or `record`, by its suffix.
+    fn core_call(&self, call: &Result<CoreCall, Unwritten>) -> String {
+        match call {
+            Ok(call) => {
+                let name = self.declaration(call.declaration.0, call.declaration.1);
+                let suffix = self
+                    .instances
+                    .and_then(|instances| instances.at(call.instance))
+                    .map_or_else(|| format!("#{}", call.instance), |item| item.suffix.clone());
+                format!("{name}`{suffix}`")
+            }
+            Err(error) => unwritten(error),
+        }
     }
 
     /// A statement as [`wire::statement`] gives it.

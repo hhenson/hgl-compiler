@@ -9,13 +9,15 @@ Further passes belong beside it in `hgl_lower::optimise`.
 
 The one entry is `lower(program, limits, diagnostics) -> Lowered`. The
 limits are the target's (FN-17); a target's driver supplies them. `Lowered`
-(`#[non_exhaustive]`) holds the program, its `Instances` and its `Readers`.
+(`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`
+and its `Runs`.
 A transpiler takes a `&Lowered` and makes neither itself.
 
 | Module | What it decides | Rules |
 | --- | --- | --- |
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
 | `instances` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
+| `runs` | What an eval's run is (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. A target finds a plan by its module, its test and the place of its `eval` (`Runs::eval`). Value code, a trace's cells or an argument's value, stays the typed tree | CEVAL-1, CEVAL-2, TST-5, TST-8, RUN-6, CRUN-2, EXPR-2, EXPR-13 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
 | `each` | Classifies composition loops. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-15 |
@@ -24,15 +26,17 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
 | `nodes` | A `when`'s subscriptions and requirements, what a node's handlers ask together, its timer, which inputs a `ref` result designates and how | TIME-3, TIME-4, TIME-9, FN-16 |
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
-| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 39 of them, in the lists `EACH`, `SELECTION` and `WIRE`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
+| `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 45 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
 
-Three modules decide nothing. They re-export what the analyser decides, so
-that a target names it through lowering: `canonical`, the canonical text
-of a type and of a generic argument (`hgl_analyser::canonical`); `packs`,
-private, the parameter slots of an instance with packs
-(`hgl_analyser::pack_slots`, FN-8, GEN-10, FN-17); and `calls`, what a
-parameter left out is given and a field's default
-(`hgl_analyser::call_inputs`, UNIT-7, UNIT-8, TYPE-5).
+Two modules decide nothing, and a third almost nothing. They re-export
+what the analyser decides, so that a target names it through lowering:
+`canonical`, the canonical text of a type and of a generic argument
+(`hgl_analyser::canonical`); `packs`, private, the parameter slots of
+an instance with packs (`hgl_analyser::pack_slots`, FN-8, GEN-10,
+FN-17); and `calls`, what a parameter left out is given and a field's
+default (`hgl_analyser::call_inputs`, UNIT-7, UNIT-8, TYPE-5). `calls`
+adds one fact of its own: whether a part runs statements of its own
+(`changes`, EXPR-3), which `wire` and `runs` read to hold parts in order (EXPR-2).
 
 The analyser exports what it works out and a target would otherwise
 work out again: which declarations are sources (`Module::is_source`,
@@ -55,7 +59,8 @@ what lowering gives without a target (#1949, #1942 stage 1).
 
 - `print` writes deterministic text. `print::lowered` writes each
   instance by module, declaration and suffix, with its key, suffix and
-  signature, then each reader variant. `print::Printer` writes a `Run`,
+  signature, then each reader variant, then the plan of each eval's run
+  by module and test (`=== runs`). `print::Printer` writes a `Run`,
   a statement, a `Selection` and the steps inside them, one line per
   step. A temp is `%n`, a local is `name#n` and a held input is `in#n`.
   A value of the typed tree is `[k]` on the line, and its text follows
@@ -68,16 +73,19 @@ what lowering gives without a target (#1949, #1942 stage 1).
   those its parent gives: a capture's inputs, a map's callback slots, or
   a reduction's accumulator, member and captures. The child's boundary
   numbers each of them once. A selection `selection::value` gives is
-  `%0`, which the run around it takes. `Step::Hir` stands only before
+  `%0`, which the run around it takes. A run's plan gives inputs its
+  call takes exactly once, and no two plans of a test stand at one
+  place. `Step::Hir` stands only before
   the lowered steps of a selection's branch or a composition pass, or
   as a `for` that `selection::statement` leaves whole. `Operand::Hir`
   is only an ordinary `if` or a block with statements that gives a
   connection (#1657). In a debug build `wire::value`,
   `wire::connection`, `wire::held_call`, `wire::statement`,
-  `wire::lifted`, `selection::statement` and `selection::value` check
-  what they give, and panic on a broken rule. So `cargo test
+  `wire::lifted`, `selection::statement`, `selection::value` and
+  `runs::Runs::of` check what they give, and panic on a broken rule. So `cargo test
   --workspace` checks every run that its fixtures and goldens lower. A
-  release build checks nothing. `tests/check.rs` breaks each rule once.
+  release build checks nothing. `tests/check.rs` breaks each rule of a
+  run once, and `tests/runs.rs` each rule of a run's plan.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
 program, lowered under the default target's limits. It prints nothing

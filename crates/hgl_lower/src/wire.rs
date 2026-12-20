@@ -20,6 +20,7 @@ pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
+pub(crate) use calls::default_operand;
 pub use inputs::{Reading, reader_inner, reader_operand};
 
 use std::borrow::Cow;

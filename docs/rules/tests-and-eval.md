@@ -83,6 +83,11 @@ analyser: done
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
 
+lowering: partial
+
+- An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- Left: the forms the `hgraph` entry lists.
+
 hgraph: partial
 
 - Runs resolved value and temporal functions with replayed literal or recorded traces
@@ -127,6 +132,10 @@ hgraph: done
 analyser: done
 
 - An eval of a target with no result stands as a statement; bound or compared it is `eval.no_result`
+
+lowering: done
+
+- An eval's call is a held call of a temporal target or a value function lifted, with what it records or nothing for a target with no result (`hgl_lower::runs::RunPlan`).
 
 runner: planned
 
