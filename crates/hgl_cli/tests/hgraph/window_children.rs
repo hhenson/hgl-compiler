@@ -66,7 +66,7 @@ fn mapped_windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 20 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 21 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

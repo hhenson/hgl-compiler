@@ -16,11 +16,11 @@ bool fixed_children(const hgraph::TSOutputView& target) {
 // END-4, END-9. Invalidation drops dynamic members but reuses fixed
 // storage. Discard the windows there before withdrawing their parent.
 void withdraw(const hgraph::TSOutputView& target) {
-    if (!target.valid()) {
-        return;
-    }
     if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
         window_invalidate(target.as_window());
+        return;
+    }
+    if (!target.valid()) {
         return;
     }
     if (fixed_children(target) && target.schema()->contains_window()) {
@@ -34,16 +34,43 @@ void withdraw(const hgraph::TSOutputView& target) {
     static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
 }
 
+// CTRL-2, END-4, END-9. Sampling a collection can invalidate a position
+// without clearing its window. Drop those samples now, before a duration
+// expiry can wake the new branch. A gap can itself be a fixed composite.
+void clear_sample_gaps(const hgraph::TSOutputView& target) {
+    const auto* schema = target.schema();
+    if (!schema->contains_window()) {
+        return;
+    }
+    const bool valid = target.valid();
+    if (schema->kind == hgraph::TSTypeKind::TSW) {
+        if (!valid) {
+            withdraw(target);
+        }
+        return;
+    }
+    if (schema->kind == hgraph::TSTypeKind::TSD) {
+        const auto dict = target.as_dict();
+        for (const auto& child : dict.values()) {
+            clear_sample_gaps(child);
+        }
+    } else {
+        const auto size = target.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            clear_sample_gaps(target.indexed_child_at(i));
+        }
+    }
+    // Clearing a leaf can mark its enclosing result as published.
+    if (!valid && target.valid()) {
+        static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
+    }
+}
+
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
     const auto output = target.as_window();
-    // A sampled collection can leave a gap at a formerly live position.
-    // SDK reconciliation invalidates that position but retains its ring.
-    if (!output.empty()) {
-        window_invalidate(output);
-    }
     if (source.size() > 1) {
         hgraph::TSCheckpointImage history;
         history.schema = target.schema();
@@ -127,6 +154,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         .sample_all = true,
         .membership = true,
     });
+    clear_sample_gaps(target);
     // MAP-10, TIME-7: an empty dictionary is itself a publication.
     if (schema->kind == hgraph::TSTypeKind::TSD && !target.valid()) {
         target.as_dict().begin_mutation(now).touch();

@@ -240,3 +240,30 @@ fn nested_positions(items: list<i64>, x: i64) -> list<i64> => first_cell(map(pas
 test nested_position_starts_again {
     assert eval nested_positions(items: [[7]], x: [1, 2, 0, 3]) == [[1], [1, 2], [], [3]]
 }
+
+# CTRL-2, END-4, END-9, TIME-7. The old position would expire at 3us.
+# Only the new branch's sibling expires, at 4us. Position zero stays absent.
+fn timed_positions(x: i64) -> list<rolling_window<i64, 2us, 0us>> {
+    when modified(x) {
+        if x == 0 {
+            return delta<list<rolling_window<i64, 2us, 0us>>>(removed: [0], updated: {1: 9})
+        }
+        return delta<list<rolling_window<i64, 2us, 0us>>>(updated: {0: x})
+    }
+}
+
+fn choose_positions(open: bool, left: list<rolling_window<i64, 2us, 0us>>,
+                    right: list<rolling_window<i64, 2us, 0us>>) -> list<rolling_window<i64, 2us, 0us>> {
+    if open { return left } else { return right }
+}
+
+fn position_valid(d: list<list<rolling_window<i64, 2us, 0us>>>) -> bool {
+    when modified(d) { return valid(d[0][0]) }
+}
+
+fn timed_switch(open: list<bool>, x: i64, y: i64) -> bool =>
+    position_valid(map(choose_positions, open, timed_positions(x), timed_positions(y)))
+
+test a_gap_does_not_expire_the_old_window {
+    assert eval timed_switch(open: [[true], [false]], x: [10], y: [20, 0]) == [true, false, _, _, false]
+}

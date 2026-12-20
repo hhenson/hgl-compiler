@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
+#include <chrono>
 #include <optional>
 #include <vector>
 
@@ -167,15 +168,17 @@ struct Positions {
     }
 };
 
-// CTRL-2. Only the growing list changes its binding. The new list
+// CTRL-2. Only the collection changes its binding. Its new source
 // may hold a coincident arrival or a gap at the old position.
-struct SelectPositions {
-    static constexpr auto name = "test::select_positions";
+template <class Collection>
+struct SelectCollection {
+    static constexpr auto name = "test::select_collection";
 
     static void eval(hgraph::In<"pick", hgraph::TS<i64>> pick,
-                     hgraph::In<"left", Growing, hgraph::InputActivity::Passive> left,
-                     hgraph::In<"right", Growing, hgraph::InputActivity::Passive> right,
-                     hgraph::Out<hgraph::REF<Growing>> out) {
+                     hgraph::In<"left", Collection, hgraph::InputActivity::Passive> left,
+                     hgraph::In<"right", Collection, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked> right,
+                     hgraph::Out<hgraph::REF<Collection>> out) {
         out.set(pick.value() == 1 ? left.base().reference() : right.base().reference());
     }
 };
@@ -203,8 +206,8 @@ std::vector<list<i64>> switch_positions(const Dense<i64>& ticks) {
     (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
         auto left = hgraph::wire<Positions>(wiring, replayed(wiring, Dense<i64>{10}));
         auto right = hgraph::wire<Positions>(wiring, replayed(wiring, ticks));
-        auto choice = hgraph::wire<SelectPositions>(wiring, replayed(wiring, Dense<i64>{1, 2}),
-                                                     left.as<Growing>(), right.as<Growing>());
+        auto choice = hgraph::wire<SelectCollection<Growing>>(
+            wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<Growing>(), right.as<Growing>());
         auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<Growing>());
         hgraph::wire<ObservePositions>(wiring, copy);
     });
@@ -214,6 +217,61 @@ std::vector<list<i64>> switch_positions(const Dense<i64>& ticks) {
 TEST_CASE("a forwarded growing list samples every window on rebind (TYPE-11, CTRL-2, END-3)") {
     CHECK(switch_positions(Dense<i64>{20, 40, 50}) == std::vector<list<i64>>{{10}, {20, 40}, {20, 40, 50}});
     CHECK(switch_positions(Dense<i64>{20, 0, 50}) == std::vector<list<i64>>{{10}, {}, {50}});
+}
+
+using TimedRows = hgraph::TSD<i64, hgraph::TSL<hgraph::TSWDuration<i64, 2, 0>, 2>>;
+
+struct TimedRowTicks {
+    static constexpr auto name = "test::timed_row_ticks";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<TimedRows> out) {
+        if (tick.value() == 0) {
+            // Keep the first key with no valid row. The second row
+            // remains live with a gap where its old window was.
+            static_cast<void>(out[1]);
+            out[2][1].push(i64{9});
+        } else {
+            out[1][0].push(tick.value());
+            out[2][0].push(tick.value());
+        }
+    }
+};
+
+std::vector<hglrt::datetime> row_ticks;
+
+struct ObserveTimedRows {
+    static constexpr auto name = "test::observe_timed_rows";
+
+    static void eval(hgraph::In<"rows", TimedRows> rows, hgraph::DateTime now) {
+        row_ticks.push_back(now);
+        REQUIRE(rows.contains(1));
+        REQUIRE(rows.contains(2));
+        if (now == hglrt_test::start) {
+            CHECK(rows[1][0].valid());
+            CHECK(rows[2][0].valid());
+        } else {
+            CHECK_FALSE(rows[1].valid());
+            CHECK_FALSE(rows[2][0].valid());
+            CHECK(rows[1][0].empty());
+            CHECK(rows[2][0].empty());
+            CHECK(rows[2][1].valid());
+        }
+    }
+};
+
+TEST_CASE("a sampled gap drops the old duration window and its expiry (CTRL-2, END-4, END-9, MAP-10)") {
+    using namespace std::chrono_literals;
+    using hglrt_test::start;
+    row_ticks.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto left = hgraph::wire<TimedRowTicks>(wiring, replayed(wiring, Dense<i64>{10}));
+        auto right = hgraph::wire<TimedRowTicks>(wiring, replayed(wiring, Dense<i64>{std::nullopt, 0}));
+        auto choice = hgraph::wire<SelectCollection<TimedRows>>(
+            wiring, replayed(wiring, Dense<i64>{1, 2}), left.as<TimedRows>(), right.as<TimedRows>());
+        auto copy = hglrt::keyed_map_child_result<true>(wiring, choice.as<TimedRows>());
+        hgraph::wire<ObserveTimedRows>(wiring, copy);
+    });
+    CHECK(row_ticks == std::vector<hglrt::datetime>{start, start + 1us, start + 4us});
 }
 
 using Mixed = hgraph::TSB<"Mixed", hgraph::Field<"outside", Window>, hgraph::Field<"own", Window>,
