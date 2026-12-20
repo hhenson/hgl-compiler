@@ -639,7 +639,7 @@ impl Flow<'_, '_> {
 
 fn assigned_root(place: &Expr) -> Option<LocalId> {
     match &place.kind {
-        ExprKind::Local(id) => Some(*id),
+        ExprKind::Local(id) | ExprKind::Narrowed(id) => Some(*id),
         ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => assigned_root(base),
         _ => None,
     }

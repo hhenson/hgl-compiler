@@ -717,11 +717,22 @@ impl Expr {
         self.category == ValueCategory::Connection
     }
 
+    /// The local this expression reads, narrowed by a test or not
+    /// ([`ExprKind::Local`] and [`ExprKind::Narrowed`]).
+    pub fn local_read(&self) -> Option<LocalId> {
+        match self.kind {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
+            _ => None,
+        }
+    }
+
     /// The local this expression names directly, including a read
     /// whose proof of presence waits for instance selection (ERR-12).
     pub(crate) fn named_local(&self) -> Option<LocalId> {
         match self.kind {
-            ExprKind::Local(local) | ExprKind::DeferredPresent(local) => Some(local),
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::DeferredPresent(local) => Some(local),
             _ => None,
         }
     }
@@ -806,6 +817,14 @@ pub enum ExprKind {
     /// An immutable graph binding read where a null test proved its
     /// presence, before the instance has determined its ordinary type (ERR-12).
     DeferredPresent(LocalId),
+    /// A read of an immutable nullable binding after a test proved it not
+    /// null, as its payload: the read has the payload's type and the
+    /// local's declared type is the `T?` (ERR-12: "An immutable nullable
+    /// parameter or local may be tested directly against null"). A
+    /// transpiler takes the payload from the optional the local holds
+    /// where it reads this, and compares no types to find that out. In
+    /// every other way it is a read of the local, as [`ExprKind::Local`].
+    Narrowed(LocalId),
     /// The endpoint of a temporal input, or of `out`, where a native
     /// value function takes the endpoint and not its payload: the
     /// argument of an `endpoint<T>` parameter (TIME-9). The payload is
@@ -2103,6 +2122,7 @@ impl Expr {
             | ExprKind::Constant { .. }
             | ExprKind::Endpoint { .. }
             | ExprKind::Local(_)
+            | ExprKind::Narrowed(_)
             | ExprKind::PackEntry { .. }
             | ExprKind::DeferredPackRead
             | ExprKind::DeferredPackKeyLoop
@@ -2277,6 +2297,7 @@ impl Expr {
             | ExprKind::Constant { .. }
             | ExprKind::Endpoint { .. }
             | ExprKind::Local(_)
+            | ExprKind::Narrowed(_)
             | ExprKind::PackEntry { .. }
             | ExprKind::DeferredPackRead
             | ExprKind::DeferredPackKeyLoop
@@ -2479,9 +2500,10 @@ pub fn remap_locals(statements: &mut [Stmt], slots: &[LocalId]) {
             _ => {}
         },
         NodeMut::Expression(expression) => match &mut expression.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) | ExprKind::BoundChild(local) => {
-                change(local)
-            }
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::EndpointOf(local)
+            | ExprKind::BoundChild(local) => change(local),
             ExprKind::PackEntry { pack, .. } => change(pack),
             ExprKind::ListComprehension { names, .. } => names.iter_mut().for_each(change),
             ExprKind::Endpoint {

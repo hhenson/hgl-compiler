@@ -642,23 +642,26 @@ impl Family for Structs {
         value: &Expr,
     ) -> Option<String> {
         let hook = matches!(emitter.kind(), Some(Kind::Hook(_) | Kind::Lifted));
-        match &value.kind {
-            // TYPE-9: an atomic struct's input holds the whole struct, which
-            // the analyser types its read as.
-            ExprKind::Local(local) if hook && emitter.role(*local) == Role::Input => {
-                let declared = &scope.body.locals[*local];
-                let Type::Atomic(payload) = &declared.ty else {
-                    return None;
-                };
-                if **payload != value.ty {
-                    return None;
-                }
-                let declared = declared.ty.clone();
-                let view = scope.local(*local);
-                scope.read = true;
-                scope.acted = true;
-                Some(emitter.temporal_read(&declared, &view, value.at))
+        // TYPE-9: an atomic struct's input holds the whole struct, which
+        // the analyser types its read as.
+        if let Some(local) = value.local_read()
+            && hook
+            && emitter.role(local) == Role::Input
+        {
+            let declared = &scope.body.locals[local];
+            let Type::Atomic(payload) = &declared.ty else {
+                return None;
+            };
+            if **payload != value.ty {
+                return None;
             }
+            let declared = declared.ty.clone();
+            let view = scope.local(local);
+            scope.read = true;
+            scope.acted = true;
+            return Some(emitter.temporal_read(&declared, &view, value.at));
+        }
+        match &value.kind {
             // TIME-1: "In a hook, a read of a child's value ... requires
             // that child's admission", which the analyser has proved; it
             // is read as the child's own form reads it.
@@ -803,8 +806,7 @@ fn fixed_list_field_root(mut value: &Expr) -> Option<usize> {
                 value = base;
             }
             ExprKind::Field { base, .. } => value = base,
-            ExprKind::Local(root) if crosses_field => return Some(*root),
-            _ => return None,
+            _ => return value.local_read().filter(|_| crosses_field),
         }
     }
 }
@@ -815,11 +817,11 @@ fn fixed_list_field_root(mut value: &Expr) -> Option<usize> {
 /// whether it is `out` or a part of it. `None` for anything else: a
 /// child of another collection is its own family's.
 fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(String, bool)> {
+    if let Some(local) = value.local_read() {
+        let view = emitter.view(&scope.body.locals, local)?;
+        return Some((view, emitter.role(local) == Role::Out));
+    }
     match &value.kind {
-        ExprKind::Local(local) => {
-            let view = emitter.view(&scope.body.locals, *local)?;
-            Some((view, emitter.role(*local) == Role::Out))
-        }
         ExprKind::Field { base, member } => {
             let base_type = whole_type(emitter, scope, base)?;
             if !matches!(form(emitter, &base_type)?, Form::Struct(_)) {
@@ -852,9 +854,9 @@ fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(Str
 /// The type of the endpoint `value` is, where it names one: an input's
 /// declared type, the node's result for `out`, and a child's own.
 fn whole_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
-    match &value.kind {
-        ExprKind::Local(local) => endpoint_type(emitter, &scope.body.locals, *local),
-        _ => Some(value.ty.clone()),
+    match value.local_read() {
+        Some(local) => endpoint_type(emitter, &scope.body.locals, local),
+        None => Some(value.ty.clone()),
     }
 }
 

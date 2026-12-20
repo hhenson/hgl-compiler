@@ -353,9 +353,7 @@ fn nullable_tuple(ty: &Type) -> bool {
 
 /// The parameter position where `value` names a nullable temporal input.
 fn nullable_input(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<LocalId> {
-    let ExprKind::Local(local) = value.kind else {
-        return None;
-    };
+    let local = value.local_read()?;
     if emitter.role(local) != Role::Input {
         return None;
     }
@@ -456,23 +454,23 @@ impl Family for Nullables {
         scope: &mut Scope<'_>,
         value: &Expr,
     ) -> Option<String> {
-        match &value.kind {
-            // ERR-12: "a binding a test has proved is not null is read as
-            // its payload's type there": a nullable input so read is its
-            // payload, which the test has proved is there.
-            ExprKind::Local(_) => {
-                let local = nullable_input(emitter, scope, value)?;
-                if matches!(value.ty, Type::Nullable(_)) {
-                    return None;
-                }
-                let view = scope.local(local);
-                scope.read = true;
-                scope.acted = true;
-                Some(format!(
-                    "::{}::nullable_payload({view})",
-                    runtime::NAMESPACE
-                ))
+        // ERR-12: "a binding a test has proved is not null is read as
+        // its payload's type there": a nullable input so read is its
+        // payload, which the test has proved is there.
+        if value.local_read().is_some() {
+            let local = nullable_input(emitter, scope, value)?;
+            if matches!(value.ty, Type::Nullable(_)) {
+                return None;
             }
+            let view = scope.local(local);
+            scope.read = true;
+            scope.acted = true;
+            return Some(format!(
+                "::{}::nullable_payload({view})",
+                runtime::NAMESPACE
+            ));
+        }
+        match &value.kind {
             // ERR-12: a test of a nullable input against `null` reads its
             // payload, and asks whether it holds a value.
             ExprKind::Binary { .. } => {

@@ -3732,7 +3732,7 @@ fn graph_instances_keep_presence_before_testing_a_result_tag() {
     };
     assert_eq!(value.ty.to_string(), "i64");
     assert_eq!(result.ty.to_string(), "result<i64, error>");
-    let ExprKind::Local(binding) = result.kind else {
+    let ExprKind::Narrowed(binding) = result.kind else {
         panic!("the result is the same binding refined by its null test");
     };
     assert_eq!(
@@ -5630,4 +5630,36 @@ fn an_instance_of_a_generic_source_decides_each_yield_again() {
     assert_eq!(yields("numbers"), [Whole, Whole]);
     assert_eq!(yields("empty"), [Whole]);
     assert_eq!(yields("maybe"), [Delta]);
+}
+
+/// ERR-12, GEN-5: a read a null test proved not null is `Narrowed` where
+/// the instance's local is a `T?` of the read's `T`. A `V?` of a `V` that
+/// is itself `i64?` is `i64?`, the test narrows nothing there, and the read
+/// is the local's.
+#[test]
+fn an_instance_where_a_nullable_collapses_narrows_no_read() {
+    let checked = module(concat!(
+        "fn first<V>(zero: V?) -> V? {\n",
+        "    if zero != null { return zero }\n",
+        "    return null\n",
+        "}\n",
+        "fn plain() -> i64? => first(1)\n",
+        "fn collapsed() -> i64? => first<i64?>(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let reads = |caller: &str| -> Vec<&'static str> {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let mut found = Vec::new();
+        walk_statements(
+            &instance.statements,
+            &mut |expression: &Expr| match expression.kind {
+                ExprKind::Narrowed(_) => found.push("narrowed"),
+                ExprKind::Local(_) => found.push("local"),
+                _ => {}
+            },
+        );
+        found
+    };
+    assert_eq!(reads("plain"), ["local", "narrowed"]);
+    assert_eq!(reads("collapsed"), ["local", "local"]);
 }

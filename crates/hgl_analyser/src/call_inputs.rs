@@ -634,7 +634,10 @@ pub fn may_fail(value: &Expr) -> bool {
         // LEX-12: a literal that names a zone is checked by the run's
         // provider where it is evaluated.
         ExprKind::Literal(Value::Temporal(temporal)) => temporal.zone.is_some(),
-        ExprKind::Literal(_) | ExprKind::Local(_) | ExprKind::EnumMember { .. } => false,
+        ExprKind::Literal(_)
+        | ExprKind::Local(_)
+        | ExprKind::Narrowed(_)
+        | ExprKind::EnumMember { .. } => false,
         ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(may_fail),
         ExprKind::Pairs(entries) => entries
             .iter()
