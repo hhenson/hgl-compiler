@@ -1,0 +1,121 @@
+module demo.mapped_windows
+
+# TYPE-11, END-3, MAP-10. Observe the live dictionary before selecting a key.
+# A null cell means the dictionary ticked with no arrival. A gap is silence.
+
+fn outer(member: i64, w: rolling_window<i64, 3>) -> rolling_window<i64, 3> => w
+
+fn collect(x: i64) -> rolling_window<i64, 3> {
+    when { return x }
+}
+
+fn record_update(d: dict<i64, rolling_window<i64, 3>>) -> i64? {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return item }
+        return null
+    }
+}
+
+fn holds(d: dict<i64, rolling_window<i64, 3>>) -> bool {
+    when modified(d) { return valid(d[1]) }
+}
+
+fn held(d: dict<i64, rolling_window<i64, 3>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[1]) { return d[1] }
+    }
+}
+
+fn read_delta(w: rolling_window<i64, 3>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn parent(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> i64? => record_update(map(outer, members, w))
+
+fn parent_holds(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> bool => holds(map(outer, members, w))
+
+fn parent_held(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> list<i64> => held(map(outer, members, w))
+
+fn direct(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> i64? => read_delta(map(outer, members, w)[1])
+
+fn fresh(ticks: dict<i64, i64>) -> i64? => record_update(map(collect, ticks))
+
+fn fresh_direct(ticks: dict<i64, i64>) -> i64? => read_delta(map(collect, ticks)[1])
+
+# A child that returns a window from outside: a sample.
+test join_coincident {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [null, _, _, null, 5]
+}
+
+test join_quiet {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, _, 4]) == [null, _, _, null, 4]
+}
+
+test join_first_value {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [_, _, _, 4, 5]) == [null, _, _, null, 5]
+}
+
+test join_in_first_cycle {
+    assert eval parent(members: [{1: 7}, _, _], w: [1, 2, 3]) == [null, 2, 3]
+}
+
+test join_holds_key {
+    assert eval parent_holds(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [false, _, _, true, true]
+}
+
+test join_holds_values {
+    assert eval parent_held(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [_, _, _, [2, 3, 4], [3, 4, 5]]
+}
+
+test join_read_by_key {
+    assert eval direct(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [_, _, _, null, 5]
+}
+
+test join_read_by_key_in_first_cycle {
+    assert eval direct(members: [{1: 7}, _, _], w: [1, 2, 3]) == [null, 2, 3]
+}
+
+# A child already there when the outside window takes its first value: an arrival.
+test window_starts_after_child {
+    assert eval parent(members: [{1: 7}, _, _], w: [_, 2, 3]) == [null, 2, 3]
+}
+
+test window_starts_after_late_child {
+    assert eval parent(members: [{:}, {1: 7}, _, _], w: [_, _, 4, 5]) == [null, _, 4, 5]
+}
+
+# A child that makes its own window: its arrival is the entry's delta.
+test fresh_child {
+    assert eval fresh(ticks: [{:}, _, {1: 4}, {1: 5}]) == [null, _, 4, 5]
+}
+
+test fresh_child_in_first_cycle {
+    assert eval fresh(ticks: [{1: 4}, {1: 5}]) == [4, 5]
+}
+
+# A reader that selects that entry as it appears: a sample.
+test fresh_child_read_by_key {
+    assert eval fresh_direct(ticks: [{:}, _, {1: 4}, {1: 5}]) == [_, _, null, 5]
+}
+
+test fresh_child_read_by_key_in_first_cycle {
+    assert eval fresh_direct(ticks: [{1: 4}, {1: 5}]) == [null, 5]
+}
+
+# TYPE-16, END-3. The inner dictionary carries the child's own arrival.
+fn book(x: i64) -> dict<i64, rolling_window<i64, 3>> {
+    when { return delta<dict<i64, rolling_window<i64, 3>>>(updated: {2: x}) }
+}
+
+fn nested(d: dict<i64, dict<i64, rolling_window<i64, 3>>>) -> dict<i64, i64> {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return item.updated }
+        return {:}
+    }
+}
+
+fn books(ticks: dict<i64, i64>) -> dict<i64, i64> => nested(map(book, ticks))
+
+test nested_entry {
+    assert eval books(ticks: [{:}, _, {1: 4}, {1: 5}]) == [{:}, _, {2: 4}, {2: 5}]
+}

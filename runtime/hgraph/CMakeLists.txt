@@ -353,6 +353,7 @@ if(BUILD_TESTING)
         tests/host_tests.cpp
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
+        tests/mapped_window_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp

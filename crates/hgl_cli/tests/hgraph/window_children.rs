@@ -42,3 +42,31 @@ fn temporal_window_children_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TYPE-11, END-3 and MAP-10. A mapped window's sample and first arrival
+/// give different dictionary deltas, including in the first cycle.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn mapped_windows_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("mapped-windows");
+    let file = write(
+        &root,
+        "mapped_windows.hgl",
+        include_str!("../fixtures/demo.mapped_windows.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("executable cases: 15 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}
