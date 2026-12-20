@@ -1925,9 +1925,6 @@ impl<'a> Typer<'a> {
             let Some((module, declaration, _)) = *callable else {
                 return false;
             };
-            if !generic_body {
-                return false;
-            }
             let mut evidence = Vec::new();
             for (index, generic) in generics.iter().enumerate() {
                 if !matches!(generic.kind, GenericKind::Pack { .. }) {
@@ -2074,8 +2071,10 @@ impl<'a> Typer<'a> {
                 // TYPE-7, TYPE-14, GEN-10b: a leaf can take its place
                 // from a pack or a witness in it. An empty collection
                 // still needs its EXPR-9 report if no input can help.
+                // Only a generic graph has an instance to replay it (GEN-7).
                 let depends_on_instance = depends_on_instance
                     || self.modes.graph
+                        && generic_body
                         && assigned.forwarded.is_none()
                         && !traced
                         && !whole(&slot.ty)

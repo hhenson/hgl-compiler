@@ -4575,6 +4575,114 @@ fn late_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
     ))
 }
 
+/// GEN-13: the tuple pack is already known when a contextual null
+/// waits for the same type as the fallback.
+fn pack_with_default(chosen: &str, call: &str) -> Checked {
+    late(&format!(
+        "const fn with_default<U, const fallback: U = 0, ...Ps>(tag: tuple<...Ps>, a: U, b: U?) -> U => fallback\n\
+         fn wrapper<T>(const input: T) -> bool {{\n\
+             let chosen = if predicate(input) {{ {chosen} }}\n\
+             let copied = {call}\n\
+             return true\n\
+         }}\n\
+         fn run_it() -> bool => wrapper(1)\n"
+    ))
+}
+
+/// GEN-13: a contextual argument cannot hide an invalid default.
+#[test]
+fn settled_pack_checks_a_dependent_default_beside_null() {
+    let checked = pack_with_default("\"x\"", "with_default((1,), chosen, null)");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:11:24 type/type.mismatch GEN-13"],
+        "{}",
+        checked.report
+    );
+    assert!(checked.report.contains("leaves `fallback` to its default"));
+}
+
+/// GEN-13, EXPR-5: the default must become a constant of the settled type.
+#[test]
+fn settled_pack_reads_the_dependent_default_as_a_float() {
+    let checked = pack_with_default("2.5", "with_default((1,), chosen, null)");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    let [Argument::Type(ty), Argument::Constant(fallback), _] = arguments.as_slice() else {
+        panic!("expected the settled call, got {arguments:?}");
+    };
+    assert_eq!(ty.to_string(), "f64");
+    assert!(
+        matches!(fallback.value, ConstantValue::Float(0.0)),
+        "{fallback:?}"
+    );
+}
+
+/// GEN-13: a written value must not be replaced by the omitted default.
+#[test]
+fn settled_pack_keeps_a_written_fallback_beside_null() {
+    let checked = pack_with_default("2.5", "with_default((1,), chosen, null, fallback: 3.5)");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(3.5))),
+        "{arguments:?}"
+    );
+}
+
+/// GEN-2d, GEN-13: checking the fallback again must preserve the
+/// length inferred from the list, even though N also has a default.
+#[test]
+fn settled_pack_keeps_inferred_values_when_rechecking_a_default() {
+    let checked = late(concat!(
+        "const fn f<U, const fallback: U = 0, const N: i64 = 3, ...Ps>(tag: tuple<...Ps>, a: U, pair: list<i64, N>, b: U?) -> U => fallback\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 2.5 }\n",
+        "    let copied = f((1,), chosen, pair, null)\n",
+        "    return true\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[2], Argument::Constant(c) if matches!(c.value, ConstantValue::Int(2))),
+        "{arguments:?}"
+    );
+}
+
+/// GEN-7, GEN-10, TYPE-14: a non-generic graph has no instance
+/// that could replay the null beside the named value pack.
+#[test]
+fn settled_pack_retains_no_context_in_a_non_generic_graph() {
+    let checked = module(concat!(
+        "const fn f<...Ps>(tag: tuple<...Ps>?, xs: ...{Ps}) -> bool => true\n",
+        "fn run_it() -> bool => f(null, item: 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let mut calls = 0;
+    walk_statements(&body(&checked, "run_it").statements, &mut |value| {
+        if let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    contextual,
+                    type_packs,
+                    ..
+                },
+            ..
+        } = &value.kind
+            && !type_packs.is_empty()
+        {
+            assert!(contextual.is_empty(), "{contextual:?}");
+            calls += 1;
+        }
+    });
+    assert_eq!(calls, 1);
+}
+
 /// FN-8, TYPE-14: contextual entries take the individual types of a
 /// shared pack, whether the entire tuple or just one member settles late.
 #[test]

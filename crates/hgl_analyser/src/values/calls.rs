@@ -2467,19 +2467,21 @@ impl<'a> Typer<'a> {
             .zip(&found)
             .filter_map(|(generic, found)| found.is_none().then_some(generic.at))
             .collect();
-        // GEN-13: a dependent value needs a contextual reading once its
-        // type settles. A pending pack already left its fallbacks open.
-        // For a scalar call recover only defaults whose omission is proven.
+        // GEN-13: a contextual input can wait even when the pack was
+        // known and its dependent defaults are still provisional. Check
+        // omission for those values. Slots left open by wait_for_pack
+        // are handled by complete_pack_bindings below.
         let dependent: Vec<_> = signature
             .generics
             .iter()
             .enumerate()
             .filter_map(|(index, generic)| {
-                matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &unfound))
-                    .then_some(index)
+                (found[index].is_some()
+                    && matches!(&generic.kind, GenericKind::Value(ty) if mentions(ty, &unfound)))
+                .then_some(index)
             })
             .collect();
-        let defaults = if pending || dependent.is_empty() {
+        let default_site = if dependent.is_empty() {
             None
         } else {
             let Some((name, defaulted)) =
@@ -2490,7 +2492,7 @@ impl<'a> Typer<'a> {
             if !dependent.iter().all(|index| defaulted.contains(index)) {
                 return false;
             }
-            Some((name, defaulted))
+            Some(name)
         };
         let mut packs = type_packs.clone();
         if !self.settle_inputs(
@@ -2552,8 +2554,10 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
-        if let Some((name, defaulted)) = defaults {
-            for index in dependent {
+        if let Some(name) = default_site {
+            // GEN-2d: another omitted parameter may already have been
+            // inferred. Only revisit the dependent defaults.
+            for &index in &dependent {
                 found[index] = None;
             }
             let before = self.results.diagnostics.len();
@@ -2561,7 +2565,7 @@ impl<'a> Typer<'a> {
                 &name,
                 declared,
                 &signature.generics,
-                (&[], &defaulted),
+                (&[], &dependent),
                 &mut found,
             );
             if self.results.diagnostics.len() != before {
