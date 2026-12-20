@@ -4,7 +4,7 @@
 //! ([`super`]).
 
 use crate::body::TokenSite;
-use crate::body::terms::{CollectionMode, Predicate};
+use crate::body::terms::{CollectionMode, Predicate, Term};
 use crate::values::{SourceUse, operands::ungrouped};
 use hgl_diagnostics::{Category, Location, Severity};
 
@@ -40,7 +40,11 @@ enum CallbackOrder {
 
 /// GEN-13: substitute known generics into a value parameter's declared
 /// type. An unresolved parameter leaves its place unknown.
-fn generic_value_place(pattern: &Type, own: &[Location], found: &[Option<Argument>]) -> Type {
+pub(super) fn generic_value_place(
+    pattern: &Type,
+    own: &[Location],
+    found: &[Option<Argument>],
+) -> Type {
     let unknown = Argument::Type(Type::Unknown);
     let map: Vec<_> = own
         .iter()
@@ -1199,6 +1203,99 @@ impl<'a> Typer<'a> {
         argument
     }
 
+    /// GEN-12, GEN-13: a written value can supply a type the other
+    /// inputs left open. In `pick(null, fallback: 1)`, the fallback
+    /// gives the null its place. Read in declaration order, before
+    /// fitting ordinary arguments to their places.
+    fn infer_written_values(
+        &mut self,
+        places: &Places,
+        late: &std::collections::HashSet<Location>,
+        found: &mut [Option<Argument>],
+    ) {
+        let generics = places.generics;
+        let mut ordered: Vec<&(usize, SourceUse)> = places.values.iter().collect();
+        ordered.sort_by_key(|(index, _)| *index);
+        for (index, node) in ordered {
+            let GenericKind::Value(pattern) = &generics[*index].kind else {
+                continue;
+            };
+            let unfound: Vec<Location> = generics
+                .iter()
+                .zip(found.iter())
+                .filter(|(_, found)| found.is_none())
+                .map(|(generic, _)| generic.at)
+                .collect();
+            if !mentions(pattern, &unfound) {
+                continue;
+            }
+            // GEN-10b, GEN-13: a literal cannot settle its own place
+            // ahead of a witness in an unfinished pack.
+            if self.modes.graph
+                && !self.env.signature.generics.is_empty()
+                && let Some((module, declaration, _)) = places.callable
+            {
+                let evidence: Vec<_> = generics
+                    .iter()
+                    .zip(found.iter())
+                    .filter_map(|(generic, binding)| {
+                        (matches!(generic.kind, GenericKind::Pack { .. })
+                            && (late.contains(&generic.at)
+                                || matches!(binding, Some(Argument::Type(ty)) if !whole(ty))))
+                        .then_some(generic.at)
+                    })
+                    .collect();
+                let program = self.env.program;
+                let missing: Vec<_> = generics
+                    .iter()
+                    .zip(&places.defaults)
+                    .filter_map(|(generic, default)| {
+                        (default.is_none() && unfound.contains(&generic.at)).then_some(generic.at)
+                    })
+                    .collect();
+                if !evidence.is_empty()
+                    && (takes_its_type(node)
+                        || pack_can_bind(
+                            program,
+                            &program.modules[module].declarations[declaration],
+                            pattern,
+                            &missing,
+                            &evidence,
+                        ))
+                {
+                    // An implied member has a name, but no enum yet.
+                    // Do not propagate that tentative value through
+                    // source equalities before the instance fits it.
+                    if let Some(Argument::Constant(constant)) = &mut found[*index] {
+                        constant.value = ConstantValue::Unevaluated;
+                    }
+                    continue;
+                }
+            }
+            if takes_its_type(node) || !self.may_reread() {
+                continue;
+            }
+            if self
+                .env
+                .program
+                .is_field_name_argument(node.owner, node.used)
+            {
+                // A bare value generic can have type-position syntax. Read
+                // its constant type in the field pass that supplies it.
+                if let Ok(value) = self.typed_value(node.view(), None)
+                    && let Some(ty) = value.ty()
+                {
+                    infer(pattern, ty, generics, found);
+                }
+                continue;
+            }
+            let mark = self.mark();
+            let value = self.read_source(node, Some(&Type::Unknown));
+            infer(pattern, &value.ty, generics, found);
+            self.take_back(mark, false);
+        }
+    }
+
     /// Reads the arguments of a call into places whose types name
     /// generic parameters, finding what those stand for from the values
     /// given (GEN-2). `found` is what is known of each parameter
@@ -1226,7 +1323,7 @@ impl<'a> Typer<'a> {
             generics,
             settled,
             aside,
-            values: named,
+            values: _,
             written_pack,
             result_fallback,
             defaults,
@@ -1580,47 +1677,7 @@ impl<'a> Typer<'a> {
             }
         }
         self.signal_fields(signal_fields);
-        // GEN-13: a generic value parameter's type may name a type
-        // parameter, the `T` of `<T, const fallback: T>`. What the call
-        // gives it says what that is where the places have not, in the
-        // order declared (GEN-12), and before any argument is held to
-        // its place: the `null` of `pick(null, fallback: 1)` is then
-        // given to an `i64`. The value is read again, and held to its
-        // own type, once every parameter is found.
-        let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
-        ordered.sort_by_key(|(index, _)| *index);
-        for (index, node) in ordered {
-            let GenericKind::Value(pattern) = &generics[*index].kind else {
-                continue;
-            };
-            let unfound: Vec<Location> = generics
-                .iter()
-                .zip(&found)
-                .filter(|(_, found)| found.is_none())
-                .map(|(generic, _)| generic.at)
-                .collect();
-            if takes_its_type(node) || !mentions(pattern, &unfound) || !self.may_reread() {
-                continue;
-            }
-            if self
-                .env
-                .program
-                .is_field_name_argument(node.owner, node.used)
-            {
-                // A bare value generic can have type-position syntax. Read
-                // its constant type in the field pass that supplies it.
-                if let Ok(value) = self.typed_value(node.view(), None)
-                    && let Some(ty) = value.ty()
-                {
-                    infer(pattern, ty, generics, &mut found);
-                }
-                continue;
-            }
-            let mark = self.mark();
-            let value = self.read_source(node, Some(&Type::Unknown));
-            infer(pattern, &value.ty, generics, &mut found);
-            self.take_back(mark, false);
-        }
+        self.infer_written_values(places, &late, &mut found);
         // FN-17: a later ordinary argument can supply a callback's
         // input types. Once they are known the callback can supply its
         // remaining types before the call takes any defaults (GEN-2).
@@ -1932,7 +1989,7 @@ impl<'a> Typer<'a> {
         // unfinished members. Values are collected after this pass.
         // They can supply a pack to a sibling parameter, but cannot
         // give another entry in the same value pack its type (GEN-8).
-        let generic_body = !self.env.signature.generics.is_empty();
+        let generic_body = self.modes.graph && !self.env.signature.generics.is_empty();
         let program = self.env.program;
         let pack_supplies_context = |pattern: &Type, value_pack: Option<usize>| {
             let Some((module, declaration, _)) = *callable else {
@@ -2057,6 +2114,20 @@ impl<'a> Typer<'a> {
                     }
                     (None, _) => resolved_type(pattern),
                 };
+                // ERR-2, GEN-10: retain the selected payload even if a
+                // missing pack prevents projecting the complete result.
+                let ty = if generic_body
+                    && matches!(ty, Type::Unknown)
+                    && let Type::Result { value, error } = pattern
+                    && has_tuple_equation(pattern, generics)
+                {
+                    Type::Result {
+                        value: Box::new(resolved_type(value)),
+                        error: Box::new(resolved_type(error)),
+                    }
+                } else {
+                    ty
+                };
                 let slot = Slot { ty, ..slots[index] };
                 // EXPR-9, ERR-2 and FN-17: a contextual expression or
                 // anonymous callback may need the slot another argument
@@ -2073,6 +2144,11 @@ impl<'a> Typer<'a> {
                         let needs_place = match takes {
                             Takes::Parameters => {
                                 needs_argument_place(node)
+                                    || generic_body
+                                        && generics
+                                            .iter()
+                                            .any(|g| matches!(g.kind, GenericKind::Pack { .. }))
+                                        && contains_contextual_leaf(program, node)
                                     || matches!(slot.ty, Type::Function(_))
                                         && node.ungrouped().lambda()
                             }
@@ -2087,8 +2163,7 @@ impl<'a> Typer<'a> {
                 // still needs its EXPR-9 report if no input can help.
                 // Only a generic graph has an instance to replay it (GEN-7).
                 let depends_on_instance = depends_on_instance
-                    || self.modes.graph
-                        && generic_body
+                    || generic_body
                         && assigned.forwarded.is_none()
                         && !traced
                         && !whole(&slot.ty)
@@ -2464,13 +2539,14 @@ fn pack_can_bind(
         for term in &conjuncts {
             let any = term.quantifier() == Some(CollectionMode::Any);
             let relation = if any {
-                let Some((_, pack)) = term
+                let Some((callee, pack)) = term
                     .iteration_domain()
                     .and_then(super::requirements::pack_view)
                 else {
                     continue;
                 };
-                if !matches!(program.binding_of(pack.owner, pack.used),
+                if program.binding_of(callee.owner, callee.used).is_some()
+                    || !matches!(program.binding_of(pack.owner, pack.used),
                     Some(Binding::Local { at, .. }) if evidence.contains(at))
                 {
                     continue;
@@ -2485,20 +2561,36 @@ fn pack_can_bind(
             let Some((left, right)) = relation.predicate_pair() else {
                 continue;
             };
+            // GEN-3c.3: bare value operands have no written type. A
+            // value equality can connect two existential patterns.
+            let reads_operand = |operand: &SourceUse, locations: &[Location]| {
+                if let Some(written) = program.written_of(operand.owner, operand.used) {
+                    mentions(&written.ty, locations)
+                } else {
+                    !any && matches!(operand.term(), Term::Ref(_))
+                        && operand
+                            .generic_reads(program)
+                            .any(|at| locations.contains(&at))
+                }
+            };
             let alternatives = match relation.predicate() {
                 Some(Predicate::Equal) => vec![right],
-                Some(Predicate::Membership) if any && right.constraint_set() => {
+                // GEN-10b: only the alternatives can bind. The subject
+                // has to be known before membership can be tested.
+                Some(Predicate::Membership)
+                    if any
+                        && right.constraint_set()
+                        && !unfound
+                            .iter()
+                            .any(|at| !reachable.contains(at) && reads_operand(&left, &[*at])) =>
+                {
                     right.parts().collect()
                 }
                 _ => continue,
             };
             for right in alternatives {
                 let reads = |locations: &[Location]| {
-                    [&left, &right].iter().any(|operand| {
-                        program
-                            .written_of(operand.owner, operand.used)
-                            .is_some_and(|written| mentions(&written.ty, locations))
-                    })
+                    reads_operand(&left, locations) || reads_operand(&right, locations)
                 };
                 if !any && !reads(&reachable) {
                     continue;
@@ -2835,7 +2927,7 @@ fn types_of(arguments: &[Argument]) -> Option<Vec<Type>> {
 /// The position among `generics` of the type pack an element of a tuple
 /// or of a struct's arguments expands: `...Ts`, held as the pack's
 /// parameter, or a pattern's, `...list<Ts>` (GEN-10, GEN-30).
-fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+pub(super) fn expanded_pack(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
     let index = match ty {
         Type::Expansion { pack, .. } => generics.iter().position(|generic| generic.at == *pack),
         _ => bare_parameter(ty, generics),
@@ -2897,10 +2989,12 @@ pub(super) fn has_tuple_equation(ty: &Type, generics: &[GenericParameter]) -> bo
         Type::Tuple(elements) => elements.iter().any(|element| {
             expanded_pack(element, generics).is_some() || has_tuple_equation(element, generics)
         }),
-        Type::List { element, .. } | Type::Nullable(element) => {
+        Type::List { element, .. } | Type::Nullable(element) | Type::Set(element) => {
             has_tuple_equation(element, generics)
         }
-        Type::Dict { value, .. } => has_tuple_equation(value, generics),
+        Type::Dict { key, value } | Type::Result { value, error: key } => {
+            has_tuple_equation(key, generics) || has_tuple_equation(value, generics)
+        }
         _ => false,
     }
 }

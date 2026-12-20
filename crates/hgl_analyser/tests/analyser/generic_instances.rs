@@ -5129,6 +5129,256 @@ fn settled_pack_fits_a_contextual_tuple_before_a_whole_tuple() {
     );
 }
 
+/// GEN-2, TYPE-5, ERR-2 and EXPR-9: a contextual aggregate can
+/// supply a generic through its fields, keys, or selected payload.
+#[test]
+fn settled_pack_infers_from_contextual_children() {
+    for (ty, value) in [
+        (
+            "Pair<U, tuple<...Ps>?>",
+            "Pair(first: chosen, second: null)",
+        ),
+        ("dict<U, tuple<...Ps>?>", "[chosen: null]"),
+        ("result<U, tuple<...Ps>>", "ok(chosen)"),
+        ("set<tuple<U, tuple<...Ps>?>>", "{(chosen, null),}"),
+    ] {
+        let declaration = format!(
+            "struct Pair<A, B> {{ first: A\nsecond: B }}\nconst fn f<U, ...Ps>(tag: tuple<...Ps>, extra: {ty}) -> bool requires U == str => true"
+        );
+        let call = format!("f((chosen,), {value})");
+        let checked = late_pack_call(&declaration, "\"a\"", &call);
+        assert_eq!(checked.summary(), NONE, "{call}\n{}", checked.report);
+        let checked = late_pack_call(&declaration, "1", &call);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:24 constraint/requires.unmet GEN-3"],
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10, ERR-2 and EXPR-9: a contextual aggregate can be the
+/// only source of a late tuple.
+#[test]
+fn settled_pack_finds_a_tuple_in_the_selected_result_side() {
+    let declaration = "const fn f<...Ps>(extra: result<tuple<...Ps>, error>) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "(1,)", "f(ok(chosen))");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+    let checked = late_pack_call(declaration, "(\"x\",)", "f(ok(chosen))");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-10, EXPR-9: one dictionary value supplies the tuple for another.
+#[test]
+fn settled_pack_finds_a_tuple_in_a_dictionary_entry() {
+    let declaration = "const fn f<...Ps>(extra: dict<str, tuple<...Ps>?>) -> bool requires each T in types(Ps) { T == str } => true";
+    let checked = late_pack_call(declaration, "(1,)", "f([\"a\": chosen, \"b\": null])");
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b, GEN-10: an equation inside a contextual tuple can wait
+/// for a sibling parameter to tell it the first pack's width.
+#[test]
+fn settled_pack_revisits_a_split_inside_a_contextual_tuple() {
+    let declaration = "const fn f<...As, ...Ps>(arg: tuple<tuple<...As, ...Ps>, tuple<...Ps>?>, left: tuple<...As>) -> bool requires each T in types(Ps) { T == str } => true";
+    for (chosen, call) in [
+        ("1", "f(((1, chosen), null), (chosen,))"),
+        ("(1, 2)", "f((chosen, null), (1,))"),
+    ] {
+        let checked = late_pack_call(declaration, chosen, call);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:10:24 constraint/requires.unmet GEN-3"],
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7, GEN-2: the expression above a settled local may still be
+/// waiting for its own type on the next graph pass.
+#[test]
+fn settled_pack_waits_for_nested_graph_expressions() {
+    let declaration = "struct Boxed { value: i64 }\nconst fn f<U, ...Ps>(tag: tuple<...Ps>, extra: tuple<U, tuple<...Ps>?>) -> bool requires U == i64 => true";
+    for (chosen, expression) in [
+        ("Boxed(value: 1)", "chosen.value"),
+        ("[1]", "chosen[0]"),
+        ("1", "chosen + 1"),
+        ("1", "-chosen"),
+    ] {
+        let call = format!("f((1,), ({expression}, null))");
+        let checked = late_pack_call(declaration, chosen, &call);
+        assert_eq!(checked.summary(), NONE, "{call}\n{}", checked.report);
+    }
+}
+
+/// GEN-13, GEN-3c.3: the written constant must be fitted before y
+/// can read it through an equality or a dependent default.
+fn dependent_pack_value(generics: &str, equality: &str, chosen: &str, given: &str) -> Checked {
+    late(&format!(
+        "enum Side {{ buy, sell }}\n\
+         const fn f<U, {generics}, ...Ps>(tag: tuple<...Ps>) -> U requires any T in types(Ps) {{ T == tuple<U, i64> }}{equality} => y\n\
+         fn wrapper<T>(const input: T) -> bool {{\n\
+             let chosen = if predicate(input) {{ ({chosen}, 1) }}\n\
+             let copied = f((chosen,), x: {given})\n\
+             return true\n\
+         }}\n\
+         fn run_it() -> bool => wrapper(1)\n"
+    ))
+}
+
+/// GEN-3c.3, TYPE-7: a concrete member can bind another constant.
+#[test]
+fn settled_pack_binds_an_equality_from_a_written_member() {
+    let checked = dependent_pack_value("const x: U, const y: U", " && y == x", "Side.buy", ".buy");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[2], Argument::Constant(c) if matches!(&c.value, ConstantValue::Member(member) if member.name == "buy" && member.of.is_some())),
+        "{arguments:?}"
+    );
+}
+
+/// ERR-9, GEN-13: a bad written value is diagnosed before any missing binding.
+#[test]
+fn settled_pack_reports_the_bad_value_before_its_dependent() {
+    let checked = dependent_pack_value(
+        "const x: U, const y: U",
+        " && y == x",
+        "Side.buy",
+        "\"bad\"",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:24 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d, GEN-13: a default receives the written argument as a
+/// value of its resolved type, including a widened numeric literal.
+#[test]
+fn settled_pack_specializes_a_default_after_the_written_value() {
+    for (default, chosen, given) in [("0", "2.5", "1"), (".sell", "Side.buy", ".buy")] {
+        let generics = format!("const x: U = {default}, const y: U = x");
+        let checked = dependent_pack_value(&generics, "", chosen, given);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "run_it"));
+        let (_, _, arguments, _) = first_call(&instance);
+        let [_, Argument::Constant(x), Argument::Constant(y), _] = arguments.as_slice() else {
+            panic!("expected both constants, got {arguments:?}");
+        };
+        for constant in [x, y] {
+            match &constant.value {
+                ConstantValue::Float(1.0) if given == "1" => {}
+                ConstantValue::Member(member)
+                    if given == ".buy" && member.name == "buy" && member.of.is_some() => {}
+                _ => panic!("expected the fitted {given}, got {arguments:?}"),
+            }
+        }
+    }
+}
+
+/// GEN-2d, GEN-10b, GEN-13: a default can unlock the witness that
+/// gives a written member its type before the next equality.
+#[test]
+fn settled_pack_revisits_a_written_value_after_a_default() {
+    let checked = late(concat!(
+        "enum Side { buy, sell }\n",
+        "const fn f<U, const N: i64 = 2, const x: U, const y: U, ...Ps>(tag: tuple<...Ps>) -> U\n",
+        "    requires any T in types(Ps) { T == tuple<list<i64, N>, U> } && y == x => y\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let copied = f((chosen, (pair, Side.sell)), x: .buy)\n",
+        "    return true\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    for arg in &arguments[2..4] {
+        assert!(
+            matches!(arg, Argument::Constant(c) if matches!(&c.value, ConstantValue::Member(member) if member.name == "buy" && member.of.is_some())),
+            "{arguments:?}"
+        );
+    }
+}
+
+/// GEN-2d, GEN-13: arguments take precedence over a dependent default.
+#[test]
+fn settled_pack_preserves_a_value_inferred_from_a_struct() {
+    let checked = late(concat!(
+        "struct Hold<T, const V: T> { value: T }\n",
+        "const fn f<U, const V: U = 0, ...Ps>(a: U, b: Hold<U, V>, tag: tuple<...Ps>, c: U?) -> U => V\n",
+        "fn wrapper<T>(const input: T) -> bool {\n",
+        "    let chosen = if predicate(input) { 2.5 }\n",
+        "    let copied = f(chosen, Hold<f64, 2.5>(value: 1.0), (1,), null)\n",
+        "    return true\n",
+        "}\n",
+        "fn run_it() -> bool => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[1], Argument::Constant(c) if matches!(c.value, ConstantValue::Float(2.5))),
+        "{arguments:?}"
+    );
+}
+
+/// GEN-3c.3, GEN-10b: a value equality connects two witnesses;
+/// only the last witness supplies the type of the empty list.
+#[test]
+fn settled_pack_reaches_a_place_through_a_value_equality() {
+    let checked = late(concat!(
+        "native const fn f<U, const N: i64, const M: i64, ...Ps>(tag: tuple<...Ps>, extra: list<U>) -> bool\n",
+        "    requires any T in types(Ps) { T == list<i64, N> } && M == N\n",
+        "        && any T in types(Ps) { T == tuple<list<i64, M>, U> }\n",
+        "fn wrapper<T>(const input: T, pair: list<i64, 2>) -> bool {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    return f((chosen, pair, (pair, true)), [])\n",
+        "}\n",
+        "fn run_it(pair: list<i64, 2>) -> bool => wrapper(1, pair)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "run_it"));
+    let (_, _, arguments, _) = first_call(&instance);
+    assert!(
+        matches!(&arguments[0], Argument::Type(ty) if ty.to_string() == "bool"),
+        "{arguments:?}"
+    );
+}
+
+/// EXPR-9, GEN-10b: a membership tests its left operand, never binds it.
+#[test]
+fn settled_pack_does_not_bind_the_subject_of_membership() {
+    let checked = late_pack_call(
+        "const fn f<U, ...Ps>(tags: list<U>, xs: ...Ps) -> bool requires any T in types(Ps) { U in {i64, str} } => true",
+        "1",
+        "f([], 1)",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:10 type/sequence.context_type EXPR-9"],
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-8, TYPE-14: contextual entries take the individual types of a
 /// shared pack, whether the entire tuple or just one member settles late.
 #[test]
