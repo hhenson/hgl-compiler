@@ -49,7 +49,8 @@ analyser: partial
 hgraph: done
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
-  dependency order, coalescing same-cycle work.
+  dependency order, coalescing same-cycle work. A `rolling_window` in a feedback
+  crosses as core's `CSVC-5` says (#2012).
 
 ## TIME-3
 

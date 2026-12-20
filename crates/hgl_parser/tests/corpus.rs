@@ -39,6 +39,8 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
+const CORE_SERVICES: &str = "hgl_core/spec/services.md";
+
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
 const EXPLANATIONS_SERVICES: &str = "hgl_spec/explanations/services-and-adaptors.md";
@@ -139,6 +141,31 @@ const PENDING: &[Pending] = &[
         file: SERVICES,
         opening: "module examples.services.wire part provider",
         reason: "SVC-30: `native adaptor` syntax",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "struct Event {",
+        reason: "SVC-51: `publish` declaration syntax (#2009)",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "export publish audit(event: Event)",
+        reason: "SVC-53: `publish`, `feed`, `channel` and `adaptor` syntax (#1994, #2009)",
+    },
+    Pending {
+        file: SERVICES,
+        opening: "export publish recent(prices: rolling_window<f64, 3>)",
+        reason: "SVC-53: `publish`, `feed` and `adaptor` syntax (#1994, #2009)",
+    },
+    Pending {
+        file: CORE_SERVICES,
+        opening: "export publish recent(prices: rolling_window<f64, 3>)",
+        reason: "CSVC-5, CSVC-44, CSVC-46: `publish`, `feed` and `adaptor` syntax (#1994, #2009)",
+    },
+    Pending {
+        file: CORE_SERVICES,
+        opening: "export publish quotes(prices: rolling_window<f64, 10us>)",
+        reason: "CSVC-5: `publish`, `feed` and `adaptor` syntax (#1994, #2009)",
     },
 ];
 

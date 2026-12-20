@@ -71,6 +71,7 @@ parser: partial
 - `run` is a hard reserved word, as `eval` is, and names nothing. The contextual `without` awaits #366.
 - `switch` and `raises` are hard reserved words and remain member names under LEX-9. `case` and `default` remain contextual.
 - `expect` begins a clause only after a function's signature and its `requires` (FN-20); a function, parameter or local may be named `expect`.
+- `feed`, `subscribe`, `request`, `publish`, `channel` and `adaptor` are contextual declaration keywords (SVC-2 item 7; planned, #1994, #2009).
 
 ## LEX-11
 

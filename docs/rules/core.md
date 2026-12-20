@@ -1671,7 +1671,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Delivers a feedback publication one smallest step later and schedules that cycle.
+- Delivers a feedback publication one smallest step later and schedules that cycle. For a `rolling_window` (item 6), at its first delivery the far window is given all that the near one held, each value as having arrived one smallest step later, modified with no delta for a held value (a value arriving at the near window in the cycle before is its delta alone).
 
 ## CSVC-6
 
@@ -1894,3 +1894,33 @@ hgraph: planned
 hgraph: planned
 
 - Specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
+
+## CSVC-43
+
+hgraph: planned
+
+- Assigns each `publish` client a `requestor_id` (`CSVC-14`, `CSVC-23`) and holds no queue, bound or drop for published values; undelivered feedback values at run end are dropped.
+
+## CSVC-44
+
+hgraph: planned
+
+- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments (a `rolling_window` entry ticks with no delta on exit alone or join without arrival, the dictionary modified with no entry in its delta).
+
+## CSVC-45
+
+hgraph: planned
+
+- Gives a `publish` client an entry while its argument is valid: joining with what it holds (including on build if already valid), leaving on invalidation or removal, and keeping its `requestor_id` if it rejoins.
+
+## CSVC-46
+
+hgraph: planned
+
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+
+## CSVC-47
+
+hgraph: planned
+
+- Emits only the removal, never a tick, when an entry of a `publish`'s dictionary leaves in a cycle.
