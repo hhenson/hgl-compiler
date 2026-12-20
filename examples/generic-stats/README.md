@@ -539,6 +539,17 @@ rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
 
+To try adding a library, work in a copy of this example. The first
+command adds std to `hgl.toml` and writes `hgl.lock`. Run the second after
+a new release to raise the requirement to the newest version your
+compiler supports. These commands need repository access and their
+output depends on the available tags, so they are shown only.
+
+```console no-run
+$ hgl add std
+$ hgl update std
+```
+
 An `eval` application returning `atomic<Summary<Money>>` is left out:
 `hgl run` currently fails reading an `atomic` struct's output
 (hgl-compiler#1346).

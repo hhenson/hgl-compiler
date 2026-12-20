@@ -13,6 +13,7 @@
 //! hgl emit [roots]      program --[transpile]--> files for a target, written
 //! hgl build [roots]     program --[transpile and build]--> native artifacts
 //! hgl run [roots]       an application of the program, run on a target
+//! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
 //! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
 //! ```
 //!
@@ -34,7 +35,7 @@
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
 //! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
 //!
-//! `hgl fetch` exits with status 1 where a manifest, a library or the lock
+//! `hgl fetch`, `hgl add` and `hgl update` exit with status 1 where a manifest, a library or the lock
 //! is refused, and with status 2 where git fails, `--offline` would fetch,
 //! or no `hgl.toml` is found.
 //!
@@ -142,6 +143,10 @@ enum Command {
     /// Bring the libraries of `hgl.toml` into the cache and write
     /// `hgl.lock` beside it.
     Fetch(fetch::FetchArgs),
+    /// Add a library at the newest release this compiler supports and fetch.
+    Add(fetch::AddArgs),
+    /// Raise library releases to the newest this compiler supports and fetch.
+    Update(fetch::UpdateArgs),
     /// Test instrumentation (#1437): print the analyser's typed bodies,
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
@@ -553,7 +558,9 @@ fn main() -> ExitCode {
                 arguments.target.driver().run(&request)
             })
         }
-        Command::Fetch(arguments) => fetch::run(&arguments),
+        Command::Fetch(arguments) => fetch::run(arguments),
+        Command::Add(arguments) => fetch::add(arguments),
+        Command::Update(arguments) => fetch::update(arguments),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,
