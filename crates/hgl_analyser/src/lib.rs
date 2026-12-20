@@ -630,6 +630,9 @@ pub mod codes {
     /// A tuple's index is no constant, or is outside the tuple
     /// (EXPR-7).
     pub const TUPLE_INDEX: &str = "tuple.index";
+    /// A constant index is outside a fixed list or its atomic payload
+    /// (EXPR-7, GEN-33).
+    pub const LIST_INDEX: &str = "list.index";
     /// A value function that declares a result can reach its end with
     /// no value (FN-7).
     pub const RETURN_MISSING: &str = "return.missing";

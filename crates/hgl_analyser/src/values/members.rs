@@ -67,10 +67,7 @@ pub(crate) fn has_dependent_index(
                 size: Some(size), ..
             } = shape
             {
-                dependent = size.value.names_one_of(&own);
-                index.walk(&mut |part| {
-                    dependent |= matches!(part.kind, ExprKind::GenericValue { .. });
-                });
+                dependent = size.value.names_one_of(&own) || index_uses_generic_value(index);
             } else {
                 dependent = matches!(shape, Type::Parameter { .. } | Type::PackMember { .. });
             }
@@ -135,6 +132,13 @@ pub(crate) fn has_dependent_index(
     let owner = declared.typing_owner();
     let tree = program.body_tree.owner(owner);
     walk::roots(tree).any(|root| context.scan(program.operand_use(owner, root)))
+}
+
+/// GEN-7i: a position can use a generic value directly or in arithmetic.
+pub(super) fn index_uses_generic_value(index: &Expr) -> bool {
+    let mut found = false;
+    index.walk(&mut |part| found |= matches!(part.kind, ExprKind::GenericValue { .. }));
+    found
 }
 
 /// FN-7: the unread nodes are typed HIR, known by location only, so
@@ -808,7 +812,7 @@ impl<'a> Typer<'a> {
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
-            self.check_list_index(&base.ty, &value, index);
+            self.check_list_index(&base.ty, &value, Some(index));
             index_result(&base.ty, None)
                 .cloned()
                 .unwrap_or(Type::Unknown)
@@ -1042,18 +1046,23 @@ impl<'a> Typer<'a> {
 
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count
     /// negative indices from the end, including through an atomic wrapper.
-    fn check_list_index(&mut self, base: &Type, index: &Expr, written: Written<'_>) {
+    pub(super) fn check_list_index(
+        &mut self,
+        base: &Type,
+        index: &Expr,
+        written: Option<Written<'_>>,
+    ) {
         if let Type::List {
             size: Some(size), ..
         } = index_base_shape(base)
             && let ConstantValue::Int(length) = size.value
             && length >= 0
-            && let Ok(ConstantValue::Int(position)) = self.constant_index(index, Some(written))
+            && let Ok(ConstantValue::Int(position)) = self.constant_index(index, written)
             && !(-length..length).contains(&position)
         {
             self.results.diagnostics.emit(error(
                 Category::Type,
-                "list.index",
+                codes::LIST_INDEX,
                 index.at,
                 format!("the index {position} is outside a list of length {length}"),
                 "EXPR-7",
