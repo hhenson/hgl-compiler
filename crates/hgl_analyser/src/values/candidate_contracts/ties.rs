@@ -1158,6 +1158,7 @@ fn record_tied_call<'t>(
                     ty: ty.clone(),
                     at: declaration.at,
                     category,
+                    widened: false,
                 },
             );
             (local, input)

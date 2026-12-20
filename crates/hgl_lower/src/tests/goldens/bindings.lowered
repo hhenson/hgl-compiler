@@ -413,42 +413,54 @@
     step
       x#3 = selection if [0] inputs [a#1, b#2] configured [] stores [] @0:213..245
           [0] key:
-            Expr { kind: Local(0), ty: Scalar(Bool), at: @0:216..220, category: Connection }
+            Expr { kind: Local(0), ty: Scalar(Bool), at: @0:216..220, category: Connection, widened: false }
         branch true declares [x#3] sources [[0]]
             [0] source:
-              Expr { kind: Local(3), ty: Scalar(I64), at: @0:213..245, category: Connection }
+              Expr { kind: Local(3), ty: Scalar(I64), at: @0:213..245, category: Connection, widened: false }
           body inputs [a#1, b#2] configured [] stores [] built gives [x#3]
             hir [0]
                 [0] statement:
                   Assign {
                     local: 3,
                     operator: None,
-                    value: Expr { kind: Local(1), ty: Scalar(I64), at: @0:227..228, category: Connection },
+                    value: Expr {
+                      kind: Local(1),
+                      ty: Scalar(I64),
+                      at: @0:227..228,
+                      category: Connection,
+                      widened: false,
+                    },
                     at: @0:223..228,
                   }
         branch false declares [x#3] sources [[0]]
             [0] source:
-              Expr { kind: Local(3), ty: Scalar(I64), at: @0:213..245, category: Connection }
+              Expr { kind: Local(3), ty: Scalar(I64), at: @0:213..245, category: Connection, widened: false }
           body inputs [a#1, b#2] configured [] stores [] built gives [x#3]
             hir [0]
                 [0] statement:
                   Assign {
                     local: 3,
                     operator: None,
-                    value: Expr { kind: Local(2), ty: Scalar(I64), at: @0:242..243, category: Connection },
+                    value: Expr {
+                      kind: Local(2),
+                      ty: Scalar(I64),
+                      at: @0:242..243,
+                      category: Connection,
+                      widened: false,
+                    },
                     at: @0:238..243,
                   }
   statement 2
     steps
       %0: i64 = selection if [0] inputs [b#2, x#3] configured [] stores [] @0:257..281
           [0] key:
-            Expr { kind: Local(0), ty: Scalar(Bool), at: @0:260..264, category: Connection }
+            Expr { kind: Local(0), ty: Scalar(Bool), at: @0:260..264, category: Connection, widened: false }
         branch true declares [] sources [[0]]
             [0] source:
-              Expr { kind: Local(3), ty: Scalar(I64), at: @0:267..268, category: Connection }
+              Expr { kind: Local(3), ty: Scalar(I64), at: @0:267..268, category: Connection, widened: false }
           body inputs [b#2, x#3] configured [] stores [] built gives [%0: i64]
         branch false declares [] sources [[0]]
             [0] source:
-              Expr { kind: Local(2), ty: Scalar(I64), at: @0:278..279, category: Connection }
+              Expr { kind: Local(2), ty: Scalar(I64), at: @0:278..279, category: Connection, widened: false }
           body inputs [b#2, x#3] configured [] stores [] built gives [%0: i64]
       return: i64 = alias %0 @0:250..281

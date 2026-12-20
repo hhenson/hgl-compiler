@@ -791,6 +791,7 @@ impl Typer<'_> {
                         ty: ty.clone(),
                         at,
                         category: ValueCategory::Value,
+                        widened: false,
                     },
                 }],
                 form: Form::Named,
@@ -801,6 +802,7 @@ impl Typer<'_> {
             ty: Type::Scalar(Scalar::Str),
             at,
             category: ValueCategory::Value,
+            widened: false,
         })
     }
 

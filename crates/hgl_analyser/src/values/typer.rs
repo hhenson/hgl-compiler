@@ -1,0 +1,656 @@
+//! The state of one typing read and its undo (layer 7, typing: state).
+//!
+//! [`Typer`] is the reader the files of `values` extend: each adds an
+//! `impl Typer` of its own. This file holds what every one of them
+//! shares: the reader's fields, how a reading starts ([`Typer::bare`],
+//! [`Typer::from_env`]), the locals it declares, the mark a tentative
+//! reading takes and its taking back ([`Typer::mark`],
+//! [`Typer::take_back`]), and the allowance of rereads each construct
+//! has ([`REREADS`]). The driver that runs typing over a program is
+//! `values.rs`, above it.
+
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use hgl_diagnostics::{Diagnostics, Location};
+
+use super::anonymous::{AnonymousFlow, ImmediateBindings};
+use super::candidates::Selecting;
+use super::dependent_packs::PackTypes;
+use super::env::Env;
+use super::modes::Modes;
+use super::operands::{Read, ReadSources};
+use super::read_flow::Flow;
+use super::read_results::{Results, ResultsMark};
+use super::requirement_solver::{Solver, SolverMark};
+use super::selection::{SelectionMark, Selector};
+use super::tables::Tables;
+use super::{calls, children, nullable_ties, readings};
+#[cfg(debug_assertions)]
+use super::{read_results, selection};
+use crate::body::{OwnerId, Site as WrittenSite, Use};
+use crate::hir::{self, Local, LocalId, ValueCategory};
+use crate::program::{Declaration, LocalKind, Module, Program};
+use crate::types::{Argument, CallArguments, Scalar, Signature, Type};
+
+// Typing only runs on analysed programs. A missing store, owner or site
+// for a written construct is a broken builder/reader invariant (#1555).
+// A missing operand in recovered source is different: it has a gap term.
+#[track_caller]
+pub(super) fn required<T>(entry: Option<T>) -> T {
+    entry.expect("a typing read must have its written body, owner and site")
+}
+
+/// Reads one value function.
+pub(super) struct Typer<'a> {
+    /// The fixed context shared by this read and its helpers.
+    pub(super) env: Rc<Env<'a>>,
+    /// Typed operands whose written uses survive a trial or settlement.
+    pub(super) sources: ReadSources,
+    /// The outputs produced by the read and their rollback journal.
+    pub(super) results: Results<'a>,
+    /// Immediate-call values and observations local to an anonymous body.
+    pub(super) anonymous_flow: Option<AnonymousFlow>,
+    /// The kind of body and the context of the current read.
+    pub(super) modes: Modes,
+    /// The locals, facts and control state of the current read.
+    pub(super) flow: Flow,
+    /// Known immutable graph bindings needed by direct anonymous calls.
+    /// Initialized only for a graph that writes such a call.
+    pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
+    /// Candidate lookup and callback phase evidence for the read.
+    pub(super) selection: Selector<'a, calls::PairPhases>,
+    /// How many more expressions of the construct being read may be
+    /// read a second time: see [`REREADS`].
+    pub(super) rereads: u32,
+    /// How many expressions are being read around what is read now. A
+    /// statement read where there is none is read once, and is a
+    /// construct of its own ([`Typer::begin_construct`]).
+    pub(super) expressing: u32,
+    /// Where the construct being read is written, for the report of a
+    /// spent allowance.
+    pub(super) construct: Location,
+    /// True once the construct's allowance has been spent and reported.
+    pub(super) spent: bool,
+    /// The active requirement tests and their rollback state.
+    pub(super) solver: Solver,
+    /// The requirements found to have no answer for a tie on a nullable
+    /// operand (GEN-5, GEN-16).
+    pub(super) nullable_ties: nullable_ties::NullableTies,
+    /// The readings of the construct being read, kept to be used again
+    /// where their node is read in the same context (#1039).
+    pub(super) readings: readings::Readings<'a>,
+    /// The values of the module constants this function's constants
+    /// have named (UNIT-13): a constant named twice is read once.
+    pub(super) constants: crate::constant::Constants,
+    /// Log of `type(...)` cache insertions in `constants`, with their previous
+    /// value, so speculative rollbacks (`take_back`) restore the cache cleanly.
+    pub(super) type_query_locations: Vec<(Location, Option<crate::constant::QueryType>)>,
+    /// OPS-2, FN-17: a journal of the checked bodies of direct anonymous
+    /// calls, by where each is called, one for each typed reading made
+    /// while part checks waited ([`Modes::defer_parts`]); `None` drops
+    /// those before it for that call. The call keeps no body of its own,
+    /// so a lambda kept against a reflected template finds its body's
+    /// callbacks here ([`Typer::check_selected_callback`]). Only added
+    /// to, so a reading taken back, as an overload's trial (GEN-5), is
+    /// cut from it ([`Typer::take_back`]).
+    pub(super) deferred_bodies: Vec<(Location, Option<Vec<hir::Stmt>>)>,
+    /// OPS-2, LEX-21: where the operator of each symbol read is written,
+    /// by where the whole symbol is: the site a replayed part check
+    /// reports at, as its reading reports there. Source structure, so a
+    /// reading taken back leaves it as it is.
+    pub(super) symbol_tokens: HashMap<Location, Location>,
+}
+
+/// The pack arguments available while rereading an instance (FN-19).
+#[derive(Clone, Copy)]
+pub(super) struct PackInputs<'a> {
+    pub(super) values: &'a [hir::PackInput],
+    pub(super) types: &'a PackTypes<'a>,
+}
+
+/// How many expressions of one construct are read a second time, beside
+/// [`REREADS_PER_NODE`] for each node of its syntax: as the type their
+/// place turns out to have (EXPR-5), to try them as a candidate's
+/// parameter (GEN-5), or to learn what a generic parameter or a
+/// sequence's entries are (GEN-2, EXPR-9). An expression read again may
+/// hold others that are, so the readings of a construct nested that way
+/// grow with each level, and a bound is kept so that the pass ends
+/// whatever it is given.
+///
+/// A construct is a statement read where no expression is being read,
+/// which is read once: a statement of a body, of a hook, of a block a
+/// statement holds; a node's declaration; a body written as one
+/// expression. Each has an allowance of its own, so what one is judged
+/// to be does not depend on what is read before it. One that needs more
+/// is reported (`reading.limit`), and is never left unjudged.
+pub(super) const REREADS: u32 = 10_000;
+
+/// How many more expressions of a construct may be read a second time
+/// for each node of its syntax: see [`REREADS`]. A construct that tries
+/// each of its operands once as each candidate's parameter needs about
+/// that many, so one that is long and not nested is judged whatever its
+/// length.
+pub(super) const REREADS_PER_NODE: u32 = 16;
+
+impl<'a> Typer<'a> {
+    /// A reader that has declared nothing and checked nothing: for what
+    /// is asked of the typed program as a whole, the `requires` of each
+    /// instance a call makes ([`super::requirements::instances_hold`]).
+    pub(super) fn bare(
+        program: &'a Program,
+        module: &'a Module,
+        declaration: &'a Declaration,
+        signature: &'a Signature,
+        tables: Tables<'a>,
+        diagnostics: &'a mut Diagnostics,
+    ) -> Typer<'a> {
+        Self::from_env(
+            Env::new(program, module, declaration, signature, tables),
+            tables.selecting,
+            diagnostics,
+        )
+    }
+
+    /// Starts a reading with an explicit environment and no local declarations.
+    pub(super) fn from_env(
+        env: Env<'a>,
+        selecting: &'a RefCell<Vec<Selecting>>,
+        diagnostics: &'a mut Diagnostics,
+    ) -> Typer<'a> {
+        let declaration = env.declaration;
+        let rereads = allowance(env.tree().origin(env.read_root()).written_node_count);
+        Typer {
+            env: Rc::new(env),
+            sources: ReadSources::default(),
+            results: Results::new(selecting, diagnostics),
+            anonymous_flow: None,
+            graph_immediate_values: OnceCell::new(),
+            deferred_bodies: Vec::new(),
+            symbol_tokens: HashMap::new(),
+            rereads,
+            expressing: 0,
+            construct: declaration.at,
+            spent: false,
+            modes: Modes::default(),
+            flow: Flow::default(),
+            solver: Solver::default(),
+            nullable_ties: nullable_ties::NullableTies::default(),
+            readings: readings::Readings::default(),
+            selection: Selector::default(),
+            constants: Default::default(),
+            type_query_locations: Vec::new(),
+        }
+    }
+
+    /// A type annotation or an explicitly typed constructor in a body.
+    pub(super) fn written_type_at(&mut self, owner: OwnerId, used: Use) -> Option<Cow<'a, Type>> {
+        let written = self.env.written_of(owner, used)?;
+        self.check_written_type(owner, used);
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+            self.check_written_size_expressions_at(owner, used);
+        }
+        if !crate::constant::type_has_deferred_query(written) {
+            return Some(Cow::Borrowed(written));
+        }
+        let at = self.env.program.written_of(owner, used)?.at;
+        let resolved = self.resolve_deferred_in_type(at, written);
+        self.results
+            .record_written(self.env.tree().annotation_key(owner, used), &resolved);
+        Some(Cow::Owned(resolved))
+    }
+
+    /// The explicit generic arguments of a call or callable reference.
+    pub(super) fn call_arguments_at(
+        &mut self,
+        owner: OwnerId,
+        used: Use,
+    ) -> Option<&'a CallArguments> {
+        let call = self.env.call_of(owner, used)?;
+        self.check_written_type(owner, used);
+        let written = self.env.program.operand_use(owner, used);
+        // GEN-8: a provisional projection reads these arguments again.
+        if !call.arguments.is_empty() {
+            self.retain_read(Read::Generics, written.at(), written);
+        }
+        if self.env.instance().is_empty() && !self.modes.lexical_default_dependencies {
+            // GEN-8, ERR-9: the entries pair with the arguments in order.
+            let mut entries = crate::read::generic_entries(written.body(), used).into_iter();
+            for (_, argument) in &call.arguments {
+                let source = entries.next().map(|entry| written.to(entry).site());
+                if matches!(argument, Argument::Type(_))
+                    && let Some(site) = self.carried_site(source)
+                {
+                    self.check_type_size_at(site);
+                }
+            }
+        }
+        Some(call)
+    }
+
+    /// Check a written use when the body reads it, including in the
+    /// selected branch of a concrete pack condition (GEN-1, CTRL-16).
+    pub(super) fn check_written_type(&mut self, owner: OwnerId, used: Use) {
+        if let Some((at, fault)) = self.env.guarded_fault(owner, used) {
+            self.pack_member_fault(*at, fault);
+        }
+        if let Some(at) = self.env.absent_type(owner, used) {
+            self.results.diagnostics.emit(absent_type_argument(at));
+        }
+    }
+
+    /// The current function's result, which is the anonymous function's
+    /// while reading its body (FN-7, CTRL-5).
+    pub(super) fn result_type(&self) -> Option<&Type> {
+        self.env.anonymous.as_ref().map_or_else(
+            || self.env.signature.result.as_ref(),
+            |scope| scope.result.as_ref(),
+        )
+    }
+
+    /// Sets the generic value parameters the declaration's `requires`
+    /// binds ([`Flow::bound`], GEN-3).
+    pub(super) fn bind_generics(&mut self, bound: Vec<(Location, Argument)>) {
+        self.flow.bound = bound;
+    }
+
+    /// Adds a local. `assigned` says whether it has a value from the
+    /// start.
+    pub(super) fn declare(
+        &mut self,
+        name: &str,
+        at: Location,
+        kind: LocalKind,
+        ty: Type,
+        assigned: bool,
+    ) -> LocalId {
+        let local = self.flow.locals.len();
+        self.flow.locals.push(Local {
+            name: name.to_string(),
+            at,
+            kind,
+            ty,
+            category: ValueCategory::Value,
+        });
+        self.flow.assigned.push(assigned);
+        self.flow.declared.insert(at, local);
+        local
+    }
+
+    /// Installs the lexical scope used for operator selection in an instance.
+    /// Contextual operands can read these bindings by name (EXPR-5, GEN-7).
+    pub(super) fn use_instance_locals(&mut self, locals: Vec<Local>) {
+        self.flow.locals = locals;
+        self.index_instance_locals();
+    }
+
+    /// Rebuilds lookup tables for the concrete locals of the current graph.
+    pub(super) fn index_instance_locals(&mut self) {
+        self.flow.declared = self
+            .flow
+            .locals
+            .iter()
+            .enumerate()
+            .map(|(id, local)| (local.at, id))
+            .collect();
+        self.flow.assigned = vec![true; self.flow.locals.len()];
+    }
+
+    /// What a reading may change, as it stands now: see
+    /// [`Typer::take_back`].
+    pub(super) fn mark(&self) -> Mark {
+        Mark {
+            results: self.results.mark(),
+            patterns: self.env.program.pattern_mark(),
+            reported_parts: self.env.program.reported_parts.borrow().len(),
+            flow: self.flow.clone(),
+            type_queries: self.type_query_locations.len(),
+            deferred_bodies: self.deferred_bodies.len(),
+            immediate_calls: self
+                .anonymous_flow
+                .as_ref()
+                .map_or(0, |scope| scope.immediate_calls.len()),
+            selection: self.selection.mark(),
+            solver: self.solver.mark(),
+            #[cfg(debug_assertions)]
+            rollback: Box::new(RollbackState::of(self)),
+        }
+    }
+
+    /// Takes back what has been read since `mark`: what it reported and the
+    /// locals it declared. Unless `keep_flow`, also changes to locals already
+    /// present, their capability aliases, and assignment/return flow (TIME-8,
+    /// CTRL-11, CTRL-5). True when it had reported nothing.
+    ///
+    /// A block is an expression (CTRL-10), so reading an expression may
+    /// declare a local, assign one, or return. An expression read twice,
+    /// first to learn something and then where it stands, must leave
+    /// one reading's worth of each.
+    pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
+        self.selection.restore_unsettled(mark.selection);
+        self.env.program.restore_patterns(mark.patterns);
+        // OPS-2, GEN-7: a part a taken-back reading reported is no
+        // report the declaration made.
+        self.env
+            .program
+            .truncate_reported_parts(mark.reported_parts);
+        let clean = self.results.take_back(&mark.results);
+        self.restore_type_queries(mark.type_queries);
+        self.deferred_bodies.truncate(mark.deferred_bodies);
+        self.restore_read(&mut mark, keep_flow);
+        #[cfg(debug_assertions)]
+        mark.rollback.check(self, keep_flow);
+        clean
+    }
+
+    /// Restore the TYPE-18 query entries that preceded a lexical reread.
+    pub(super) fn restore_type_queries(&mut self, saved: usize) {
+        while self.type_query_locations.len() > saved {
+            if let Some((at, previous)) = self.type_query_locations.pop() {
+                match previous {
+                    Some(old) => {
+                        self.constants.remember_type(at, old);
+                    }
+                    None => self.constants.remove_type(at),
+                }
+            }
+        }
+    }
+
+    /// Restores the surrounding scope after an anonymous function's
+    /// body or a tentative read and consumes the saved flow. The current
+    /// diagnostics stand.
+    pub(super) fn restore_read(&mut self, mark: &mut Mark, keep_flow: bool) {
+        if let Some(scope) = self.anonymous_flow.as_mut() {
+            scope.immediate_calls.truncate(mark.immediate_calls);
+        }
+        let local_count = mark.flow.locals.len();
+        // TIME-1: a child lifted into a discarded local is dropped with it,
+        // and a later read of the child takes a local of its own.
+        if let Some(lift) = self
+            .anonymous_flow
+            .as_mut()
+            .and_then(|scope| scope.lift.as_mut())
+        {
+            lift.reads.retain(|child| child.input < local_count);
+        }
+        if self.flow.locals.len() > local_count {
+            // A later declaration can reuse the number of a discarded local.
+            if let Some(known) = self
+                .anonymous_flow
+                .as_mut()
+                .and_then(|scope| scope.immediate_values.as_mut())
+            {
+                known.retain(|(local, _)| *local < local_count);
+            }
+            if let Some(known) = self
+                .graph_immediate_values
+                .get_mut()
+                .and_then(Option::as_mut)
+            {
+                known.retain(|(local, _)| *local < local_count);
+            }
+        }
+        self.flow.restore(std::mem::take(&mut mark.flow), keep_flow);
+        self.selection.restore_role(mark.selection, keep_flow);
+        self.solver.restore(&mark.solver);
+    }
+
+    /// True when one more expression of the construct being read may be
+    /// read a second time, which this counts.
+    ///
+    /// Where the construct's allowance is spent, it is reported once
+    /// (`reading.limit`) and this is false. The last of the
+    /// allowance is not given, so `rereads` is 0 only once that report
+    /// is made: a call a site then leaves unjudged for want of a reading
+    /// is in a construct that is rejected (ERR-9).
+    ///
+    /// A speculating run of [`Typer::flip_check`] re-reads
+    /// the same expressions the test read, and spends the construct's
+    /// allowance with its own reading: the bound is the construct's, not
+    /// the check's, so nothing is reported or marked spent where the run
+    /// passes it (GEN-10, GEN-16).
+    pub(super) fn may_reread(&mut self) -> bool {
+        if self.rereads > 1 {
+            self.rereads -= 1;
+            return true;
+        }
+        self.rereads = 0;
+        if !self.spent && !self.solver.is_speculating() {
+            self.spent = true;
+            self.results.diagnostics.emit(
+                crate::error(
+                    hgl_diagnostics::Category::Type,
+                    crate::codes::READING_LIMIT,
+                    self.construct,
+                    "judging this reads its expressions again more often than this compiler \
+                     does for one statement: an expression that takes its type from its place \
+                     is tried for each candidate, and these nest"
+                        .to_string(),
+                    "EXPR-5",
+                )
+                .with_note("written as smaller statements, each `let` its own, it is judged"),
+            );
+        }
+        false
+    }
+
+    /// Starts a construct at `node`, a statement or a node's declaration,
+    /// where no expression is being read: it has its own allowance of
+    /// rereads ([`REREADS`]). Inside an expression, which may be read
+    /// again, `node` is part of the construct around it, and nothing
+    /// starts. What is given back is the construct around it, which
+    /// [`Typer::end_construct`] takes up again once `node` is read.
+    pub(super) fn begin_construct(&mut self, site: WrittenSite) -> Option<Construct> {
+        if self.expressing > 0 {
+            return None;
+        }
+        let outer = Construct {
+            rereads: self.rereads,
+            spent: self.spent,
+            at: self.construct,
+        };
+        let origin = self.env.tree().origin(site);
+        self.rereads = allowance(origin.written_node_count);
+        self.spent = false;
+        self.construct = Location::new(self.env.file, origin.span);
+        self.readings.clear();
+        Some(outer)
+    }
+
+    /// Takes up again the construct `outer` that [`Typer::begin_construct`]
+    /// gave back: a statement in a block a statement holds, `if c { ... }`,
+    /// spends none of the allowance of the one that holds it.
+    pub(super) fn end_construct(&mut self, outer: Option<Construct>) {
+        if let Some(outer) = outer {
+            self.readings.clear();
+            self.rereads = outer.rereads;
+            self.spent = outer.spent;
+            self.construct = outer.at;
+        }
+    }
+}
+
+/// GEN-1: a written argument needs a type unless it takes a whole result.
+pub(super) fn absent_type_argument(at: Location) -> hgl_diagnostics::Diagnostic {
+    crate::error(
+        hgl_diagnostics::Category::Type,
+        crate::codes::TYPE_MISMATCH,
+        at,
+        "this requires a type, but its generic parameter has no result".to_string(),
+        "GEN-1",
+    )
+}
+
+/// A construct's allowance of rereads as it stands: see
+/// [`Typer::begin_construct`].
+pub(super) struct Construct {
+    /// How many more expressions of it may be read a second time.
+    rereads: u32,
+    /// True once its allowance has been spent and reported.
+    spent: bool,
+    /// Where it is written.
+    at: Location,
+}
+
+/// The rereads a construct written at `node` may make: see [`REREADS`].
+pub(super) fn allowance(nodes: u32) -> u32 {
+    REREADS.saturating_add(nodes.saturating_mul(REREADS_PER_NODE))
+}
+
+/// `bool`.
+pub(super) const BOOL: Type = Type::Scalar(Scalar::Bool);
+
+/// What a finished call selected, looked up once for the checks
+/// `finished_call` runs ([`Callee::declaration`]).
+pub(super) struct Selected<'e> {
+    /// The position of the function's or the candidate's module in
+    /// `Program::modules`.
+    pub(super) module: usize,
+    /// Its position in that module's `declarations`.
+    pub(super) declaration: usize,
+    /// What each of its generic parameters stands for at the call.
+    pub(super) generics: &'e [crate::types::Argument],
+    /// Its signature; `None` where what was read of it is none.
+    pub(super) signature: Option<&'e Signature>,
+    /// The call's arguments, each with the parameter it is given to.
+    pub(super) arguments: &'e [hir::Argument],
+}
+
+/// What a reading may change, at one moment: see [`Typer::take_back`].
+pub(super) struct Mark {
+    /// The reading's result and diagnostic checkpoint.
+    pub(super) results: ResultsMark,
+    /// Deferred module patterns before the reading (FMT-3).
+    pub(super) patterns: usize,
+    /// How many parts the declaration's readings have reported
+    /// ([`Program::reported_parts`]).
+    pub(super) reported_parts: usize,
+    /// The flow state when the reading started.
+    pub(super) flow: Flow,
+    /// How many `type(...)` cache insertions have been logged.
+    pub(super) type_queries: usize,
+    /// How long the journal of deferred direct-call bodies was.
+    pub(super) deferred_bodies: usize,
+    /// Number of direct-call bodies kept by the enclosing immediate read.
+    pub(super) immediate_calls: usize,
+    /// Selection observations that a tentative read can change.
+    pub(super) selection: SelectionMark,
+    /// Requirement observations that a tentative read can change.
+    pub(super) solver: SolverMark,
+    /// All other non-cache state, retained only where debug assertions run.
+    #[cfg(debug_assertions)]
+    rollback: Box<RollbackState>,
+}
+
+/// Every non-cache field whose value a taken-back reading must leave alone,
+/// apart from the flow deliberately retained by `keep_flow`. Caches and the
+/// re-read budget intentionally survive speculative readings.
+#[cfg(debug_assertions)]
+struct RollbackState {
+    env: usize,
+    anonymous_immediate_values: Option<ImmediateBindings>,
+    anonymous_immediate_calls: Option<Vec<(Location, usize)>>,
+    modes: Modes,
+    flow: Flow,
+    solver: Solver,
+    selection: selection::SelectionSnapshot<calls::PairPhases>,
+    results: read_results::ResultsState,
+}
+
+#[cfg(debug_assertions)]
+impl RollbackState {
+    fn of(typer: &Typer<'_>) -> Self {
+        Self {
+            env: Rc::as_ptr(&typer.env) as usize,
+            anonymous_immediate_values: typer
+                .anonymous_flow
+                .as_ref()
+                .and_then(|scope| scope.immediate_values.clone()),
+            anonymous_immediate_calls: typer.anonymous_flow.as_ref().map(|scope| {
+                scope
+                    .immediate_calls
+                    .iter()
+                    .map(|(at, call)| (*at, std::rc::Rc::as_ptr(call) as usize))
+                    .collect()
+            }),
+            modes: typer.modes.clone(),
+            flow: typer.flow.clone(),
+            solver: typer.solver.clone(),
+            selection: typer.selection.snapshot(),
+            results: typer.results.snapshot(),
+        }
+    }
+
+    fn check(mut self, typer: &Typer<'_>, keep_flow: bool) {
+        let mut current = Self::of(typer);
+        let mut changed = Vec::new();
+        // HGL type equality is not reflexive for unevaluated constants. Where
+        // equality fails, compare representations to separate that from a leak.
+        macro_rules! unchanged {
+            ($($field:ident),* $(,)?) => {
+                $(
+                    if self.$field != current.$field
+                        && format!("{:?}", self.$field) != format!("{:?}", current.$field)
+                    {
+                        changed.push(stringify!($field));
+                    }
+                )*
+            };
+        }
+        if keep_flow {
+            current.selection.keep_role_evidence(&self.selection);
+        }
+        unchanged!(
+            env,
+            anonymous_immediate_values,
+            anonymous_immediate_calls,
+            modes,
+            solver,
+            selection,
+        );
+        self.flow.check(&mut current.flow, keep_flow, &mut changed);
+        self.results.check(&current.results, &mut changed);
+        assert!(
+            changed.is_empty(),
+            "a taken-back reading changed non-cache state at {:?}: {changed:?}",
+            typer.env.declaration.at,
+        );
+    }
+}
+
+/// What the `.value` of a capture is (ERR-7).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CapturedOutput {
+    /// The call it covers has no output: there is no `.value`.
+    None,
+    /// The call's own output, of this type.
+    Of(Type),
+}
+
+/// What a test has proved of a binding where the pass is reading.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Fact {
+    /// It is not null (ERR-12).
+    Present(LocalId),
+    /// It is valid: a temporal input whose payload may be read
+    /// (TIME-4).
+    Valid(LocalId),
+    /// It is a success: a result whose `.value` may be read (ERR-3).
+    Success(LocalId),
+    /// It is a failure: a result whose `.error` may be read (ERR-3).
+    Failure(LocalId),
+    /// Every child of this type with children is valid, one level deep:
+    /// `all_valid(parts)`, which "admits every child" (TIME-1).
+    AllValid(children::ChildPath),
+    /// This child of a type with children is valid: `valid(parts[1])`,
+    /// which admits "that one" (TIME-1).
+    ChildValid(children::ChildPath),
+    /// A guard selects an entry, but its key needs the instance (GEN-7).
+    DeferredPackGuard { pack: LocalId, all_valid: bool },
+    /// A guard names a child of this entry before its shape is fitted.
+    /// The instance still checks the child's own admission (TIME-4, GEN-7).
+    DeferredChildGuard { pack: LocalId, key: hir::PackKey },
+}

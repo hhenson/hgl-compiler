@@ -1181,6 +1181,7 @@ impl<'a> Typer<'a> {
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }
             }),
             None => named
@@ -1193,6 +1194,7 @@ impl<'a> Typer<'a> {
                     ty: self.flow.locals[local].ty.omission_removed().clone(),
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }),
         };
         if let Some(endpoint) = endpoint {
@@ -1237,6 +1239,7 @@ impl<'a> Typer<'a> {
             ty: Type::Unknown,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         }
     }
 

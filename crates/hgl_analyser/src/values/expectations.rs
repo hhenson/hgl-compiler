@@ -154,6 +154,7 @@ impl Typer<'_> {
                     ty: Type::Unknown,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 // The line wrote no condition: its text is empty.
                 (unread, String::new())

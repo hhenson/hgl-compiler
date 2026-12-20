@@ -4092,12 +4092,7 @@ pub(super) fn instances_hold(
                             };
                             typer.fit_selected_result(
                                 call,
-                                Expr {
-                                    kind,
-                                    ty,
-                                    at: call.at,
-                                    category: ValueCategory::Unsettled,
-                                },
+                                Expr::unsettled(kind, ty, call.at),
                                 |ty| placed(substitute_within(ty, &map), &declared),
                             );
                             let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();

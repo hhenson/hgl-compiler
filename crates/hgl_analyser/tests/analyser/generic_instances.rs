@@ -5663,3 +5663,67 @@ fn an_instance_where_a_nullable_collapses_narrows_no_read() {
     assert_eq!(reads("plain"), ["local", "narrowed"]);
     assert_eq!(reads("collapsed"), ["local", "local"]);
 }
+
+/// TYPE-14, GEN-5: a `T` the generic body takes where a `T?` is, is marked
+/// widened. An instance that makes `T` a nullable itself has the same
+/// `T?` there, and the mark is gone.
+#[test]
+fn an_instance_where_a_nullable_collapses_widens_no_value() {
+    let checked = module(concat!(
+        "fn widen<T>(x: T) -> T? => x\n",
+        "fn plain() -> i64? => widen(1)\n",
+        "fn collapsed(x: tuple<i64, i64>?) -> tuple<i64, i64>? => widen<tuple<i64, i64>?>(x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let marks = |caller: &str| -> Vec<bool> {
+        let instance = instance_called_by(&checked, body(&checked, caller));
+        let mut found = Vec::new();
+        for statement in &instance.statements {
+            if let Stmt::Return {
+                value: Some(value), ..
+            } = statement
+            {
+                found.push(value.widened);
+            }
+        }
+        found
+    };
+    assert_eq!(marks("plain"), [true]);
+    assert_eq!(marks("collapsed"), [false]);
+}
+
+/// TYPE-14, CTRL-13: a conditional that settles after its generic
+/// instance is made marks the branch that is a `T` where it is a `T?`.
+#[test]
+fn a_settled_conditional_marks_the_branch_widened_to_it() {
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: f64) -> bool { when { return input > 0.0 } }\n",
+        "fn choose<T>(const input: T, b: bool, x: i64) -> i64? {\n",
+        "    let z = if b { if predicate(input) { 1 } } else { x }\n",
+        "    return z\n",
+        "}\n",
+        "fn chosen(b: bool, x: i64) -> i64? => choose(1, b, x)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let instance = instance_called_by(&checked, body(&checked, "chosen"));
+    let mut tails = Vec::new();
+    walk_statements(&instance.statements, &mut |expression: &Expr| {
+        if let ExprKind::If {
+            otherwise: Some(otherwise),
+            ..
+        } = &expression.kind
+        {
+            let mut tail: &Expr = otherwise;
+            while let ExprKind::Block {
+                value: Some(inner), ..
+            } = &tail.kind
+            {
+                tail = inner;
+            }
+            tails.push(tail.widened);
+        }
+    });
+    assert_eq!(tails, [true]);
+}

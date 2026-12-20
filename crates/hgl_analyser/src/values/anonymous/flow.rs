@@ -489,6 +489,7 @@ impl Flow<'_, '_> {
                 at: sequence.at,
                 ty: Type::Scalar(Scalar::I64),
                 category: Ordinary,
+                widened: false,
             }),
         ));
         let checked = self.statements(body, controlled);

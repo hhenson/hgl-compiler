@@ -32,6 +32,10 @@ pub(crate) struct PendingPattern {
     pub(crate) sites: Box<[Option<Site>]>,
 }
 
+/// A part reported as having no one `==`, by declaration and comparison
+/// site ([`Program::reported_parts`]).
+pub(crate) type ReportedPart = (OwnerId, Location, Type);
+
 /// The parts reported as having no one `==`, in the order reported
 /// ([`Program::reported_parts`]): a log, so that a reading taken back
 /// drops the suffix it added, and an index by declaration and comparison
@@ -40,7 +44,7 @@ pub(crate) struct PendingPattern {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ReportedParts {
     /// Each part reported, once, in order.
-    log: Vec<crate::values::ReportedPart>,
+    log: Vec<ReportedPart>,
     /// The part types of `log` for each declaration and site.
     by_site: HashMap<(OwnerId, Location), Vec<Type>>,
 }
@@ -52,14 +56,14 @@ impl ReportedParts {
     }
 
     /// True where `part` was reported at its declaration's site.
-    pub(crate) fn contains(&self, (owner, at, ty): &crate::values::ReportedPart) -> bool {
+    pub(crate) fn contains(&self, (owner, at, ty): &ReportedPart) -> bool {
         self.by_site
             .get(&(*owner, *at))
             .is_some_and(|types| types.contains(ty))
     }
 
     /// Records `part`, unless it is recorded.
-    pub(crate) fn record(&mut self, part: crate::values::ReportedPart) {
+    pub(crate) fn record(&mut self, part: ReportedPart) {
         if self.contains(&part) {
             return;
         }
@@ -69,7 +73,7 @@ impl ReportedParts {
     }
 
     /// The parts recorded after the first `mark`.
-    pub(crate) fn since(&self, mark: usize) -> Vec<crate::values::ReportedPart> {
+    pub(crate) fn since(&self, mark: usize) -> Vec<ReportedPart> {
         self.log[mark..].to_vec()
     }
 
@@ -241,8 +245,14 @@ impl Program {
     pub const CORE: &'static str = "core";
 
     /// Records `part` as reported ([`Program::reported_parts`]), once.
-    pub(crate) fn record_reported_part(&self, part: crate::values::ReportedPart) {
+    pub(crate) fn record_reported_part(&self, part: ReportedPart) {
         self.reported_parts.borrow_mut().record(part);
+    }
+
+    /// Drops the parts reported after the first `mark`
+    /// ([`Program::reported_parts`]): a reading taken back reported none.
+    pub(crate) fn truncate_reported_parts(&self, mark: usize) {
+        self.reported_parts.borrow_mut().truncate(mark);
     }
 
     /// OPS-2: what `==` selects for two values of `ty`, where `ty` is the
@@ -1025,6 +1035,15 @@ impl Declaration {
     /// True when another module may import the declaration (UNIT-3).
     pub fn is_public(&self) -> bool {
         self.exported
+    }
+
+    /// The owner of an actual declaration. A cold query supplies its own root.
+    /// The source owner assigned during declaration collection.
+    pub(crate) fn typing_owner(&self) -> OwnerId {
+        // Typing only runs on analysed programs: a declaration without its
+        // owner is a broken builder/reader invariant (#1555).
+        self.owner
+            .expect("a typing read must have its written body, owner and site")
     }
 
     /// A temporal function named `name` that stands in for what is no
