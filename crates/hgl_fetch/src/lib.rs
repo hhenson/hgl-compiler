@@ -23,9 +23,10 @@ mod choose;
 mod git;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 
 use hgl_manifest::{
     LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree, check_in_step,
@@ -440,11 +441,44 @@ impl Options {
 }
 
 /// Resolve a directory address relative to the project once, before running git.
+/// Strip a verbatim Windows prefix (`\\?\`, which `find_manifest`'s `canonicalize`
+/// returns), because Git for Windows rejects verbatim paths (hgl-compiler#2039).
 fn locate(directory: &Path, address: &str) -> String {
     if is_remote(address) {
         address.to_owned()
     } else {
-        directory.join(address).display().to_string()
+        plain_path(&directory.join(address)).display().to_string()
+    }
+}
+
+/// `path` with a verbatim Windows prefix (`\\?\C:` or `\\?\UNC\server\share`)
+/// converted to its ordinary spelling and `.` components dropped. `..` is kept
+/// so a link earlier in the path is not bypassed, matching `file_length.rs`.
+fn plain_path(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => plain.push(plain_prefix(prefix)),
+            Component::CurDir => {}
+            other => plain.push(other.as_os_str()),
+        }
+    }
+    plain
+}
+
+/// The non-verbatim spelling of a Windows path prefix. Other prefixes, and all
+/// components on other platforms, stay as written.
+fn plain_prefix(prefix: PrefixComponent<'_>) -> OsString {
+    match prefix.kind() {
+        Prefix::VerbatimDisk(disk) => OsString::from(format!("{}:", char::from(disk))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            unc
+        }
+        _ => prefix.as_os_str().to_owned(),
     }
 }
 
@@ -681,7 +715,8 @@ fn short(commit: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::is_remote;
+    use super::{is_remote, locate};
+    use std::path::Path;
 
     #[test]
     fn urls_and_host_paths_are_remote() {
@@ -700,5 +735,43 @@ mod tests {
     fn a_colon_after_one_letter_is_a_drive_only_on_windows() {
         assert_eq!(is_remote("g:team/pricing"), !cfg!(windows));
         assert_eq!(is_remote("C:\\libs\\pricing"), !cfg!(windows));
+    }
+
+    #[test]
+    fn locate_keeps_remotes_and_resolves_local_paths() {
+        let dir = Path::new(if cfg!(windows) {
+            r"C:\work\project"
+        } else {
+            "/work/project"
+        });
+        assert_eq!(
+            locate(dir, "https://github.com/hhenson/hgl_std"),
+            "https://github.com/hhenson/hgl_std"
+        );
+        assert_eq!(
+            locate(dir, "git@example.com:team/pricing"),
+            "git@example.com:team/pricing"
+        );
+        assert_eq!(Path::new(&locate(dir, "./pricing")), dir.join("pricing"));
+    }
+
+    /// hgl-compiler#2039: `find_manifest` canonicalizes to a verbatim `\\?\`
+    /// path on Windows, which Git for Windows rejects.
+    #[cfg(windows)]
+    #[test]
+    fn locate_strips_verbatim_windows_prefixes() {
+        let project = Path::new(r"\\?\C:\work\project");
+        assert_eq!(locate(project, "origin"), r"C:\work\project\origin");
+        assert_eq!(locate(project, "./rates"), r"C:\work\project\rates");
+        assert_eq!(locate(project, "../rates"), r"C:\work\rates");
+        assert_eq!(locate(project, r"\\?\C:\libs\rates"), r"C:\libs\rates");
+        assert_eq!(
+            locate(Path::new(r"\\?\UNC\server\share\project"), "../rates"),
+            r"\\server\share\rates"
+        );
+        assert_eq!(
+            locate(project, "git@example.com:team/pricing"),
+            "git@example.com:team/pricing"
+        );
     }
 }
