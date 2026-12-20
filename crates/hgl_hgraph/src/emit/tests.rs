@@ -197,7 +197,7 @@ impl Emitter<'_> {
                 _ => return self.missing(plan.at, "an input of this eval"),
             }
         }
-        // The call: a temporal target wired over the inputs, or, TST-8, "A
+        // The call: a temporal target wired over the inputs, or, TST-5, "A
         // selected value helper uses ordinary lifting": a lifted node, given
         // the replays as its inputs, which is written ahead of the test.
         let held = HeldInputs {

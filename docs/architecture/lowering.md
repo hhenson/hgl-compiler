@@ -28,15 +28,15 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `optimise` | Which `str` assignments append in place, and which concatenations are written as ordered append pieces | TYPE-1, EXPR-3 |
 | `reasons` | The named forms lowering does not write (`Reason`: a name, its text, its rule and its issue), 45 of them, in the lists `EACH`, `SELECTION`, `WIRE` and `RUNS`. A target reports one as a local unsupported diagnostic, and names its own reasons with the same type | the rule each one names |
 
-Three modules decide nothing. They re-export what the analyser decides, so
-that a target names it through lowering: `canonical`, the canonical text
-of a type and of a generic argument (`hgl_analyser::canonical`); `packs`,
-private, the parameter slots of an instance with packs
-(`hgl_analyser::pack_slots`, FN-8, GEN-10, FN-17); and `calls`, what a
-parameter left out is given and a field's default
-(`hgl_analyser::call_inputs`, UNIT-7, UNIT-8, TYPE-5). `calls` adds one
-fact of its own: whether a part runs statements of its own (`changes`,
-EXPR-3), which `wire` and `runs` read to hold parts in order (EXPR-2).
+Two modules decide nothing, and a third almost nothing. They re-export
+what the analyser decides, so that a target names it through lowering:
+`canonical`, the canonical text of a type and of a generic argument
+(`hgl_analyser::canonical`); `packs`, private, the parameter slots of
+an instance with packs (`hgl_analyser::pack_slots`, FN-8, GEN-10,
+FN-17); and `calls`, what a parameter left out is given and a field's
+default (`hgl_analyser::call_inputs`, UNIT-7, UNIT-8, TYPE-5). `calls`
+adds one fact of its own: whether a part runs statements of its own
+(`changes`, EXPR-3), which `wire` and `runs` read to hold parts in order (EXPR-2).
 
 The analyser exports what it works out and a target would otherwise
 work out again: which declarations are sources (`Module::is_source`,
@@ -84,7 +84,8 @@ what lowering gives without a target (#1949, #1942 stage 1).
   `wire::lifted`, `selection::statement`, `selection::value` and
   `runs::Runs::of` check what they give, and panic on a broken rule. So `cargo test
   --workspace` checks every run that its fixtures and goldens lower. A
-  release build checks nothing. `tests/check.rs` breaks each rule once.
+  release build checks nothing. `tests/check.rs` breaks each rule of a
+  run once, and `tests/runs.rs` each rule of a run's plan.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
 program, lowered under the default target's limits. It prints nothing

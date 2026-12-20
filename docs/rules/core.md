@@ -882,9 +882,10 @@ runner: planned
 
 - Typed replay entries for present publications; a dense placeholder adds no entry and no run bound
 
-lowering: done
+lowering: partial
 
 - An eval's trace is its cells written out, each with its publication, or a recording read as it is, an eval's among them (`hgl_lower::runs::Trace`).
+- Left: a trace given to a `signal` input is replayed as the declared signal type, where the pin asks for `replay<bool>` of its ticks (#1286).
 
 hgraph: done
 

@@ -169,10 +169,16 @@ pub fn selection(selection: &Selection, scope: Scope) -> Result<(), Vec<Violatio
     checker.finish()
 }
 
-/// Checks a run's plan: its call, whose inputs are the plan's `given`,
-/// each taken exactly once.
-pub fn plan(plan: &RunPlan, scope: Scope) -> Result<(), Vec<Violation>> {
+/// Checks a run's plan, read in a body with `locals` locals: its call,
+/// whose inputs are the plan's `given`, each taken exactly once.
+pub fn plan(plan: &RunPlan, locals: usize) -> Result<(), Vec<Violation>> {
     let mut checker = Checker::default();
+    // The plan states its inputs once, in `given`: the call's scope is
+    // counted from it, not supplied beside it.
+    let scope = Scope {
+        locals,
+        inputs: plan.given.len(),
+    };
     if let Ok(run) = &plan.call {
         checker.space("run", &run.steps, &[&run.result], scope, false);
         for (index, taken) in std::mem::take(&mut checker.taken).into_iter().enumerate() {
@@ -204,13 +210,7 @@ pub fn plans<E>(
             });
         }
         if let Ok(plan) = plan
-            && let Err(found) = self::plan(
-                plan,
-                Scope {
-                    locals,
-                    inputs: plan.given.len(),
-                },
-            )
+            && let Err(found) = self::plan(plan, locals)
         {
             violations.extend(found);
         }

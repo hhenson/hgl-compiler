@@ -11,8 +11,8 @@
 //! bounds (RUN-6, CRUN-2), then each trace a core `replay` gives an
 //! input (CEVAL-1, CEVAL-2) and each ordinary argument and default it
 //! holds; the call of its target over those inputs, as [`wire`] gives a
-//! held call or a lifted one (FN-6, TST-8); what core's `record` records
-//! (CRUN-8); and its mode (RUN-3, CRUN-3 to CRUN-5). Value code, a
+//! held call or a lifted one (FN-6, TST-5); what core's `record` records
+//! (CRUN-8, TST-8); and its mode (RUN-3, CRUN-4, CRUN-5). Value code, a
 //! trace's cells or an argument's value, stays the typed tree.
 //!
 //! A form lowering does not express is an [`Unwritten`] with a reason of
@@ -66,8 +66,13 @@ impl Runs {
                 let mut found = Vec::new();
                 // RUN-3: an eval stands only among a test's statements;
                 // one given as another's trace is found inside it.
+                // A compound assignment, `items[i] += 1`, keeps its place
+                // and a copy of it in the call it makes (EXPR-3): an eval
+                // read there is one eval, planned once.
                 walk_statements(&body.statements, &mut |value| {
-                    if matches!(value.kind, ExprKind::Eval { .. }) {
+                    if matches!(value.kind, ExprKind::Eval { .. })
+                        && !found.iter().any(|(at, _): &Planned| *at == value.at)
+                    {
                         found.push((value.at, eval(&site, value)));
                     }
                 });
@@ -131,13 +136,13 @@ pub struct RunPlan {
     /// that order.
     pub sequenced: bool,
     /// The target's call over `given`: a held call of a temporal
-    /// function, or a value function lifted (TST-8, FN-6), whose last
+    /// function, or a value function lifted (TST-5, FN-6), whose last
     /// step gives the result.
     pub call: Result<Run, Unwritten>,
     /// CEVAL-1, CRUN-8: what core's `record` records; `None` for a
     /// target with no result (TST-8).
     pub record: Option<Record>,
-    /// RUN-3, CRUN-3 to CRUN-5.
+    /// RUN-3, CRUN-4, CRUN-5.
     pub mode: Mode,
 }
 
@@ -232,6 +237,7 @@ impl Bounds {
 
 /// A field of core's `RunConfig` (CAP-7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Field {
     /// Where the run starts, inclusive.
     Start,
@@ -262,10 +268,11 @@ impl Field {
 
 /// A run's mode (RUN-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mode {
-    /// `eval`: simulated time (CRUN-3).
+    /// `eval`: simulated time (CRUN-4).
     Simulation,
-    /// `run` in an integration test: real time (CRUN-4, TST-17).
+    /// `run` in an integration test: real time (CRUN-5, TST-17).
     RealTime,
 }
 
@@ -419,7 +426,7 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
             },
         )
     } else {
-        // TST-8: "A selected value helper uses ordinary lifting".
+        // TST-5: "A selected value helper uses ordinary lifting".
         wire::lifted(site, call, &lifted, &defaults, wiring.result.as_ref())
     };
     // CEVAL-1: "and the target's result as the entry's", recorded under
