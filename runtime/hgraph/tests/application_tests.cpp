@@ -369,7 +369,8 @@ TEST_CASE("a run in real time with a length, stopped by its host before that, gi
     });
     CHECK(status == 0);
     REQUIRE(lines.size() >= 3);
-    REQUIRE(lines.size() <= 4);
+    // start, host, at most the two publications, stopped.
+    REQUIRE(lines.size() <= 5);
     CHECK(lines.front() == "start");
     CHECK(lines[1] == "host");
     CHECK(lines.back() == "stopped");
