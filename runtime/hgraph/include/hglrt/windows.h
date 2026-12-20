@@ -165,9 +165,10 @@ struct publisher<S> {
     }
 };
 
-/// END-4: discard the samples and their times. Bare hgraph invalidation
-/// retains window history, and a structural clear exposes the old samples
-/// as removals. Empty sample replacement starts the next write fresh.
+/// END-4, END-9: bare hgraph invalidation retains window history. Clear
+/// it first. A clear discards the samples without reporting an eviction
+/// and lets a same-cycle push carry its own delta. Replacing with an empty
+/// sample would mark that push as part of a sample too (TYPE-11).
 template <window_view E>
 void window_invalidate(const E& window) {
     if (!window.valid()) {
@@ -179,9 +180,7 @@ void window_invalidate(const E& window) {
         // A same-cycle arrival or expiry already used the window's write.
         withdraw();
     }
-    const auto* list = hgraph::TypeRegistry::instance().list(window.data_view().schema()->value_type);
-    const hgraph::Value empty{hgraph::ValuePlanFactory::instance().type_for(list)};
-    window.begin_mutation(now).replace_samples(empty.view(), {});
+    window.begin_mutation(now).clear();
     withdraw();
 }
 

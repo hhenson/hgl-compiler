@@ -543,6 +543,8 @@ hgraph: partial
 
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
+- Withdrawing a window discards its history. A same-cycle write starts
+  fresh and supplies an arrival without an eviction (END-3, END-9, #2035).
 - Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
 - Left: unsupported output shapes follow TYPE-9.
