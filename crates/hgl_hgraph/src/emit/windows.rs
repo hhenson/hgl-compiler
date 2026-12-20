@@ -25,7 +25,7 @@
 //! are unknown, handlers that select on their own window result, and a
 //! native call borrowing that window in a `when`.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Stmt};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Scalar, Type};
 
 use hgl_diagnostics::Location;
@@ -376,6 +376,7 @@ impl Family for Windows {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        _publication: Publication,
     ) -> Option<String> {
         window(emitter, ty)?;
         let made = emitter.expression(scope, value);

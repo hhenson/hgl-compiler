@@ -159,13 +159,13 @@ the job the way the design needs is dropped.
 
 | Crate | Used by | For |
 | --- | --- | --- |
-| `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text |
+| `clap` | `hgl_cli`, `hgl_targets`, `hgl_build_tool` | command-line parsing and help text, with `HGL_PROGRESS` read as `--progress` |
 | `serde` | `hgl_driver`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_runner`, `hgl_build_tool` | documentation, built test records and release metadata |
-| `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, API documentation, native build records and release metadata as JSON |
+| `serde_json` | `hgl_cli`, `hgl_hgraph_driver`, `hgl_doc`, `hgl_build_tool` | check diagnostics, progress events, API documentation, native build records and release metadata as JSON |
 | `blake3` | `hgl_hgraph_driver`, `hgl_doc`, `hgl_cli`'s tests | content fingerprints for native build reuse and stable filenames for long documentation module names |
 | `regex` | `hgl_build_tool` | runner case rows and the release's path and binary checks |
 | `sha2` | `hgl_build_tool` | SHA-256 fingerprints for the native release cache |
-| `toml` | `hgl_build_tool` | workspace version and Core conformance inventory |
+| `toml` | `hgl_build_tool`, `hgl_analyser`'s tests | workspace version and Core conformance inventory; the analyser's layer table ([layers](architecture/analyser-layers.md)) |
 | `codespan-reporting` | `hgl_diagnostics` | source excerpts and underlines in rendered diagnostics |
 | `ctrlc` | `hgl_hgraph_driver` | handles stops during preparation, native builds and application execution |
 | `nix` | `hgl_hgraph_driver` on Linux and macOS | passes the build lock to native jobs and sets the parent-death signal on Linux |

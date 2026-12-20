@@ -34,6 +34,7 @@ use super::replace::Replacements;
 use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{Interrupt, Workspace, write_if_changed};
+use hgl_driver::progress::{self, Phase};
 use plan::{Action, NativeTest, TestCase};
 use results::{Said, read_results};
 
@@ -54,6 +55,7 @@ impl TargetDriver for Hgraph {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
         let files = hgl_hgraph::transpile(program, &file_name, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
+        progress::end();
         if diagnostics.has_errors() {
             println!("nothing written: the {name} target does not write all of the program yet");
             return report(sources, diagnostics);
@@ -220,6 +222,7 @@ impl BuildSession {
             return None;
         }
         let description = self.toolchain.prepared(&self.cache, &self.toolchain_key)?;
+        progress::build_reused();
         Some(BuiltProgram {
             program: self.previous.take()?.stamp.program,
             description,
@@ -356,6 +359,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) 
     };
     let mut unwritten = Diagnostics::new();
     let file_name = |at: Location| sources.file(at.file).name().to_string();
+    progress::begin(Phase::Lowering);
     let output = hgl_hgraph::transpile(&program, &file_name, &mut unwritten);
     let program = plan::Program::new(&output, Some(&prepared.report), &sources);
     let cases = program.tests.as_deref().unwrap_or_default();
@@ -462,6 +466,12 @@ fn print_cases(cases: &[&TestCase], run: Result<(&BuildSession, &Description), &
             limit: None,
         }));
         let libraries = sdk::library_path(description);
+        let runs = launches.iter().map(|launch| launch.tests.len()).sum();
+        // A run with no executable case to launch has no testing phase,
+        // as a cold run of the same selection has none.
+        if runs > 0 {
+            progress::begin_counted(Phase::Testing, runs);
+        }
         let launched = launch_all(
             &session.workspace,
             &launches,
@@ -531,6 +541,13 @@ fn launch_all(
                         };
                         let (outcomes, result_file) =
                             launch_one(workspace, launch, taken, libraries);
+                        // Only the cases that ran are counted, whether or
+                        // not the launch started or ran to its end.
+                        let ran = outcomes
+                            .iter()
+                            .filter(|(_, outcome)| !matches!(outcome, CaseOutcome::NotRun(_)))
+                            .count();
+                        progress::advance_by(Phase::Testing, ran);
                         batch.outcomes.extend(outcomes);
                         if let Some(result_file) = result_file {
                             batch.written.push(result_file);

@@ -439,7 +439,7 @@ impl<'a> Typer<'a> {
             && self.env.anonymous.is_none()
             && (self.modes.hook.is_some() || self.modes.generating)
         {
-            return self.published(node, result, "the function's result");
+            return self.published(node, result, "the function's result").0;
         }
         if let Some(result) = &result {
             let value = self.expression(node, Some(result));
@@ -741,7 +741,7 @@ impl<'a> Typer<'a> {
             // items[idx]` does".
             None if is_out && self.env.signature.reference => self.designation(&value, &target),
             // TIME-7: an assignment to `out` publishes to the result.
-            None if is_out => self.published(&value, &target, "the node's result"),
+            None if is_out => self.published(&value, &target, "the node's result").0,
             None => {
                 let value = self.expression(&value, Some(&target));
                 self.fit(value, &target, "the type of the `var`")

@@ -58,6 +58,7 @@ crates/hgl_hgraph/tests/fixtures/demo.fixed_list_candidates.hgl	10	compiler	base
 crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs.hgl	19	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.function_arguments.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.generic_null_defaults.hgl	9	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.generic_sources.hgl	1	compiler	TIME-7 a generic source yields as its instance's types say, #1944
 crates/hgl_hgraph/tests/fixtures/demo.instance_literals.hgl	15	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_result_context.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_result_shapes.hgl	7	compiler	baseline 2026-12-06
@@ -101,6 +102,7 @@ crates/hgl_hgraph/tests/fixtures/demo.type_argument_kinds.hgl	3	compiler	baselin
 crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	28	compiler	baseline 2026-12-06; the hgraph target writes a local of a struct with str and duration value arguments #1676
 crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	1	compiler	CONF-4 wording case from hgl_core#511 ruling, comment 59448
 crates/hgl_hgraph/tests/fixtures/demo.var_places.hgl	5	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.window_sources.hgl	1	compiler	TIME-7 a source of a struct window yields each arrival, #1944
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06

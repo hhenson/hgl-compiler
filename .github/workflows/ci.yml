@@ -44,6 +44,19 @@ jobs:
       - run: scripts/check-release-tap.sh
       - run: cargo fmt --check
       - run: cargo run --locked --quiet -p hgl_build_tool -- check-file-length
+      # The analyser's layer table may only fall against the pull request's
+      # base (#1957). A base with no table yet has nothing to fall from.
+      - name: Analyser layers only fall
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git show "$BASE_SHA:crates/hgl_analyser/layers.toml" > "$RUNNER_TEMP/base-layers.toml"; then
+            cargo run --locked --quiet -p hgl_build_tool -- check-analyser-layers --base "$RUNNER_TEMP/base-layers.toml"
+          else
+            echo "the base has no analyser layer table"
+          fi
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   scripts:

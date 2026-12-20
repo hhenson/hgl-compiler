@@ -22,11 +22,13 @@ use crate::{EXIT_FAILED, EXIT_REJECTED};
 pub fn chosen_application(paths: &[&str], named: Option<&str>) -> Result<String, ExitCode> {
     match (named, paths) {
         (_, []) => {
+            crate::progress::end();
             eprintln!("hgl: the program has no application to run");
             Err(ExitCode::from(EXIT_FAILED))
         }
         (None, [only]) => Ok(only.to_string()),
         (None, several) => {
+            crate::progress::end();
             eprintln!(
                 "hgl: the program has {}; name one with `--application`: {}",
                 count(several.len(), "application"),
@@ -38,6 +40,7 @@ pub fn chosen_application(paths: &[&str], named: Option<&str>) -> Result<String,
             if applications.contains(&path) {
                 Ok(path.to_string())
             } else {
+                crate::progress::end();
                 eprintln!(
                     "hgl: the program has no application `{path}`; it has: {}",
                     paths.join(", ")
@@ -110,6 +113,7 @@ pub fn prepare_program(
     );
     if diagnostics.has_errors() {
         if running && !debug {
+            crate::progress::end();
             println!("not run: the program is rejected");
         }
         return Err(report(&sources, diagnostics));
@@ -194,6 +198,7 @@ pub fn prepare_program(
         ) {
             Ok(replaced) => replaced,
             Err(message) => {
+                crate::progress::end();
                 eprintln!("hgl: {message}");
                 return Err(ExitCode::from(EXIT_FAILED));
             }
@@ -221,6 +226,7 @@ pub fn prepare_program(
         sources = read_again;
         if found.has_errors() {
             if running && !debug {
+                crate::progress::end();
                 println!("not run: the program is rejected with the replacements given");
             }
             return Err(report(&sources, found));
@@ -233,6 +239,7 @@ pub fn prepare_program(
         let replaced = replace::EntryCall::of(&program, chosen);
         if replaced != written {
             if running && !debug {
+                crate::progress::end();
                 println!("not run: the program is rejected with the replacements given");
             }
             let replaced_as = replaced
@@ -245,6 +252,7 @@ pub fn prepare_program(
             } else {
                 ""
             };
+            crate::progress::end();
             eprintln!(
                 "hgl: a replacement is of the type it replaces: `{chosen}` runs `{written_as}`, \
                  and with the replacements given it would run `{replaced_as}`{alike}"

@@ -35,16 +35,38 @@ pub fn hgl(arguments: &[&str]) -> Output {
 }
 
 /// Runs `hgl` with `arguments` and with each of `environment`, a name
-/// and a value, set in its environment.
+/// and a value, set in its environment. It shows no progress unless
+/// `environment` sets [`PROGRESS`].
 pub fn hgl_with(arguments: &[&str], environment: &[(&str, &str)]) -> Output {
     // Cargo builds the binary before the test and puts its path in this
     // environment variable at compile time.
     Command::new(env!("CARGO_BIN_EXE_hgl"))
         .args(arguments)
+        .env(PROGRESS, "off")
         .envs(environment.iter().copied())
         .output()
         .expect("the hgl binary runs")
 }
+
+/// Runs `hgl` with `arguments`, with `set` in its environment and each
+/// of `unset` taken out of it. It shows no progress unless `set` sets
+/// [`PROGRESS`].
+pub fn hgl_in(arguments: &[&str], set: &[(&str, &str)], unset: &[&str]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    command
+        .args(arguments)
+        .env(PROGRESS, "off")
+        .envs(set.iter().copied());
+    for name in unset {
+        command.env_remove(name);
+    }
+    command.output().expect("the hgl binary runs")
+}
+
+/// The variable that chooses how `hgl` shows its progress on standard
+/// error. A test of another output sets it to `off`, so that standard
+/// error holds only what that test reads.
+pub const PROGRESS: &str = "HGL_PROGRESS";
 
 /// A stream's bytes as text.
 pub fn text(bytes: &[u8]) -> String {

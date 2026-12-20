@@ -624,6 +624,7 @@ exec "$HGL_TEST_REAL_NINJA" "$@"
         .env("PATH", path)
         .env("HGL_TEST_DEBUG_WORKSPACE", &workspace)
         .env("HGL_TEST_REAL_NINJA", ninja)
+        .env(super::common::PROGRESS, "off")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));

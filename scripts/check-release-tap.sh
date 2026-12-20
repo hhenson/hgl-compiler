@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Checks scripts/release-tap.sh offline, against the tap's formulas as they
-# were for 0.2.13 (scripts/tests/tap): its formula text steps, then its
-# `open` and `bottle` steps with a stand-in for `gh`, which answers from
-# canned data and records what is sent. Run from the repository's root. Real
-# GitHub responses are not covered.
+# Checks the release workflow's tap jobs and scripts/release-tap.sh offline.
+# Formula checks use the tap's 0.2.13 formulas (scripts/tests/tap).
+# For `open` and `bottle`, a stand-in for `gh` answers from canned data and
+# records what is sent. Run from the repository's root.
 set -euo pipefail
 
 fixtures=$PWD/scripts/tests/tap
@@ -11,7 +10,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 # The script reads its environment as it loads.
-export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.6 TAP_REPO=hhenson/homebrew-hgraph \
+export GITHUB_REPOSITORY=hhenson/hgl-compiler VERSION=2026.12.7 TAP_REPO=hhenson/homebrew-hgraph \
   RUNNER_TEMP=$scratch GITHUB_SERVER_URL=https://github.com GITHUB_RUN_ID=1 GITHUB_OUTPUT=$scratch/output \
   RELEASE_COMMIT=$(printf c | sha256sum | cut -c1-40) TAP_APP_TOKEN=tap-token
 # shellcheck source=release-tap.sh
@@ -31,6 +30,23 @@ rejects() { # DESCRIPTION COMMAND...: the command fails, in a subshell, with a m
   grep -q '^::error::' "$scratch/err" || { echo "FAILED (no message): $what" >&2; exit 1; }
   ok "$what"
 }
+
+# On a reuse hit, publish succeeds with the bundle and verify jobs skipped.
+# Both jobs need a status function to avoid Actions' implicit success() (#1939).
+tap_gate() {
+  awk -v job="$1:" '
+    /^  [^ ]/ { selected = ($1 == job) }
+    selected && /^    (needs|if): / { print }
+  ' .github/workflows/release.yml
+}
+check 'reuse: successful publication reaches the tap' diff -u - <(tap_gate tap) <<'YAML'
+    needs: [reuse-build, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+YAML
+check 'reuse: an open tap pull request reaches the bottle' diff -u - <(tap_gate tap-bottle) <<'YAML'
+    needs: [reuse-build, publish, tap]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.tap.result == 'success' && needs.tap.outputs.state == 'open' }}
+YAML
 
 # A digest that depends on the archive's name alone.
 fake_digest() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }

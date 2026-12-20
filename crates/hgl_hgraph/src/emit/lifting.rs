@@ -35,7 +35,7 @@ use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
-use hgl_analyser::hir::{ErrorPart, Expr, ExprKind};
+use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
 use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
@@ -713,6 +713,7 @@ impl Family for Lifting {
         scope: &mut Scope<'_>,
         ty: &Type,
         value: &Expr,
+        _publication: Publication,
     ) -> Option<String> {
         let written = atomic(emitter, ty)?;
         let value = emitter.expression(scope, value);
