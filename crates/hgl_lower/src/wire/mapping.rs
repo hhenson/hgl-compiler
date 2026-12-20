@@ -161,7 +161,17 @@ impl Builder<'_, '_> {
                 Ok(input)
             }
         } else {
-            let from = self.binding(value, port);
+            // The reduction's seed is a `T` where its accumulator is a `T?`,
+            // a fact the analyser records on the reduction, not the seed.
+            let from = if widened && !value.widened {
+                let marked = Expr {
+                    widened: true,
+                    ..value.clone()
+                };
+                self.binding(&marked, port)
+            } else {
+                self.binding(value, port)
+            };
             if from.is_ok() {
                 bind_expression(&mut self.bound, value);
             }

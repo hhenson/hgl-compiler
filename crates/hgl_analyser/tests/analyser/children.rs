@@ -906,3 +906,53 @@ fn a_value_taken_where_a_nullable_is_taken_is_recorded_widened() {
     assert_eq!(arguments, [true, false, false]);
     assert_eq!(returned, Some(true));
 }
+
+/// TYPE-14, EXPR-5: the value a branch ends in is marked widened where the
+/// `if` is the `T?` of a `T` and a `T?`, in either arm order; an integer
+/// literal made an `f64` is marked where an `f64?` takes it.
+#[test]
+fn a_branch_and_a_converted_literal_are_recorded_widened() {
+    let checked = common::module(concat!(
+        "fn first(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { x } else { y }\n",
+        "    return z\n",
+        "}\n",
+        "fn second(b: bool, x: i64, y: i64?) -> i64? {\n",
+        "    let z = if b { y } else { x }\n",
+        "    return z\n",
+        "}\n",
+        "fn accept(y: i64, x: f64?) -> f64? => x\n",
+        "fn literal(y: i64) -> f64? => accept(y, 1)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let marks = |name: &str| -> Vec<(String, bool)> {
+        let node = body(&checked, name);
+        let mut found = Vec::new();
+        walk_statements(&node.statements, &mut |expression| match &expression.kind {
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                let tail = |branch: &Expr| match &branch.kind {
+                    ExprKind::Block {
+                        value: Some(tail), ..
+                    } => tail.widened,
+                    _ => branch.widened,
+                };
+                found.push(("then".to_string(), tail(then)));
+                found.push(("else".to_string(), otherwise.as_deref().is_some_and(tail)));
+            }
+            ExprKind::Widen(_) => found.push(("widen".to_string(), expression.widened)),
+            _ => {}
+        });
+        found
+    };
+    assert_eq!(
+        marks("first"),
+        [("then".to_string(), true), ("else".to_string(), false)]
+    );
+    assert_eq!(
+        marks("second"),
+        [("then".to_string(), false), ("else".to_string(), true)]
+    );
+    assert_eq!(marks("literal"), [("widen".to_string(), true)]);
+}

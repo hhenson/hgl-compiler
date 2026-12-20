@@ -762,6 +762,18 @@ impl<'a> Typer<'a> {
             Outcome::Value(ty) => ty.clone(),
             Outcome::Nothing | Outcome::Returns | Outcome::Null => Type::Unknown,
         };
+        // TYPE-14: a branch that is a `T` where the `if` is a `T?` is
+        // widened at the branch's value.
+        if matches!(ty, Type::Nullable(_)) {
+            if matches!(then.outcome, Outcome::Value(_)) {
+                widen_tail(&mut then.value, &ty);
+            }
+            if let Some(other) = &mut other
+                && matches!(other.outcome, Outcome::Value(_))
+            {
+                widen_tail(&mut other.value, &ty);
+            }
+        }
         // CTRL-10: record the surviving branch from the same outcomes
         // that decide the source's type. A dead tail is no branch value.
         let inference = match (
@@ -2144,6 +2156,17 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
             .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_is_null(&inner)),
         _ => takes_its_type(branch) && !branch.implied(),
+    }
+}
+
+/// TYPE-14: marks the value a branch ends in as widened to `ty`, looking
+/// through the blocks that hold it.
+pub(super) fn widen_tail(branch: &mut Expr, ty: &Type) {
+    match &mut branch.kind {
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => widen_tail(tail, ty),
+        _ => super::fit::mark_widened(branch, ty),
     }
 }
 

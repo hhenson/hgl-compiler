@@ -71,7 +71,7 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
 /// records it on the value (`Expr::widened`), so that a later stage
 /// compares no types. The `?` that only marks an input that may be left
 /// out is no nullable (`Type::omission_removed`).
-fn mark_widened(value: &mut Expr, expected: &Type) {
+pub(super) fn mark_widened(value: &mut Expr, expected: &Type) {
     if let Type::Nullable(payload) = expected.omission_removed()
         && !matches!(value.ty, Type::Nullable(_))
         && **payload == value.ty
@@ -167,13 +167,16 @@ impl<'a> Typer<'a> {
         let mut value = self.endpoint_read_form(value, expected);
         if is_integer_literal(&value) && accepts_float(expected) {
             let at = value.at;
-            return Expr {
+            let mut widened = Expr {
                 kind: ExprKind::Widen(Box::new(value)),
                 ty: Type::Scalar(Scalar::F64),
                 at,
                 category: ValueCategory::Unsettled,
                 widened: false,
             };
+            // TYPE-14: the `f64` it becomes may itself be taken by an `f64?`.
+            mark_widened(&mut widened, expected);
+            return widened;
         }
         // EXPR-5: "Two are the exception, read by the place and not
         // converted: a `result<T, error>`, a call's or a binding's, takes

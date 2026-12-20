@@ -133,11 +133,18 @@ impl Builder<'_, '_> {
                 // FN-3, TYPE-14: form constants and widened connections
                 // outside the child. A reader, however, fails inside it.
                 let source = reader_operand(arg);
+                let widened;
                 let ty = if reader_inner(arg).is_some() {
                     raw.push(position);
                     &source.ty
-                } else if !lifted && (!arg.is_connection() || arg.widened) {
+                } else if !lifted && !arg.is_connection() {
                     &parameter.ty
+                } else if !lifted && arg.widened {
+                    // The signature's type may still hold a generic `T?`;
+                    // the analyser's mark says the argument's own `T` is
+                    // taken as the `T?` of this call.
+                    widened = Type::Nullable(Box::new(arg.ty.clone()));
+                    &widened
                 } else {
                     &arg.ty
                 };
