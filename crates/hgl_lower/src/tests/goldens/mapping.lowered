@@ -456,6 +456,7 @@
                               ty: Scalar(I64),
                               at: @0:223..229,
                               category: Value,
+                              widened: false,
                             },
                           },
                           Argument {
@@ -466,6 +467,7 @@
                               ty: Scalar(I64),
                               at: @0:232..238,
                               category: Value,
+                              widened: false,
                             },
                           },
                         ],
@@ -477,6 +479,7 @@
                       ty: Scalar(I64),
                       at: @0:223..238,
                       category: Value,
+                      widened: false,
                     },
                   ),
                   at: @0:223..238,
@@ -527,6 +530,7 @@
                               ty: Scalar(I64),
                               at: @0:223..238,
                               category: Value,
+                              widened: false,
                             },
                           },
                           Argument {
@@ -537,6 +541,7 @@
                               ty: Scalar(I64),
                               at: @0:241..245,
                               category: Value,
+                              widened: false,
                             },
                           },
                         ],
@@ -548,6 +553,7 @@
                       ty: Scalar(I64),
                       at: @0:223..245,
                       category: Value,
+                      widened: false,
                     },
                   ),
                   at: @0:223..245,
@@ -559,7 +565,13 @@
     steps
       %0: dict<i64, i64> = keyed_map keys @0 selected#2: set<i64> @0:348..356 inputs [whole @4 extra#1: i64 @0:412..417: i64 @0:371..376, key: i64 @0:371..376, split @2 items#0: dict<i64, i64> @0:386..391: i64 @0:371..376, config @3 value [0]: i64 @0:401..402: i64 @0:401..402] @0:338..418
           [0] value:
-            Expr { kind: Literal(Int(7)), ty: Scalar(I64), at: @0:401..402, category: Value }
+            Expr {
+              kind: Literal(Int(7)),
+              ty: Scalar(I64),
+              at: @0:401..402,
+              category: Value,
+              widened: false,
+            }
         child inputs [in#0, in#1, in#2] configured [in#3] stores [] built live_store fallible @0:371..376 gives [return: i64]
           return: i64 = call m.visit [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2, p3@3 in#3 const i64 @0:126..132) @0:371..376
               [0] callee:
@@ -579,7 +591,13 @@
     steps
       %0: i64 = constant value [0]: i64 @0:683..684
           [0] value:
-            Expr { kind: Literal(Int(0)), ty: Scalar(I64), at: @0:683..684, category: Value }
+            Expr {
+              kind: Literal(Int(0)),
+              ty: Scalar(I64),
+              at: @0:683..684,
+              category: Value,
+              widened: false,
+            }
       %1: list<i64> = keyed_map positional inputs [split @1 items#0: list<i64> @0:706..711: i64 @0:697..704] @0:693..712
         child inputs [in#0] configured [] stores [] built gives [return: i64]
           return: i64 = lifted m.add_one [0] (p0@0 in#0) admits [i64] body [1] result i64 @0:697..704
@@ -623,6 +641,7 @@
                                   ty: Scalar(I64),
                                   at: @0:697..704,
                                   category: Value,
+                                  widened: false,
                                 },
                               },
                             ],
@@ -634,6 +653,7 @@
                           ty: Scalar(I64),
                           at: @0:697..704,
                           category: Value,
+                          widened: false,
                         },
                       ),
                       at: @0:697..704,
@@ -642,7 +662,7 @@
                 }
       %2: i64 = reduction list @4 %1: list<i64> @0:693..712 seed @3 %0: i64 @0:683..684 member i64 captures [scale#1: i64 @0:608..664, value [0]: i64 @0:608..664] @0:601..713
           [0] value:
-            Expr { kind: Local(2), ty: Scalar(I64), at: @0:608..664, category: Value }
+            Expr { kind: Local(2), ty: Scalar(I64), at: @0:608..664, category: Value, widened: false }
         child inputs [in#0, in#1, in#2] configured [in#3] stores [] built gives [return: i64]
           return: i64 = call anonymous [0] (p0@0 in#0, p1@1 in#1, p2@2 in#2, p3@3 in#3 const i64 @0:576..580) @0:608..664
               [0] callee:
@@ -733,6 +753,7 @@
                                               ty: Scalar(I64),
                                               at: @0:637..640,
                                               category: Connection,
+                                              widened: false,
                                             },
                                           },
                                           Argument {
@@ -760,6 +781,7 @@
                                                       ty: Scalar(I64),
                                                       at: @0:643..649,
                                                       category: Connection,
+                                                      widened: false,
                                                     },
                                                   },
                                                   Argument {
@@ -770,6 +792,7 @@
                                                       ty: Scalar(I64),
                                                       at: @0:652..657,
                                                       category: Connection,
+                                                      widened: false,
                                                     },
                                                   },
                                                 ],
@@ -781,6 +804,7 @@
                                               ty: Scalar(I64),
                                               at: @0:643..657,
                                               category: Connection,
+                                              widened: false,
                                             },
                                           },
                                         ],
@@ -792,6 +816,7 @@
                                       ty: Scalar(I64),
                                       at: @0:637..657,
                                       category: Connection,
+                                      widened: false,
                                     },
                                   },
                                   Argument {
@@ -802,6 +827,7 @@
                                       ty: Scalar(I64),
                                       at: @0:660..664,
                                       category: Value,
+                                      widened: false,
                                     },
                                   },
                                 ],
@@ -813,6 +839,7 @@
                               ty: Scalar(I64),
                               at: @0:637..664,
                               category: Connection,
+                              widened: false,
                             },
                           ),
                           at: @0:637..664,

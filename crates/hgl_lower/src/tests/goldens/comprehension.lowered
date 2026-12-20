@@ -418,7 +418,13 @@
     steps
       return: i64 = child xs#0: list<i64, 2> by at [0] @0:261..266
           [0] index:
-            Expr { kind: Literal(Int(0)), ty: Scalar(I64), at: @0:264..265, category: Value }
+            Expr {
+              kind: Literal(Int(0)),
+              ty: Scalar(I64),
+              at: @0:264..265,
+              category: Value,
+              widened: false,
+            }
 --- m graph `nested` @0:270..276 line 8
   statement 0
     steps
@@ -462,6 +468,7 @@
                               ty: Scalar(I64),
                               at: @0:366..370,
                               category: Connection,
+                              widened: false,
                             },
                           },
                         ],
@@ -473,19 +480,20 @@
                       ty: Scalar(I64),
                       at: @0:361..371,
                       category: Connection,
+                      widened: false,
                     },
                   ),
                 }
           %1: i64 = selection if [0] inputs [item#2, saved#3] configured [] stores [] @0:380..411
               [0] key:
-                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:383..387, category: Connection }
+                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:383..387, category: Connection, widened: false }
             branch true declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:390..395, category: Connection }
+                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:390..395, category: Connection, widened: false }
               body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
             branch false declares [] sources [[0]]
                 [0] source:
-                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:405..409, category: Connection }
+                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:405..409, category: Connection, widened: false }
               body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
       return: i64 = call m.first [0] (p0@0 %1) sequenced @0:311..419
           [0] callee:
@@ -506,16 +514,34 @@
         pass
           %0: i64 = constant value [0]: i64 @0:566..567
               [0] value:
-                Expr { kind: Literal(Int(7)), ty: Scalar(I64), at: @0:566..567, category: Value }
+                Expr {
+                  kind: Literal(Int(7)),
+                  ty: Scalar(I64),
+                  at: @0:566..567,
+                  category: Value,
+                  widened: false,
+                }
       return: list<i64, 2> = alias %0 @0:549..568
 --- m graph `configured` @0:572..582 line 16
   statement 0
     steps
       %0: list<i64, 2> = each range [0]..<[1] names [i#1] entry %0 count 2 @0:610..633
           [0] lower:
-            Expr { kind: Literal(Int(0)), ty: Scalar(I64), at: @0:620..621, category: Value }
+            Expr {
+              kind: Literal(Int(0)),
+              ty: Scalar(I64),
+              at: @0:620..621,
+              category: Value,
+              widened: false,
+            }
           [1] upper:
-            Expr { kind: Literal(Int(2)), ty: Scalar(I64), at: @0:624..625, category: Value }
+            Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:624..625,
+              category: Value,
+              widened: false,
+            }
         pass
           %0: i64 = lifted core.add_ [0] (p0@0 x#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:627..632
               [0] callee:
@@ -531,7 +557,7 @@
                   test_candidates: None,
                 }
               [1] value:
-                Expr { kind: Local(1), ty: Scalar(I64), at: @0:631..632, category: Value }
+                Expr { kind: Local(1), ty: Scalar(I64), at: @0:631..632, category: Value, widened: false }
               [2] body:
                 Body {
                   locals: [
@@ -563,6 +589,7 @@
                                   ty: Scalar(I64),
                                   at: @0:627..628,
                                   category: Value,
+                                  widened: false,
                                 },
                               },
                               Argument {
@@ -573,6 +600,7 @@
                                   ty: Scalar(I64),
                                   at: @0:631..632,
                                   category: Value,
+                                  widened: false,
                                 },
                               },
                             ],
@@ -584,6 +612,7 @@
                           ty: Scalar(I64),
                           at: @0:627..632,
                           category: Value,
+                          widened: false,
                         },
                       ),
                       at: @0:627..632,
