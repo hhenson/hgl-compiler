@@ -15,7 +15,7 @@ use crate::body::{OwnerId, Site, Use};
 use crate::hir::{Callee, PackInput};
 use crate::types::Type;
 
-// Const inputs (FN-1, TIME-8): filled by `const_inputs`.
+// Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
 type Declaration = (usize, usize);
 type Slot = (Declaration, usize);
@@ -25,7 +25,7 @@ type Slot = (Declaration, usize);
 pub(crate) type Demands = HashMap<Declaration, BTreeMap<usize, Demand>>;
 
 /// The `const` slots of a cycle whose key can differ between its calls
-/// (TIME-8: "Where a function calls itself, directly or through other
+/// (TIME-12, proposed: "Where a function calls itself, directly or through other
 /// functions, and the key can differ between the calls on the way round
 /// ... the call that uses it fails with that code as it is evaluated"):
 /// those its calls change, exchange or give anew. "A key handed round
@@ -38,7 +38,7 @@ pub(crate) type StoreRoutes =
     RefCell<HashMap<(String, Option<crate::TestCandidateScope>), Option<StoreRoute>>>;
 
 /// The store-key slots one concrete call route proves fixed, and those
-/// it changes (TIME-8).
+/// it changes (TIME-12, proposed).
 #[derive(Clone, Debug)]
 pub(crate) struct StoreRoute {
     /// The slots the route proves fixed.
@@ -51,9 +51,9 @@ pub(crate) struct StoreRoute {
 /// with a literal at the original read's source location.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct StoreInputContext {
-    /// Where the instance's parameters are read.
+    /// Where the checked callable declares its `const` parameters.
     pub(crate) parameters: HashSet<Location>,
-    /// Where the fixed store inputs are read.
+    /// Where it declares those of them this call route fixes.
     pub(crate) fixed: HashSet<Location>,
 }
 
@@ -261,7 +261,7 @@ pub(crate) struct StoredTypes {
 
 /// One immutable summary of the struct fields resolved by the declaration pass.
 /// Compute even generic-only storage: `Box<Type>` can hold a Type although
-/// no declared field directly names Type (TYPE-18, Proposed).
+/// no declared field directly names Type (TYPE-18).
 #[derive(Debug, Clone)]
 pub(crate) struct TypeStorage {
     /// Each struct's summary.
