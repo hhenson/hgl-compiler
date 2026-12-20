@@ -286,6 +286,11 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- Filters hgraph's `schedule_on_start` callback for active `ref` parameters on each
+  graph start unless a genuine initial designation, active input tick (including a
+  sampled input on branch entry), or due timer woke the node; runs before input-reading
+  `expect` checks and handlers, and keeps later active withdrawals (verified on SDK
+  0.9.35; recheck on 0.9.36 under #1930, #2050).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
 
 ## TIME-11

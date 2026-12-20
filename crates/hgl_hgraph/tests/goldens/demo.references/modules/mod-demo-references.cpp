@@ -95,6 +95,8 @@ struct impl_
     struct state_type_
     {
         ::hgraph::Int wakes_hgl{};
+        // TIME-3, TIME-10: true until the first evaluation after `start()`.
+        bool ref_start_pending_{true};
     };
 
     static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
@@ -109,6 +111,15 @@ struct impl_
     {
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& wakes_hgl = kept_.wakes_hgl;
+        // TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback.
+        if (kept_.ref_start_pending_)
+        {
+            kept_.ref_start_pending_ = false;
+            if (!((::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && (::hglrt::fn_valid(target_hgl) || ::hglrt::ticked(target_hgl)))))
+            {
+                return;
+            }
+        }
         // when, line 39 (TIME-3)
         if (::hglrt::fn_modified(target_hgl))
         {

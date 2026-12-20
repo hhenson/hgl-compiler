@@ -72,6 +72,8 @@ mod progress;
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]
 mod recursive_nullable;
+#[path = "hgraph/ref_start.rs"]
+mod ref_start;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
 #[path = "hgraph/stop_activity.rs"]
