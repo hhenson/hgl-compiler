@@ -147,14 +147,15 @@ fn nullable_struct_field(
     limit: Option<usize>,
 ) -> bool {
     match ty {
-        Type::Scalar(_) => true,
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
         Type::Named {
             kind: NamedKind::Struct,
             ..
         } => nullable_struct_fields_cached(program, ty, checked, expansions, limit),
         Type::Named { .. } => structs_enumeration(program, ty),
         Type::Nullable(inner) => {
-            matches!(**inner, Type::Scalar(_)) || structs_enumeration(program, inner)
+            matches!(**inner, Type::Scalar(scalar) if !matches!(scalar, Scalar::Any))
+                || structs_enumeration(program, inner)
         }
         Type::Atomic(inner) => {
             matches!(

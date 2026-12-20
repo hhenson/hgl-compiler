@@ -8,6 +8,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/any_values.rs"]
+mod any_values;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]

@@ -13,6 +13,7 @@
 //! | `tuple<A, B>` | `std::tuple<A, B>` |
 //! | `list<T>`, `list<T, unbounded>`, `list<T, N>` | growing lists use `hglrt::list<T>`, a `std::vector<T>` hgraph can hash; fixed lists use `std::array<T, N>` |
 //! | `error`, `result<T, error>` | the library's `hglrt::error`, hgraph's `CanonicalError`; `hglrt::result<T>`, a `std::expected<T, error>` (ERR-2, ERR-4) |
+//! | `any` | the library's `hglrt::any`, a deep-copied box holding its exact HGL type (TYPE-8) |
 //! | An error's `.context` (ERR-4) | hgraph's `ErrorContext` |
 //! | A struct, a set, a dictionary, a delta | `composites`' |
 //!
@@ -173,7 +174,8 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
         // a zone's name and a time of day in it.
         Scalar::Timezone => "::hgraph::ZoneId",
         Scalar::ZonedTime => "::hgraph::ZonedTime",
-        Scalar::Any => return None,
+        // TYPE-8: boxed value holding its exact contained HGL type.
+        Scalar::Any => "::hglrt::any",
     })
 }
 
@@ -186,9 +188,10 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
 /// change of a place can reach it (the copy rule, `hgl_lower::copies`).
 pub(super) fn by_value(program: &Program, ty: &Type) -> bool {
     match ty {
-        Type::Scalar(scalar) => {
-            !matches!(scalar, Scalar::Str | Scalar::Bytes | Scalar::ZonedDatetime)
-        }
+        Type::Scalar(scalar) => !matches!(
+            scalar,
+            Scalar::Str | Scalar::Bytes | Scalar::ZonedDatetime | Scalar::Any
+        ),
         Type::Named {
             module,
             declaration,

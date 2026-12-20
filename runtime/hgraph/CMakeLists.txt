@@ -340,6 +340,7 @@ if(BUILD_TESTING)
 
     add_executable(hglrt_tests
         tests/main.cpp
+        tests/any_tests.cpp
         tests/application_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp

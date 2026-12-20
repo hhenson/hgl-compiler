@@ -24,10 +24,10 @@
 //! piece is left out of the files.
 
 use hgl_analyser::hir::{
-    BinaryOperator, ErrorPart, Expr, ExprKind, IfInference, Raise, Stmt, Tenor, UnaryOperator,
-    Value,
+    Argument, BinaryOperator, Callee, ErrorPart, Expr, ExprKind, IfInference, Raise, Stmt, Tenor,
+    UnaryOperator, Value,
 };
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::Emitter;
@@ -128,6 +128,11 @@ impl Emitter<'_> {
                 right,
                 ..
             } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), left)
+                    || !self.check_any_conversion(&Type::Scalar(Scalar::Bool), right)
+                {
+                    return "0".to_string();
+                }
                 let symbol = operator.symbol();
                 let evaluates_right = hgl_lower::graphs::always_evaluates_right(*operator, left);
                 let left = self.expression(scope, left);
@@ -196,20 +201,37 @@ impl Emitter<'_> {
                 operator: UnaryOperator::Not,
                 operand,
             } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), operand) {
+                    return "0".to_string();
+                }
                 let operand = self.expression(scope, operand);
                 format!("(!{operand})")
             }
             ExprKind::Call {
                 callee, arguments, ..
-            } => self.call(scope, callee, arguments, value),
+            } => {
+                if !self.check_any_call_arguments(callee, arguments) {
+                    return "0".to_string();
+                }
+                self.call(scope, callee, arguments, value)
+            }
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                if let Type::Tuple(positions) = &value.ty
+                    && !positions
+                        .iter()
+                        .zip(entries)
+                        .all(|(position, entry)| self.check_any_conversion(position, entry))
+                {
+                    return "0".to_string();
+                }
                 self.constructed(scope, &ty, entries)
             }
-            // TYPE-14, OPS-2: a `T?` compared with a `T`, which the
-            // analyser leaves to its symbol (`composites`).
+            // TYPE-8, TYPE-14, OPS-2: an `any` compared with another
+            // `any` or boxed value (TYPE-8), or a `T?` compared with a
+            // `T` (TYPE-14), which the analyser leaves to its symbol.
             ExprKind::Binary {
                 operator: operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
                 left,
@@ -217,9 +239,13 @@ impl Emitter<'_> {
                 test_candidates,
             } => {
                 let equal = *operator == BinaryOperator::Equal;
-                match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
-                    Some(written) => written,
-                    None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
+                if let Some(written) = self.any_equality(scope, equal, left, right) {
+                    written
+                } else {
+                    match self.nullable_equality(scope, (equal, *test_candidates), left, right) {
+                        Some(written) => written,
+                        None => self.missing_reason(value.at, &reasons::VALUE_EXPRESSION),
+                    }
                 }
             }
             ExprKind::ListComprehension {
@@ -234,6 +260,13 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                if let Type::List { element, .. } = &value.ty
+                    && !entries
+                        .iter()
+                        .all(|entry| self.check_any_conversion(element, entry))
+                {
+                    return "0".to_string();
+                }
                 self.constructed(scope, &ty, entries)
             }
             // EXPR-7: an element of a list, checked when it runs; a
@@ -259,6 +292,9 @@ impl Emitter<'_> {
                 // other may be part of a value that ends with its
                 // declaration, `[[7]][0]`.
                 Type::List { .. } if self.held_read(base, index) => {
+                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
+                        return "0".to_string();
+                    }
                     let Some(ty) = self.written_type(&value.ty, value.at) else {
                         return "0".to_string();
                     };
@@ -278,6 +314,9 @@ impl Emitter<'_> {
                     )
                 }
                 Type::List { .. } => {
+                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
+                        return "0".to_string();
+                    }
                     let base = self.expression(scope, base);
                     let index = self.expression(scope, index);
                     scope.acted = true;
@@ -305,10 +344,20 @@ impl Emitter<'_> {
                 otherwise,
                 ..
             } if plain(then) && otherwise.as_deref().is_none_or(plain) => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Bool), condition) {
+                    return "0".to_string();
+                }
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
                 let condition = self.expression(scope, condition);
+                if !self.check_any_conversion(&value.ty, then)
+                    || otherwise
+                        .as_deref()
+                        .is_some_and(|expr| !self.check_any_conversion(&value.ty, expr))
+                {
+                    return "0".to_string();
+                }
                 scope.conditional += 1;
                 let mut bindings = AlternativeBindings::default();
                 let then = bindings.arm(self, || true, |emitter| emitter.expression(scope, then));
@@ -327,6 +376,19 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
                 };
+                match (&value.ty, *success) {
+                    (Type::Result { value: ok_ty, .. }, true)
+                        if !self.check_any_conversion(ok_ty, payload) =>
+                    {
+                        return "0".to_string();
+                    }
+                    (Type::Result { error: err_ty, .. }, false)
+                        if !self.check_any_conversion(err_ty, payload) =>
+                    {
+                        return "0".to_string();
+                    }
+                    _ => {}
+                }
                 let payload = self.expression(scope, payload);
                 if *success {
                     format!("{ty}{{{payload}}}")
@@ -357,6 +419,16 @@ impl Emitter<'_> {
             // any order; where both may fail, or one runs statements,
             // each is held in turn first.
             ExprKind::Error { message, code } => {
+                if !self.check_any_conversion(&Type::Scalar(Scalar::Str), message)
+                    || code.as_deref().is_some_and(|code| {
+                        !self.check_any_conversion(
+                            &Type::Nullable(Box::new(Type::Scalar(Scalar::Str))),
+                            code,
+                        )
+                    })
+                {
+                    return "0".to_string();
+                }
                 let ordered = changes(message)
                     || code.as_deref().is_some_and(changes)
                     || (self.may_fail_here(message)
@@ -502,11 +574,13 @@ impl Emitter<'_> {
         };
         let mut text = format!("[&]() -> {ty} {{\n");
         let before = std::mem::take(&mut scope.before);
+        let outer_result = scope.result.replace(value.ty.clone());
         scope.conditional += 1;
         let outer = std::mem::replace(&mut scope.value_lambda, true);
         self.statements(scope, &statements, 1, &mut text);
         scope.value_lambda = outer;
         scope.conditional -= 1;
+        scope.result = outer_result;
         scope.before = before;
         text.push_str("}()");
         scope.acted = true;
@@ -659,6 +733,245 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Checks `any` / `any?` conversions that `hgl_analyser` currently
+    /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
+    /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses
+    /// unboxing `any` into a narrower type. Returns `false` after reporting.
+    pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
+        self.check_any_type(
+            expected,
+            &value.ty,
+            matches!(value.kind, ExprKind::Literal(Value::Null)),
+            value.at,
+        )
+    }
+
+    /// Type-level check shared by [`Self::check_any_conversion`] and struct
+    /// field defaults (`TYPE-8`, `TYPE-14`).
+    pub(super) fn check_any_type(
+        &mut self,
+        expected: &Type,
+        value_ty: &Type,
+        is_null: bool,
+        at: Location,
+    ) -> bool {
+        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
+        let is_opt_any =
+            |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any));
+        let is_delta_any =
+            |ty: &Type| matches!(ty, Type::Delta(inner) if is_any(inner) || is_opt_any(inner));
+        let is_delta_opt_any = |ty: &Type| matches!(ty, Type::Delta(inner) if is_opt_any(inner));
+        let is_opt_delta_opt_any =
+            |ty: &Type| matches!(ty, Type::Nullable(inner) if is_delta_opt_any(inner));
+        if is_any(expected) {
+            if is_null {
+                self.refuse(
+                    at,
+                    reasons::with(&reasons::ANY_CONVERSION, &[&"null", expected]),
+                );
+                return false;
+            }
+            if matches!(value_ty, Type::Nullable(_)) {
+                self.refuse(
+                    at,
+                    reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+                );
+                return false;
+            }
+        }
+        // TYPE-14: a recursive nullable is represented by `hglrt::recursive<T>`,
+        // which `hglrt::any` excludes from its converting constructor.
+        if is_opt_any(expected)
+            && let Type::Nullable(inner) = value_ty
+            && super::composites::indirect_payload(self.program, inner)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
+        // TYPE-16g.3: `delta<any>` is `any`, so `any` converts to `delta<any?>`
+        // (and `delta<any>` and `delta<any?>?`) without unboxing. An implicit
+        // non-`any` value cannot chain through `any` into C++'s
+        // `nullable_delta<any, any>` (or `optional<nullable_delta<any, any>>`).
+        if is_delta_opt_any(expected)
+            && *value_ty != *expected
+            && *value_ty != Type::Unknown
+            && !is_any(value_ty)
+        {
+            let shown: &dyn std::fmt::Display = if is_null { &"null" } else { value_ty };
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[shown, expected]),
+            );
+            return false;
+        }
+        if let Type::Nullable(inner) = expected
+            && is_delta_opt_any(inner)
+            && !is_null
+            && *value_ty != *expected
+            && *value_ty != **inner
+            && *value_ty != Type::Unknown
+            && !is_any(value_ty)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
+        if (is_any(value_ty) || is_opt_any(value_ty))
+            && *expected != Type::Unknown
+            && !is_any(expected)
+            && !is_opt_any(expected)
+            && !is_delta_any(expected)
+            && !is_opt_delta_opt_any(expected)
+        {
+            self.refuse(
+                at,
+                reasons::with(&reasons::ANY_CONVERSION, &[value_ty, expected]),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Checks runtime arguments (and omitted applied defaults, UNIT-8) of
+    /// `callee` for unsupported `any` / `any?` conversions
+    /// (`check_any_conversion`) without modifying `calls.rs`.
+    fn check_any_call_arguments(&mut self, callee: &Callee, arguments: &[Argument]) -> bool {
+        let program = self.program;
+        let owned_signature;
+        let (signature, instance) = match callee {
+            Callee::Anonymous(function) => {
+                if !function.template.value {
+                    return true;
+                }
+                owned_signature = super::anonymous::anonymous_signature(function);
+                (&owned_signature, None)
+            }
+            Callee::Function {
+                module,
+                declaration,
+                ..
+            }
+            | Callee::Candidate {
+                module,
+                declaration,
+                ..
+            } => {
+                let Some(Detail::Callable(declared)) =
+                    program.modules[*module].details.get(*declaration)
+                else {
+                    return true;
+                };
+                if self.instances.instanced_call(program, callee) {
+                    let Some(instance) = self.instances.find_call(program, callee, arguments)
+                    else {
+                        return true;
+                    };
+                    (&instance.signature, Some(instance))
+                } else {
+                    (declared, None)
+                }
+            }
+            _ => return true,
+        };
+        let mut ok = true;
+        let mut written_indices = Vec::new();
+        for (_, argument) in hgl_lower::calls::runtime_arguments(arguments) {
+            let parameter_index = instance.map_or_else(
+                || argument.parameter.filter(|_| argument.pack.is_none()),
+                |instance| instance.parameter(argument),
+            );
+            if let Some(index) = parameter_index {
+                written_indices.push(index);
+                if let Some(parameter) = signature.parameters.get(index)
+                    && !self.check_any_conversion(&parameter.ty, &argument.value)
+                {
+                    ok = false;
+                }
+            }
+        }
+        if callee.declaration().is_some() {
+            for (index, parameter) in signature.parameters.iter().enumerate() {
+                if matches!(parameter.ty, Type::Function(_))
+                    || parameter.pack.is_some()
+                    || written_indices.contains(&index)
+                {
+                    continue;
+                }
+                let declared =
+                    instance.map_or(index, |instance| instance.original_parameter(index));
+                if let Some(hgl_lower::calls::LeftOut::Default(default)) =
+                    hgl_lower::calls::left_out(program, callee, declared, parameter)
+                    && !self.check_any_type(
+                        &parameter.ty,
+                        &default.ty,
+                        matches!(default.kind, ExprKind::Literal(Value::Null)),
+                        default.at,
+                    )
+                {
+                    ok = false;
+                }
+            }
+        }
+        ok
+    }
+
+    /// `left == right` or `left != right` where at least one operand is
+    /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
+    /// order follows EXPR-2: when either side runs statements or both may
+    /// fail, both operands are held in source order first.
+    fn any_equality(
+        &mut self,
+        scope: &mut Scope,
+        equal: bool,
+        left: &Expr,
+        right: &Expr,
+    ) -> Option<String> {
+        let is_any = |ty: &Type| *ty == Type::Scalar(Scalar::Any);
+        if (!is_any(&left.ty) && !is_any(&right.ty))
+            || matches!(left.ty, Type::Nullable(_))
+            || matches!(right.ty, Type::Nullable(_))
+        {
+            return None;
+        }
+        // Check both operand types before emitting a box constructor so an
+        // unsupported operand refuses cleanly without a duplicate diagnostic.
+        if self.written_type(&left.ty, left.at).is_none()
+            || self.written_type(&right.ty, right.at).is_none()
+        {
+            return Some("0".to_string());
+        }
+        let symbol = if equal { "==" } else { "!=" };
+        let ordered = changes(left)
+            || changes(right)
+            || (self.may_fail_here(left) && self.may_fail_here(right));
+        let left_text = self.expression(scope, left);
+        let right_text = self.expression(scope, right);
+        let boxed = |ty: &Type, text: String| {
+            if is_any(ty) {
+                text
+            } else {
+                format!("::{}::any({text})", runtime::NAMESPACE)
+            }
+        };
+        let left_boxed = boxed(&left.ty, left_text);
+        let right_boxed = boxed(&right.ty, right_text);
+        if !ordered {
+            return Some(format!("({left_boxed} {symbol} {right_boxed})"));
+        }
+        let first = names::temporary("left", self.temporary());
+        let second = names::temporary("right", self.temporary());
+        let any_type = format!("::{}::any", runtime::NAMESPACE);
+        scope.acted = true;
+        Some(format!(
+            "[&] {{ const {any_type} {first} = {left_boxed}; const {any_type} {second} = {right_boxed}; return {first} {symbol} {second}; }}()"
+        ))
+    }
+
     /// True where an element read of the list `base` at `index` holds the
     /// list, then the index, before it reads, so that they are evaluated in
     /// that order (EXPR-2): where either runs statements, which may change
