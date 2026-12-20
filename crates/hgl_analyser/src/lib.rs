@@ -55,7 +55,7 @@
 //! * `cycles` rejects a constant whose value depends on itself, read
 //!   from the typed program (UNIT-13);
 //! * `store_keys` rejects a key of the global store used with two
-//!   types in one program, read from the typed program (TIME-8).
+//!   types in one program, read from the typed program (TIME-12).
 //!
 //! The repository's `docs/rules.md` says what each pass leaves of each
 //! rule.
@@ -371,10 +371,10 @@ pub mod codes {
     /// A temporal input read, or given to an endpoint operation, in
     /// `start`, or activated/passivated in `stop` (TIME-5).
     pub const INPUT_LIFECYCLE: &str = "input.lifecycle";
-    /// A key of the global store that is the run's own (TIME-8).
+    /// A key of the global store that is the run's own (TIME-12).
     pub const STORE_RESERVED_KEY: &str = "store.reserved_key";
     /// A key of the global store used with two types in one program
-    /// (TIME-8, core's CAP-6).
+    /// (TIME-12, core's CAP-6).
     pub const STORE_KEY_TYPE: &str = "store.key_type";
     /// A `use` line names an application (UNIT-14).
     pub const APPLICATION_IMPORT: &str = "application.import";

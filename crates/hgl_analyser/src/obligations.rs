@@ -250,7 +250,7 @@ impl Program {
             Entry::Pass,
             Need::PackEntries,
         );
-        // FN-1, TIME-8, TYPE-10, TYPE-18, FMT-3: a check that reads a
+        // FN-1, TIME-12, TYPE-10, TYPE-18, FMT-3: a check that reads a
         // constant the instance decides: a const input, a store key, a
         // list extent awaiting a concrete category, a type query's
         // operand, a format pattern.
