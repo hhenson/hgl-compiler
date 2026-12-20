@@ -29,14 +29,13 @@
 //! designated whole and by a position in one node; and a `ref` result of a
 //! source.
 
-use std::collections::BTreeSet;
-
 use hgl_analyser::hir::{Body, EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
 use hgl_analyser::{ConstantValue, Program, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::{
     Designated, Handler, designated, designates, designations, is_out, is_reference,
 };
+use hgl_lower::references::SwitchReferences;
 use hgl_lower::selection::Selection;
 
 use super::Emitter;
@@ -774,15 +773,15 @@ impl Emitter<'_> {
         }
     }
 
-    /// CTRL-2, TIME-10, FN-16 (core's END-10): captured inputs of `selection`
-    /// that may flow to a `REF` input (a `ref` parameter or a node's whole
-    /// designation follower), decided by lowering so the parent `switch_`
-    /// preserves the original designation across the branch boundary.
+    /// CTRL-2, TIME-10, FN-16 (core's END-10): reference and value routing
+    /// plan for captured inputs of `selection`, decided by lowering so the
+    /// parent `switch_` preserves original designations while keeping a value
+    /// route for child projections.
     pub(super) fn preserved_switch_references(
         &self,
         locals: &[Local],
         selection: &Selection,
-    ) -> BTreeSet<usize> {
+    ) -> SwitchReferences {
         hgl_lower::references::preserved_inputs(self.program, self.instances, locals, selection)
     }
 }

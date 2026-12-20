@@ -82,6 +82,9 @@ pub(super) struct Scope<'b> {
     pub(super) result: Option<Type>,
     /// Precomputed duplicate-name flags for `body.locals` (UNIT-10, UNIT-12).
     pub(super) local_names: names::LocalNames,
+    /// Separate reference-route parameter names for dual-routed captured
+    /// inputs inside a `switch_` branch (CTRL-2, TIME-10, FN-16).
+    pub(super) ref_ports: std::collections::BTreeMap<usize, String>,
 }
 
 impl<'b> Scope<'b> {
@@ -113,13 +116,16 @@ impl<'b> Scope<'b> {
             hoisted: Vec::new(),
             result: None,
             local_names,
+            ref_ports: std::collections::BTreeMap::new(),
         }
     }
 
     /// A child scope over the same body, sharing `parent`'s precomputed
     /// duplicate-name flags in O(1).
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
-        Self::with_names(program, parent.body, parent.local_names.clone())
+        let mut child = Self::with_names(program, parent.body, parent.local_names.clone());
+        child.ref_ports = parent.ref_ports.clone();
+        child
     }
 
     /// The C++ identifier of local binding `id` in this body (UNIT-10, UNIT-12).

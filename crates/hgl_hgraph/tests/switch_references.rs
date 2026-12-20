@@ -1,8 +1,10 @@
 //! Verify that `hgl_lower::references` and the hgraph `switch_` emitter
 //! preserve `REF<S>` on captured inputs that may flow to a `ref` parameter or
 //! whole-parameter designation follower across branch boundaries, while
-//! leaving plain inputs and ordinary readers unchanged (CTRL-2, TIME-10,
-//! FN-16; core's END-10; #2051).
+//! leaving plain inputs and ordinary readers unchanged, stopping backward
+//! demand at nullable widening (TYPE-14), and keeping a value route when the
+//! same input is also projected into a child (CTRL-2, TIME-10, FN-16; core's
+//! END-10; #2051).
 
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
@@ -62,28 +64,46 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         .join("\n")
 }
 
+/// Returns the emitted namespace body starting at `marker` up to `}  // namespace w_`.
+fn namespace_body<'a>(cpp: &'a str, marker: &str) -> &'a str {
+    let start = cpp
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing namespace {marker} in:\n{cpp}"));
+    let end = cpp[start..]
+        .find("}  // namespace w_")
+        .unwrap_or_else(|| panic!("unterminated namespace {marker}"));
+    &cpp[start..start + end]
+}
+
+/// Extracts all `inputs_{...};` initializers inside `body`.
+fn all_switch_inputs(body: &str) -> Vec<&str> {
+    body.match_indices("inputs_{")
+        .map(|(at, _)| {
+            let end = body[at..]
+                .find("};")
+                .unwrap_or_else(|| panic!("unterminated inputs_ in:\n{body}"));
+            &body[at..at + end + 2]
+        })
+        .collect()
+}
+
 /// Extracts the `inputs_{...};` initializer inside function `fn_name`.
 fn switch_inputs_of<'a>(cpp: &'a str, fn_name: &str) -> &'a str {
-    let marker = format!("namespace n_::{fn_name}_hgl\n");
-    let start = cpp
-        .find(&marker)
-        .unwrap_or_else(|| panic!("missing function {fn_name} in:\n{cpp}"));
-    let inputs_start = cpp[start..]
-        .find("inputs_{")
-        .unwrap_or_else(|| panic!("missing switch inputs in {fn_name}:\n{}", &cpp[start..]));
-    let inputs_end = cpp[start + inputs_start..]
-        .find("};")
-        .unwrap_or_else(|| panic!("unterminated inputs_ in {fn_name}"));
-    &cpp[start + inputs_start..start + inputs_start + inputs_end + 2]
+    let body = namespace_body(cpp, &format!("namespace n_::{fn_name}_hgl\n"));
+    let all = all_switch_inputs(body);
+    assert_eq!(all.len(), 1, "expected 1 switch in {fn_name}:\n{body}");
+    all[0]
 }
 
 /// CTRL-2, TIME-10, FN-16 (#2051): direct branch, nested forwarding graphs
-/// (including cross-module and generic), sink branch, mixed ref/ordinary
-/// branches, local alias, return-forwarding graph, higher-order callback,
-/// whole-parameter designation follower, and `switch` preserve `REF<S>` on
-/// the reference-flowing captured input while leaving ordinary captures plain.
+/// (including cross-module and generic instances), sink branch, mixed
+/// ref/ordinary branches, local alias, return-forwarding graph, higher-order
+/// callback, whole-parameter designation follower, `switch`, nested call
+/// inside a lifted expression, recursive graph fixed point, `reduce` callback
+/// capture, deep `tap(tap(...))`, nullable widening inside an arm, and dual
+/// value/reference routes for mixed whole-ref and child projections.
 #[test]
-fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
+fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let helper = concat!(
         "module review.helper\n",
         "\n",
@@ -98,6 +118,13 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
     let main = concat!(
         "module review.across\n",
         "use review.helper::{presence, cross_inner}\n",
+        "\n",
+        "struct Pair {\n",
+        "    left: i64\n",
+        "    right: i64\n",
+        "}\n",
+        "\n",
+        "const fn invert(flag: bool) -> bool => !flag\n",
         "\n",
         "fn pick(sel: i64, a: i64) -> ref i64 {\n",
         "    inject out\n",
@@ -119,6 +146,14 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         "    when modified(probe) && valid([]) { return valid(x) }\n",
         "}\n",
         "\n",
+        "fn presence_opt(probe: i64, ref x: i64?) -> bool {\n",
+        "    when modified(probe) { return valid(x) }\n",
+        "}\n",
+        "\n",
+        "fn presence_pair(probe: i64, ref p: Pair) -> bool {\n",
+        "    when modified(probe) { return valid(p) }\n",
+        "}\n",
+        "\n",
         "fn presence_t<T>(probe: i64, ref x: T) -> bool {\n",
         "    when modified(probe) { return valid(x) }\n",
         "}\n",
@@ -130,6 +165,22 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         "\n",
         "fn ordinary_only(open: bool, a: i64, probe: i64) -> bool {\n",
         "    if open { read_ord(probe, a) }\n",
+        "}\n",
+        "\n",
+        "fn plain_widened_inside(open: bool, x: i64, probe: i64) -> bool {\n",
+        "    if open { presence_opt(probe, x) }\n",
+        "}\n",
+        "\n",
+        "fn mixed_pair_projection(open: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open { presence_pair(probe, p) } else { read_ord(probe, p.left) }\n",
+        "}\n",
+        "\n",
+        "fn same_branch_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open {\n",
+        "        let a = presence_pair(probe, p)\n",
+        "        let b = read_ord(probe, p.left)\n",
+        "        a && b\n",
+        "    }\n",
         "}\n",
         "\n",
         "fn inner(show: bool, x: i64, probe: i64) -> bool {\n",
@@ -178,6 +229,39 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         "    }\n",
         "}\n",
         "\n",
+        "fn lifted_nested_id(open: bool, sel: i64, a: i64, probe: i64) -> bool {\n",
+        "    let x = pick(sel, a)\n",
+        "    if open { invert(presence(probe, id_graph(x))) }\n",
+        "}\n",
+        "\n",
+        "fn route(const again: bool, a: i64, b: i64, probe: i64) -> bool =>\n",
+        "    if again { route(false, b, a, probe) } else { presence(probe, a) }\n",
+        "\n",
+        "fn via_recursive_route(open: bool, plain: i64, sel: i64, a: i64, probe: i64) -> bool {\n",
+        "    let x = pick(sel, a)\n",
+        "    if open { route(true, plain, x, probe) }\n",
+        "}\n",
+        "\n",
+        "fn fold_capture(items: list<i64>, x: i64) -> bool =>\n",
+        "    reduce(fn(acc: bool, m: i64) => presence(m, x), items, false)\n",
+        "\n",
+        "fn via_fold(open: bool, items: list<i64>, sel: i64, a: i64) -> bool {\n",
+        "    let x = pick(sel, a)\n",
+        "    if open { fold_capture(items, x) }\n",
+        "}\n",
+        "\n",
+        "fn tap(x: i64) -> i64 {\n",
+        "    record_presence(x, x)\n",
+        "    return x\n",
+        "}\n",
+        "\n",
+        "fn deep_tap(open: bool, sel: i64, a: i64, probe: i64) -> bool {\n",
+        "    let x = pick(sel, a)\n",
+        "    if open {\n",
+        "        presence(probe, tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(tap(x)))))))))))))))))))))\n",
+        "    }\n",
+        "}\n",
+        "\n",
         "fn via_relay_ord(open: bool, sel: i64, sel2: i64, a: i64, probe: i64) -> bool {\n",
         "    let x = pick(sel, a)\n",
         "    if open {\n",
@@ -214,24 +298,60 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
     );
     let cpp = emit_modules(&[("review.helper.hgl", helper), ("review.across.hgl", main)]);
 
-    let direct = switch_inputs_of(&cpp, "direct_branch");
     assert_eq!(
-        direct,
+        switch_inputs_of(&cpp, "direct_branch"),
         "inputs_{probe_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()};"
     );
-
-    let ordinary = switch_inputs_of(&cpp, "ordinary_only");
-    assert_eq!(ordinary, "inputs_{a_hgl.erased(), probe_hgl.erased()};");
-
-    let outer = switch_inputs_of(&cpp, "through");
     assert_eq!(
-        outer,
-        "inputs_{show_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+        switch_inputs_of(&cpp, "ordinary_only"),
+        "inputs_{a_hgl.erased(), probe_hgl.erased()};"
+    );
+    // TYPE-14: widening inside the branch leaves plain `x: i64` as `TS<Int>`.
+    assert_eq!(
+        switch_inputs_of(&cpp, "plain_widened_inside"),
+        "inputs_{x_hgl.erased(), probe_hgl.erased()};"
+    );
+    // Mixed whole-ref and child projection keeps a value slot beside the ref slot.
+    let mixed_pair_body = namespace_body(&cpp, "namespace n_::mixed_pair_projection_hgl\n");
+    let mixed_pair_inputs = all_switch_inputs(mixed_pair_body);
+    assert_eq!(mixed_pair_inputs.len(), 1, "{mixed_pair_body}");
+    assert!(
+        mixed_pair_inputs[0].contains("p_hgl.erased()")
+            && mixed_pair_inputs[0].contains(".as<::hgraph::REF<")
+            && mixed_pair_inputs[0].contains("probe_hgl.erased()"),
+        "{}",
+        mixed_pair_inputs[0]
+    );
+    assert!(
+        mixed_pair_body.contains("const ::hgraph::Port<")
+            && mixed_pair_body.contains("p_hgl = ref_"),
+        "expected non-projecting branch to bind p_hgl to ref route:\n{mixed_pair_body}"
+    );
+    // Same branch doing both `presence_pair(probe, p)` and `read_ord(probe, p.left)`.
+    let same_pair_body = namespace_body(&cpp, "namespace n_::same_branch_pair_hgl\n");
+    let same_pair_inputs = all_switch_inputs(same_pair_body);
+    assert_eq!(same_pair_inputs.len(), 1, "{same_pair_body}");
+    assert!(
+        same_pair_inputs[0].contains("p_hgl.erased()")
+            && same_pair_inputs[0].contains(".as<::hgraph::REF<"),
+        "{}",
+        same_pair_inputs[0]
+    );
+    assert!(
+        same_pair_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_"),
+        "expected direct ref call to use ref route:\n{same_pair_body}"
+    );
+    assert!(
+        same_pair_body.contains("field_port<0>(p_hgl)"),
+        "expected projection to use value route:\n{same_pair_body}"
     );
 
-    let inner = switch_inputs_of(&cpp, "inner");
     assert_eq!(
-        inner,
+        switch_inputs_of(&cpp, "through"),
+        "inputs_{show_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+    );
+    assert_eq!(
+        switch_inputs_of(&cpp, "inner"),
         "inputs_{x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
     );
 
@@ -249,17 +369,8 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         "{cross_inner}"
     );
 
-    // Check both the inner and outer switches inside `mixed`.
-    let mixed_start = cpp.find("namespace n_::mixed_hgl\n").unwrap();
-    let mixed_end = cpp[mixed_start..].find("}  // namespace w_").unwrap();
-    let mixed_body = &cpp[mixed_start..mixed_start + mixed_end];
-    let mixed_inputs: Vec<&str> = mixed_body
-        .match_indices("inputs_{")
-        .map(|(at, _)| {
-            let end = mixed_body[at..].find("};").unwrap();
-            &mixed_body[at..at + end + 2]
-        })
-        .collect();
+    let mixed_body = namespace_body(&cpp, "namespace n_::mixed_hgl\n");
+    let mixed_inputs = all_switch_inputs(mixed_body);
     assert_eq!(mixed_inputs.len(), 2, "{mixed_body}");
     for inputs in &mixed_inputs {
         assert!(
@@ -277,6 +388,9 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         "sink_branch",
         "aliased",
         "via_id",
+        "lifted_nested_id",
+        "via_recursive_route",
+        "deep_tap",
         "via_relay_ord",
         "by_switch",
         "via_hof",
@@ -289,19 +403,34 @@ fn switch_preserves_reference_inputs_without_casting_ordinary_inputs() {
         );
     }
 
-    for marker in ["gen_through_hgl", "gen_inner_hgl"] {
-        let start = cpp
-            .find(marker)
-            .unwrap_or_else(|| panic!("missing generic instance {marker}"));
-        let inputs_start = cpp[start..]
-            .find("inputs_{")
-            .unwrap_or_else(|| panic!("missing inputs_ in {marker}"));
-        let inputs_end = cpp[start + inputs_start..].find("};").unwrap();
-        let inputs = &cpp[start + inputs_start..start + inputs_start + inputs_end + 2];
-        assert!(
-            inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
-                && inputs.contains("probe_hgl.erased()"),
-            "{marker}: {inputs}"
-        );
-    }
+    let fold_inputs = switch_inputs_of(&cpp, "via_fold");
+    assert!(
+        fold_inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            && fold_inputs.contains("items_hgl.erased()"),
+        "via_fold: {fold_inputs}"
+    );
+
+    // Bound each generic instance search to its own `n_::i_::...` namespace.
+    let gen_through_body = namespace_body(&cpp, "namespace n_::i_::gen_through_hgl::");
+    let gen_through_inputs = all_switch_inputs(gen_through_body);
+    assert_eq!(gen_through_inputs.len(), 1, "{gen_through_body}");
+    assert!(
+        gen_through_inputs[0]
+            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            && gen_through_inputs[0].contains("show_hgl.erased()")
+            && gen_through_inputs[0].contains("probe_hgl.erased()"),
+        "gen_through instance: {}",
+        gen_through_inputs[0]
+    );
+
+    let gen_inner_body = namespace_body(&cpp, "namespace n_::i_::gen_inner_hgl::");
+    let gen_inner_inputs = all_switch_inputs(gen_inner_body);
+    assert_eq!(gen_inner_inputs.len(), 1, "{gen_inner_body}");
+    assert!(
+        gen_inner_inputs[0]
+            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            && gen_inner_inputs[0].contains("probe_hgl.erased()"),
+        "gen_inner instance: {}",
+        gen_inner_inputs[0]
+    );
 }

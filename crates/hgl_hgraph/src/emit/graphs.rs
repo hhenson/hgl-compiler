@@ -627,9 +627,20 @@ impl<'a> Printer<'a> {
         called: String,
     ) -> Option<String> {
         let mut written = vec![String::new(); call.inputs.len()];
+        let ref_params = (!scope.ref_ports.is_empty()).then(|| {
+            hgl_lower::references::call_ref_params(emitter.program, emitter.instances, call)
+        });
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
-            let mut text = self.supply(emitter, scope, &input.from);
+            let mut text = if let Some(ref_params) = &ref_params
+                && ref_params.contains(&input.parameter)
+                && let Ok(Operand::Local { local, .. }) = &input.from
+                && let Some(ref_port) = scope.ref_ports.get(local)
+            {
+                ref_port.clone()
+            } else {
+                self.supply(emitter, scope, &input.from)
+            };
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
                     return Some(

@@ -785,8 +785,15 @@ impl Emitter<'_> {
             program.modules[self.module].path
         ));
         // CTRL-2, TIME-10, FN-16: preserve `REF<S>` on captured inputs that
-        // may flow to a `REF` input inside a branch or forwarding graph.
-        let preserved = self.preserved_switch_references(locals, &selection);
+        // may flow to a `REF` input inside a branch or forwarding graph, and
+        // append a separate reference slot when the same input is also projected.
+        let switch_refs = self.preserved_switch_references(locals, &selection);
+        let dual_ports: Vec<(usize, String, String)> = inputs
+            .iter()
+            .zip(&ports)
+            .filter(|(local, _)| switch_refs.needs_dual_route(**local))
+            .map(|(local, (_, schema))| (*local, names::temporary("ref", *local), schema.clone()))
+            .collect();
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -799,8 +806,28 @@ impl Emitter<'_> {
             if takes_key {
                 parameters.push(format!("::hgraph::Port<{key_schema}> key_"));
             }
-            for (port, schema) in &ports {
-                parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
+            let branch_projected = &switch_refs.branch_projected[position];
+            let mut ref_bindings = Vec::new();
+            let mut branch_ref_ports = std::collections::BTreeMap::new();
+            for (&local, (port, schema)) in inputs.iter().zip(&ports) {
+                if switch_refs.needs_dual_route(local) && !branch_projected.contains(&local) {
+                    let value_param = names::temporary("value", local);
+                    let ref_port = names::temporary("ref", local);
+                    parameters.push(format!(
+                        "[[maybe_unused]] ::hgraph::Port<{schema}> {value_param}"
+                    ));
+                    ref_bindings.push((port.clone(), ref_port, schema.clone()));
+                } else {
+                    parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
+                    if switch_refs.needs_dual_route(local) {
+                        branch_ref_ports.insert(local, names::temporary("ref", local));
+                    }
+                }
+            }
+            for (_, ref_port, schema) in &dual_ports {
+                parameters.push(format!(
+                    "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
+                ));
             }
             for (local, scalar, written) in &scalars {
                 // FN-1: as hgraph holds a configuration (`configuration`).
@@ -824,8 +851,16 @@ impl Emitter<'_> {
             } else {
                 &returns
             };
-            let body =
-                self.branch_body(scope, &mut branch, &key_type, output.as_deref(), &schemas)?;
+            let body = self.branch_body(
+                scope,
+                &mut branch,
+                &key_type,
+                output.as_deref(),
+                &schemas,
+                &ref_bindings,
+                &branch_ref_ports,
+                &switch_refs.preserved,
+            )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
                     format!("The branch selected while the condition is `{value}`.")
@@ -891,6 +926,11 @@ impl Emitter<'_> {
         for (port, schema) in &ports {
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
         }
+        for (_, ref_port, schema) in &dual_ports {
+            parameters.push(format!(
+                "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
+            ));
+        }
         for (local, scalar, written) in &scalars {
             let taken = super::values::parameter_type(program, &locals[*local].ty, false, written);
             parameters.push(format!("[[maybe_unused]] {taken} {scalar}"));
@@ -900,17 +940,20 @@ impl Emitter<'_> {
         for graph in &compiled {
             wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
         }
-        let erased: Vec<String> = inputs
+        let mut erased: Vec<String> = inputs
             .iter()
             .zip(&ports)
             .map(|(local, (port, schema))| {
-                if preserved.contains(local) {
+                if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
                     format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
                 } else {
                     format!("{port}.erased()")
                 }
             })
             .collect();
+        for (_, ref_port, schema) in &dual_ports {
+            erased.push(format!("{ref_port}.as<::hgraph::REF<{schema}>>().erased()"));
+        }
         wiring.push_str(&format!(
             "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
             erased.len(),
@@ -949,7 +992,28 @@ impl Emitter<'_> {
             key_port
         };
         let mut given = vec![WIRING.to_string(), key_arg];
-        given.extend(ports.iter().map(|(port, _)| port.clone()));
+        for (local, (port, _)) in inputs.iter().zip(&ports) {
+            if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
+                given.push(
+                    scope
+                        .ref_ports
+                        .get(local)
+                        .cloned()
+                        .unwrap_or_else(|| port.clone()),
+                );
+            } else {
+                given.push(port.clone());
+            }
+        }
+        for (local, _, _) in &dual_ports {
+            given.push(
+                scope
+                    .ref_ports
+                    .get(local)
+                    .cloned()
+                    .unwrap_or_else(|| scope.local(*local)),
+            );
+        }
         for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),
@@ -1002,6 +1066,7 @@ impl Emitter<'_> {
     /// connection of its result or nothing. `key` is the selector's C++
     /// type and the result's schema. `None` where something is not written
     /// yet, which is reported.
+    #[allow(clippy::too_many_arguments)]
     fn branch_body(
         &mut self,
         scope: &mut Scope,
@@ -1009,6 +1074,9 @@ impl Emitter<'_> {
         key_type: &str,
         output: Option<&str>,
         schemas: &[String],
+        ref_bindings: &[(String, String, String)],
+        branch_ref_ports: &std::collections::BTreeMap<usize, String>,
+        preserved: &std::collections::BTreeSet<usize>,
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1025,6 +1093,13 @@ impl Emitter<'_> {
             });
         }
         let mut text = String::new();
+        for (port, ref_port, schema) in ref_bindings {
+            // Branches that do not project a dual-routed input bind its name
+            // directly to the reference route (CTRL-2, TIME-10, FN-16).
+            text.push_str(&format!(
+                "{indent}[[maybe_unused]] const ::hgraph::Port<{schema}> {port} = {ref_port};\n"
+            ));
+        }
         let mut bound: Vec<usize> = branch
             .body
             .captures
@@ -1074,6 +1149,15 @@ impl Emitter<'_> {
         context.owns_result = branch.body.built.on_activation();
         context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
+        for &local in preserved {
+            branch_scope.ref_ports.remove(&local);
+        }
+        for &local in &branch.declares {
+            branch_scope.ref_ports.remove(&local);
+        }
+        for (&local, ref_port) in branch_ref_ports {
+            branch_scope.ref_ports.insert(local, ref_port.clone());
+        }
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
             // A lone result uses the usual graph return, including its source

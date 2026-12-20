@@ -277,6 +277,7 @@ analyser: done
 lowering: partial
 
 - A child of a connection is followed by its readers as its designation changes (`hgl_lower::wire::children`).
+- `hgl_lower::references` tracks captured selection inputs that may flow to a reference input or whole-parameter designation follower while stopping backward demand at nullable widening (TYPE-14) and keeping a value route when the input is also projected into a child (#2051).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -286,7 +287,10 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
-- Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
+- Parent `switch_` boundaries pass `::hgraph::REF<S>` for captured inputs that flow to
+  a reference input (including across forwarding graphs and sink branches), keeping a
+  value route beside it when the same input is also projected into a child (#2051).
+- Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16); active `ref` startup callbacks remain in #2050; whole/captured map arguments in #2052; widening `ref T` to `ref T?` fails in hgraph; and a single forwarding graph parameter cannot carry both a value route for projections and a reference route into the same callee.
 
 ## TIME-11
 
