@@ -1,7 +1,8 @@
 //! The `git` program: the commit of a tag, and one commit's tree (LIB-8).
 //!
-//! Each function runs `git` and gives, on failure, git's own last line.
-//! Nothing here knows the cache or the lock.
+//! Each function runs `git` on a repository it is given by path, never on
+//! one found from the current directory, and gives, on failure, git's own
+//! last line. Nothing here knows the cache or the lock.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -11,66 +12,104 @@ use std::process::{Command, Stdio};
 pub(crate) enum Want<'a> {
     /// The tag of this name (a release, LIB-8).
     Tag(&'a str),
-    /// This whole commit id (a `rev`, LIB-7).
+    /// This whole commit id (a `rev`, LIB-7, or a locked commit, LIB-11).
     Commit(&'a str),
 }
+
+/// The variables by which a calling git, or the user's shell, names a
+/// repository, a work tree, an index or an object store. Each is cleared,
+/// so git uses only the repository named on its command line.
+pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
 
 /// Runs `git` with `arguments` in `directory`, and gives its standard
 /// output, or git's last line on standard error.
 fn run(directory: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .current_dir(directory)
         // Bytes as they are in the commit, whatever the user's settings.
         .args(["-c", "core.autocrlf=false"])
         .args(arguments)
         // A repository that asks for a password fails instead of waiting.
         .env("GIT_TERMINAL_PROMPT", "0")
-        // The repository and index are the ones named here, not one that
-        // the environment of a calling git names.
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    for variable in REPOSITORY_VARIABLES {
+        command.env_remove(variable);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("git cannot be run: {error}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     Err(
-        failure_line(&String::from_utf8_lossy(&output.stderr)).map_or_else(
+        last_line(&String::from_utf8_lossy(&output.stderr)).map_or_else(
             || format!("git ended with {}", output.status),
             str::to_owned,
         ),
     )
 }
 
-/// The line of git's standard error that says what failed: its first
-/// `fatal:` or `error:` line, or else its last line. Where a repository is
-/// missing, git ends with a hint ("and the repository exists."), and the
-/// `fatal:` line before it is the one that names the cause.
-fn failure_line(stderr: &str) -> Option<&str> {
-    let mut lines = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    lines
-        .clone()
-        .find(|line| line.starts_with("fatal:") || line.starts_with("error:"))
-        .or_else(|| lines.next_back())
+/// The last line of git's standard error that is not blank (#1924, item 8).
+fn last_line(stderr: &str) -> Option<&str> {
+    stderr.lines().map(str::trim).rfind(|line| !line.is_empty())
+}
+
+/// The path `path` as text, for git's command line.
+fn text(path: &Path) -> Result<&str, String> {
+    path.to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+}
+
+/// Makes a new bare repository at `git_dir`, whose object ids are as long
+/// as `commit`: SHA-256 for 64 digits, SHA-1 otherwise. A fetch needs the
+/// format of the repository it fetches from.
+pub(crate) fn init(git_dir: &Path, commit: &str) -> Result<(), String> {
+    let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+    let directory = git_dir.parent().unwrap_or(git_dir);
+    run(
+        directory,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            &format!("--object-format={format}"),
+            "--",
+            text(git_dir)?,
+        ],
+    )?;
+    Ok(())
 }
 
 /// The commit that the tag `tag` at `address` names, peeled through an
-/// annotated tag; `None` where there is no such tag. `directory` is the
-/// one a relative address is taken from.
-pub(crate) fn tag_commit(
-    directory: &Path,
-    address: &str,
-    tag: &str,
-) -> Result<Option<String>, String> {
+/// annotated tag; `None` where there is no such tag. `probe` is a new bare
+/// repository made for this, so that no remote of a repository around it is
+/// taken for the address.
+pub(crate) fn tag_commit(probe: &Path, address: &str, tag: &str) -> Result<Option<String>, String> {
     let direct = format!("refs/tags/{tag}");
     let peeled = format!("{direct}^{{}}");
-    let listed = run(directory, &["ls-remote", "--", address, &direct, &peeled])?;
+    let directory = probe.parent().unwrap_or(probe);
+    let listed = run(
+        directory,
+        &[
+            "--git-dir",
+            text(probe)?,
+            "ls-remote",
+            "--",
+            address,
+            &direct,
+            &peeled,
+        ],
+    )?;
     let mut found = None;
     for line in listed.lines() {
         let Some((object, name)) = line.split_once('\t') else {
@@ -88,23 +127,19 @@ pub(crate) fn tag_commit(
     Ok(found)
 }
 
-/// Fetches `want` from `address` alone, with no history, into a new
-/// repository at `git_dir`, and writes the commit's tree into `tree`, which
-/// gets no `.git`. Gives the commit.
+/// Fetches `want` from `address` alone, with no history, into the bare
+/// repository `git_dir` that [`init`] made, and writes the commit's tree
+/// into `tree`, which gets no `.git`. Gives the commit, peeled through a
+/// tag.
 pub(crate) fn fetch_tree(
-    directory: &Path,
-    address: &str,
-    want: Want,
     git_dir: &Path,
     tree: &Path,
+    address: &str,
+    want: Want,
 ) -> Result<String, String> {
-    let git_dir = git_dir
-        .to_str()
-        .ok_or_else(|| format!("{} is not UTF-8", git_dir.display()))?;
-    let tree = tree
-        .to_str()
-        .ok_or_else(|| format!("{} is not UTF-8", tree.display()))?;
-    run(directory, &["init", "--quiet", "--bare", "--", git_dir])?;
+    let directory = git_dir.parent().unwrap_or(git_dir);
+    let git_dir = text(git_dir)?;
+    let tree = text(tree)?;
     let in_repository = |arguments: &[&str]| {
         let mut all = vec!["--git-dir", git_dir, "--work-tree", tree];
         all.extend_from_slice(arguments);
@@ -140,23 +175,15 @@ pub(crate) fn fetch_tree(
 
 #[cfg(test)]
 mod tests {
-    use super::failure_line;
+    use super::last_line;
 
     #[test]
-    fn the_fatal_line_is_chosen_before_a_closing_hint() {
+    fn the_last_line_that_is_not_blank_is_given() {
         let stderr = "fatal: '/x' does not appear to be a git repository\n\
                       fatal: Could not read from remote repository.\n\n\
                       Please make sure you have the correct access rights\n\
-                      and the repository exists.\n";
-        assert_eq!(
-            failure_line(stderr),
-            Some("fatal: '/x' does not appear to be a git repository")
-        );
-    }
-
-    #[test]
-    fn the_last_line_is_chosen_where_none_is_fatal() {
-        assert_eq!(failure_line("one\ntwo\n\n"), Some("two"));
-        assert_eq!(failure_line("\n"), None);
+                      and the repository exists.\n\n";
+        assert_eq!(last_line(stderr), Some("and the repository exists."));
+        assert_eq!(last_line("\n"), None);
     }
 }

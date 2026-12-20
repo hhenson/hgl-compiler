@@ -7,8 +7,9 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use hgl_manifest::{LOCK_FILE, Lock, STD_ADDRESS, Source};
 use tempfile::TempDir;
@@ -46,9 +47,24 @@ impl World {
         self.path("gitconfig")
     }
 
+    /// `program` with the test's empty git configuration, and without the
+    /// variables by which a calling git names a repository, so a test
+    /// cannot write to the repository it runs in.
+    fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", self.git_config());
+        for variable in hgl_fetch::GIT_REPOSITORY_VARIABLES {
+            command.env_remove(variable);
+        }
+        command
+    }
+
     /// Runs `git` in `directory`, with the test's empty configuration.
     fn git(&self, directory: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = self
+            .command("git")
             .current_dir(directory)
             .args([
                 "-c",
@@ -63,8 +79,6 @@ impl World {
                 "init.defaultBranch=main",
             ])
             .args(arguments)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.git_config())
             .output()
             .expect("git runs");
         assert!(
@@ -78,9 +92,15 @@ impl World {
     /// A new repository `directory` whose one commit holds `manifest` as
     /// `hgl.toml` and a module file; gives the repository and the commit.
     fn repository(&self, directory: &str, manifest: &str) -> (PathBuf, String) {
+        self.repository_as(directory, manifest, "sha1")
+    }
+
+    /// [`World::repository`] with object ids of `format`, `sha1` or `sha256`.
+    fn repository_as(&self, directory: &str, manifest: &str, format: &str) -> (PathBuf, String) {
         let repository = self.path(directory);
         fs::create_dir_all(&repository).expect("the repository directory");
-        self.git(&repository, &["init", "--quiet"]);
+        let format = format!("--object-format={format}");
+        self.git(&repository, &["init", "--quiet", &format]);
         let commit = self.commit(&repository, manifest);
         (repository, commit)
     }
@@ -108,16 +128,21 @@ impl World {
         fs::write(self.project().join("hgl.toml"), text).expect("the project's manifest");
     }
 
-    /// Runs `hgl fetch` with `arguments` in the project's directory.
-    fn fetch(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_hgl"))
+    /// `hgl fetch` with `arguments`, to run in the project's directory.
+    fn fetch_command(&self, arguments: &[&str]) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_hgl"));
+        command
             .current_dir(self.project())
             .arg("fetch")
             .args(arguments)
             .env(common::PROGRESS, "off")
-            .env(hgl_fetch::CACHE, self.cache())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.git_config())
+            .env(hgl_fetch::CACHE, self.cache());
+        command
+    }
+
+    /// Runs `hgl fetch` with `arguments` in the project's directory.
+    fn fetch(&self, arguments: &[&str]) -> Output {
+        self.fetch_command(arguments)
             .output()
             .expect("the hgl binary runs")
     }
@@ -556,7 +581,6 @@ fn a_missing_repository_is_a_git_failure() {
         message.contains(&missing.display().to_string()),
         "{message}"
     );
-    assert!(message.contains(": fatal: "), "git's own line: {message}");
     assert_eq!(message.lines().count(), 1, "{message}");
     assert!(world.lock_text().is_none());
 }
@@ -615,4 +639,190 @@ fn a_manifest_with_no_library_writes_no_lock() {
     assert_status(&output, 0);
     assert_eq!(stdout(&output), "");
     assert!(world.lock_text().is_none());
+}
+
+/// Finding 1 (LIB-10, LIB-11): a lock in step is kept whole. A missing tree
+/// is fetched at the commit the lock holds, a library whose tree is in the
+/// cache is not looked up (its repository is gone), and a locked release
+/// later than the manifest's minimum stays.
+#[test]
+fn a_lock_in_step_is_kept_and_a_missing_tree_fetched_at_its_commit() {
+    let world = World::new();
+    let (pricing, _) = world.repository("hgl_pricing", &library("pricing"));
+    world.git(&pricing, &["tag", "2026.12.1"]);
+    let (curves, first) = world.repository("hgl_curves", &library("curves"));
+    world.git(&curves, &["tag", "2026.12.1"]);
+    let later = world.commit(&curves, &format!("{}# later\n", library("curves")));
+    world.git(&curves, &["tag", "2026.12.2"]);
+    world.manifest(&format!(
+        "[dependencies]\npricing = {{ git = {}, release = \"2026.12.1\" }}\n\
+         curves = {{ git = {}, release = \"2026.12.1\" }}\n",
+        literal(&pricing),
+        literal(&curves)
+    ));
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(locked_commit(&world.lock(), "curves"), first);
+
+    // The lock holds curves at a later release than the manifest's
+    // minimum, which is in step (LIB-3); its tree is not in the cache.
+    let text = world.lock_text().unwrap();
+    let raised = text.replace(&first, &later).replace(
+        "name = \"curves\"\nrelease = \"2026.12.1\"",
+        "name = \"curves\"\nrelease = \"2026.12.2\"",
+    );
+    assert_ne!(raised, text);
+    fs::write(world.lock_file(), &raised).unwrap();
+    fs::remove_dir_all(world.cache().join("curves")).unwrap();
+    fs::remove_dir_all(&pricing).unwrap();
+
+    let output = world.fetch(&[]);
+    assert_status(&output, 0);
+    let printed = stdout(&output);
+    assert!(
+        printed.contains("pricing 2026.12.1  in the cache"),
+        "{printed}"
+    );
+    assert!(printed.contains("curves 2026.12.1  fetched"), "{printed}");
+    assert!(!printed.contains("wrote"), "{printed}");
+    assert_eq!(world.lock_text().unwrap(), raised, "the lock is unchanged");
+    assert_eq!(world.trees("curves"), [later]);
+}
+
+/// Finding 2 (LIB-7, LIB-8): a repository with SHA-256 object ids, by an
+/// annotated release tag and by `rev`.
+#[test]
+fn a_sha256_repository_is_fetched_by_release_and_by_rev() {
+    let world = World::new();
+    let (pricing, commit) = world.repository_as("hgl_pricing", &library("pricing"), "sha256");
+    assert_eq!(commit.len(), 64);
+    world.git(
+        &pricing,
+        &["tag", "--annotate", "--message", "a release", "2026.12.1"],
+    );
+    let (curves, pinned) = world.repository_as("hgl_curves", &library("curves"), "sha256");
+    world.manifest(&format!(
+        "[dependencies]\npricing = {{ git = {}, release = \"2026.12.1\" }}\n\
+         curves = {{ git = {}, rev = \"{pinned}\" }}\n",
+        literal(&pricing),
+        literal(&curves)
+    ));
+
+    assert_status(&world.fetch(&[]), 0);
+    let lock = world.lock();
+    assert_eq!(locked_commit(&lock, "pricing"), commit);
+    assert_eq!(locked_commit(&lock, "curves"), pinned);
+    assert_eq!(world.trees("pricing"), [commit]);
+    assert_eq!(world.trees("curves"), [pinned]);
+}
+
+/// Finding 3 (LIB-7): a `rev` that is the id of an annotated tag, not of a
+/// commit, is refused with both ids, status 1.
+#[test]
+fn a_rev_naming_a_tag_object_is_refused() {
+    let world = World::new();
+    let (curves, commit) = world.repository("hgl_curves", &library("curves"));
+    world.git(
+        &curves,
+        &["tag", "--annotate", "--message", "a release", "2026.12.1"],
+    );
+    let tag_object = world.git(&curves, &["rev-parse", "2026.12.1"]);
+    world.manifest(&format!(
+        "[dependencies]\ncurves = {{ git = {}, rev = \"{tag_object}\" }}\n",
+        literal(&curves)
+    ));
+
+    let output = world.fetch(&[]);
+    assert_status(&output, 1);
+    let message = stderr(&output);
+    assert!(
+        message.contains(&tag_object) && message.contains(&commit),
+        "{message}"
+    );
+    assert!(world.lock_text().is_none());
+}
+
+/// Finding 4: an address that is a directory is taken from the project's
+/// directory, even where the project's own repository has a remote of
+/// that name.
+#[test]
+fn a_directory_address_is_not_taken_for_a_remote() {
+    let world = World::new();
+    let (other, _) = world.repository("other", &library("pricing"));
+    world.git(&other, &["tag", "2026.12.1"]);
+    world.git(&world.project(), &["init", "--quiet"]);
+    let other_address = other.display().to_string();
+    world.git(
+        &world.project(),
+        &["remote", "add", "origin", &other_address],
+    );
+    let (_, wanted) = world.repository("project/origin", &library("pricing"));
+    world.git(&world.path("project/origin"), &["tag", "2026.12.1"]);
+    world.manifest("[dependencies]\npricing = { git = \"origin\", release = \"2026.12.1\" }\n");
+
+    assert_status(&world.fetch(&[]), 0);
+    assert_eq!(locked_commit(&world.lock(), "pricing"), wanted);
+}
+
+/// Finding 5: a fetch waits for one that holds the cache, and reads the
+/// manifests only once it has it. The test holds the cache's lock, waits
+/// until the fetch says it waits, changes the manifest, and lets go.
+#[test]
+fn a_fetch_waits_for_the_cache_and_reads_the_manifest_after() {
+    let world = World::new();
+    let (pricing, first) = world.repository("hgl_pricing", &library("pricing"));
+    world.git(&pricing, &["tag", "2026.12.1"]);
+    let second = world.commit(&pricing, &format!("{}# later\n", library("pricing")));
+    world.git(&pricing, &["tag", "2026.12.2"]);
+    let manifest = |release: &str| {
+        format!(
+            "[dependencies]\npricing = {{ git = {}, release = \"{release}\" }}\n",
+            literal(&pricing)
+        )
+    };
+    world.manifest(&manifest("2026.12.1"));
+
+    let cache = hgl_fetch::Cache::new(world.cache());
+    fs::create_dir_all(cache.root()).unwrap();
+    let held = fs::File::create(cache.lock_file()).unwrap();
+    held.lock().expect("the test holds the cache");
+    let mut child = world
+        .fetch_command(&[])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the hgl binary starts");
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    errors.read_line(&mut line).unwrap();
+    assert!(line.contains("waiting for another fetch"), "{line:?}");
+
+    world.manifest(&manifest("2026.12.2"));
+    held.unlock().unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_status(&output, 0);
+    let lock = world.lock();
+    assert_eq!(locked_commit(&lock, "pricing"), second);
+    assert_ne!(second, first);
+}
+
+/// Finding 7: a name that cannot be a directory of the cache is refused
+/// before anything is fetched.
+#[test]
+fn a_name_that_is_no_cache_directory_is_refused() {
+    let world = World::new();
+    let (pricing, _) = world.repository("hgl_pricing", &library("pricing"));
+    world.git(&pricing, &["tag", "2026.12.1"]);
+    world.manifest(&format!(
+        "[dependencies]\n\"../escape\" = {{ git = {}, release = \"2026.12.1\" }}\n",
+        literal(&pricing)
+    ));
+
+    let output = world.fetch(&[]);
+    assert_status(&output, 1);
+    assert!(
+        stderr(&output).contains("library `../escape`"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!world.path("escape").exists());
 }

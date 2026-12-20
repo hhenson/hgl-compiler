@@ -38,7 +38,7 @@ pub fn run(arguments: &FetchArgs) -> ExitCode {
     };
     let mut report = |event: Event| match event {
         Event::Library(line) => println!("{line}"),
-        Event::Warning(message) => eprintln!("hgl: {message}"),
+        Event::Warning(message) | Event::Waiting(message) => eprintln!("hgl: {message}"),
     };
     match hgl_fetch::fetch(&options, &mut report) {
         Ok(outcome) => {

@@ -27,13 +27,18 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hgl_manifest::{
-    LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree,
-    check_in_step, compiler_release, find_manifest, resolve,
+    LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree, check_in_step,
+    compiler_release, find_manifest, resolve,
 };
+use tempfile::TempDir;
 
 pub use cache::{CACHE, Cache};
 
 use git::Want;
+
+/// The variables that name a repository, which `git` is run without.
+/// Tests clear them too, for the repositories they make.
+pub const GIT_REPOSITORY_VARIABLES: [&str; 8] = git::REPOSITORY_VARIABLES;
 
 /// The one library that is found by name (LIB-4, LIB-14).
 const STD: &str = "std";
@@ -64,6 +69,8 @@ pub enum Event {
     /// key the compiler does not know (LIB-6), or a library that needs a
     /// later compiler than this one (LIB-13).
     Warning(String),
+    /// Another fetch holds the cache, and this one waits for it to end.
+    Waiting(String),
 }
 
 /// How `hgl fetch` ended, where it ended well.
@@ -71,12 +78,14 @@ pub enum Event {
 pub struct Outcome {
     /// The lock's file, beside the manifest.
     pub lock: PathBuf,
-    /// Whether the lock was written. It is not where it was in step and
-    /// every tree in the cache, or where it already held these bytes.
+    /// Whether the lock was written. It is not where it was in step with
+    /// the manifests, or where it already held these bytes.
     pub wrote: bool,
 }
 
-/// Why `hgl fetch` ended with nothing written.
+/// Why `hgl fetch` ended with the lock as it was. A tree fetched before
+/// the failure stays in the cache: it is that commit's tree, whatever the
+/// failure was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// A manifest, a library's tree or the lock is refused (status 1).
@@ -106,12 +115,32 @@ impl Failure {
 /// Fetches the libraries of the project whose manifest is found from
 /// `options.start` upward, and writes its lock (LIB-10, LIB-11).
 ///
-/// Where the lock is in step with the manifests and every tree is in the
-/// cache, nothing is written and nothing is fetched. Otherwise the
+/// One fetch runs at a time on a cache: this one takes the cache's lock
+/// before it reads the manifests and lets it go after it writes the lock,
+/// so two fetches cannot publish locks from opposite sides of a tag that
+/// moves.
+///
+/// Where the lock is in step with the manifests, it is kept as it is: a
+/// tree that is missing is fetched at the commit the lock holds (LIB-11),
+/// and where every tree is in the cache nothing is fetched. Otherwise the
 /// manifests are resolved anew, each release's tag is looked up at its
 /// address, each missing tree fetched, and the lock written whole, under
 /// another name and renamed, only when every library passed.
 pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome, Failure> {
+    let cache = &options.cache;
+    let _held = cache
+        .lock(|| {
+            report(Event::Waiting(format!(
+                "waiting for another fetch to finish with the cache {}",
+                cache.root().display()
+            )));
+        })
+        .map_err(|error| {
+            Failure::CannotRun(format!(
+                "the cache {} cannot be locked: {error}",
+                cache.root().display()
+            ))
+        })?;
     let start = &options.start;
     let file = find_manifest(start)
         .map_err(|error| Failure::CannotRun(format!("{}: {error}", start.display())))?
@@ -129,23 +158,13 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
     let lock_file = project.directory().join(LOCK_FILE);
     let (old, old_text) = read_lock(&lock_file, report)?;
 
-    // In step, and every tree in place: the lock's commits are used as they
-    // are, so nothing is fetched and the network is not used.
     let paths = path_manifests(&project);
-    let kept = old.as_ref().filter(|lock| {
-        check_in_step(Some(lock), &project, &paths).is_ok()
-            && lock.libraries.iter().all(|library| {
-                commit_of(&library.source)
-                    .is_none_or(|commit| options.cache.has(&library.name, commit))
-            })
-    });
-    let in_step_without_lock = old.is_none() && check_in_step(None, &project, &paths).is_ok();
-
+    let in_step = check_in_step(old.as_ref(), &project, &paths).is_ok();
     let mut fetcher = Fetcher {
         options,
         directory: project.directory().to_path_buf(),
         old: old.as_ref(),
-        kept,
+        kept: old.as_ref().filter(|_| in_step),
         compiler: compiler_release(),
         report,
         failure: None,
@@ -173,9 +192,10 @@ pub fn fetch(options: &Options, report: &mut dyn FnMut(Event)) -> Result<Outcome
             }));
         }
     };
-    let unchanged = kept.is_some() || in_step_without_lock;
+    // A lock in step is kept: it may hold a later release than the
+    // manifest's minimum, which a lock written anew would not (LIB-3).
     let text = Lock::new(&project, libraries).write();
-    let wrote = !unchanged && old_text.as_deref() != Some(text.as_str());
+    let wrote = !in_step && old_text.as_deref() != Some(text.as_str());
     if wrote {
         write_atomically(&lock_file, &text).map_err(|error| {
             Failure::CannotRun(format!(
@@ -237,6 +257,14 @@ fn commit_of(source: &Source) -> Option<&str> {
     }
 }
 
+/// The commit `lock` holds for `name`, where its tree is kept.
+fn locked_commit<'a>(lock: &'a Lock, name: &str) -> Option<&'a str> {
+    lock.libraries
+        .iter()
+        .find(|library| library.name == name)
+        .and_then(|library| commit_of(&library.source))
+}
+
 /// Writes `text` to `file` under another name in its directory and renames
 /// it into place, so a reader sees the old lock or the new one, whole.
 fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
@@ -247,14 +275,29 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `address` is an `https` or `ssh` address, a URL or git's
+/// `host:path` form, rather than a directory (LIB-7). A colon after one
+/// letter is a Windows drive, so `C:\libs\x` is a directory.
+fn is_remote(address: &str) -> bool {
+    if address.contains("://") {
+        return true;
+    }
+    match address.split_once(':') {
+        Some((host, _)) => host.len() > 1 && !host.contains(['/', '\\']),
+        None => false,
+    }
+}
+
 /// What one fetch keeps while [`resolve`] asks for each library's tree.
 struct Fetcher<'a> {
     options: &'a Options,
-    /// The project's directory: a relative address is taken from it.
+    /// The project's directory: a relative directory address is taken from
+    /// it.
     directory: PathBuf,
     /// The lock that was there, if any.
     old: Option<&'a Lock>,
-    /// That lock, where it is in step and every tree is in the cache.
+    /// That lock, where it is in step with the manifests: its commits are
+    /// used as they are.
     kept: Option<&'a Lock>,
     /// This compiler's release (FND-12).
     compiler: Release,
@@ -268,19 +311,20 @@ struct Fetcher<'a> {
 impl Fetcher<'_> {
     /// The tree of library `name`, which `requirement` names.
     fn tree(&mut self, name: &str, requirement: &Requirement) -> Result<Tree, Failure> {
-        // The name is a directory of the cache, so it is one name (LIB-16).
-        let one_name = !name.is_empty()
-            && !name.starts_with(|c: char| c.is_ascii_digit())
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if !one_name && !matches!(requirement, Requirement::Path { .. }) {
+        // The name is a directory of the cache. This guards that path, and
+        // only that: whether it is one name of a module path (LIB-16) is
+        // #1933's check.
+        let safe = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !safe && !matches!(requirement, Requirement::Path { .. }) {
             return Err(Failure::Refused(format!(
-                "library `{name}`: a library's name is one name of a module path (LIB-16)"
+                "library `{name}`: a library's name in the cache is ASCII letters, digits and `_`"
             )));
         }
         let (directory, commit, line) = match requirement {
             Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
             Requirement::Rev { git, rev } => {
-                let state = self.obtain(name, git, Want::Commit(rev), rev)?;
+                let from = self.locate(git);
+                let state = self.obtain(name, &from, Want::Commit(rev), rev)?;
                 let line = format!("{name} rev {}  {state}", short(rev));
                 (self.options.cache.tree(name, rev), Some(rev.clone()), line)
             }
@@ -305,8 +349,8 @@ impl Fetcher<'_> {
             && let Some(wanted) = manifest.library.as_ref().and_then(|table| table.compiler)
         {
             (self.report)(Event::Warning(format!(
-                "warning: library `{name}` needs compiler {wanted}, and this compiler is {}: a build \
-                 refuses it unless told to go on (FND-12)",
+                "warning: library `{name}` needs compiler {wanted}, and this compiler is {}: a \
+                 build refuses it unless told to go on (FND-12)",
                 self.compiler
             )));
         }
@@ -324,19 +368,20 @@ impl Fetcher<'_> {
         let address = requirement.address(name).ok_or_else(|| {
             Failure::Refused(format!("`{name}` has no address: give `git` or `path`"))
         })?;
+        let from = self.locate(&self.source_address(name, requirement, address));
+        // A lock in step fixes the commit; a missing tree is fetched at it.
         if let Some(commit) = self.kept.and_then(|lock| locked_commit(lock, name)) {
-            return Ok((commit.to_owned(), "in the cache"));
+            let commit = commit.to_owned();
+            let state = self.obtain(name, &from, Want::Commit(&commit), &commit)?;
+            return Ok((commit, state));
         }
-        let from = self.source_address(name, requirement, address);
         let tag = release.to_string();
         if self.options.offline {
             return Err(Failure::CannotRun(format!(
                 "--offline: the commit of `{name}` {tag} would be looked up at {from}"
             )));
         }
-        let commit = git::tag_commit(&self.directory, &from, &tag)
-            .map_err(|line| git_failure(name, &from, &line))?
-            .ok_or_else(|| git_failure(name, &from, &format!("there is no tag {tag}")))?;
+        let commit = self.look_up(name, &from, &tag)?;
         // LIB-10: a tag found at another commit than the lock's is refused.
         if let Some(locked) = self.old.and_then(|lock| {
             lock.libraries
@@ -352,13 +397,23 @@ impl Fetcher<'_> {
         }) && *locked != commit
         {
             return Err(Failure::Refused(format!(
-                "library `{name}`: the tag {tag} at {from} is at {commit}, but {} holds it at \
-                 {locked}; a release's tag does not move",
-                LOCK_FILE
+                "library `{name}`: the tag {tag} at {from} is at {commit}, but {LOCK_FILE} holds \
+                 it at {locked}; a release's tag does not move"
             )));
         }
         let state = self.obtain(name, &from, Want::Tag(&tag), &commit)?;
         Ok((commit, state))
+    }
+
+    /// The commit the tag `tag` at `from` names, looked up from a new
+    /// repository so no remote of one around it is taken for the address.
+    fn look_up(&self, name: &str, from: &str, tag: &str) -> Result<String, Failure> {
+        let stage = self.stage(name)?;
+        let probe = stage.path().join("probe");
+        git::init(&probe, "")
+            .and_then(|()| git::tag_commit(&probe, from, tag))
+            .map_err(|line| git_failure(name, from, &line))?
+            .ok_or_else(|| git_failure(name, from, &format!("there is no tag {tag}")))
     }
 
     /// The address the commits of `name` are fetched from: std's
@@ -370,6 +425,33 @@ impl Fetcher<'_> {
             }
             _ => address.to_owned(),
         }
+    }
+
+    /// The address as git is given it: a directory is taken from the
+    /// project's directory, once, so a lookup and a fetch name the same
+    /// repository and neither can be read as the name of a remote.
+    fn locate(&self, address: &str) -> String {
+        if is_remote(address) {
+            address.to_owned()
+        } else {
+            self.directory.join(address).display().to_string()
+        }
+    }
+
+    /// A staging directory in the cache for `name`.
+    fn stage(&self, name: &str) -> Result<TempDir, Failure> {
+        self.options
+            .cache
+            .stage(name)
+            .map_err(|error| self.unwritable(&error))
+    }
+
+    /// The failure of a cache that cannot be written.
+    fn unwritable(&self, error: &io::Error) -> Failure {
+        Failure::CannotRun(format!(
+            "the cache {} cannot be written: {error}",
+            self.options.cache.root().display()
+        ))
     }
 
     /// Makes sure the tree of `name` at `commit` is in the cache, fetching
@@ -391,41 +473,38 @@ impl Fetcher<'_> {
                  {address}"
             )));
         }
-        let unwritable = |error: io::Error| {
-            Failure::CannotRun(format!(
-                "the cache {} cannot be written: {error}",
-                cache.root().display()
-            ))
-        };
-        let stage = cache.stage(name).map_err(unwritable)?;
+        let stage = self.stage(name)?;
         let tree = stage.path().join("tree");
-        fs::create_dir(&tree).map_err(unwritable)?;
-        let fetched = git::fetch_tree(
-            &self.directory,
-            address,
-            want,
-            &stage.path().join("git"),
-            &tree,
-        )
-        .map_err(|line| git_failure(name, address, &line))?;
+        let git_dir = stage.path().join("git");
+        fs::create_dir(&tree).map_err(|error| self.unwritable(&error))?;
+        let fetched = git::init(&git_dir, commit)
+            .and_then(|()| git::fetch_tree(&git_dir, &tree, address, want))
+            .map_err(|line| git_failure(name, address, &line))?;
         if fetched != commit {
-            return Err(git_failure(
-                name,
-                address,
-                &format!("the tag moved to {fetched} while it was fetched; fetch again"),
-            ));
+            return Err(match want {
+                // Both git calls worked: the tag moved between them.
+                Want::Tag(tag) => moved(name, tag, address, commit, &fetched),
+                // A `rev` names a commit, not a tag that peels to one.
+                Want::Commit(_) => Failure::Refused(format!(
+                    "library `{name}`: {commit} at {address} is not a commit but a tag of the \
+                     commit {fetched}; a `rev` is a whole commit id"
+                )),
+            });
         }
-        cache.install(&tree, name, commit).map_err(unwritable)?;
+        cache
+            .install(&tree, name, commit)
+            .map_err(|error| self.unwritable(&error))?;
         Ok("fetched")
     }
 }
 
-/// The commit `lock` holds for `name`, where its tree is kept.
-fn locked_commit<'a>(lock: &'a Lock, name: &str) -> Option<&'a str> {
-    lock.libraries
-        .iter()
-        .find(|library: &&Library| library.name == name)
-        .and_then(|library| commit_of(&library.source))
+/// The refusal of a release whose tag moved between its lookup and its
+/// fetch (LIB-10): both commits named.
+fn moved(name: &str, tag: &str, address: &str, before: &str, now: &str) -> Failure {
+    Failure::Refused(format!(
+        "library `{name}`: the tag {tag} at {address} moved from {before} to {now} while it \
+         was fetched; a release's tag does not move"
+    ))
 }
 
 /// The failure of git: the library, the address and git's own last line.

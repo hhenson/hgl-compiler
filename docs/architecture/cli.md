@@ -257,7 +257,9 @@ wrote hgl.lock
 
 - A release is the tag of that name (LIB-8), found with `git ls-remote`;
   an annotated tag is peeled to its commit, which is what the lock holds.
-  A `rev` is that commit. Only that one commit is fetched, with no history.
+  A `rev` is that commit; a `rev` that is a tag's own id is refused. Only
+  that one commit is fetched, with no history, into a staging repository
+  of the commit's object format (SHA-1 or SHA-256).
 - The cache is `libraries/NAME/COMMIT/` beside the build cache: in the
   user's cache directory, `hgl/libraries`, or where `HGL_LIBRARY_CACHE`
   says (LIB-11). A tree has no `.git`. It is written in a `.fetch-`
@@ -267,17 +269,26 @@ wrote hgl.lock
   a `[library]` table with the entry's name, and in this slice no
   `[dependencies]` (#1928). A release whose tag is at another commit than
   the lock holds for it is refused, naming both (LIB-10).
-- Where the lock is in step and every tree is in the cache, nothing is
-  written and git is not run. Otherwise the manifests are resolved anew,
+- Where the lock is in step, it is kept as it is: a missing tree is
+  fetched at the commit the lock holds (LIB-11), and with every tree in
+  the cache git is not run. Otherwise the manifests are resolved anew,
   and the lock is written whole, renamed into place, only when every
-  library passed.
+  library passed. A tag that moves between its lookup and its fetch is
+  refused, naming both commits.
+- One fetch at a time holds the cache's lock, `libraries/.lock`, from
+  reading the manifests to writing the lock; another waits and says so.
 - A library whose `compiler` is later than this compiler is a warning that
   names both releases; it is still fetched and locked (LIB-13).
 - `--offline` refuses where a tree would be fetched or a tag looked up.
-- git runs in the manifest's directory, so an address that is a relative
-  directory is taken from there. Where git fails, the message names the
-  library, the address and git's line: its first `fatal:` or `error:` line,
-  or else its last.
+- An address that is not a URL or git's `host:path` form is a directory,
+  taken from the manifest's directory once, so a lookup and a fetch name
+  one repository and neither reads it as a remote's name. git runs on
+  repositories it is given by path, with the variables that name a
+  repository (`GIT_DIR` and others) cleared. Where git fails, the message
+  names the library, the address and git's last line.
+- A library's name is a directory of the cache, so a name other than ASCII
+  letters, digits and `_` is refused. Whether it is one module-path name
+  (LIB-16) is #1933's check.
 - `std = "RELEASE"` uses std's address, `STD_ADDRESS` (LIB-14). The hidden
   `--std-address ADDRESS` fetches std from another address, for tests; the
   lock still holds std's own.
