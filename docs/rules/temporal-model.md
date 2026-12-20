@@ -304,7 +304,7 @@ hgraph: partial
 
 ## TIME-12
 
-analyser: partial
+analyser: done
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A
@@ -313,8 +313,9 @@ analyser: partial
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the
   target (CAP-6).
-- Left: graph-build and runtime checks for computed or dynamic keys,
-  cross-program `store.key_type` failures, and runtime store semantics belong
-  to the targets (the runner's rejection cases of `store.key_type` cite
-  TIME-12 in `crates/hgl_cli/tests/rejection_owners.rs`; the hgraph target
-  still cites TIME-8 for its checks).
+- Target scope (separate from the analyser's part): graph-build and runtime
+  checks for computed or dynamic keys, cross-program `store.key_type`
+  failures, and runtime store semantics belong to the targets (the runner's
+  rejection cases of `store.key_type` cite TIME-12 in
+  `crates/hgl_cli/tests/rejection_owners.rs`; the hgraph target still cites
+  TIME-8 for its checks).

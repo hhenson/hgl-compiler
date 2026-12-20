@@ -4,7 +4,8 @@
 //! else.
 //!
 //! TIME-12: "All uses of a key bind the same exact ordinary type: a use
-//! of another type in one program rejects (`store.key_type`)." The
+//! of another type rejects where the two uses are in one program, and
+//! fails as it runs where they are not, each with `store.key_type`." The
 //! catalogue says what a use is, and where the report goes: "a `put` or
 //! a `get` of another type than an earlier use of the key has (TIME-12,
 //! core's CAP-6); the later use".

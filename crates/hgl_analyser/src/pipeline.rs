@@ -169,8 +169,8 @@ fn analyse_store(
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
-    // TIME-12: "a use of another type in one program rejects", asked of
-    // every typed body of the program at once.
+    // TIME-12: "a use of another type rejects where the two uses are in
+    // one program", asked of every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
