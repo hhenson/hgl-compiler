@@ -393,14 +393,8 @@ struct Fetcher<'a> {
 impl Fetcher<'_> {
     /// The tree of library `name`, which `requirement` names.
     fn tree(&mut self, name: &str, requirement: &Requirement) -> Result<Tree, Failure> {
-        // The name is a directory of the cache. This guards that path, and
-        // only that: whether it is one name of a module path (LIB-16) is
-        // #1933's check.
-        let safe = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if !safe && !matches!(requirement, Requirement::Path { .. }) {
-            return Err(Failure::Refused(format!(
-                "library `{name}`: a library's name in the cache is ASCII letters, digits and `_`"
-            )));
+        if !matches!(requirement, Requirement::Path { .. }) {
+            Cache::check_name(name).map_err(Failure::Refused)?;
         }
         let (directory, commit, line) = match requirement {
             Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
