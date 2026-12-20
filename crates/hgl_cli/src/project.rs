@@ -114,7 +114,7 @@ fn roots(
                     )));
                 }
                 let file = cache.tree(name, &commit).join(MANIFEST_FILE);
-                let parsed = Manifest::read(&file).map_err(fetch)?;
+                let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
                 warnings.extend(parsed.warnings);
                 parsed.manifest
             }
@@ -145,7 +145,7 @@ fn checked_lock(
     let file = project.directory().join(LOCK_FILE);
     let lock = match fs::read_to_string(&file) {
         Ok(text) => {
-            let (lock, found) = Lock::parse(&file, &text).map_err(fetch)?;
+            let (lock, found) = Lock::parse(&file, &text).map_err(|error| error.to_string())?;
             warnings.extend(found);
             Some(lock)
         }
@@ -163,7 +163,7 @@ fn checked_lock(
                 && !paths.contains_key(name)
             {
                 let file = project.directory().join(path).join(MANIFEST_FILE);
-                let parsed = Manifest::read(&file).map_err(fetch)?;
+                let parsed = Manifest::read(&file).map_err(|error| error.to_string())?;
                 warnings.extend(parsed.warnings);
                 paths.insert(name.clone(), parsed.manifest);
             }

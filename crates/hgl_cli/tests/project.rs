@@ -284,6 +284,30 @@ fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
     assert!(text(&output.stderr).contains("run `hgl fetch`"));
 }
 
+/// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an
+/// unreadable or invalid manifest in a tree that is already present.
+#[test]
+fn invalid_locks_and_library_manifests_do_not_suggest_fetch() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "compiler = 'invalid'\n");
+    let path = refusal(dir, "`library.compiler`");
+
+    write(dir, "hgl.lock", "[");
+    let lock = refusal(dir, "hgl.lock");
+
+    locked(dir, false);
+    let tree = dir.join("libraries/std").join(COMMIT);
+    std::fs::create_dir_all(&tree).unwrap();
+    let missing = refusal(dir, "hgl.toml");
+    write(&tree, "hgl.toml", "source = 42");
+    let cached = refusal(dir, "`source`");
+
+    for error in [path, lock, missing, cached] {
+        assert!(!error.contains("hgl fetch"), "{error}");
+    }
+}
+
 /// LIB-13, FND-12: the override is specific to the version check.
 #[test]
 fn a_later_compiler_is_required_unless_overridden() {
