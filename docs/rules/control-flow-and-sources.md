@@ -143,9 +143,9 @@ analyser: partial
 
 lowering: partial
 
-- Value and temporal switches select by typed label value, with no fallthrough. An
-  unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
-  in value code, hooks and both forms of composition.
+- A `switch` over a connection is lowered to a selection with a branch for each case and
+  for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
+  enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
 - A wiring-time switch with a possible miss and no default defers its enclosing
   temporal arm until selection. Enclosing composition still checks the temporal
   selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
@@ -153,7 +153,11 @@ lowering: partial
 
 hgraph: partial
 
-- Writes value and temporal switches by typed label value, as `lowering` selects them (`emit/control.rs`, `emit/statements.rs`).
+- Value and temporal switches select by typed label value, with no fallthrough. An
+  unmatched selector takes `default` if there is one, or fails with `switch.unmatched`
+  in value code, hooks and both forms of composition. A switch over an ordinary value is
+  written from its cases as ordered comparisons (`emit/statements.rs`); one over a
+  connection from the selection `lowering` gives (`emit/control.rs`).
 - A case binding read after an ordinary or wiring-time switch is declared around
   the `switch` and given its value where the continuing case binds it (UNIT-12);
   one of a case of a `switch` nested in a case is declared by the outer `switch`
@@ -376,12 +380,16 @@ analyser: planned
 
 lowering: partial
 
-- A value function's `for` holds a copy of the place it iterates where its body changes the place. A value loop form (EXPR-17) does the same where its entry changes the place, including in an application's entry arguments (UNIT-14). Otherwise it visits a dictionary place where it is, and holds a copy of a list or set place.
+- The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
+- Holds a copy where `lowering` marks the loop. Otherwise a statement `for` visits a place
+  where it is, and holds a value that is no place (`emit/composites/collections.rs`); a loop
+  form visits a dictionary place where it is, and holds a copy of a list or set
+  (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
 - Left: a composed loop form whose count is known only when building the graph, which gives a connected `list<T>` the target does not write yet (EXPR-17, `#1327`).
 

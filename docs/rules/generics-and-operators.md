@@ -429,7 +429,7 @@ analyser: planned
 
 lowering: partial
 
-- A growing list connection read at a known nonnegative constant position selects the child directly (`Selector::At`); any other position of it is followed as an offset (`hgl_lower::wire::children`).
+- A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset from the end (`Follow::Offset`). An ordinary index into a fixed list is selected directly.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -440,7 +440,7 @@ hgraph: partial
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
 - Left: writes through list and dictionary indices or atomic fields, live indices into
-  growing lists and compile-time bounds checks for fixed lists (#1275)
+  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only) and compile-time bounds checks for fixed lists (#1275)
   remain open.
 
 ## GEN-22
