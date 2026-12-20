@@ -13,6 +13,7 @@ analyser: done
 lowering: partial
 
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -30,7 +31,8 @@ hgraph: partial
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
-- Mapping children start on entry (CTRL-7, MAP-7). Several split growing lists remain in #370.
+- Mapping children start on entry (CTRL-7, MAP-7).
+- Left: several split growing lists (#370).
 
 ## CTRL-3
 
@@ -92,11 +94,9 @@ lowering: partial
   `if` that initializes a binding in a wiring-time arm, and distinct bindings that
   reuse the same source spelling across a returning initializer and its branch keep
   separate C++ identities in generated selection children (#1506, UNIT-10, UNIT-12,
-  CTRL-14). Ordinary collections and unresolved ranges
-  retain the lowering refusal. The hgraph writer budgets 128 expanded passes per
-  graph for the nested selections. A pass counts once for each copy written:
-  a guarded pass whose arms both continue writes the later passes in each, so
-  eight such passes exceed the budget at the loop (#1503, CTRL-15).
+  CTRL-14). Expansion stops at the budget of passes the target gives
+  (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
+  pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -112,6 +112,9 @@ lowering: partial
   through the graphs it calls, checks a zoned literal, an `if` with no
   `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
+- Left: a temporal return in a loop over an ordinary collection or an unresolved
+  range (`UNROLLED_RETURN`), and the forms above that keep the value refusal
+  (`VALUE_RETURN`), are reported.
 - A `switch` with no `default` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
@@ -121,6 +124,9 @@ lowering: partial
 hgraph: partial
 
 - Writes the selections and continuations `lowering` gives for a temporal return (`emit/control.rs`).
+- Gives lowering a budget of 128 expanded passes per graph for the nested selections, so
+  eight guarded passes whose arms both continue exceed it at the loop (`emit/graphs.rs`).
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
 
@@ -143,14 +149,16 @@ lowering: partial
 - A wiring-time switch with a possible miss and no default defers its enclosing
   temporal arm until selection. Enclosing composition still checks the temporal
   selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
-- A case binding read after an ordinary or wiring-time switch is declared around
-  the `switch` and given its value where the continuing case binds it (UNIT-12);
-  one of a case of a `switch` nested in a case is declared by the outer `switch`
-  and assigned by the inner one.
+- Left: labels using module constants computed by calls depend on constant evaluation, as the analyser's entry says (#240).
 
 hgraph: partial
 
 - Writes value and temporal switches by typed label value, as `lowering` selects them (`emit/control.rs`, `emit/statements.rs`).
+- A case binding read after an ordinary or wiring-time switch is declared around
+  the `switch` and given its value where the continuing case binds it (UNIT-12);
+  one of a case of a `switch` nested in a case is declared by the outer `switch`
+  and assigned by the inner one.
+- Left: the forms the `lowering` entry reports.
 
 ## CTRL-7
 
@@ -164,6 +172,7 @@ lowering: partial
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values. Changing membership stays
   on the HIR path pending #1290.
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -208,7 +217,8 @@ analyser: done
 
 lowering: partial
 
-- Left: a block that gives a connection in a graph is reported (`WIRE_BLOCK`).
+- In a graph, a block with no statements gives its tail as a connection, and one with statements is left to the graph walk (`Operand::Hir`). A block with neither is reported defensively (`WIRE_BLOCK`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -266,7 +276,7 @@ lowering: partial
   A returning `if` bound directly by a `let` can give the graph's result or continue
   with the other branch's value. A consumed temporal `if` can give its value
   alongside the selected bindings of outer variables.
-- Left: A returning temporal `if` nested in another expression is reported (#1042).
+- Left: A returning temporal `if` nested in another expression is reported (#1042), unless it is a call argument that CTRL-5 lets stand as a statement.
 - Left: a `return` in an `if` over a connection that gives a `let` or a `var` its value, with a branch that has no value, is reported (`MISSING_VALUE`).
 
 hgraph: partial
@@ -316,15 +326,15 @@ analyser: partial
 lowering: partial
 
 - An unrolled loop's pass shares the graph's locals, including outer bindings
-  carried across passes. The target wires a fixed-list source once, including a
-  call result, and visits its child ports in position order. A fitted pack
-  supplies the ports in argument order. Lowering expands fixed positions and
-  constant ranges for a temporal return, preserving outer bindings and giving
-  each pass fresh local bindings (CTRL-5).
+  carried across passes. A fitted pack supplies the ports in argument order.
+  Lowering expands fixed positions and constant ranges for a temporal return,
+  preserving outer bindings and giving each pass fresh local bindings (CTRL-5).
 - Left: a `for` over a connection of a list whose size lowering cannot give is reported (`LOOP_SIZE`).
 
 hgraph: partial
 
+- Wires a fixed-list source once, including a call result, and visits its child
+  ports in position order (`emit/each.rs`).
 - Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
   emits the existing dynamic list and dictionary forms.
 - Left: Field traversal and the changing-membership rejection await #373, with dynamic

@@ -358,9 +358,10 @@ analyser: partial
 
 lowering: partial
 
-- Lowers a generic instance's supplied answer to a named operator requirement to its
-  resolved candidate. Instances with test-local answers are kept distinct even
-  when the generic arguments are identical (TST-1).
+- Reads each instance's body as the analyser's monomorphisation made it, each operation
+  the declaration requires already the call of the candidate that answers it
+  (`hgl_analyser::monomorphise`), and gives instances with test-local answers names of
+  their own even when the generic arguments are identical (TST-1, `hgl_lower::instances`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -428,7 +429,8 @@ analyser: planned
 
 lowering: partial
 
-- A followed child at a known nonnegative position is independent of the list's length (`hgl_lower::wire::children`).
+- A growing list connection read at a known nonnegative constant position selects the child directly (`Selector::At`); any other position of it is followed as an offset (`hgl_lower::wire::children`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -437,7 +439,7 @@ hgraph: partial
   Plain assignment reads the parents after the right operand. Compound
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
-- Writes through list and dictionary indices or atomic fields, live indices into
+- Left: writes through list and dictionary indices or atomic fields, live indices into
   growing lists and compile-time bounds checks for fixed lists (#1275)
   remain open.
 

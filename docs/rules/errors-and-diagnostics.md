@@ -84,6 +84,7 @@ analyser: partial
 lowering: partial
 
 - Says where building a graph can fail before its nodes start, through the graphs it calls, and so which child is composed when it is selected (`hgl_lower::graphs`, `selection`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -98,6 +99,7 @@ hgraph: partial
   #1501). A pass-through or forwarding result is given a child-owned terminal.
 - A live map evaluates fallible ordinary work at member entry. An empty
   collection with no members evaluates none (FN-9, MAP-7).
+- Left: not itemised; the target reports each form it does not write.
 
 ## ERR-6
 

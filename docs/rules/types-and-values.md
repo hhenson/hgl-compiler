@@ -50,6 +50,11 @@ analyser: partial
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
 
+lowering: partial
+
+- Says whether another struct inherits from a struct, and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Left: the forms the `hgraph` entry lists.
+
 hgraph: partial
 
 - Uses nominal C++ struct types and abstract bases, generating a template for supported
@@ -289,6 +294,11 @@ analyser: partial
 - A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
 - Left: A size computed by a call can stay unevaluated (#240). A live connection size of the agreed kind is still no constant, and is accepted.
 
+lowering: partial
+
+- A lifted call reads a window input through its ordinary view, the `list<V>` it holds (`hgl_lower::wire::lifting`).
+- Left: the forms the `hgraph` entry lists.
+
 hgraph: partial
 
 - Writes tick-count and duration windows of a scalar, an enum or an ordinary struct that TYPE-9 holds as a bundle,
@@ -426,6 +436,11 @@ analyser: partial
 - A published scalar null takes the null branch. Invalidation and silence in
   `demo.nullable_branches` exercise separate observations (TIME-1, ERR-12).
 
+lowering: partial
+
+- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
+- Left: the forms the `hgraph` entry lists.
+
 hgraph: partial
 
 - Keeps null distinct from invalidity and silence in nullable scalar and enum
@@ -462,6 +477,11 @@ analyser: partial
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
 - A tuple's delta is written as a tuple of nullable entries. Even an empty
   constructor for that delta rejects with `delta.argument_name`.
+
+lowering: partial
+
+- Says which inputs a consumer reads directly, whole value and delta, and which need an endpoint of their own to track projected children and their deltas (`hgl_lower::wire::readers`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 

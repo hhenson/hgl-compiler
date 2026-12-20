@@ -202,7 +202,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's comparison of a connection with null, or with a second connection, is a read step of its own (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -289,11 +289,9 @@ analyser: done
 
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
 - Core's two candidates are nodes, and are read as any node is
-
-lowering: done
-
-- Emits the HGL temporal identity candidate with its value operations specialized,
-  including alternate admission when one input is invalid.
+- The hgraph target writes the selected candidate as it writes any node, alternate admission
+  when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
+  `hgraph` entry yet (#1988).
 
 ## OPS-10
 
@@ -307,10 +305,8 @@ hgraph: done
 analyser: done
 
 - Selects `join` for one list of strings or for a positional pack of strings. Its `separator` configuration defaults to one space. A connection as the separator rejects (FN-18, EXPR-14).
-
-lowering: done
-
-- Writes Core's HGL loops using the list or fitted pack entries in order.
+- The hgraph target writes core's HGL loops over the list or the fitted pack's entries in
+  order. No hgraph code or test cites OPS-11, so it has no `hgraph` entry yet (#1988).
 
 ## OPS-12
 
@@ -418,6 +414,11 @@ hgraph: unscheduled
 ## IDX-7
 
 analyser: unscheduled
+
+lowering: partial
+
+- A graph assignment to a struct field or a tuple position, at any depth, saves each parent at the read and writes back innermost first (GEN-21e.2, `hgl_lower::wire::children`).
+- Left: dictionary and list element writes, atomic member writes and the list-write option.
 
 hgraph: unscheduled
 
@@ -721,6 +722,10 @@ analyser: done
 
 - A scheduler's three properties, `is_scheduled_now` among them; `schedule` with a `duration` or a `datetime`, a `tag` and `on_wall_clock`; `un_schedule`, with a tag or without, and `reset`
 
+lowering: done
+
+- An `inject scheduler` gives the node a timer: `scheduled()` holds where a wake it asked for is due (`hgl_lower::nodes::Timer`).
+
 hgraph: done
 
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
@@ -736,6 +741,10 @@ analyser: done
 
 - An alarm has no property, and a node injects it or `scheduler` (TIME-8)
 - `schedule` on it takes a `duration` or a `datetime`, and neither a tag nor a clock
+
+lowering: done
+
+- An `inject alarm` gives the node a timer: `scheduled()` holds at an alarm wake no active input caused (`hgl_lower::nodes::Timer`, TIME-11).
 
 hgraph: done
 
@@ -781,6 +790,7 @@ analyser: done
 lowering: partial
 
 - A selected child's plan lists the outer names of the run store it binds when it activates (`hgl_lower::selection`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -802,6 +812,7 @@ hgraph: partial
   that can differ between the calls of a cycle is left to the operation.
 - Selected branches and mapping children use the live run store at
   composition, including reads that determine their wiring (FN-9, CRUN-7).
+- Left: not itemised; the target reports each form it does not write.
 
 ## CAP-7
 
@@ -1075,9 +1086,10 @@ analyser: done
 
 ## MAP-4
 
-lowering: done
+analyser: done
 
-- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K.
+- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`).
+- No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
 
 ## MAP-5
 
@@ -1096,10 +1108,12 @@ hgraph: partial
 lowering: partial
 
 - Says whether a map's children correspond to list positions (`hgl_lower::wire::mapping`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
-- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does. The join of lengths for several growing lists awaits #370.
+- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
+- Left: the join of lengths for several growing lists (#370).
 
 ## MAP-7
 
@@ -1342,12 +1356,14 @@ analyser: partial
 lowering: partial
 
 - A lifted native format call keeps its checked plan in value code (`hgl_lower::wire::lifting`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - `{wall_time}` reads the process clock. A marked place writes the configured tick prefix when its argument ticked.
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
 - `_format_value` uses the public value renderer. The graph formatter `_format` reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
+- Left: not itemised; the target reports each form it does not write.
 
 ## DBG-1
 
@@ -1526,12 +1542,12 @@ hgraph: planned
 lowering: partial
 
 - Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`).
-- Left: a lifted call still asks `fn_all_valid` one level deep (`hgl_lower::wire::lifting`, #1409).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
-- Left: the forms the `lowering` entry reports.
+- Left: a lifted call still asks `fn_all_valid` one level deep: lowering gives the flag (`hgl_lower::wire::lifting`), and the emitter chooses the helper (`emit/lifting.rs`, #1409).
 
 ## LIFT-12
 

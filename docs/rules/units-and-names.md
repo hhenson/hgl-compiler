@@ -82,7 +82,7 @@ analyser: partial
 
 lowering: partial
 
-- Gives an omitted nullable ordinary parameter its null, an omitted temporal input a connection that never ticks, and the declaration slot that owns a fixed input's default (`hgl_lower::wire`, `instances`).
+- Gives an omitted ordinary parameter its default, or null where it has none and is nullable; an omitted temporal input its non-null default as a constant connection, and a null or `signal` one a connection that never ticks; and the declaration slot that owns a fixed input's default (`hgl_lower::wire::calls`, `instances`).
 - Left: a call that leaves out a parameter or a temporal input lowering cannot give is reported (`WIRE_ARGUMENT`, `WIRE_TEMPORAL`).
 
 hgraph: partial
@@ -92,6 +92,7 @@ hgraph: partial
 - An omitted ordinary default that names the callee's generic parameters, by a generic call such as `helper<T>()`, a generic value or a type, also inside an anonymous function it calls, is written for each instance with the call's generic arguments in place, including a default reached through another default (GEN-2).
 - Field defaults with statement blocks use their own cold scope. An omitted generic field default uses the field's applied type and the arguments of the struct that declares the default (TYPE-5).
 - The target retains defensive reports for recursively omitted defaults and defaults whose emitted evaluation needs failure-handling statements.
+- Left: the forms the `lowering` entry reports.
 
 ## UNIT-9
 

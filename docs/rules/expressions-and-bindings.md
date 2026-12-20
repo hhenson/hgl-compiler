@@ -25,17 +25,17 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Materializes arguments that can change state or fail in written order, before filling
   omitted defaults. Applies this to calls, constructors, lifted operands and entry
-  calls. Graph wiring names each temporary before its use and holds earlier
-  arguments across a later rebinding, including in named calls (#1656).
-  A scalar output payload read in a hook can fail when unset (TIME-7).
+  calls. A scalar output payload read in a hook can fail when unset (TIME-7).
 - Emits statement-block field defaults for concrete and specialized structs
   (UNIT-8, TYPE-5). In the emitted forms an omitted field default can propagate
   a failure. Calls with no resolved target or argument slot have defensive reports.
+- Left: not itemised; the target reports each form it does not write.
 
 ## EXPR-3
 
@@ -114,12 +114,14 @@ analyser: partial
 lowering: partial
 
 - Declines a composed Boolean guard followed by an independent read of the same nullable connection, including chains grouped with the same connective (ERR-12, `LIFT_GUARD`). A temporal `if` supplies separate branches.
+- Left: that composed guard.
 
 hgraph: partial
 
 - Value code and hooks use short-circuit Boolean expressions in operand order, including
   guarding a payload read.
 - A Boolean call over connections wires every connected operand as an input (FN-6, FN-11).
+- Left: the forms the `lowering` entry reports.
 
 ## EXPR-7
 
@@ -141,17 +143,17 @@ lowering: partial
   of its own that designates the child, which its reader follows as the index
   ticks (TIME-10).
 - For a growing list connection, lowering recognizes a nonnegative constant
-  index and selects the child directly. The emitted `element_port` uses
-  `hgraph::tsl_element` to follow the position across size changes and rebinding.
-  For a negative index or one whose sign lowering cannot establish, including
+  index and selects the child directly. For a negative index or one whose sign lowering cannot establish, including
   a `const` parameter, lowering supplies a constant connection (FN-3).
-  The emitted node counts negative positions from the current end and follows
-  the child as the list changes. It designates no child while the list does
-  not reach the position (GEN-21, TIME-10, TIME-1).
 - Left: another child of a connection is reported (`WIRE_CHILD`).
 
 hgraph: partial
 
+- The emitted `element_port` uses `hgraph::tsl_element` to follow a growing list's
+  position across size changes and rebinding. For a position lowering follows, the
+  emitted node counts negative positions from the current end and follows the child
+  as the list changes. It designates no child while the list does not reach the
+  position (GEN-21, TIME-10, TIME-1) (`emit/graphs/children.rs`).
 - Writes ordinary checked list and dictionary indexing, tuple and struct projection,
   temporal child access, atomic struct projection, and keyed graph references.
 - Ordinary list reads and fixed-list child selections count a negative index
@@ -323,12 +325,13 @@ analyser: partial
 
 lowering: partial
 
-- Builds growing and fixed ordinary lists. Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
+- Lowering makes an `Each` step with an entry for fixed lists of connections over ranges, fixed list connections and ordinary collections of known size. The source runs once and the pass supplies one connection per entry.
 - Left: the connected `list<T>` a loop gives over a count known only when building the graph. It is not written yet, with the text of a `list<T>` written out of connections (EXPR-9, `#1327`).
 - Left: a composed comprehension without a supported fixed size, and one over a connection without a fixed size, are reported (`COMPOSED_LIST_SIZE`, `COMPOSED_SOURCE_SIZE`).
 
 hgraph: partial
 
+- Builds growing and fixed ordinary lists (`emit/lists.rs`).
 - Writes the ordinary `list<T>` a loop gives over a count known only when building the graph, built while the graph is built.
 - Over an ordinary dictionary, binds the key and the value by one structured binding. Over a dictionary place the form visits in place, and holds a copy where its entry changes the place (CTRL-17).
 - Temporal conditionals and switches in an entry capture that pass's range binding or list child.
@@ -350,13 +353,14 @@ analyser: partial
 lowering: partial
 
 - The left operand of a graph compound assignment reads its leaf from the parents saved before the right operand runs (`hgl_lower::wire::children`).
+- Left: writes through list or dictionary indices and atomic fields.
 
 hgraph: partial
 
 - For graph compound assignments to fields and tuple positions, generated
   wiring saves the left operand's parents before the right operand can
-  rebind the root (GEN-21e.3, Core IDX-7). Writes through list or dictionary
-  indices and atomic fields remain open.
+  rebind the root (GEN-21e.3, Core IDX-7).
+- Left: writes through list or dictionary indices and atomic fields.
 
 ## EXPR-19
 

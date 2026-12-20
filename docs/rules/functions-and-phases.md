@@ -96,6 +96,7 @@ hgraph: partial
 - An omitted `T?` whose default may fail, a result read as its `T?` or an ordinary
   nullable-returning value function, is evaluated where the graph is built and held as the
   `std::optional` it gives (EXPR-14, ERR-6).
+- Left: the forms the `lowering` entry reports.
 
 ## FN-7
 
@@ -155,6 +156,7 @@ hgraph: partial
 
 - C++ writes a concrete parameter for each captured argument in value functions, nodes, graphs, and lifted calls.
 - FN-19 describes how the body reads and forwards these entries.
+- Left: the forms the `lowering` entry reports.
 
 ## FN-9
 
@@ -169,7 +171,8 @@ analyser: partial
 lowering: partial
 
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
-- Left: an `inject` in a graph is reported (`WIRE_INJECT`).
+- An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -220,12 +223,14 @@ analyser: partial
 lowering: partial
 
 - Says which lifted inputs are read only where all valid: a struct, a tuple, a fixed list or a window (`hgl_lower::types::admitted_all_valid`).
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - Lifts whole list, dictionary, struct, tuple and window reads using the input's
   eligibility for a whole read.
 - A partially valid tuple waits for the missing position even with a declared default. Nested fixed lists can be supplied whole.
+- Left: whole reads of the forms TYPE-9 does not write.
 
 ## FN-13
 
@@ -340,7 +345,8 @@ analyser: partial
 lowering: partial
 
 - Gives the hidden inputs an instance's function argument takes, and the lowered specializations a child reaches (`hgl_lower::nodes`, `selection`).
-- Left: an anonymous function with no enclosing capture is reported (`WIRE_CAPTURE`).
+- An anonymous function whose capture names no local of the enclosing graph is reported defensively (`WIRE_CAPTURE`); one with no captures is wired.
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -348,7 +354,8 @@ hgraph: partial
 - A resultless specialization emits its callback invocation and side effects without a result port (GEN-7).
 - An anonymous target's identity also carries the normalized const inputs of its enclosing instance when those inputs determined its code (FN-1, FMT-3).
 - The hgraph target bounds the size and structural depth of the bodies it copies when specializing static callable arguments, including each use of a named or anonymous target and the body of an anonymous target. It also bounds deeper requests of one declaration along a call chain. Exceeding a limit reports the request as unsupported.
-- The hgraph target specializes reflected templates by the static callback and the dependent argument shape. It does not yet write `valid` on a temporal input captured by a value callback (#397).
+- The hgraph target specializes reflected templates by the static callback and the dependent argument shape.
+- Left: `valid` on a temporal input captured by a value callback (#397).
 
 ## FN-18
 
@@ -363,11 +370,7 @@ analyser: partial
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
 - Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8).
 - A callback can have defaulted configuration. Its function type and reflected pack omit those slots.
-
-lowering: partial
-
-- Passes scalar configuration to value functions, hooks and value candidates. Temporal declarations can receive connected configuration where their own parameter rules admit it (EXPR-14).
-- Calls through a static function parameter use the callback declaration's configuration defaults (FN-17).
+- Supplied configuration keeps its parameter slots in the written order (`call_inputs::runtime_arguments`). The hgraph target passes scalar configuration to value functions, hooks and value candidates, connected configuration to temporal declarations where their own parameter rules admit it (EXPR-14), and a static function parameter's callback defaults (FN-17). Only its test fixtures name FN-18, so it has no `hgraph` entry yet (#1988).
 
 ## FN-19
 
@@ -402,13 +405,17 @@ analyser: partial
 - A `let` can name an existing pack or keep the selected entries of a comprehension. Both forms preserve their keys and support indexing and spreading. A pack name in an ordinary value expression rejects.
 - A homogeneous positional parameter pack can be iterated in value code and in a node hook. In composition its fitted number of entries makes a fixed loop, with one pass per connection (CTRL-15).
 
+lowering: partial
+
+- A fitted pack supplies separate ports, in argument order, to the passes of a loop with a temporal return (`hgl_lower::each`).
+- Left: the forms the `hgraph` entry lists.
+
 hgraph: partial
 
 - Lowers forwarded entries and constant-key reads from the same fitted pack input slots, including captured values and connections. The SDK cases also exercise operator selection, static callbacks and constructors.
 - Lowers the concrete arguments of an inline computed spread. An anonymous body is specialized for the enclosing pack keys even when each pass supplies a value of the same type. The SDK cases also cover mixed entry types, named and positional keys, selected nested conditions, and written pack-member types.
 - Stores each computed entry once where its `let` runs. Bindings of an existing pack reuse the same entries. SDK cases cover all four forwarding examples, constructor fields, reuse, and a fixed graph loop that carries a connection binding.
-
-Left: A computed spread can be declined when its pass condition depends on a constant computed by a value function (#240, CTRL-16). A condition that reads an ordinary runtime parameter rejects during analysis.
+- Left: A computed spread can be declined when its pass condition depends on a constant computed by a value function (#240, CTRL-16). A condition that reads an ordinary runtime parameter rejects during analysis.
 
 ## FN-20
 

@@ -37,9 +37,14 @@ specification says which is which.
 A `lowering` entry says what `hgl_lower` decides for a rule, which every
 target takes; an `hgraph` entry says what the hgraph target writes and its
 runtime library does, which another engine implements again. A rule with an
-`hgraph` entry and no `lowering` entry is one another engine implements
-whole, beside what the analyser records. Each entry names the forms its stage reports as unsupported; where
-one stage's entry lists what is left, the other's points to it.
+`hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
+nothing of its own: another engine implements what the `hgraph` entry says,
+beside what the analyser records. A `lowering` entry names lowering's own
+refusals; one marked defensive is met by no program the analyser is known
+to accept. A `partial` entry says what is left, or points to the other stage's
+entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
+entry: the target writes them, but none of its Rust or C++ cites them
+(#1988).
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it.
 The control-flow chapter records the separate selection outputs for CTRL-4,
