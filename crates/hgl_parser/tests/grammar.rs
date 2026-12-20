@@ -254,8 +254,36 @@ native fn node(ref value: i64) -> ref i64 {
     stop;
 }
 
+# SVC-2, SVC-10, SVC-30: interfaces, adaptors and native adaptors.
+export feed ticks() -> i64
+export request place{timeout: duration = 5s}(order: i64) -> response<i64, i64>
+channel wire(send: i64) -> i64
+export subscribe latest<T>(key: str) -> T requires T in {i64, f64}
+
+export adaptor fix{depth: i64 = 1} serves ticks, other::quotes, latest<T> {
+    ticks = wire(map(other::quotes{path: "b"}, latest.keys))
+    other::quotes = 1
+    wire.status = 2
+}
+
+export native adaptor socket{host: str} serves wire
+
+native adaptor socket{host: str} serves wire {
+    start;
+    when;
+    stop;
+}
+
 test {
     fn helper() => 1
+}
+
+test stubbed {
+    adaptor echo serves wire {
+        wire = wire.send
+    }
+    bind echo
+    assert eval listened() == [_, 7]
 }
 
 test everything {
@@ -323,6 +351,8 @@ use tour.all::{arrow}
 
 inject global_state
 put(global_state, "limit", 3)
+
+bind{max_pending: 8} fix<i64>{depth: 2} at "venue.b"
 
 run arrow(1)
 "#;

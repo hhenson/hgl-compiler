@@ -10,15 +10,22 @@ analyser: planned
 
 ## SVC-2
 
-parser: planned
+parser: partial
 
-- Parses `feed`, `subscribe`, `request` and `channel` interface declarations without bodies.
+- Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
+- Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
+- Left: the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
 
 analyser: planned
 
 - Registers interface declarations by kind and signature.
 
 ## SVC-3
+
+parser: done
+
+- A call's `{path: ...}` and `{timeout: ...}` are calls with configuration (EXPR-10); nothing new is parsed.
+- SVC-3a item 3: `quotes{path: "venue.b"}` given as an argument with no call is an `InterfaceReference`, grouped in parentheses too (EXPR-1).
 
 analyser: planned
 
@@ -74,9 +81,11 @@ analyser: planned
 
 ## SVC-10
 
-parser: planned
+parser: partial
 
-- Parses `adaptor name{options} serves ... { ... }` declarations.
+- Parses `adaptor name<...>{options} serves a, m::b, c<T> requires ... { ... }` (`AdaptorDecl`, `ServesClause`, `Served`).
+- `name = expr` and `m::name = expr` in the body are `AssignStmt`s. A qualified place takes `=` only, and no index (`m::x[0] = v`, `m::x += v` are rejected, EXPR-3).
+- Left: whether `name = expr` is an `output_assignment` or EXPR-3's assignment (item 5) is the analyser's (#1995).
 
 analyser: planned
 
@@ -84,9 +93,11 @@ analyser: planned
 
 ## SVC-11
 
-parser: planned
+parser: partial
 
-- Parses `bind` statements in applications and tests.
+- Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word on its line, or its braces across at most one line break (LEX-10, LEX-5). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
+- A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
+- Left: a `bind` among a module's items is read as one for the analyser to reject (`application.statement`, #1996).
 
 analyser: planned
 
@@ -106,9 +117,10 @@ analyser: planned
 
 ## SVC-14
 
-parser: planned
+parser: partial
 
-- Parses `channel` declarations with optional single parameter and optional return type.
+- Parses `channel` declarations with an optional parameter and an optional result type.
+- Left: at most one parameter is the analyser's (#1996).
 
 analyser: planned
 
@@ -122,13 +134,13 @@ analyser: planned
 
 ## SVC-16
 
-parser: planned
+parser: done
 
-- Parses channel call reception modifiers (`conflate`, `burst`, etc.).
+- `burst(...)`, `burst{max_burst: n}(...)` and `conflate(...)` are calls with configuration (EXPR-10); nothing new is parsed.
 
 analyser: planned
 
-- Checks channel call reception options and resulting connection types.
+- Checks channel call reception options and resulting connection types: `burst` has one form and gives `atomic<list<delta<R>>>`, a member for each arrival taken; no `merge`.
 
 ## SVC-17
 
@@ -150,9 +162,9 @@ hgraph: planned
 
 ## SVC-20
 
-parser: planned
+parser: done
 
-- Parses `max_pending` in `bind` configuration.
+- `max_pending` is an entry of the `bind`'s own braces, before the target.
 
 hgraph: planned
 
@@ -208,9 +220,10 @@ runner: planned
 
 ## SVC-30
 
-parser: planned
+parser: partial
 
-- Parses `native adaptor` declarations and optional native contract bodies.
+- Parses `native adaptor` declarations, `export` on the bodiless form only, and the part's implementation with a native contract body (`NativeAdaptorDecl`). A test reports one (TST-1).
+- Left: one served channel, the hooks, and `{}` as no implementation are the analyser's (#1996).
 
 analyser: planned
 
@@ -250,7 +263,7 @@ analyser: planned
 
 analyser: planned
 
-- Enforces whole-value crossing on `request`, `subscribe` keys and `channel` transfers.
+- Enforces whole-value crossing on `request`, `subscribe` keys and `channel` sends; an arrival may be partial.
 
 ## SVC-37
 
@@ -260,9 +273,9 @@ hgraph: planned
 
 ## SVC-38
 
-parser: planned
+parser: done
 
-- Parses output assignments (`name = expr`) as statements.
+- Output assignments (`name = expr`, `m::name = expr`) are statements (`AssignStmt`).
 
 analyser: planned
 
@@ -296,7 +309,7 @@ analyser: planned
 
 analyser: planned
 
-- Proposed: forbids hiding served interface names, called channels or their import aliases inside an adaptor.
+- Forbids hiding served interface names, called channels or their import aliases inside an adaptor.
 
 ## SVC-44
 
@@ -304,30 +317,25 @@ analyser: planned
 
 - Checks `bind{max_status_pending: ...}` as a positive `i64` constant.
 
-## SVC-46
-
-analyser: planned
-
-- Proposed: checks `burst`'s optional `merge: bool` configuration parameter at admission.
-
 ## SVC-47
 
 analyser: planned
 
-- Proposed: checks `reset` on a channel call as a `signal`-mode connection parameter.
+- Checks `reset` on a channel call as a `signal`-mode connection parameter.
 
 ## SVC-48
 
 analyser: planned
 
-- Proposed: rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
+- Rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
 
 ## SVC-49
 
-parser: planned
+parser: partial
 
-- Proposed: parses `status_assignment` (`name.member = expression`) as a statement (`grammar.ebnf`).
+- `wire.status = x` and `m::wire.status = x` are `AssignStmt`s whose place is a member of a name, qualified or not. A qualified place takes one member and `=` only (`m::x.y.z = v` is rejected).
+- Left: whether one is a `status_assignment` or EXPR-3's assignment (item 1) is the analyser's (#1996).
 
 analyser: planned
 
-- Proposed: admits `wire.status = value` in an HGL adaptor serving channel `wire`.
+- Admits `wire.status = value` in an HGL adaptor serving channel `wire`.

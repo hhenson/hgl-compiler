@@ -13,6 +13,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
+use crate::program_tables::{FloatStorage, StoredFloats};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,
@@ -28,16 +29,6 @@ const DEPTH: usize = 32;
 const APPLICATIONS: usize = 256;
 /// Maximum type/constant parts inspected per struct application.
 const PARTS: usize = 4096;
-
-/// Summary of whether a type directly holds `f64`, or depends on generic
-/// parameters / indexed pack members that could supply one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct StoredFloats {
-    has_float: bool,
-    parameters: HashSet<Location>,
-    indexed: bool,
-    keys: HashSet<Location>,
-}
 
 fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
     let found = std::cell::RefCell::new(HashSet::new());
@@ -145,12 +136,6 @@ impl StoredFloats {
         }
         result
     }
-}
-
-/// Cached fixed-point summary of which structs directly or generically hold `f64`.
-#[derive(Debug, Clone)]
-pub(crate) struct FloatStorage {
-    structs: HashMap<(usize, usize), StoredFloats>,
 }
 
 impl FloatStorage {

@@ -68,46 +68,6 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "export enum Join { inner, outer, left }",
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
-    (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "module market",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "application desk.live",
-        "SVC-11, SVC-20: `bind` statement syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "export feed ticks() -> Tick",
-        "SVC-1 to SVC-31: services and adaptors declaration syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "application examples.market.live",
-        "SVC-11: `bind` statement syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "export subscribe latest<T>(key: str) -> T",
-        "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.desk",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.wire",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.wire part provider",
-        "SVC-30: `native adaptor` syntax",
-    ),
 ];
 
 /// Returns the expected `(line, code)` `parse/...` annotations in `name`

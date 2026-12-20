@@ -448,6 +448,7 @@ impl Program {
         let recheck = graph
             && (inputs.test_candidates.is_some()
                 || !declared.selecting[declaration].is_empty()
+                || self.has_contextual_pack((module, declaration))
                 || !requirements.is_empty()
                 || pending_forwards.is_some());
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {

@@ -15,7 +15,7 @@
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
-//! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`read_type`), and not called where the window is valid and not all valid (`lifting`) |
+//! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a struct V's trace is of `::hglrt::atomic_trace<V>`, whose delta is the whole struct; a source's payload a V |
 //!
 //! `valid`, `modified`, `delta_value` and `last_modified` read a node's
@@ -354,19 +354,6 @@ impl Family for Windows {
             format!("{}<{written}>", library("atomic_trace"))
         } else {
             written
-        })
-    }
-
-    // TYPE-11: "A window's value, read in a hook or given to a lifted
-    // helper (FN-12), is a `list<V>` of the values held".
-    fn read_type(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<Type> {
-        window(emitter, ty)?;
-        let Type::RollingWindow { value, .. } = ty else {
-            return None;
-        };
-        Some(Type::List {
-            element: value.clone(),
-            size: None,
         })
     }
 

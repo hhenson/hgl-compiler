@@ -160,7 +160,7 @@ fn key(name: &str) -> String {
 }
 
 /// A table's entries, one line each, in name order, in the forms of LIB-7.
-fn write_entries(out: &mut String, entries: &Entries) {
+pub(crate) fn write_entries(out: &mut String, entries: &Entries) {
     for (name, requirement) in entries {
         let value = match requirement {
             Requirement::Release { git: None, release } => quoted(&release.to_string()),

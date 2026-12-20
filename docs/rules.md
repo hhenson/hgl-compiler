@@ -20,8 +20,9 @@ specification says which is which.
 
 The library rules belong to `hgl-project`. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
+and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
-checks (#1936) and the library management commands (#1926, #1927).
+checks (#1936) and `hgl libraries` (#1926).
 
 ## Stages
 
@@ -54,7 +55,7 @@ entry: the target writes them, but none of its Rust or C++ cites them
 where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it.
 The control-flow chapter records the separate selection outputs for CTRL-4,
 CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
-composition loops and graph wiring. `hgl_hgraph::emit::reasons` lists the target's selection
+composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
 The catalogues record the rule and tracking issue where they apply.
 `catalogues_match_their_refusal_sites` checks the catalogues against the

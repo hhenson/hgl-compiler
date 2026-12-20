@@ -71,6 +71,7 @@ parser: partial
 - `run` is a hard reserved word, as `eval` is, and names nothing. The contextual `without` awaits #366.
 - `switch` and `raises` are hard reserved words and remain member names under LEX-9. `case` and `default` remain contextual.
 - `expect` begins a clause only after a function's signature and its `requires` (FN-20); a function, parameter or local may be named `expect`.
+- `feed`, `subscribe`, `request`, `channel` and `adaptor` begin a declaration only where a top-level item begins (after `export` too, `adaptor` after `native` and in a test) and a name follows; `serves` only after an adaptor's head; `bind` only where an item or a test's statement begins and a name follows it or its braces; `at` only after what a `bind` names (SVC-2, SVC-11). Elsewhere each is a name.
 
 ## LEX-11
 

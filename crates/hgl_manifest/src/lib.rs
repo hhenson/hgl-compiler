@@ -12,6 +12,7 @@
 //! * [`Manifest`]: the manifest's keys and the four forms of an entry
 //!   ([`Requirement`]). A refusal is an [`Error`] that names the file and the
 //!   key; a key the compiler does not know is a [`Warning`].
+//! * [`edit_project`]: edits to release requirements for add and update (LIB-12).
 //! * [`resolve`]: which tree each library of a build uses (LIB-3, LIB-9).
 //! * [`Lock`]: the lock, read and written, and [`check_in_step`] (LIB-10).
 //!
@@ -21,6 +22,7 @@
 //! * `BTreeMap` is an ordered `std::map`: its entries compare equal whatever
 //!   order they were inserted in, which is what "compared as values" needs.
 
+mod edit;
 mod error;
 mod lock;
 mod manifest;
@@ -30,6 +32,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
+pub use edit::{Edit, edit_project};
 pub use error::{Error, Warning};
 pub use lock::{Library, Lock, OutOfStep, Source, check_in_step};
 pub use manifest::{

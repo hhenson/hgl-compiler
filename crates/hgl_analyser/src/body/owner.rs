@@ -62,6 +62,39 @@ pub(crate) struct FileHeader {
     /// The documentation comment attached to an origin of the header
     /// (SDOC-1), by origin, in order.
     pub(crate) comments: Vec<(OriginId, TokenSite)>,
+    /// The constructs of the services chapter written in the file, the
+    /// outermost of each nest, in source order (hgl-compiler#1994).
+    pub(crate) services: Vec<ServiceConstruct>,
+}
+
+/// One construct of the services chapter's syntax, which the analyser
+/// does not check yet (hgl-compiler#1995, #1996): the parser reads it,
+/// and the analyser reports it and reads no further into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServiceConstruct {
+    /// What it is.
+    pub(crate) kind: ServiceKind,
+    /// Its bytes in the file.
+    pub(crate) span: Span,
+}
+
+/// The kinds of [`ServiceConstruct`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServiceKind {
+    /// `feed`, `subscribe`, `request` or `channel` (SVC-2).
+    Interface,
+    /// `adaptor ... serves ...` (SVC-10).
+    Adaptor,
+    /// `native adaptor ... serves ...` (SVC-30).
+    NativeAdaptor,
+    /// `bind ...` (SVC-11).
+    Bind,
+    /// `quotes{path: "b"}` given as an argument (SVC-3a).
+    InterfaceReference,
+    /// `market::ticks = x` or `market::wire.status = x`: an assignment
+    /// to a qualified name, which only an adaptor writes (SVC-10 item 4,
+    /// SVC-49 item 1).
+    QualifiedAssignment,
 }
 
 impl FileHeader {

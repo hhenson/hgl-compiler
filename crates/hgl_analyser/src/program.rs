@@ -105,7 +105,7 @@ pub struct Program {
     /// Graphs that select a named pair with a value callback still unbound (FN-4/17).
     pub(crate) callback_phase_bodies: HashSet<(usize, usize)>,
     /// Sources of deferred expressions in each lexical graph (GEN-7).
-    pub(crate) graph_sources: HashMap<OwnerId, crate::values::ReadSources>,
+    pub(crate) graph_sources: HashMap<OwnerId, crate::program_tables::ReadSources>,
     /// TYPE-18: sources of deferred constants and the queries they contain.
     pub(crate) query_sources: std::cell::RefCell<HashMap<Location, Site>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
@@ -113,12 +113,12 @@ pub struct Program {
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
     pub(crate) generic_field_loops: HashSet<(usize, usize)>,
     /// Checked TYPE-18 identities needed by reached struct applications.
-    pub(crate) layout_queries: crate::layout_queries::LayoutQueries,
+    pub(crate) layout_queries: crate::program_tables::LayoutQueries,
     /// Storage dependencies after declared struct fields resolve (TYPE-18).
     /// Later passes fill bodies, leaving this immutable summary reusable.
-    pub(crate) type_value_storage: std::sync::OnceLock<crate::type_values::TypeStorage>,
+    pub(crate) type_value_storage: std::sync::OnceLock<crate::program_tables::TypeStorage>,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
-    pub(crate) float_key_storage: std::sync::OnceLock<crate::key_types::FloatStorage>,
+    pub(crate) float_key_storage: std::sync::OnceLock<crate::program_tables::FloatStorage>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
@@ -130,29 +130,29 @@ pub struct Program {
     /// Source text and line tables of every analysed file, keyed by [`FileId`].
     pub(crate) sources: BTreeMap<FileId, Arc<hgl_source::SourceFile>>,
     /// Ordinary const slots observed by compile-time checks, by declaration.
-    pub(crate) const_demands: crate::const_inputs::Demands,
+    pub(crate) const_demands: crate::program_tables::Demands,
     /// Store keys that read a const binding changed in a recursive call:
     /// at an operation, and as an argument that hands a key to a helper
-    /// with the store (TIME-8). The run decides them.
+    /// with the store (TIME-12). The run decides them.
     pub(crate) runtime_store_keys: HashSet<TermKey>,
     /// Owners holding any key in [`Program::runtime_store_keys`], indexed by
     /// file and sorted by span with prefix-max ends for O(log K) HIR lookups.
     pub(crate) runtime_store_key_owners:
         std::sync::OnceLock<HashMap<FileId, Vec<crate::lookup::OwnerSpan>>>,
     /// The `const` slots of a cycle whose store key can differ between its
-    /// calls (TIME-8).
-    pub(crate) changing_store_slots: crate::const_inputs::ChangingSlots,
+    /// calls (TIME-12).
+    pub(crate) changing_store_slots: crate::program_tables::ChangingSlots,
     /// Store-key demands proved for one concrete type/pack call route.
-    pub(crate) selected_store_routes: crate::const_inputs::StoreRoutes,
+    pub(crate) selected_store_routes: crate::program_tables::StoreRoutes,
     /// The fixed store inputs of the callable instance currently checked.
     pub(crate) store_input_contexts:
-        std::cell::RefCell<Vec<crate::const_inputs::StoreInputContext>>,
+        std::cell::RefCell<Vec<crate::program_tables::StoreInputContext>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
-    pub(crate) instance_sites: Vec<crate::values::InstanceSites>,
+    pub(crate) instance_sites: Vec<crate::program_tables::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
-    pub(crate) selected_const_demands: crate::const_inputs::SelectedDemands,
+    pub(crate) selected_const_demands: crate::program_tables::SelectedDemands,
     /// FMT-3: append in reading order so a trial can discard its own suffix.
     pub(crate) unplanned_module_patterns: std::cell::RefCell<Vec<(PatternKey, PendingPattern)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
@@ -163,7 +163,7 @@ pub struct Program {
     pub(crate) instance_set: std::cell::RefCell<crate::instance_set::InstanceSet>,
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted ([`Program::obligations`]).
-    pub(crate) deferred_uses: std::cell::RefCell<crate::obligations::Deferred>,
+    pub(crate) deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub(crate) body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found

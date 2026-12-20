@@ -339,6 +339,74 @@ pub const UNSIZED_COMPOSED_LIST: Reason = Reason {
     issue: Some(1327),
 };
 
+/// CEVAL-1: an eval whose target lowering cannot read as a call of a function.
+pub const EVAL_TARGET: Reason = Reason {
+    name: "EVAL_TARGET",
+    text: "an eval of this",
+    rule: Some("CEVAL-1"),
+    issue: None,
+};
+
+/// CEVAL-1: a trace given to a parameter the run has no input for.
+pub const EVAL_TRACE: Reason = Reason {
+    name: "EVAL_TRACE",
+    text: "a trace given to this",
+    rule: Some("CEVAL-1"),
+    issue: None,
+};
+
+/// CEVAL-1: a program whose core has no `replay` or `record`.
+pub const EVAL_CORE: Reason = Reason {
+    name: "EVAL_CORE",
+    text: "an eval with no core `{}`",
+    rule: Some("CEVAL-1"),
+    issue: None,
+};
+
+/// CEVAL-1, CEVAL-2: no instance of core's `replay` for the input's type.
+pub const REPLAY_INSTANCE: Reason = Reason {
+    name: "REPLAY_INSTANCE",
+    text: "core's `replay` of `{}`",
+    rule: Some("CEVAL-2"),
+    issue: None,
+};
+
+/// CRUN-8: no instance of core's `record` for the result's type.
+pub const RECORD_INSTANCE: Reason = Reason {
+    name: "RECORD_INSTANCE",
+    text: "core's `record` of `{}`",
+    rule: Some("CRUN-8"),
+    issue: None,
+};
+
+/// RUN-1: an application's run statement whose call is of no function,
+/// which the analyser rejects.
+pub const APPLICATION_RUN: Reason = Reason {
+    name: "APPLICATION_RUN",
+    text: "this application's run statement",
+    rule: Some("RUN-1"),
+    issue: None,
+};
+
+/// RUN-6: an entry of a run's configuration that names no field of `RunConfig`.
+pub const RUN_FIELD: Reason = Reason {
+    name: "RUN_FIELD",
+    text: "this field of a run's configuration",
+    rule: Some("RUN-6"),
+    issue: None,
+};
+
+/// Refusals for the plan of a run in lowering (`runs`).
+pub const RUNS: &[&Reason] = &[
+    &EVAL_TARGET,
+    &EVAL_TRACE,
+    &EVAL_CORE,
+    &REPLAY_INSTANCE,
+    &RECORD_INSTANCE,
+    &APPLICATION_RUN,
+    &RUN_FIELD,
+];
+
 /// Refusals for wiring a graph in lowering.
 pub const WIRE: &[&Reason] = &[
     &LIFT_CALL,

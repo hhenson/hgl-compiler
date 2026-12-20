@@ -979,7 +979,10 @@ impl Parser<'_> {
                 } else if mode == ArgMode::Delta {
                     parser.expected("a named argument");
                 }
-                if mode != ArgMode::Call || !parser.function_reference(RParen) {
+                // SVC-3a item 3: `map(quotes{path: "venue.b"}, symbols)`.
+                if mode != ArgMode::Call
+                    || !(parser.interface_reference(RParen) || parser.function_reference(RParen))
+                {
                     parser.expression();
                 }
                 parser.finish();
@@ -1009,7 +1012,13 @@ impl Parser<'_> {
                 parser.close(RParen);
                 return TupleExpr;
             }
-            parser.expression();
+            // `interface_reference` is a `primary_expr` (EXPR grammar),
+            // so grouping keeps it: `map((quotes{path: "b"}), symbols)`
+            // is SVC-3a item 3's argument. Where it may stand is SVC-3a's,
+            // which the analyser checks.
+            if !parser.interface_reference(RParen) {
+                parser.expression();
+            }
             if parser.eat(Comma) {
                 parser.list(RParen, "an expression", true, |parser| {
                     if can_start_expression(parser.current()) {

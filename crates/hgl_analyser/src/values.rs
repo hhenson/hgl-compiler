@@ -44,13 +44,13 @@ use crate::program::{
     Declaration, DeclarationKind, DirectAnonymous, LocalKind, Module, Phase, Program, ReportedPart,
     Role,
 };
+pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
 use anonymous::Anonymous;
 use control::label;
 use env::{BodyKind, Env, InstanceInputs};
 use selection::Candidate;
-pub(crate) use tables::InstanceSites;
 use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 
 pub(crate) use candidates::{Selecting, select_in_instance};
@@ -66,7 +66,7 @@ pub(crate) use anonymous::remap_locals;
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
 mod attribute_reads;
-// What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8).
+// What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8, TIME-12).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).
@@ -130,7 +130,7 @@ mod lifting;
 mod members;
 mod operands;
 mod written;
-pub(crate) use operands::ReadSources;
+pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;

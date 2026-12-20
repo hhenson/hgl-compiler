@@ -28,7 +28,7 @@
 use super::Emitter;
 use super::equality::Written;
 use super::forms::Family;
-use super::graphs::{HeldInputs, Printer, WIRING};
+use super::graphs::{Printer, WIRING};
 use super::names::{self, identifier};
 use super::nodes::{Context, Kind, OUT, Role};
 use super::reasons;
@@ -41,19 +41,6 @@ use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
-
-/// An argument of a lifted call that the caller has written already: an
-/// eval's replay of a trace (TST-8), or what a capture's graph is given
-/// (ERR-7).
-pub(super) struct Given {
-    /// The argument's position among the call's arguments.
-    pub(super) position: usize,
-    /// Its C++: the port of a connection, or the value of configuration.
-    pub(super) written: String,
-    /// For a connection, the type of its temporal value; `None` for
-    /// configuration, which is a value of the argument's own type.
-    pub(super) input: Option<Type>,
-}
 
 impl Emitter<'_> {
     /// Fail on a new null or Err before checking admission or running
@@ -267,55 +254,6 @@ impl Emitter<'_> {
             }
         }
         value
-    }
-
-    /// The lifted call `value` (FN-6: "A selected value helper ... with
-    /// temporal arguments in composition is lifted: temporal arguments
-    /// become inputs; scalar arguments and omitted defaults bind as
-    /// configuration"), wired: a node written for it in the context's
-    /// `lifted`, given each connection as an input and each other argument
-    /// as configuration, in the order they are written (EXPR-14), then each
-    /// parameter the call leaves out as configuration, in the order of the
-    /// parameters (EXPR-2). `given` are the arguments written already, by
-    /// their positions; `defaults` the values already held for some of the
-    /// parameters left out, by their positions among the parameters (an
-    /// eval's, which holds them before its run's configuration); `result`
-    /// the type of what the call gives, `None` for a function with no
-    /// result.
-    ///
-    /// Its `eval` calls the function with the payload of each input and
-    /// the value of each configuration, and publishes what it gives:
-    /// "Each admitted evaluation publishes its result, including an equal
-    /// result. An outputless helper lifts to a sink."
-    pub(super) fn lifted(
-        &mut self,
-        scope: &mut Scope,
-        value: &Expr,
-        given: &[Given],
-        defaults: &[(usize, String)],
-        result: Option<&Type>,
-    ) -> String {
-        let inputs: Vec<_> = given
-            .iter()
-            .map(|g| (g.position, g.input.clone()))
-            .collect();
-        let slots: Vec<_> = defaults.iter().map(|(i, _)| *i).collect();
-        let run = self.at_site(scope, |site| {
-            wire::lifted(site, value, &inputs, &slots, result)
-        });
-        let supplied: Vec<_> = given
-            .iter()
-            .map(|g| (g.position, g.written.clone()))
-            .collect();
-        self.print_run(
-            scope,
-            run,
-            HeldInputs {
-                given: &supplied,
-                defaults,
-                sink: result.is_none(),
-            },
-        )
     }
 
     /// FN-6: print a lifted helper with the supplied physical ports and

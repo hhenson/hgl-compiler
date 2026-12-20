@@ -2,7 +2,8 @@
 //! under `fixtures/`, in `goldens/`.
 //!
 //! A golden holds the fixture's [`Lowered`](crate::Lowered) as
-//! [`print::lowered`] writes it, then each statement of each graph of
+//! [`print::lowered`] writes it, the plan of each eval's run and each
+//! application's run statement among it (`runs`, #1950), then each statement of each graph of
 //! module `m`, lowered where it stands as a target's walk asks for it:
 //! [`selection::statement`] first, and [`wire::statement`] where that
 //! gives no step. Each statement then binds what it binds on every path
@@ -42,7 +43,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 7] = [
+const FIXTURES: [(&str, &str, &str); 9] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -77,6 +78,12 @@ const FIXTURES: [(&str, &str, &str); 7] = [
         "readers/m.hgl",
         include_str!("fixtures/readers/m.hgl"),
         "readers",
+    ),
+    ("runs/m.hgl", include_str!("fixtures/runs/m.hgl"), "runs"),
+    (
+        "runs/app/m.hgl",
+        include_str!("fixtures/runs/app/m.hgl"),
+        "runs_application",
     ),
 ];
 

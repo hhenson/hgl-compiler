@@ -17,6 +17,7 @@ mod name_comparisons;
 mod pass_order;
 mod resolution;
 mod rules;
+mod services;
 mod total;
 mod types;
 mod written_types;

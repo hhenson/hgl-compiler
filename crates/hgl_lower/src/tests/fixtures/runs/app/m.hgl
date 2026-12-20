@@ -1,0 +1,23 @@
+application m
+
+# A source: each of `values`, a second apart.
+fn ticks(const values: list<i64>) -> i64 {
+    for value in values {
+        yield 1s: value
+    }
+}
+
+# RUN-1, UNIT-8: the entry, a temporal function with no temporal
+# parameter, with a `const` default left out that may fail.
+fn counted(const upto: i64, const step: i64 = 1 + 1) -> i64 {
+    return ticks([upto, upto * step])
+}
+
+const divisor: i64 = 2
+
+# RUN-6: every field of the run's bounds is the injected `run_config`'s.
+inject run_config{length: 3s}
+
+# EXPR-2: the argument and the default may each fail, so each is held
+# first, in that order. RUN-3: `eval` is a simulation.
+eval counted(upto: 6 // divisor)

@@ -3430,7 +3430,10 @@ pub(super) fn instances_hold(
         .enumerate()
         .flat_map(|(index, module)| {
             (0..module.declarations.len())
-                .filter(|&position| module.selects_per_instance(position))
+                .filter(move |&position| {
+                    module.selects_per_instance(position)
+                        || program.has_contextual_pack((index, position))
+                })
                 .map(move |position| (index, position))
         })
         .chain(passed.keys().copied())
@@ -3558,7 +3561,7 @@ pub(super) fn instances_hold(
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
         while let Some((made, parent, making)) = waiting.pop_front() {
-            // TIME-8: source locations shared by other instances do not erase
+            // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
             let _store_inputs = program.store_input_scope(made.callee, &made.constants.values);
@@ -3582,8 +3585,11 @@ pub(super) fn instances_hold(
             let unit = &program.modules[made.callee.0];
             let graph = unit.phases.get(made.callee.1) == Some(&Some(Phase::Graph));
             let recheck_tests = test_body(made.callee, made.test_candidates);
-            let recheck_graph =
-                graph && (recheck_tests || !selecting.is_empty() || !made.answers.is_empty());
+            let recheck_graph = graph
+                && (recheck_tests
+                    || !selecting.is_empty()
+                    || !made.answers.is_empty()
+                    || program.has_contextual_pack(made.callee));
             // GEN-7: a required call is of its selected candidate's
             // result in the instance, which its requirement may not say.
             let recheck_results = selecting.iter().any(|call| call.result.is_some())
