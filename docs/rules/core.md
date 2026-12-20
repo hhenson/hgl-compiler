@@ -867,7 +867,7 @@ lowering: partial
 
 - Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
 - Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
-- Left: an application's run statement (#1950); the forms the `hgraph` entry lists.
+- Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
@@ -936,10 +936,10 @@ hgraph: done
 
 ## CRUN-2
 
-lowering: partial
+lowering: done
 
 - An eval's bounds are the entries of `eval{...}` in the order written and the injected `run_config` for the fields they leave out (`hgl_lower::runs::Bounds`).
-- Left: an application's bounds (#1950).
+- An application's are every field of the `run_config` it injects, or none where it injects none.
 
 hgraph: done
 
@@ -1033,6 +1033,7 @@ analyser: done
 lowering: partial
 
 - Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

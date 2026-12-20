@@ -14,6 +14,10 @@ analyser: done
 - It gives no configuration (RUN-6)
 - The typed statement is `Module::run_body`
 
+lowering: done
+
+- An application's run statement is planned once (`hgl_lower::runs::Runs::application`): the arguments written and the defaults left out, held in that order where they may fail (EXPR-2), the entry's held call over them, and core's `record` of its result. A call of no function is `APPLICATION_RUN`, defensive.
+
 hgraph: partial
 
 - Emits an application entry calling its temporal target, binding ordinary arguments and
@@ -38,6 +42,10 @@ analyser: done
 - `eval` and `run` in a function body, a test's helper and an anonymous function included, or in a declaration expression are `run.position` at the word; blocks held by a test's own `assert raises`, `if` and `for` statements remain admitted
 - Placement is judged where the typer does not read the form: a local's initializer when the parser left the local unnamed, and what a rejected `eval` or `run` holds, each at its word. A test's own blocks keep their forms; an anonymous function in either is outside them
 - A run statement in a module is UNIT-14's
+
+lowering: done
+
+- A run's mode is its plan's (`hgl_lower::runs::Mode`): `eval` a simulation, `run` real time, an eval's and an application's run statement's.
 
 hgraph: done
 
@@ -82,10 +90,10 @@ driver: done
 - `hgl run --config FIELD=VALUE` is what starts an application: a field it gives takes the place of the application's default, an `end` takes out a default `length` and a `length` a default `end` (RUN-2)
 - `hgl test` supplies nothing to an integration test's `run_config`: its defaults stand
 
-lowering: partial
+lowering: done
 
 - An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`); an unknown field is `RUN_FIELD`, defensive.
-- Left: an application's configuration (#1950).
+- Every field of an application's run is the `run_config` it injects (`hgl_lower::runs::Runs::application`).
 
 hgraph: done
 

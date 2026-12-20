@@ -11,9 +11,9 @@ use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
 use crate::reasons;
-use crate::runs::{Given, RunPlan, Runs};
-use crate::wire::Unwritten;
+use crate::runs::{Given, Mode, RunPlan, Runs};
 use crate::wire::readers::Readers;
+use crate::wire::{Operand, Unwritten};
 
 const LIMITS: CallableLimits = CallableLimits {
     size: 128,
@@ -22,6 +22,8 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 const FIXTURE: &str = include_str!("fixtures/runs/m.hgl");
+
+const APPLICATION: &str = include_str!("fixtures/runs/app/m.hgl");
 
 /// Every eval of the fixture's test `test`, by where it is written.
 fn evals(program: &hgl_analyser::Program, test: usize) -> Vec<Location> {
@@ -147,6 +149,54 @@ fn a_replay_with_no_instance_is_refused_in_its_plan() {
         printed.contains(" unwritten(REPLAY_INSTANCE @"),
         "{printed}"
     );
+}
+
+/// UNIT-14, RUN-1, RUN-6: an application's run statement has a plan:
+/// its argument and the default left out held, in that order, where
+/// each may fail (EXPR-2); every field of its bounds the injected
+/// `run_config`'s; its result recorded and compared with nothing.
+#[test]
+fn an_application_has_the_plan_of_its_run_statement() {
+    let program = program(&[("runs/app/m.hgl", APPLICATION)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    let (module, unit) = program
+        .modules
+        .iter()
+        .enumerate()
+        .find(|(_, unit)| unit.path == "m")
+        .expect("module m");
+    let run = unit.run_body.as_ref().expect("a run statement");
+    let plan = lowered
+        .runs
+        .application(module)
+        .expect("a plan")
+        .as_ref()
+        .expect("a run");
+    assert_eq!(plan.at, run.at);
+    assert!(plan.sequenced);
+    assert!(matches!(plan.mode, Mode::Simulation));
+    assert!(matches!(
+        plan.given.as_slice(),
+        [
+            Given::Held {
+                value: Operand::Value { .. },
+                ..
+            },
+            Given::Held {
+                value: Operand::Default { parameter: 1, .. },
+                ..
+            }
+        ]
+    ));
+    let inherited = plan.bounds.inherited.expect("an inherited configuration");
+    assert_eq!(run.locals[inherited].name, "run_config");
+    assert!(plan.bounds.given.is_empty());
+    assert!(matches!(&plan.record, Some(record) if !record.whole && record.record.is_ok()));
+    assert!(check::plan(plan, run.locals.len()).is_ok());
+    // A module with no run statement has no application's plan.
+    let core = program.core().expect("core");
+    assert!(lowered.runs.application(core).is_none());
 }
 
 /// The plan of the first eval of the fixture's test `written`.

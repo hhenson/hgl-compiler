@@ -19,16 +19,14 @@
 //! The library's `run` gives the run's output as text, and its host
 //! (`hglrt/application_host.h`) writes it for the driver (`hgl_cli`).
 
-use std::ops::Deref;
-
-use hgl_analyser::hir::{Body, Callee, ExprKind, Stmt};
-use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
-use hgl_lower::instances::run_result;
+use hgl_analyser::hir::{Body, Stmt};
+use hgl_lower::calls::DefaultValue;
+use hgl_lower::runs::{Given, Mode};
+use hgl_lower::wire::Operand;
 
 use super::Emitter;
-use super::calls::{changes, may_fail};
 use super::forms::Family;
-use super::graphs::WIRING;
+use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind};
 use super::statements::Scope;
@@ -88,9 +86,6 @@ impl Emitter<'_> {
         // the order written, by value code "read as a constant's is ...
         // with no parameter in scope".
         let mut text = format!("{INDENT}::{library}::application::Store {SET};\n");
-        // The C++ name of the application's `run_config`, where it
-        // injects one.
-        let mut configured: Option<String> = None;
         if let Some(store) = &declared.store_body {
             let mut setting = Scope::cold(program, store);
             for statement in &store.statements {
@@ -115,7 +110,6 @@ impl Emitter<'_> {
                             Some(directive) => text.push_str(&super::stamped(&directive, &held)),
                             None => text.push_str(&held),
                         }
-                        configured = Some(name);
                     }
                     Stmt::Inject { local, .. } => text.push_str(&format!(
                         "{INDENT}[[maybe_unused]] const ::{library}::GlobalState {}{{{SET}.view()}};\n",
@@ -126,10 +120,21 @@ impl Emitter<'_> {
             }
         }
 
-        // EXPR-2: "the arguments written, then the defaults of those left
-        // out", as an eval's (`tests`): where more than one of them may
-        // fail, or one runs statements, each argument and each default is
-        // held first, in that order, as its HGL type.
+        // The plan of the run statement (`hgl_lower::runs`): what it
+        // holds before its entry is wired, its bounds, its call and what
+        // it records.
+        let runs = self.runs;
+        let plan = match runs.application(self.module) {
+            Some(Ok(plan)) => plan,
+            Some(Err(error)) => {
+                self.unwritten_wire(error);
+                return;
+            }
+            None => {
+                self.unsupported(run.at, "this application's run statement");
+                return;
+            }
+        };
         // CTRL-17: the call stands in the body read for copies, so a loop
         // form in an argument that changes the place it reads holds a copy.
         let entry_arguments = Body {
@@ -137,21 +142,6 @@ impl Emitter<'_> {
             statements: vec![Stmt::Expr(run.call.clone())],
         };
         let mut scope = Scope::cold(program, &entry_arguments);
-        let (callee, arguments) = match &run.call.kind {
-            ExprKind::Call {
-                callee, arguments, ..
-            } => (Some(callee), arguments.as_slice()),
-            _ => (None, &[][..]),
-        };
-        let left = callee.map_or_else(Vec::new, |callee| left_defaults(program, callee, arguments));
-        let held = arguments
-            .iter()
-            .map(|argument| &argument.value)
-            .chain(left.iter().map(|(_, default)| default.deref()))
-            .filter(|part| may_fail(part))
-            .count()
-            > 1
-            || arguments.iter().any(|argument| changes(&argument.value));
         // Each held after what it needs run before it, each of those lines
         // given the HGL file and line of what it holds
         // (`Emitter::line_directive`, `stamped`).
@@ -169,49 +159,53 @@ impl Emitter<'_> {
                     None => text.push_str(&held),
                 }
             };
+        // EXPR-2: "the arguments written, then the defaults of those left
+        // out": where the plan is sequenced, each is held first, in that
+        // order, as its HGL type, so that a later part does not change it
+        // through a proxy (`graphs::temporal_call`).
         let mut given: Vec<(usize, String)> = Vec::new();
-        let mut defaults: Vec<(usize, String)> = Vec::new();
-        if held {
-            for (position, argument) in runtime_arguments(arguments) {
-                let written = self.expression(&mut scope, &argument.value);
-                // As its HGL type, so that a later part does not change it
-                // through a proxy (`graphs::temporal_call`).
-                let Some(ty) = self.written_type(&argument.value.ty, argument.value.at) else {
+        for (index, input) in plan.given.iter().enumerate() {
+            let Given::Held { value, ty, .. } = input else {
+                self.missing(plan.at, "an input of this run");
+                return;
+            };
+            let at = match value {
+                Operand::Value { value, .. } => value.at,
+                Operand::Default { value, .. } => value.value.at,
+                _ => plan.at,
+            };
+            let written = match value {
+                Operand::Default { value, .. } => {
+                    let Some(written) = self.write_default(&DefaultValue::Declared(value)) else {
+                        return;
+                    };
+                    written
+                }
+                Operand::Value { value, .. } => self.expression(&mut scope, value),
+                _ => {
+                    self.missing(at, "an input of this run");
                     return;
-                };
-                let name = names::temporary("argument", self.temporary());
-                let directive = self.line_directive(argument.value.at);
-                hold(
-                    &mut text,
-                    &mut scope,
-                    directive,
-                    format!("const {ty} {name} = {written};"),
-                );
-                given.push((position, name));
-            }
-            for (index, default) in &left {
-                let Some(written) = self.write_default(default) else {
-                    return;
-                };
-                let Some(ty) = self.written_type(&default.ty, default.at) else {
-                    return;
-                };
-                let name = names::temporary("argument", self.temporary());
-                let directive = self.line_directive(default.at);
-                hold(
-                    &mut text,
-                    &mut scope,
-                    directive,
-                    format!("const {ty} {name} = {written};"),
-                );
-                defaults.push((*index, name));
-            }
+                }
+            };
+            let Some(ty) = self.written_type(ty, at) else {
+                return;
+            };
+            let name = names::temporary("argument", self.temporary());
+            let directive = self.line_directive(at);
+            hold(
+                &mut text,
+                &mut scope,
+                directive,
+                format!("const {ty} {name} = {written};"),
+            );
+            given.push((index, name));
         }
-        // RUN-6, CRUN-2: the bounds of the configuration supplied, the
-        // application's `run_config` (`lifecycle`).
-        let bounds = match &configured {
-            Some(local) => self.bounds_of(local),
-            None => format!("{testing}::Bounds{{}}"),
+        // RUN-6, CRUN-2: the bounds of the configuration supplied, every
+        // field of the application's `run_config` (`lifecycle`).
+        let bounds = if plan.bounds.configured() {
+            self.run_bounds(&mut scope, &plan.bounds, plan.at)
+        } else {
+            format!("{testing}::Bounds{{}}")
         };
         let directive = self.line_directive(run.at);
         hold(
@@ -232,38 +226,40 @@ impl Emitter<'_> {
             entry_arguments.locals.len(),
             scope.local_names.clone(),
         );
-        let result = run_result(program, run);
+        let held = HeldInputs {
+            given: &given,
+            defaults: &[],
+            sink: plan.record.is_none(),
+        };
         let mut target = String::new();
         self.in_context(&mut context, |emitter| {
-            target = emitter.temporal_call_held(
-                &mut called,
-                &run.call,
-                &given,
-                &defaults,
-                result.as_ref(),
-            );
+            target = emitter.print_run(&mut called, plan.call.clone(), held);
         });
         for before in std::mem::take(&mut called.before) {
             for line in before.lines() {
                 entry.push_str(&format!("{inner}{line}\n"));
             }
         }
-        let mode = if run.real_time {
-            "real_time"
-        } else {
-            "simulation"
+        let mode = match plan.mode {
+            Mode::RealTime => "real_time",
+            _ => "simulation",
         };
-        let ran = match result {
-            Some(result) => {
+        let ran = match &plan.record {
+            Some(record) => {
+                let result = &record.ty;
                 // CRUN-8: the run's output is a recording of the result,
                 // a trace of it, which a family may not write yet.
-                if !self.traced(&result, run.call.at) {
+                if !self.traced(result, run.call.at) {
                     return;
                 }
-                let Some(record) = self.core_instance("record", &result, run.call.at) else {
-                    return;
+                let record = match &record.record {
+                    Ok(record) => self.core_wiring(*record),
+                    Err(error) => {
+                        self.unwritten_wire(error);
+                        return;
+                    }
                 };
-                let Some(written) = self.written_type(&result, run.call.at) else {
+                let Some(written) = self.written_type(result, run.call.at) else {
                     return;
                 };
                 entry.push_str(&format!(
@@ -298,41 +294,6 @@ impl Emitter<'_> {
             declared.path
         );
     }
-}
-
-/// The default of each `const` parameter of the function `callee` that
-/// `arguments` leave out, by the parameter's position (UNIT-8), in the
-/// order of the parameters.
-fn left_defaults<'p>(
-    program: &'p hgl_analyser::Program,
-    callee: &Callee,
-    arguments: &[hgl_analyser::hir::Argument],
-) -> Vec<(usize, DefaultValue<'p>)> {
-    let Some((module, declaration)) = callee.declaration() else {
-        return Vec::new();
-    };
-    let Some(hgl_analyser::Detail::Callable(signature)) =
-        program.modules[module].details.get(declaration)
-    else {
-        return Vec::new();
-    };
-    signature
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(index, parameter)| {
-            parameter.constant
-                && !arguments
-                    .iter()
-                    .any(|argument| argument.parameter == Some(*index))
-        })
-        .filter_map(
-            |(index, parameter)| match left_out(program, callee, index, parameter) {
-                Some(LeftOut::Default(default)) => Some((index, default)),
-                _ => None,
-            },
-        )
-        .collect()
 }
 
 /// The store's family: `inject global_state` where a graph is built,

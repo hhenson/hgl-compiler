@@ -128,17 +128,6 @@ impl Emitter<'_> {
         }
         Some((steps, fields))
     }
-
-    /// The bounds a run of an application is given from its
-    /// `run_config`, the C++ name `local` (RUN-6, core's CRUN-2): each
-    /// field of it.
-    pub(super) fn bounds_of(&self, local: &str) -> String {
-        let given: Vec<String> = FIELDS
-            .iter()
-            .map(|field| format!(".{field} = {local}.{field}()"))
-            .collect();
-        format!("{}{{{}}}", names::testing("Bounds"), given.join(", "))
-    }
 }
 
 /// `value`, after the statements `steps` that hold its parts, as one

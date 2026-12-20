@@ -29,11 +29,11 @@
 //! node's (`lifting`), given the replays as its inputs and each default
 //! the call leaves out as configuration, and written ahead of the test.
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr, ExprKind, Stmt};
-use hgl_analyser::{Argument as GenericArgument, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
-use hgl_lower::instances::{core_function, trace_payload};
+use hgl_lower::instances::trace_payload;
 use hgl_lower::runs::{CoreCall, Given, Mode, Trace};
 use hgl_lower::wire::Operand;
 
@@ -303,7 +303,7 @@ impl Emitter<'_> {
 
     /// The wiring function of `call`, an instance of core's `replay` or
     /// `record` (CEVAL-1), which the piece then reaches.
-    fn core_wiring(&mut self, call: CoreCall) -> String {
+    pub(super) fn core_wiring(&mut self, call: CoreCall) -> String {
         let program = self.program;
         let (module, declaration) = call.declaration;
         let suffix = self
@@ -316,40 +316,6 @@ impl Emitter<'_> {
             .insert((module, declaration, suffix.clone()));
         Placed::of(program, module, declaration, suffix.as_deref())
             .wiring_qualified(program, module)
-    }
-
-    /// The wiring function of the instance of core's temporal function
-    /// `name`, `replay` or `record`, for `ty` (CEVAL-1), which the piece
-    /// then reaches. `None` where there is none, which is reported at
-    /// `at`.
-    pub(super) fn core_instance(
-        &mut self,
-        name: &str,
-        ty: &Type,
-        at: hgl_diagnostics::Location,
-    ) -> Option<String> {
-        let program = self.program;
-        let Some((module, declaration)) = core_function(program, name) else {
-            self.unsupported(at, &format!("an eval with no core `{name}`"));
-            return None;
-        };
-        let instances = self.instances;
-        let Some(instance) = instances.find(
-            program,
-            (module, declaration),
-            &[GenericArgument::Type(ty.clone())],
-        ) else {
-            self.unsupported(at, &format!("core's `{name}` of `{ty}`"));
-            return None;
-        };
-        self.piece
-            .reach
-            .uses
-            .insert((module, declaration, Some(instance.suffix.clone())));
-        Some(
-            Placed::of(program, module, declaration, Some(&instance.suffix))
-                .wiring_qualified(program, module),
-        )
     }
 
     /// `value`, a trace written out (TST-5 to TST-7), of `ty`: dense, or

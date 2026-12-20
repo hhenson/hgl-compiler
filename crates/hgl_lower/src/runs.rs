@@ -1,9 +1,10 @@
 //! What a run is: an eval's in a test (TST-5, TST-8; core's CEVAL-1 to
-//! CEVAL-5), decided once for every target (#1950, #1942 stage 3).
-//! Part of lowering.
+//! CEVAL-5), and an application's run statement (UNIT-14, RUN-1),
+//! decided once for every target (#1950, #1942 stage 3). Part of
+//! lowering.
 //!
 //! ```text
-//! test body --[Runs::of]--> RunPlan --> (target prints its entry and run)
+//! test body, run statement --[Runs::of]--> RunPlan --> (target prints its entry and run)
 //! ```
 //!
 //! A [`RunPlan`] says, with no target's words, what a run evaluates
@@ -21,12 +22,15 @@
 
 use std::collections::BTreeMap;
 
-use hgl_analyser::hir::{Cell, Expr, ExprKind, LocalId, walk_statements};
-use hgl_analyser::{Argument as GenericArgument, DeclarationKind, Detail, Program, Role, Type};
+use hgl_analyser::hir::{Cell, ConfigEntry, Expr, ExprKind, LocalId, walk_statements};
+use hgl_analyser::{
+    Argument as GenericArgument, DeclarationKind, Detail, Injectable, LocalKind, Program, Role,
+    Type,
+};
 use hgl_diagnostics::Location;
 
 use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
-use crate::instances::{Instances, core_function, run_wiring};
+use crate::instances::{Instances, core_function, run_result, run_wiring};
 use crate::reasons::{self, Reason};
 use crate::selection::Site;
 use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
@@ -35,12 +39,15 @@ use crate::wire::{self, Held, Operand, Run, Unwritten, readers::Readers};
 pub type Planned = (Location, Result<RunPlan, Unwritten>);
 
 /// The runs of a program: each eval of each test, by where it is
-/// written.
+/// written, and each application's run statement.
 #[derive(Default)]
 pub struct Runs {
     /// By the module's position and the test's, each eval of the test
     /// by the location of its `eval` expression.
     evals: BTreeMap<(usize, usize), Vec<Planned>>,
+    /// By the module's position, its application's run statement
+    /// (UNIT-14).
+    applications: BTreeMap<usize, Result<RunPlan, Unwritten>>,
 }
 
 impl Runs {
@@ -81,8 +88,44 @@ impl Runs {
                     runs.evals.insert((module, test), found);
                 }
             }
+            // UNIT-14, RUN-1: an application's run statement, read with
+            // its own locals: the injected `run_config`, and those
+            // declared inside its arguments. Its value code binds no
+            // connection, as an eval's does not.
+            if let Some(run) = &unit.run_body {
+                let site = Site {
+                    program,
+                    instances,
+                    locals: &run.locals,
+                    bound: &[],
+                    is_connection: &|_| false,
+                    readers,
+                    unrolled: false,
+                    result: None,
+                };
+                let plan = vec![(run.at, application(&site, run))];
+                crate::check::debug_runs(&plan, &site);
+                if let Some((_, plan)) = plan.into_iter().next() {
+                    runs.applications.insert(module, plan);
+                }
+            }
         }
         runs
+    }
+
+    /// The plan of the run statement of the application module
+    /// `module` (UNIT-14). `None` where it is no application, or its
+    /// statement was not read.
+    pub fn application(&self, module: usize) -> Option<&Result<RunPlan, Unwritten>> {
+        self.applications.get(&module)
+    }
+
+    /// Each application, by its module's position, and the plan of its
+    /// run statement, for the printed form.
+    pub fn applications(&self) -> impl Iterator<Item = (usize, &Result<RunPlan, Unwritten>)> {
+        self.applications
+            .iter()
+            .map(|(module, plan)| (*module, plan))
     }
 
     /// The plan of the eval written at `at` in test `test` of module
@@ -115,20 +158,21 @@ impl Runs {
 
     /// The number of plans.
     pub fn len(&self) -> usize {
-        self.evals.values().map(Vec::len).sum()
+        self.evals.values().map(Vec::len).sum::<usize>() + self.applications.len()
     }
 
     /// True where the program has no run.
     pub fn is_empty(&self) -> bool {
-        self.evals.is_empty()
+        self.evals.is_empty() && self.applications.is_empty()
     }
 }
 
-/// One run: an eval's (TST-5, TST-8, CEVAL-1).
+/// One run: an eval's (TST-5, TST-8, CEVAL-1), or an application's
+/// run statement (UNIT-14, RUN-1).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RunPlan {
-    /// The `eval` expression.
+    /// The `eval` expression, or the run statement.
     pub at: Location,
     /// RUN-6, CRUN-2: evaluated before `given` (EXPR-13).
     pub bounds: Bounds,
@@ -144,8 +188,9 @@ pub struct RunPlan {
     /// function, or a value function lifted (TST-5, FN-6), whose last
     /// step gives the result.
     pub call: Result<Run, Unwritten>,
-    /// CEVAL-1, CRUN-8: what core's `record` records; `None` for a
-    /// target with no result (TST-8).
+    /// CEVAL-1, CRUN-8: what core's `record` records, an application's
+    /// output among them (RUN-1); `None` for a target with no result
+    /// (TST-8).
     pub record: Option<Record>,
     /// RUN-3, CRUN-4, CRUN-5.
     pub mode: Mode,
@@ -216,6 +261,7 @@ pub struct Record {
     /// TST-5: the result is compared as the value read whole after each
     /// publication, since `delta<T>` is no T and T is no window
     /// (TYPE-11). The target says whether it can write that read.
+    /// False for an application, whose output is compared with nothing.
     pub whole: bool,
 }
 
@@ -226,8 +272,10 @@ pub struct Bounds {
     /// The entries of `eval{...}`, in the order written.
     pub given: Vec<(Field, Operand)>,
     /// The injected `run_config` each field not given is read from, a
-    /// local of the body the plan's value code is read in (TST-17); else
-    /// that field is null.
+    /// local of the body the plan's value code is read in: an
+    /// integration test's (TST-17), or an application's run statement's,
+    /// every field of whose run is that configuration's (RUN-6). Else
+    /// each field not given is null.
     pub inherited: Option<LocalId>,
     /// EXPR-2: the entries are held, one at a time, in the order written.
     pub sequenced: bool,
@@ -277,13 +325,13 @@ impl Field {
 pub enum Mode {
     /// `eval`: simulated time (CRUN-4).
     Simulation,
-    /// `run` in an integration test: real time (CRUN-5, TST-17).
+    /// `run`, in an integration test (TST-17) or an application's run
+    /// statement: real time (CRUN-5).
     RealTime,
 }
 
 /// The plan of `value`, an `eval target(...)` of a test at `site`.
 fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
-    let program = site.program;
     let ExprKind::Eval {
         call,
         config,
@@ -293,13 +341,90 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
     else {
         return Err(refused(value.at, &reasons::EVAL_TARGET, None));
     };
+    let Some(wiring) = run_wiring(site.program, call, &value.ty) else {
+        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
+    };
+    planned(
+        site,
+        Part {
+            at: value.at,
+            call,
+            config,
+            inherited: *inherited,
+            real_time: *real_time,
+            inputs: &wiring.inputs,
+            result: wiring.result,
+            compared: true,
+        },
+    )
+}
+
+/// The plan of `run`, an application's run statement at `site`
+/// (UNIT-14). RUN-1: "its run statement is `run call` or `eval call` ...
+/// The entry's result, if any, is the run's output", recorded as an
+/// eval's is (CRUN-8); an entry has no temporal parameter, so nothing is
+/// replayed. RUN-6: "a field the statement does not name is the
+/// injected configuration's", and it names none.
+fn application(site: &Site, run: &hgl_analyser::hir::Run) -> Result<RunPlan, Unwritten> {
+    if !matches!(run.call.kind, ExprKind::Call { .. }) {
+        return Err(refused(run.call.at, &reasons::APPLICATION_RUN, None));
+    }
+    let inherited = run
+        .locals
+        .iter()
+        .position(|local| local.kind == LocalKind::Inject(Injectable::RunConfig));
+    planned(
+        site,
+        Part {
+            at: run.at,
+            call: &run.call,
+            config: &[],
+            inherited,
+            real_time: run.real_time,
+            inputs: &[],
+            result: run_result(site.program, run),
+            compared: false,
+        },
+    )
+}
+
+/// What a run is planned from: an eval's or a run statement's parts.
+struct Part<'a> {
+    /// The eval or the run statement.
+    at: Location,
+    /// The call of the target.
+    call: &'a Expr,
+    /// The entries of `eval{...}`.
+    config: &'a [ConfigEntry],
+    /// The injected `run_config`, where its fields are inherited.
+    inherited: Option<LocalId>,
+    /// `run`, not `eval` (RUN-3).
+    real_time: bool,
+    /// Each input a trace is replayed to, by the argument's position.
+    inputs: &'a [(usize, Type)],
+    /// The type of the target's result, where it has one.
+    result: Option<Type>,
+    /// True where the result is compared with a trace (TST-5).
+    compared: bool,
+}
+
+/// The plan of the run `part` describes, at `site`.
+fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
+    let program = site.program;
+    let Part {
+        at: run_at,
+        call,
+        config,
+        inherited,
+        real_time,
+        inputs,
+        result,
+        compared,
+    } = part;
     let ExprKind::Call {
         callee, arguments, ..
     } = &call.kind
     else {
-        return Err(refused(call.at, &reasons::EVAL_TARGET, None));
-    };
-    let Some(wiring) = run_wiring(program, call, &value.ty) else {
         return Err(refused(call.at, &reasons::EVAL_TARGET, None));
     };
     let signature = callee.declaration().and_then(|(module, declaration)| {
@@ -357,7 +482,7 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
                     && may_fail(value))
         })
         || entries().any(changes);
-    let bounds = bounds(config, *inherited)?;
+    let bounds = bounds(config, inherited)?;
     // CEVAL-1: "core's `replay` wired to each temporal input of the
     // target", each given its literal or recorded trace (CEVAL-2); with a
     // `const` argument held where the run is sequenced.
@@ -383,7 +508,7 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
             }
             continue;
         }
-        let Some((_, ty)) = wiring.inputs.iter().find(|(given, _)| *given == position) else {
+        let Some((_, ty)) = inputs.iter().find(|(given, _)| *given == position) else {
             return Err(refused(at, &reasons::EVAL_TRACE, None));
         };
         let trace = match &argument.value.kind {
@@ -432,26 +557,28 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
         )
     } else {
         // TST-5: "A selected value helper uses ordinary lifting".
-        wire::lifted(site, call, &lifted, &defaults, wiring.result.as_ref())
+        wire::lifted(site, call, &lifted, &defaults, result.as_ref())
     };
     // CEVAL-1: "and the target's result as the entry's", recorded under
     // the run's key (CRUN-8).
-    let record = wiring.result.map(|ty| Record {
+    let record = result.map(|ty| Record {
         record: core(site, "record", &ty, call.at),
         // TST-5: "one written as a T [is compared] with the value the
         // result holds once its cycle has published". A window's trace
         // holds its arrivals (TYPE-11): no cell of it is written whole.
-        whole: Type::delta(ty.clone()) != ty && !matches!(ty, Type::RollingWindow { .. }),
+        whole: compared
+            && Type::delta(ty.clone()) != ty
+            && !matches!(ty, Type::RollingWindow { .. }),
         ty,
     });
     Ok(RunPlan {
-        at: value.at,
+        at: run_at,
         bounds,
         given,
         sequenced,
         call: wired,
         record,
-        mode: if *real_time {
+        mode: if real_time {
             Mode::RealTime
         } else {
             Mode::Simulation
@@ -461,10 +588,7 @@ fn eval(site: &Site, value: &Expr) -> Result<RunPlan, Unwritten> {
 
 /// The bounds `config`, an eval's entries, give its run, with each
 /// field none names read from `inherited` (RUN-6).
-fn bounds(
-    config: &[hgl_analyser::hir::ConfigEntry],
-    inherited: Option<LocalId>,
-) -> Result<Bounds, Unwritten> {
+fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, Unwritten> {
     let entries = || config.iter().map(|entry| &entry.value);
     let sequenced = entries().filter(|value| may_fail(value)).count() > 1 || entries().any(changes);
     let mut given = Vec::new();
