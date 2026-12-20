@@ -141,15 +141,9 @@ fn release_tags(listed: &str) -> BTreeMap<Release, String> {
     tags
 }
 
-/// Reads the tagged manifest without checking out any library files (LIB-12).
-/// The peeled commit lets the subsequent fetch detect a moving tag (LIB-10).
-pub(crate) fn candidate(
-    git_dir: &Path,
-    address: &str,
-    tag: &str,
-) -> Result<(String, String), String> {
-    let commit = fetch_object(git_dir, address, Want::Tag(tag))?;
-    let bytes = run_bytes(
+/// Reads the manifest bytes at an already verified commit (LIB-10, LIB-12).
+pub(crate) fn manifest_blob(git_dir: &Path, commit: &str) -> Result<Vec<u8>, String> {
+    run_bytes(
         git_dir,
         &[
             "--git-dir",
@@ -158,9 +152,7 @@ pub(crate) fn candidate(
             "blob",
             &format!("{commit}:hgl.toml"),
         ],
-    )?;
-    let text = String::from_utf8(bytes).map_err(|_| "hgl.toml is not UTF-8".to_owned())?;
-    Ok((commit, text))
+    )
 }
 
 /// Fetches `want` from `address` alone, with no history, into the bare
@@ -190,7 +182,7 @@ pub(crate) fn fetch_tree(
 }
 
 /// Fetches a single tag or commit into the bare repository, without history.
-fn fetch_object(git_dir: &Path, address: &str, want: Want) -> Result<String, String> {
+pub(crate) fn fetch_object(git_dir: &Path, address: &str, want: Want) -> Result<String, String> {
     let (refspec, object) = match want {
         Want::Tag(tag) => (
             format!("+refs/tags/{tag}:refs/tags/{tag}"),

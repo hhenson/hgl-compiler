@@ -228,16 +228,15 @@ fn attempt(
         Ok(read) => read,
         Err(failure) => return Attempt::Done(Err(failure)),
     };
-    let selections = match change {
-        Some(change) => match choose::apply(options, file, change, old.as_ref()) {
-            Ok(selections) => selections,
-            Err(failure) => return Attempt::Done(Err(failure)),
-        },
-        None => Selections::new(),
+    let project = match change {
+        Some(change) => choose::apply(options, file, change, old.as_ref()),
+        None => Manifest::read_project(file)
+            .map(|parsed| (parsed, Selections::new()))
+            .map_err(|error| Failure::Refused(error.to_string())),
     };
-    let parsed = match Manifest::read_project(file) {
-        Ok(parsed) => parsed,
-        Err(error) => return Attempt::Done(Err(Failure::Refused(error.to_string()))),
+    let (parsed, selections) = match project {
+        Ok(pair) => pair,
+        Err(failure) => return Attempt::Done(Err(failure)),
     };
     for warning in &parsed.warnings {
         report(Event::Warning(warning.to_string()));
@@ -394,10 +393,15 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     let mut staged = tempfile::NamedTempFile::new_in(directory)?;
     staged.write_all(text.as_bytes())?;
     if file.file_name().is_some_and(|name| name == MANIFEST_FILE) {
+        // Persist replaces the directory entry itself, which would sever a link.
+        let metadata = fs::symlink_metadata(file)?;
+        if metadata.is_symlink() {
+            return Err(io::Error::other(
+                "cannot replace a symbolic link to a manifest",
+            ));
+        }
         // Editing a shared manifest should keep its original permissions.
-        staged
-            .as_file()
-            .set_permissions(fs::metadata(file)?.permissions())?;
+        staged.as_file().set_permissions(metadata.permissions())?;
     }
     staged.persist(file).map_err(|error| error.error)?;
     Ok(())

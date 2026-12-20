@@ -46,6 +46,24 @@ fn add_preserves_comments_and_table_order() {
     );
 }
 
+/// LIB-7, LIB-12: only an existing release can be raised by update.
+#[test]
+fn duplicate_add_identifies_pins_without_suggesting_update() {
+    for (kind, entry) in [
+        ("path", "{ path = '../std' }"),
+        (
+            "rev",
+            "{ git = '../std', rev = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }",
+        ),
+    ] {
+        let error = add(&format!("[dependencies]\nstd = {entry}\n")).unwrap_err();
+        assert!(error.message.contains(&format!("`{kind}`")));
+        assert!(!error.message.contains("hgl update"));
+    }
+    let error = add("[dependencies]\nstd = '2026.1.1'\n").unwrap_err();
+    assert!(error.message.contains("hgl update std"));
+}
+
 /// LIB-12: change just the selected strings, even where several are the
 /// same, where their lengths change, and where the entry has unknown keys.
 #[test]

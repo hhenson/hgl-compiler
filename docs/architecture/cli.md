@@ -282,8 +282,11 @@ The commands list release tags with `git ls-remote`, order them numerically
 (LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
 the first library whose `compiler` is absent or at most the installed
 release (FND-12). A failed selection leaves both files alone. The manifest
-editor uses TOML source ranges to keep comments and order. A later fetch
-failure leaves the edited manifest in place for `hgl fetch` to retry.
+editor uses TOML source ranges to keep comments and order. It refuses
+to replace a symbolic link to a manifest. Fetch resolves the exact text
+checked after the edit, so a change of address cannot inherit a commit
+from the previous address. A later fetch failure leaves the edited
+manifest in place for `hgl fetch` to retry.
 
 `hgl fetch` finds `hgl.toml` from the current directory upward, resolves
 it with `hgl_manifest`, and makes sure the tree of each library that is

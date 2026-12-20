@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use hgl_manifest::{
-    Edit, Lock, MANIFEST_FILE, Manifest, Release, Requirement, STD_ADDRESS, Source,
+    Edit, Lock, MANIFEST_FILE, Manifest, Parsed, Release, Requirement, STD_ADDRESS, Source,
     compiler_release, edit_project,
 };
 
@@ -31,12 +31,9 @@ pub(super) fn apply(
     file: &Path,
     change: Change,
     old: Option<&Lock>,
-) -> Result<Selections, Failure> {
-    let read = || {
-        fs::read_to_string(file)
-            .map_err(|e| Failure::CannotRun(format!("{} cannot be read: {e}", file.display())))
-    };
-    let text = read()?;
+) -> Result<(Parsed, Selections), Failure> {
+    let text = fs::read_to_string(file)
+        .map_err(|e| Failure::CannotRun(format!("{} cannot be read: {e}", file.display())))?;
     let project = Manifest::parse_project(file, &text)
         .map_err(|e| Failure::Refused(e.to_string()))?
         .manifest;
@@ -115,19 +112,33 @@ pub(super) fn apply(
         }
     };
     let edited = edit_project(file, &text, edit).map_err(|e| Failure::Refused(e.to_string()))?;
-    // An editor need not take the fetch lock. Keep edits made while git ran.
-    if read()? != text {
+    if edited != text {
+        // An editor need not take the fetch lock. Keep edits made while git ran.
+        check_unchanged(file, &text)?;
+        write_atomically(file, &edited).map_err(|e| {
+            Failure::CannotRun(format!("{} cannot be written: {e}", file.display()))
+        })?;
+    }
+    // LIB-10: resolve only the verified snapshot. A reread could pair another
+    // address with a commit selected here, even when the release is unchanged.
+    Ok((selected_project(file, &edited)?, selected))
+}
+
+fn selected_project(file: &Path, edited: &str) -> Result<Parsed, Failure> {
+    check_unchanged(file, edited)?;
+    Manifest::parse_project(file, edited).map_err(|e| Failure::Refused(e.to_string()))
+}
+
+fn check_unchanged(file: &Path, expected: &str) -> Result<(), Failure> {
+    let bytes = fs::read(file)
+        .map_err(|e| Failure::CannotRun(format!("{} cannot be read: {e}", file.display())))?;
+    if bytes != expected.as_bytes() {
         return Err(Failure::CannotRun(format!(
             "{} changed while choosing releases, retry",
             file.display()
         )));
     }
-    if edited != text {
-        write_atomically(file, &edited).map_err(|e| {
-            Failure::CannotRun(format!("{} cannot be written: {e}", file.display()))
-        })?;
-    }
-    Ok(selected)
+    Ok(())
 }
 
 /// LIB-8, LIB-13: read tags in descending numeric order and stop as soon as
@@ -177,19 +188,24 @@ fn newest(
         git::init(&repo, object).map_err(failed)?;
     }
     for (release, listed) in releases.into_iter().rev() {
-        let (commit, text) = git::candidate(&repo, from, &release.to_string())
-            .map_err(|line| failed(format!("{release}: {line}")))?;
+        let tag = release.to_string();
+        let git_error = |line| failed(format!("{release}: {line}"));
+        let commit = git::fetch_object(&repo, from, git::Want::Tag(&tag)).map_err(git_error)?;
+        // LIB-10: report both commits even if the new one has no manifest.
         if commit != listed {
             return Err(crate::moved(
                 expected.unwrap_or(from),
-                &release.to_string(),
+                &tag,
                 from,
                 &listed,
                 &commit,
             ));
         }
         let refuse = |message: String| Failure::Refused(format!("{from} at {release}: {message}"));
-        let manifest = Manifest::parse(Path::new(MANIFEST_FILE), &text)
+        let bytes = git::manifest_blob(&repo, &commit).map_err(git_error)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| refuse(format!("{MANIFEST_FILE} is not UTF-8")))?;
+        let manifest = Manifest::parse(Path::new(MANIFEST_FILE), text)
             .map_err(|e| refuse(e.to_string()))?
             .manifest;
         if manifest.needs_later_compiler(&compiler) {
@@ -209,4 +225,23 @@ fn newest(
     Err(Failure::Refused(format!(
         "{from} has no release compatible with compiler {compiler}"
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIB-10: simulate an editor changing the address after publication.
+    /// Reject before resolution can reuse a cached commit of the same release.
+    #[test]
+    fn an_address_change_after_publication_invalidates_the_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(MANIFEST_FILE);
+        let edited = "[dependencies]\nrates = { git = '../a', release = '2026.1.1' }\n";
+        fs::write(&file, edited).unwrap();
+        selected_project(&file, edited).unwrap();
+        fs::write(&file, edited.replace("../a", "../b")).unwrap();
+        let error = selected_project(&file, edited).unwrap_err();
+        assert!(error.message().contains("changed while choosing releases"));
+    }
 }

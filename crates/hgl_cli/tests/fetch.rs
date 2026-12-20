@@ -2,7 +2,7 @@
 //!
 //! Every address is a git repository made in a temporary directory, so no
 //! test uses the network, and the cache is a temporary directory too
-//! (`HGL_LIBRARY_CACHE`). `git` is run directly, with no shell.
+//! (`HGL_LIBRARY_CACHE`). One Unix test wraps git to move a tag after listing it.
 
 mod common;
 
@@ -1110,4 +1110,104 @@ fn check_uses_the_locked_tree_and_update_checks_the_name() {
     assert_status(&world.run("check", &[]), 0);
     assert_eq!(world.manifest_text(), before);
     assert_eq!(world.lock_text(), lock);
+}
+
+/// LIB-12: an edit must not detach the project from a shared manifest.
+#[cfg(unix)]
+#[test]
+fn add_and_update_leave_a_manifest_symlink_in_place() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.2"]);
+    let shared = world.path("shared.toml");
+    let file = world.project().join("hgl.toml");
+    std::os::unix::fs::symlink(&shared, &file).unwrap();
+    for (command, args, original) in [
+        ("add", &["--git", "../rates"][..], "# shared\n"),
+        (
+            "update",
+            &[][..],
+            "[dependencies]\nrates={git='../rates',release='2026.1.1'}\n",
+        ),
+    ] {
+        fs::write(&shared, original).unwrap();
+        let output = world.run(command, args);
+        assert_status(&output, 2);
+        assert!(stderr(&output).contains("symbolic link"));
+        assert_eq!(fs::read_link(&file).unwrap(), shared);
+        assert_eq!(world.manifest_text(), original);
+        assert!(world.lock_text().is_none());
+    }
+}
+
+/// LIB-6, LIB-12: git supplied the blob, but it is not a UTF-8 manifest.
+#[test]
+fn invalid_candidate_encoding_is_a_manifest_refusal() {
+    let world = World::new();
+    let (repo, _) = world.repository("rates", &library("rates"));
+    fs::write(repo.join("hgl.toml"), [0xff]).unwrap();
+    world.git(&repo, &["commit", "-am", "invalid encoding"]);
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("# keep\n");
+    let output = world.run("add", &["--git", "../rates"]);
+    assert_status(&output, 1);
+    let message = stderr(&output);
+    assert!(
+        message.contains("2026.1.1") && message.contains("hgl.toml is not UTF-8"),
+        "{message}"
+    );
+    assert_eq!(world.manifest_text(), "# keep\n");
+    assert!(world.lock_text().is_none());
+}
+
+/// LIB-10: a moved tag takes precedence over a missing manifest at the
+/// new commit. Move the tag only after git has printed the original listing.
+#[cfg(unix)]
+#[test]
+fn a_tag_moved_to_a_tree_without_a_manifest_names_both_commits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::new();
+    let (repo, first) = world.repository("rates", &library("rates"));
+    world.git(&repo, &["tag", "2026.1.1"]);
+    world.manifest("[dependencies]\nrates={git='../rates',release='2026.1.1'}\n");
+    assert_status(&world.fetch(&[]), 0);
+    world.git(&repo, &["rm", "hgl.toml"]);
+    world.git(&repo, &["commit", "-m", "remove manifest"]);
+    let second = world.git(&repo, &["rev-parse", "HEAD"]);
+
+    let wrapper = world.path("git");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -e
+"$REAL_GIT" "$@"
+for arg do
+    if [ "$arg" = ls-remote ]; then
+        "$REAL_GIT" -C "$REPO" tag -f 2026.1.1 >/dev/null
+    fi
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(world.path(""))
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = world
+        .library_command("update", &[])
+        .env("REAL_GIT", which::which("git").unwrap())
+        .env("REPO", repo)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert_status(&output, 1);
+    let message = stderr(&output);
+    assert!(
+        message.contains(&first) && message.contains(&second),
+        "{message}"
+    );
+    assert_eq!(locked_commit(&world.lock(), "rates"), first);
 }

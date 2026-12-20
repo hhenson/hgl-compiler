@@ -32,11 +32,18 @@ pub fn edit_project(file: &Path, text: &str, edit: Edit) -> Result<String, Error
     let mut out = text.to_owned();
     match edit {
         Edit::Add { name, git, release } => {
-            if project.dependencies.contains_key(&name) {
+            if let Some(existing) = project.dependencies.get(&name) {
+                let message = match existing {
+                    Requirement::Release { .. } => {
+                        format!("already exists, use `hgl update {name}` to raise a release")
+                    }
+                    Requirement::Path { .. } => "is already pinned by `path`".to_owned(),
+                    Requirement::Rev { .. } => "is already pinned by `rev`".to_owned(),
+                };
                 return Err(Error::new(
                     file,
                     Some(&format!("dependencies.{name}")),
-                    format!("already exists, use `hgl update {name}` to raise a release"),
+                    message,
                 ));
             }
             let entries = Entries::from([(name, Requirement::Release { git, release })]);
