@@ -40,9 +40,15 @@
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
+//!
+//! Two modules decide nothing and serve tests and tools: [`print`], the
+//! deterministic text of [`Lowered`] and of each value above, and
+//! [`check`], which checks what holds of those values (#1042) on every
+//! run lowering gives in a debug build.
 
 pub mod calls;
 pub mod canonical;
+pub mod check;
 pub mod copies;
 pub mod each;
 pub mod graphs;
@@ -51,6 +57,7 @@ pub mod nodes;
 pub mod optimise;
 mod packs;
 pub mod pieces;
+pub mod print;
 pub mod reasons;
 pub mod selection;
 pub mod types;
