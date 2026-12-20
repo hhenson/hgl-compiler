@@ -20,8 +20,13 @@
 #include <hgraph/types/generated.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
+#include <exception>
+#include <functional>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace hglrt {
 
@@ -94,6 +99,48 @@ struct SelectedChildForward {
     };
 };
 } // namespace detail
+
+namespace detail {
+/// Marks the running `testing::run` call so it tracks the active evaluation
+/// time for deferred child construction failures (RUN-4, CRUN-6).
+void mark_deferred_composition() noexcept;
+
+/// Wraps a failure raised while constructing the deferred child graph `graph`
+/// so its identity, `construction` phase and selection time survive without
+/// overwriting any original `ErrorContext` carried by `failure` (RUN-4,
+/// CRUN-6, ERR-4, ERR-8).
+[[noreturn]] void rethrow_construction_failure(std::exception_ptr failure, std::string_view graph);
+} // namespace detail
+
+/// Registers a deferred child composer callback with the running host so
+/// failures while building the child keep their selection time (RUN-4, CRUN-6).
+template <class Compose>
+std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose) {
+    detail::mark_deferred_composition();
+    return std::forward<Compose>(compose);
+}
+
+/// Compiles a deferred child graph `G` identified by `graph` on `wiring`,
+/// preserving its graph identity, `construction` phase and selection time on
+/// failure without overwriting any original error context (RUN-4, CRUN-6).
+/// Callers register the callback via [`deferred_composer`] so the host tracks
+/// the active selection time.
+template <class G, class... ScalarArgs>
+[[nodiscard]] hgraph::CompiledSubGraph compile_deferred_subgraph(std::string_view graph,
+                                                                 hgraph::Wiring& wiring,
+                                                                 ScalarArgs&&... scalar_args) {
+    try {
+        return hgraph::compile_subgraph<G>(wiring, std::forward<ScalarArgs>(scalar_args)...);
+    } catch (...) {
+        detail::rethrow_construction_failure(std::current_exception(), graph);
+    }
+}
+
+/// The graph construction context attached to `failure` (its graph identity,
+/// `construction` phase and construction time), where `failure` or a nested
+/// failure escaped graph construction (RUN-4, CRUN-6). Separate from
+/// `carried_error(failure)->context` so an error's original context survives.
+[[nodiscard]] std::optional<hgraph::ErrorContext> construction_context(const std::exception& failure);
 
 /// Give a selected child's `source` result a child-owned terminal (FN-9).
 template <class S>

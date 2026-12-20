@@ -2,6 +2,7 @@
 #include "instant_text.h"
 #include "nested.h"
 
+#include <hglrt/control.h>
 #include <hglrt/failure.h>
 
 #include <format>
@@ -55,6 +56,19 @@ std::optional<std::source_location> raised_at(const std::exception& failure) {
     return found;
 }
 
+std::optional<hgraph::ErrorContext> construction_context(const std::exception& failure) {
+    std::optional<hgraph::ErrorContext> found;
+    detail::each_nested(failure, [&](const std::exception& part) {
+        const auto* construction = dynamic_cast<const detail::ConstructionFailure*>(&part);
+        if (construction == nullptr) {
+            return false;
+        }
+        found = construction->construction();
+        return true;
+    });
+    return found;
+}
+
 std::string describe(const std::exception& failure) {
     const std::optional<error> carried = carried_error(failure);
     if (!carried.has_value()) {
@@ -66,6 +80,12 @@ std::string describe(const std::exception& failure) {
         const hgraph::ErrorContext& context = *carried->context;
         text += std::format(" (in {}, {}, at {})", context.node, context.phase,
                             detail::instant_text(context.evaluation_time, detail::InstantFormat::failure));
+    }
+    if (const std::optional<hgraph::ErrorContext> construction = construction_context(failure);
+        construction.has_value() && carried->context != construction) {
+        text += std::format(
+            " (while building {}, {}, at {})", construction->node, construction->phase,
+            detail::instant_text(construction->evaluation_time, detail::InstantFormat::failure));
     }
     // The place is an HGL file's where the generated code set one with
     // `#line`; one in this library or in a test's body, which the test host

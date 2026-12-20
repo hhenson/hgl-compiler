@@ -2,9 +2,29 @@
 // inside an error of its own (`std::throw_with_nested`). Private to libhglrt.
 #pragma once
 
+#include <hglrt/failure.h>
+
 #include <exception>
+#include <utility>
 
 namespace hglrt::detail {
+
+/// Records the graph identity, `construction` phase and time of a failing
+/// graph build without overwriting any original `ErrorContext` already on
+/// the failure (RUN-4, CRUN-6, ERR-4, ERR-8).
+class ConstructionFailure final : public Failure {
+  public:
+    ConstructionFailure(hglrt::error failure, std::source_location where,
+                        hgraph::ErrorContext construction)
+        : Failure(std::move(failure), where), construction_(std::move(construction)) {}
+
+    [[nodiscard]] const hgraph::ErrorContext& construction() const noexcept {
+        return construction_;
+    }
+
+  private:
+    hgraph::ErrorContext construction_;
+};
 
 /// Calls `visit` with `failure` and then with each failure nested in it,
 /// outermost first, until `visit` gives true; gives whether one did. A
