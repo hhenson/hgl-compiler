@@ -356,6 +356,12 @@ pub enum OutOfStep {
         /// The library's name.
         name: String,
     },
+    /// The lock has a `[[library]]` that no manifest of the build names. Until
+    /// libraries may use libraries, only the project's own entries do.
+    Orphan {
+        /// The library's name.
+        name: String,
+    },
     /// A library's `[[library]]` is not what the project's entry for it
     /// resolves to: another kind, release, `rev`, address or `path`, or a
     /// wrong `test` mark.
@@ -385,6 +391,12 @@ impl fmt::Display for OutOfStep {
             OutOfStep::NoLibrary { name } => {
                 write!(f, "hgl.lock has no `[[library]]` for `{name}`")
             }
+            OutOfStep::Orphan { name } => {
+                write!(
+                    f,
+                    "hgl.lock has a `[[library]]` for `{name}`, which no manifest names"
+                )
+            }
             OutOfStep::Library { name } => {
                 write!(
                     f,
@@ -409,7 +421,8 @@ impl fmt::Display for OutOfStep {
 ///
 /// It is when its `[project]` tables have the same entries as `project` has,
 /// compared as values; each library the project names has a `[[library]]`
-/// that its entry resolves to; and each `path` library's `dependencies` are
+/// that its entry resolves to, and the lock has no other (until libraries may
+/// use libraries); and each `path` library's `dependencies` are
 /// the same as that library's manifest has. `paths` holds the manifest of each
 /// `path` library, by name. Nothing is read: a release is fixed by its tag and
 /// a `rev` by its commit, so no other manifest counts. A missing lock is in
@@ -446,6 +459,16 @@ pub fn check_in_step(
             return Err(OutOfStep::Library { name });
         }
     }
+    let wanted = project.requirements();
+    if let Some(row) = lock
+        .libraries
+        .iter()
+        .find(|row| !wanted.contains_key(&row.name))
+    {
+        return Err(OutOfStep::Orphan {
+            name: row.name.clone(),
+        });
+    }
     for library in &lock.libraries {
         let Source::Path { dependencies, .. } = &library.source else {
             continue;
@@ -463,8 +486,8 @@ pub fn check_in_step(
 
 /// Whether the locked `source` is what the project's entry for `name` gives.
 /// A later release may be locked than the entry names (LIB-3: the greatest
-/// named wins), but at the entry's address. A `rev` may be locked as the
-/// release whose tag is at that commit (LIB-9).
+/// named wins), but at the entry's address. The project's own `rev` decides
+/// the library, so it is locked as that `rev`, and as no release (LIB-9).
 fn resolves_to(name: &str, wanted: &Requirement, source: &Source) -> bool {
     match (wanted, source) {
         (
@@ -483,12 +506,6 @@ fn resolves_to(name: &str, wanted: &Requirement, source: &Source) -> bool {
                 ..
             },
         ) => rev == locked && git == at,
-        (
-            Requirement::Rev { rev, git },
-            Source::Release {
-                git: at, commit, ..
-            },
-        ) => commit == rev && git == at,
         (Requirement::Path { path }, Source::Path { path: locked, .. }) => path == locked,
         _ => false,
     }

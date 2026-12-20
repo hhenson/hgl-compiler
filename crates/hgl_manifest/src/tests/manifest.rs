@@ -342,43 +342,75 @@ fn the_two_tables_that_name_one_library_differently_are_refused_with_both_keys()
     assert!(Manifest::parse_project(Path::new("/p/hgl.toml"), std).is_err());
 }
 
+/// A temporary directory, as its real path (a link in it is not followed twice).
+fn real_temp() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let real = std::fs::canonicalize(dir.path()).expect("real path");
+    (dir, real)
+}
+
 #[test]
 fn the_upward_search_stops_at_the_first_file() {
     // LIB-12
-    let dir = tempfile::tempdir().expect("temp dir");
-    let top = dir.path();
+    let (_keep, top) = real_temp();
     let middle = top.join("a");
     let deep = middle.join("b/c");
     std::fs::create_dir_all(&deep).expect("dirs");
     std::fs::write(top.join("hgl.toml"), "").expect("top");
     std::fs::write(middle.join("hgl.toml"), "").expect("middle");
-    let found = |start: &Path| find_manifest(start).expect("current directory");
+    let found = |start: &Path| find_manifest(start).expect("resolves");
     assert_eq!(found(&deep), Some(middle.join("hgl.toml")));
     assert_eq!(found(&middle), Some(middle.join("hgl.toml")));
-    assert_eq!(found(top), Some(top.join("hgl.toml")));
+    assert_eq!(found(&top), Some(top.join("hgl.toml")));
     std::fs::remove_file(middle.join("hgl.toml")).expect("remove");
     assert_eq!(found(&deep), Some(top.join("hgl.toml")));
+    assert!(find_manifest(&top.join("missing")).is_err());
 }
 
 #[test]
 fn the_search_from_a_relative_start_reaches_the_directories_above_the_working_one() {
     // LIB-12: `.` and `sub` are taken from the working directory first.
-    let dir = tempfile::tempdir().expect("temp dir");
-    let top = dir.path();
+    let (_keep, top) = real_temp();
     let working = top.join("sub/work");
-    std::fs::create_dir_all(&working).expect("dirs");
+    std::fs::create_dir_all(working.join("deeper")).expect("dirs");
     std::fs::write(top.join("hgl.toml"), "").expect("top");
     let wanted = Some(top.join("hgl.toml"));
-    let from = |start: &str| crate::manifest::find_manifest_from(Path::new(start), &working);
+    let from = |start: &str| {
+        crate::manifest::find_manifest_from(Path::new(start), &working).expect("resolves")
+    };
     assert_eq!(from("."), wanted);
     assert_eq!(from(""), wanted);
     assert_eq!(from(".."), wanted);
+    assert_eq!(from("deeper"), wanted);
     // A manifest in the working directory is found first.
     std::fs::write(working.join("hgl.toml"), "").expect("work");
     assert_eq!(from("."), Some(working.join("hgl.toml")));
     assert_eq!(from(".."), wanted);
     // An absolute start is as it is.
-    assert_eq!(crate::manifest::find_manifest_from(top, &working), wanted);
+    assert_eq!(
+        crate::manifest::find_manifest_from(&top, &working).expect("resolves"),
+        wanted
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_search_through_a_link_goes_up_from_the_real_directory() {
+    // LIB-12: `work/link` is `project/sub`; `link/..` is `project`, not `work`.
+    let (_keep, top) = real_temp();
+    let project = top.join("project");
+    let work = top.join("work");
+    std::fs::create_dir_all(project.join("sub")).expect("dirs");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::write(project.join("hgl.toml"), "").expect("project");
+    std::fs::write(work.join("hgl.toml"), "").expect("work manifest");
+    std::os::unix::fs::symlink(project.join("sub"), work.join("link")).expect("link");
+    let from = |start: &str| {
+        crate::manifest::find_manifest_from(Path::new(start), &work).expect("resolves")
+    };
+    assert_eq!(from("link/.."), Some(project.join("hgl.toml")));
+    assert_eq!(from("link"), Some(project.join("hgl.toml")));
+    assert_eq!(from("."), Some(work.join("hgl.toml")));
 }
 
 #[test]

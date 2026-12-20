@@ -280,30 +280,26 @@ fn read_text(file: &Path) -> Result<String, Error> {
 }
 
 /// The first `hgl.toml` from `start` upward: in `start` itself, then in each
-/// parent directory (LIB-12). `None` where there is none. A relative `start`,
-/// `.` among them, is taken from the current directory first, so the parents
-/// above it are searched too.
+/// parent directory (LIB-12). `None` where there is none.
+///
+/// `start` is resolved first, as the file system does: a relative one, `.`
+/// among them, from the current directory, and a link or a `..` to the
+/// directory it really is, so the parents searched are that directory's own.
+/// It fails where `start` cannot be resolved.
 pub fn find_manifest(start: &Path) -> Result<Option<PathBuf>, io::Error> {
-    Ok(find_manifest_from(start, &std::env::current_dir()?))
+    find_manifest_from(start, &std::env::current_dir()?)
 }
 
 /// [`find_manifest`] with the current directory given.
-pub(crate) fn find_manifest_from(start: &Path, current: &Path) -> Option<PathBuf> {
-    // `..` and `.` are folded away by hand: `ancestors` takes the parent of
-    // `a/..` to be `a`, which is not the directory above `a/..`.
-    let mut dir = PathBuf::new();
-    for part in current.join(start).components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                dir.pop();
-            }
-            other => dir.push(other),
-        }
-    }
-    dir.ancestors()
+pub(crate) fn find_manifest_from(
+    start: &Path,
+    current: &Path,
+) -> Result<Option<PathBuf>, io::Error> {
+    let dir = fs::canonicalize(current.join(start))?;
+    Ok(dir
+        .ancestors()
         .map(|dir| dir.join(MANIFEST_FILE))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| candidate.is_file()))
 }
 
 /// `source` or `tests`: a list of directories inside the manifest's own
@@ -488,9 +484,12 @@ fn no_address(reader: &Reader, key: &str) -> Error {
     )
 }
 
-/// Refuses an address that begins with `-`: it would be read as an option
-/// (LIB-7).
+/// Refuses an address that is empty or begins with `-`: it would be read as
+/// an option (LIB-7).
 pub(crate) fn check_address(reader: &Reader, key: &str, address: &str) -> Result<(), Error> {
+    if address.is_empty() {
+        return Err(reader.refuse(key, "must not be empty"));
+    }
     if address.starts_with('-') {
         return Err(reader.refuse(
             key,

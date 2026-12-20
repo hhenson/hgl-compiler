@@ -456,22 +456,31 @@ fn a_changed_resolved_path_is_out_of_step() {
 }
 
 #[test]
-fn a_rev_is_locked_as_that_rev_or_as_the_release_at_its_commit() {
-    // LIB-9, LIB-10
+fn a_projects_own_rev_is_locked_as_a_rev_and_no_release_stands_for_it() {
+    // LIB-9, LIB-10: the project's own `rev` decides the library.
     let project = manifest(&format!(
         "[dependencies]\nfixed = {{ git = \"https://e.org/f\", rev = \"{}\" }}\n",
         commit('f')
     ));
     let mut lock = lock_of_rev(&project);
     assert_eq!(step(&lock, &project), Ok(()));
-    lock.libraries[0].source = Source::Release {
-        release: release("2026.1.1"),
-        git: "https://e.org/f".into(),
-        commit: commit('f'),
-    };
-    assert_eq!(step(&lock, &project), Ok(()));
-    lock.libraries[0].source = Source::Release {
-        release: release("2026.1.1"),
+    // A release at the same address and commit is not that pin, though no manifest names a release.
+    for at in ['f', 'e'] {
+        lock.libraries[0].source = Source::Release {
+            release: release("2026.1.1"),
+            git: "https://e.org/f".into(),
+            commit: commit(at),
+        };
+        assert_eq!(
+            step(&lock, &project),
+            Err(OutOfStep::Library {
+                name: "fixed".into()
+            })
+        );
+    }
+    // Another commit as the `rev`, or another address.
+    lock.libraries[0].source = Source::Rev {
+        rev: commit('e'),
         git: "https://e.org/f".into(),
         commit: commit('e'),
     };
@@ -479,6 +488,41 @@ fn a_rev_is_locked_as_that_rev_or_as_the_release_at_its_commit() {
         step(&lock, &project),
         Err(OutOfStep::Library {
             name: "fixed".into()
+        })
+    );
+}
+
+#[test]
+fn a_row_that_no_manifest_names_is_out_of_step() {
+    // LIB-1, LIB-9, LIB-10: no manifest can reach it.
+    let extra = Library {
+        name: "extra".into(),
+        source: Source::Release {
+            release: release("2026.1.1"),
+            git: "https://e.org/e".into(),
+            commit: commit('1'),
+        },
+        test: false,
+    };
+    // A project that names none, and a project that names others.
+    let empty = manifest("source = [\"src\"]\n");
+    let lock = Lock {
+        dependencies: Default::default(),
+        test_dependencies: Default::default(),
+        libraries: vec![extra.clone()],
+    };
+    assert_eq!(
+        check_in_step(Some(&lock), &empty, &BTreeMap::new()),
+        Err(OutOfStep::Orphan {
+            name: "extra".into()
+        })
+    );
+    let (project, mut lock) = project_lock();
+    lock.libraries.push(extra);
+    assert_eq!(
+        step(&lock, &project),
+        Err(OutOfStep::Orphan {
+            name: "extra".into()
         })
     );
 }
@@ -530,6 +574,15 @@ fn a_lock_row_with_a_short_or_unlike_commit_is_refused_on_reading() {
         )))
         .contains("`library[0].git`")
     );
+    // An empty address.
+    let message = err(&row(&format!(
+        "release = \"2026.1.1\"\ngit = \"\"\ncommit = \"{c}\""
+    )));
+    assert!(message.contains("`library[0].git`"), "{message}");
+    let message = err(&row(&format!(
+        "rev = \"{c}\"\ngit = \"\"\ncommit = \"{c}\""
+    )));
+    assert!(message.contains("`library[0].git`"), "{message}");
     // The same commit in another case is the one commit, held in lower case.
     let upper = commit('A');
     let lock = read(&row(&format!(
