@@ -31,6 +31,13 @@ hgraph: partial
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
+- At branch entry (a sampled rebind, `delta_is_sampled_rebind()`), a list
+  reader omits the producer's prior removals and size delta: a growing list
+  reports its nonzero held size (leaving an empty sample's size `null`), and
+  both growing and fixed lists report no removals (`list_endpoints.h`,
+  #1494; TYPE-16, END-3). Continuing readers keep the producer's delta.
+  Verified on SDK 0.9.35 for the non-map cases; SDK 0.9.36 and map cases run
+  on the builders (#1930).
 - Mapping children start on entry (CTRL-7, MAP-7).
 - Left: several split growing lists (#370).
 

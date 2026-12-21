@@ -52,6 +52,8 @@ mod hglrt_package;
 mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
+#[path = "hgraph/list_branch_entry.rs"]
+mod list_branch_entry;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
 #[path = "hgraph/loops_counted_when_built.rs"]
