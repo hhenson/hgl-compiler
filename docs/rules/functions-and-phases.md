@@ -171,6 +171,7 @@ analyser: partial
 lowering: partial
 
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
+- Building can fail at a wiring-time call, index or constant, null read (ERR-12), raised result (ERR-15), enum made from a number or name (TYPE-7), literal naming a zone (LEX-12), or non-empty set or dictionary whose keys may hold an `any` (TYPE-1, `key.unstable`); `fallible_ordinary_work_in_an_arm_defers_it` (#2070).
 - An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
 - Left: the forms the `hgraph` entry lists.
 

@@ -848,7 +848,20 @@ fn computed_in(
                         == Some(hgl_analyser::Role::Temporal)
                 })
             }
-            ExprKind::Index { .. } | ExprKind::Constant { .. } => true,
+            // ERR-12, ERR-15, TYPE-7: a null read, a raised result and an
+            // enum made from its number or name are checked as the graph
+            // is built. LEX-12: so is a zoned literal. TYPE-1: inserting
+            // into a set or dictionary checks a key that may hold an `any`
+            // (`key.unstable`). `may_fail` says which of these can fail.
+            ExprKind::Index { .. }
+            | ExprKind::Constant { .. }
+            | ExprKind::NullRead { .. }
+            | ExprKind::Raised { .. }
+            | ExprKind::EnumFrom { .. }
+            | ExprKind::DeferredEnumFrom(_)
+            | ExprKind::Literal(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_) => true,
             _ => false,
         };
         if computed && may_fail(value) {

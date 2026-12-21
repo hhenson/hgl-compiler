@@ -61,7 +61,7 @@ hgraph: partial
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, #2070, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - At branch entry a valid window counts as modified and has no delta,
