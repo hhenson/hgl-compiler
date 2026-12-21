@@ -1,6 +1,7 @@
 //! TIME-3, TIME-10, FN-20: active `ref` followers suppress hgraph's initial
 //! SDK-only callback before input-reading `expect` checks and handlers, run
-//! through the C++ emitter and native runtime (hgl-compiler#2050).
+//! through the C++ emitter and native runtime (hgl-compiler#2050,
+//! hgl-compiler#2098).
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
@@ -8,7 +9,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// passive `expect` checks (silent at 0us, still raising on designation and
 /// withdrawal), genuine initial designations with no payload, active and
 /// passive sibling inputs, branch entry sampling, branch restart, due and
-/// deferred timers, and designation prologues.
+/// deferred timers, and designation prologues. A start-cycle initial
+/// designation with no payload also passes the designation prologue's and
+/// the failure-watched inputs' wake guards (hgl-compiler#2098).
 ///
 /// Note: a `designated` node's withdrawal `expect` check is not included here
 /// because `designation_prologue` (`references.rs`) still uses
@@ -176,6 +179,37 @@ fn late_reader(ref x: i64, v: i64, permit: i64) -> bool
 fn observe_late_reader(sel: i64, a: i64, other: i64, permit: i64) -> bool =>
     late_reader(pick(sel, a), pick(other, a), permit)
 
+fn observed_designated_ordinary(s: i64, y: i64, permit: i64) -> i64 =>
+    follow_i64(with_designated(never_publishes(s), y, permit))
+
+fn observed_designated_rebound(s: i64, sel: i64, a: i64, permit: i64) -> i64 =>
+    follow_i64(with_designated(never_publishes(s), pick(sel, a), permit))
+
+fn designates_at_start(ref x: i64, y: i64, z: i64) -> ref i64 {
+    when valid([]) {
+        if valid(x) && !valid(z) { return y }
+    }
+}
+
+fn designated_ordinary_handler(s: i64, y: i64, z: i64) -> i64 =>
+    follow_i64(designates_at_start(never_publishes(s), y, z))
+
+fn watched_permit(ref x: i64, r: i64, permit: i64) -> bool
+    expect permit == 1 raises "review.closed"
+{
+    when modified(x) && valid([]) { return true }
+}
+
+fn watched_ordinary(s: i64, permit: i64, r: i64?) -> bool =>
+    watched_permit(never_publishes(s), r, permit)
+
+fn watched_present(ref x: i64, r: i64) -> bool {
+    when valid([]) { return valid(x) }
+}
+
+fn watched_present_ordinary(s: i64, r: i64?) -> bool =>
+    watched_present(never_publishes(s), r)
+
 operator read_ref<T>(value: T) -> i64
 impl fn read_ref(ref value: i64) -> i64 { when valid([]) { return 1 } }
 impl fn read_ref(ref value: bool) -> i64 { when valid([]) { return 2 } }
@@ -299,6 +333,35 @@ test delayed_ref_reader_loss {
     }
 }
 
+# hgl-compiler#2098: the designation prologue keeps a start-cycle initial
+# designation with no payload for `expect` and handlers.
+test designated_ordinary_raises_at_start {
+    assert raises("review.closed") {
+        eval observed_designated_ordinary(s: [0], y: [55], permit: [0])
+    }
+}
+
+test designated_ordinary_handler_runs_at_start {
+    assert eval designated_ordinary_handler(s: [0,_], y: [_,66], z: [_,1]) == [_,66]
+}
+
+# hgl-compiler#2098: after the start cycle, a wake of the followed input's
+# `REF` alone still leaves before `expect`.
+test designated_rebound_later_silent {
+    assert eval observed_designated_rebound(s: [0,_], sel: [1,2], a: [7,_], permit: [1,0]) == [_,_]
+}
+
+# hgl-compiler#2098: the failure-watched wake guard (ERR-15) keeps it too.
+test watched_ordinary_raises_at_start {
+    assert raises("review.closed") {
+        eval watched_ordinary(s: [0], permit: [0], r: [_])
+    }
+}
+
+test watched_ordinary_handler_runs_at_start {
+    assert eval watched_present_ordinary(s: [0,1], r: [_,_]) == [true,_]
+}
+
 test operator_candidates_register_distinct_state {
     assert eval both_candidates(a: [7], b: [true]) == [3]
 }
@@ -319,7 +382,7 @@ fn active_ref_startup_callback_is_filtered_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 26 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 31 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

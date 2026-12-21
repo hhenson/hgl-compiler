@@ -32,7 +32,9 @@ fn between<'u>(unit: &'u str, from: &str, to: &str) -> &'u str {
 /// TIME-3, TIME-10, FN-20: an active `ref` follower filters hgraph's
 /// `schedule_on_start` callback before input-reading `expect` checks and
 /// handlers, omits passive inputs from the startup condition, and leaves
-/// passive-`ref` nodes unchanged.
+/// passive-`ref` nodes unchanged. The start cycle's initial designation also
+/// passes the designation prologue's and failure-watched wake guards
+/// (hgl-compiler#2098).
 #[test]
 fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     let emitted = emit(&[(
@@ -64,6 +66,12 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
             "{\n",
             "    when modified(x) && valid([]) { return y }\n",
             "}\n",
+            "fn watched(ref x: i64, r: i64, permit: i64) -> bool\n",
+            "    expect permit == 1 raises \"review.closed\"\n",
+            "{\n",
+            "    when modified(x) && valid([]) { return true }\n",
+            "}\n",
+            "fn watching(x: i64, permit: i64, r: i64?) -> bool => watched(x, r, permit)\n",
         ),
     )]);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
@@ -102,10 +110,26 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
     );
     assert!(
         filter.contains(
-            "::hglrt::fn_is_active(x_hgl) && (::hglrt::fn_valid(x_hgl) || ::hglrt::ticked(x_hgl))"
+            "ref_start_designated_ = (::hglrt::fn_is_active(x_hgl) && ::hglrt::fn_valid(x_hgl));"
         ),
         "{filter}"
     );
+    assert!(
+        filter.contains(
+            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl))))"
+        ),
+        "{filter}"
+    );
+    // hgl-compiler#2098: the flag starts false on every evaluation and is
+    // set only inside the start cycle's branch.
+    let declared = permitted
+        .find("bool ref_start_designated_ = false;")
+        .expect("flag declared");
+    let scoped = filter
+        .find("if (ref_start_now_ == ref_start_.ref_start_time_)")
+        .expect("start-cycle branch");
+    let set = filter.find("ref_start_designated_ = (").expect("flag set");
+    assert!(declared < filter_pos && scoped < set, "{permitted}");
     assert!(
         !filter.contains("permit_hgl"),
         "passive permit must not wake: {filter}"
@@ -148,6 +172,32 @@ fn active_ref_startup_filter_precedes_expect_and_excludes_passive_inputs() {
         .find("::hglrt::after_eval(")
         .expect("designation prologue emitted");
     assert!(des_filter < des_prologue, "{designated}");
+    // hgl-compiler#2098: the prologue's wake guard keeps the start cycle's
+    // initial designation, before the `expect` check.
+    let des_guard = designated
+        .find("if (!(x_hgl.modified() || x_hgl.invalidated() || ref_start_designated_))")
+        .expect("prologue wake guard keeps the initial designation");
+    let des_expect = designated.find("// expect,").expect("expect guard emitted");
+    assert!(
+        des_prologue < des_guard && des_guard < des_expect,
+        "{designated}"
+    );
+
+    // hgl-compiler#2098: so does the wake guard of a node with a
+    // failure-watched input (ERR-15), the instance `watching` reads.
+    let reader = unit
+        .match_indices("namespace n_::watched_hgl")
+        .map(|(at, _)| &unit[at..])
+        .map(|rest| &rest[..rest.find("namespace w_").expect("node ends")])
+        .find(|node| node.contains("hgl.failure.input"))
+        .expect("the reading instance of `watched`");
+    let watched_guard = reader
+        .find(
+            "if (!(ref_start_designated_ || (::hglrt::fn_is_active(x_hgl) && ::hglrt::ticked(x_hgl)) || ",
+        )
+        .expect("watched wake guard keeps the initial designation");
+    let watched_expect = reader.find("// expect,").expect("expect guard emitted");
+    assert!(watched_guard < watched_expect, "{reader}");
 }
 
 /// Extract the quoted `TypeRegistry` scalar name from a `register_scalar` line.

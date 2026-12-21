@@ -114,12 +114,17 @@ struct impl_
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& wakes_hgl = kept_.wakes_hgl;
         // TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback in the start cycle.
+        bool ref_start_designated_ = false;
         if (kept_.ref_start_pending_)
         {
             kept_.ref_start_pending_ = false;
-            if (ref_start_now_ == kept_.ref_start_time_ && !((::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && (::hglrt::fn_valid(target_hgl) || ::hglrt::ticked(target_hgl)))))
+            if (ref_start_now_ == kept_.ref_start_time_)
             {
-                return;
+                ref_start_designated_ = (::hglrt::fn_is_active(target_hgl) && ::hglrt::fn_valid(target_hgl));
+                if (!(ref_start_designated_ || (::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && ::hglrt::ticked(target_hgl))))
+                {
+                    return;
+                }
             }
         }
         // when, line 39 (TIME-3)

@@ -77,6 +77,12 @@ const REF_START_TIME: &str = "ref_start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
 /// evaluation time into `start()` and `eval()` for [`REF_START_TIME`].
 const REF_START_NOW: &str = "ref_start_now_";
+/// The `eval()` local that [`ref_start_filter`] sets where the node's start
+/// cycle admits it for an active `ref` parameter's initial designation
+/// alone (TIME-3, TIME-10, FN-20). The wake guards that follow, the
+/// designation prologue's and the failure-watched inputs', accept it as a
+/// wake, since that designation need not tick (hgl-compiler#2098).
+const REF_START_DESIGNATED: &str = "ref_start_designated_";
 
 /// What the code being written is part of, where it is temporal: the
 /// emitter holds one while it writes a node's hook, a source's body, a
@@ -888,20 +894,27 @@ impl Emitter<'_> {
                 !states.is_empty(),
             ));
         }
+        // TIME-3, TIME-10, FN-20: the start cycle's initial designation of
+        // an active `ref`, admitted by the startup filter, wakes the node
+        // for the guards below as a tick does (hgl-compiler#2098).
+        let mut also_woken = Vec::new();
+        if context.timer.is_some() {
+            also_woken.push(super::scheduling::TIMER_WOKE.to_string());
+        }
+        if filters_ref_start {
+            also_woken.push(REF_START_DESIGNATED.to_string());
+        }
         written.push_str(&self.designation_prologue(
             &designated,
             body,
             &local_names,
             &inputs,
             &active,
-            context.timer.is_some(),
+            &also_woken,
         ));
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
-            let mut wakes = Vec::new();
-            if context.timer.is_some() {
-                wakes.push(super::scheduling::TIMER_WOKE.to_string());
-            }
+            let mut wakes = also_woken.clone();
             for &local in &inputs {
                 let name = local_names.local(&body.locals, local);
                 wakes.push(format!(
@@ -1833,7 +1846,9 @@ fn prologue(
 /// ticks alone do not qualify. Scoping to `REF_START_TIME` keeps a delayed
 /// first evaluation (for example when node-wide validity blocked entry at
 /// start) from being suppressed, and clearing the flag immediately keeps later
-/// active withdrawals.
+/// active withdrawals. An initial designation sets [`REF_START_DESIGNATED`]
+/// for the start cycle only, so the wake guards after this one keep it and a
+/// later evaluation still needs a tick (hgl-compiler#2098).
 fn ref_start_filter(
     inputs: &[usize],
     active: &[usize],
@@ -1844,7 +1859,8 @@ fn ref_start_filter(
     has_kept: bool,
 ) -> String {
     let library = runtime::NAMESPACE;
-    let mut wakes = Vec::new();
+    let mut designations = Vec::new();
+    let mut wakes = vec![REF_START_DESIGNATED.to_string()];
     if has_timer {
         wakes.push(super::scheduling::TIMER_WOKE.to_string());
     }
@@ -1853,40 +1869,45 @@ fn ref_start_filter(
             continue;
         }
         let name = local_names.local(&body.locals, local);
-        let cond = if signature.parameters[local].reference {
-            format!(
-                "(::{library}::fn_is_active({name}) && (::{library}::fn_valid({name}) || ::{library}::ticked({name})))"
-            )
-        } else {
-            format!("(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))")
-        };
-        wakes.push(cond);
+        if signature.parameters[local].reference {
+            designations.push(format!(
+                "(::{library}::fn_is_active({name}) && ::{library}::fn_valid({name}))"
+            ));
+        }
+        wakes.push(format!(
+            "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
+        ));
     }
     let indent = INDENT.repeat(2);
     let inner = INDENT.repeat(3);
+    let innermost = INDENT.repeat(4);
+    let designated = designations.join(" || ");
     let woke = wakes.join(" || ");
-    let (check, body_lines) = if has_kept {
+    let (check, clear, time) = if has_kept {
         (
             format!("{KEPT}.{REF_START_PENDING}"),
-            format!(
-                "{inner}{KEPT}.{REF_START_PENDING} = false;\n\
-                 {inner}if ({REF_START_NOW} == {KEPT}.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
-            ),
+            format!("{inner}{KEPT}.{REF_START_PENDING} = false;\n"),
+            format!("{KEPT}.{REF_START_TIME}"),
         )
     } else {
         (
             format!("{STATE}.ref().{REF_START_PENDING}"),
             format!(
                 "{inner}state_type_& ref_start_ = {STATE}.modify();\n\
-                 {inner}ref_start_.{REF_START_PENDING} = false;\n\
-                 {inner}if ({REF_START_NOW} == ref_start_.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+                 {inner}ref_start_.{REF_START_PENDING} = false;\n"
             ),
+            format!("ref_start_.{REF_START_TIME}"),
         )
     };
     format!(
         "{indent}// TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback in the start cycle.\n\
+         {indent}bool {REF_START_DESIGNATED} = false;\n\
          {indent}if ({check})\n{indent}{{\n\
-         {body_lines}\
+         {clear}\
+         {inner}if ({REF_START_NOW} == {time})\n{inner}{{\n\
+         {innermost}{REF_START_DESIGNATED} = {designated};\n\
+         {innermost}if (!({woke}))\n{innermost}{{\n{innermost}{INDENT}return;\n{innermost}}}\n\
+         {inner}}}\n\
          {indent}}}\n"
     )
 }
