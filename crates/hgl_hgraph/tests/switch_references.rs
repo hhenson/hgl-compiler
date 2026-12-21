@@ -216,6 +216,32 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { route_pair(probe, p, fallback) }\n",
         "}\n",
         "\n",
+        "fn route_pair_choice(open: bool, sel: i64, raw: Pair, fallback: i64, probe: i64, const use_p: bool) -> i64 {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open { route_pair(probe, if use_p { p } else { raw }, fallback) }\n",
+        "}\n",
+        "\n",
+        "fn route2(probe: i64, ref a: Pair, ref b: Pair) -> ref i64 {\n",
+        "    when modified(probe) {\n",
+        "        if valid(a) { return a.left }\n",
+        "        return b.left\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn visit_pair(p: Pair) -> Pair {\n",
+        "    inject global_state\n",
+        "    let count = get<i64>(global_state, \"visits\") + 1\n",
+        "    put(global_state, \"visits\", count)\n",
+        "    return p\n",
+        "}\n",
+        "\n",
+        "fn route2_visit_branch(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {\n",
+        "    inject global_state\n",
+        "    put(global_state, \"visits\", 0)\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open { route2(probe, p, if flag { visit_pair(raw) } else { raw }) }\n",
+        "}\n",
+        "\n",
         "fn mixed_route_list(open: bool, idx: i64, items: list<i64, 3>, probe: i64) -> bool {\n",
         "    if open { presence_list3(probe, items) } else { read_ord(probe, route_list(idx, items)) }\n",
         "}\n",
@@ -338,6 +364,15 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "}\n",
         "\n",
         "fn wrap_tap_pair(probe: i64, p: Pair) -> Pair => first_pair(p, tap_pair(probe, p))\n",
+        "\n",
+        "fn wrap_tap_other(probe: i64, p: Pair, other: Pair) -> Pair => first_pair(p, tap_pair(probe, other))\n",
+        "\n",
+        "fn wrap_tap_other_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        presence_pair(probe, wrap_tap_other(probe, p, raw)) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
         "\n",
         "fn wrap_tap_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
         "    let p = pick_pair(sel, raw)\n",
@@ -528,6 +563,36 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
             && route_pair_body
                 .contains("route_pair_hgl_refs_(wiring_, probe_hgl, p_hgl, fallback_hgl, ref_"),
         "route_pair_branch:\n{route_pair_body}"
+    );
+    // CTRL-1, CTRL-13, FN-16, TIME-10: wiring-time choice carries both value
+    // and reference ports in a `std::pair` held once into the split helper.
+    let route_choice_body = namespace_body(&cpp, "namespace n_::route_pair_choice_hgl\n");
+    assert!(
+        route_choice_body.contains("::std::pair<")
+            && route_choice_body.contains("choice_")
+            && route_choice_body.contains(".first, fallback_hgl, ")
+            && route_choice_body.contains(".second"),
+        "route_pair_choice:\n{route_choice_body}"
+    );
+    // EXPR-2, FN-9: non-trivial split argument is held once (`choice_` or
+    // `argument_`) so `visit_pair_hgl` is never evaluated twice.
+    let route2_visit_body = namespace_body(&cpp, "namespace n_::route2_visit_branch_hgl\n");
+    assert!(
+        (route2_visit_body.contains("const auto choice_")
+            || route2_visit_body.contains("const auto argument_"))
+            && route2_visit_body.matches("visit_pair_hgl(").count() == 1
+            && route2_visit_body.contains("route2_hgl_refs_("),
+        "route2_visit_branch:\n{route2_visit_body}"
+    );
+    // EXPR-2, TIME-10: unchanged return is tracked separately from sibling
+    // demand, so `wrap_tap_other` keeps `p` on the value route while forwarding
+    // `p`'s ref route to `presence_pair`.
+    let wrap_other_body =
+        namespace_body(&cpp, "namespace n_::wrap_tap_other_in_projecting_arm_hgl\n");
+    assert!(
+        wrap_other_body.contains("wrap_tap_other_hgl(wiring_, probe_hgl, p_hgl, raw_hgl)")
+            && wrap_other_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_temp_"),
+        "wrap_tap_other_in_projecting_arm:\n{wrap_other_body}"
     );
     // CTRL-14: captured `var` bound to the ref route stays mutable.
     let rebind_non_proj_body =

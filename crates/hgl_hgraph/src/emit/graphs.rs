@@ -435,7 +435,7 @@ pub(super) struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn run(
+    pub(super) fn run(
         emitter: &mut Emitter,
         scope: &mut Scope,
         steps: Vec<Step>,
@@ -534,9 +534,25 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => Some(emitter.composed_value(scope, value)),
+            Operand::Hir { value, .. } => {
+                let (port, ref_port) = emitter.composed_value_with_ref(scope, value);
+                self.last_ref = ref_port;
+                Some(port)
+            }
             Operand::Temp { name, .. } => self.producer(emitter, scope, name.0 as usize),
         }
+    }
+
+    pub(super) fn operand_with_ref(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        operand: &Operand,
+    ) -> (Option<String>, Option<String>) {
+        self.last_ref = None;
+        let port = self.operand(emitter, scope, operand);
+        let ref_port = self.last_ref.take().or_else(|| self.ref_of(scope, operand));
+        (port, ref_port)
     }
 
     /// EXPR-17: each pass has its own run and result.
@@ -585,7 +601,7 @@ impl<'a> Printer<'a> {
             Wired::Alias { of, .. } => match of {
                 Ok(from) => {
                     let port = self.operand(emitter, scope, from);
-                    if port.is_some() {
+                    if port.is_some() && self.last_ref.is_none() {
                         self.last_ref = self.ref_of(scope, from);
                     }
                     port
@@ -677,6 +693,21 @@ impl<'a> Printer<'a> {
         }
     }
 
+    fn supply_with_ref(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+    ) -> (String, Option<String>) {
+        self.last_ref = None;
+        let value = self.supply(emitter, scope, from);
+        let ref_port = self
+            .last_ref
+            .take()
+            .or_else(|| from.as_ref().ok().and_then(|op| self.ref_of(scope, op)));
+        (value, ref_port)
+    }
+
     fn arguments(
         &mut self,
         emitter: &mut Emitter,
@@ -711,38 +742,38 @@ impl<'a> Printer<'a> {
                 // Keep the value route for a pure forwarding call so any
                 // child projection on its result still binds, while carrying
                 // the argument's reference route alongside it (CTRL-2, FN-16).
-                let value = self.supply(emitter, scope, &input.from);
-                if let Ok(op) = &input.from
-                    && let Some(src_ref) = self.ref_of(scope, op)
-                {
-                    forwarded_ref = Some(if sequenced && !matches!(op, Operand::Temp { .. }) {
-                        let held_ref = names::temporary("ref_temp", emitter.temporary());
-                        scope.before.push(format!(
-                            "[[maybe_unused]] const auto {held_ref} = {src_ref};"
-                        ));
-                        held_ref
-                    } else {
-                        src_ref
-                    });
+                let (value, ref_port) = self.supply_with_ref(emitter, scope, &input.from);
+                if let Some(src_ref) = ref_port {
+                    forwarded_ref = Some(
+                        if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
+                            let held_ref = names::temporary("ref_temp", emitter.temporary());
+                            scope.before.push(format!(
+                                "[[maybe_unused]] const auto {held_ref} = {src_ref};"
+                            ));
+                            held_ref
+                        } else {
+                            src_ref
+                        },
+                    );
                 }
                 value
             } else if is_split {
                 // FN-16, TIME-10: keep the value route for the node's child
                 // follower(s) and pass the original `REF` route separately.
-                let value = self.supply(emitter, scope, &input.from);
-                if let Ok(op) = &input.from
-                    && let Some(src_ref) = self.ref_of(scope, op)
-                {
+                let (value, ref_port) = self.supply_with_ref(emitter, scope, &input.from);
+                if let Some(src_ref) = ref_port {
                     used_split = true;
-                    split_ref = Some(if sequenced && !matches!(op, Operand::Temp { .. }) {
-                        let held_ref = names::temporary("ref_temp", emitter.temporary());
-                        scope.before.push(format!(
-                            "[[maybe_unused]] const auto {held_ref} = {src_ref};"
-                        ));
-                        held_ref
-                    } else {
-                        src_ref
-                    });
+                    split_ref = Some(
+                        if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
+                            let held_ref = names::temporary("ref_temp", emitter.temporary());
+                            scope.before.push(format!(
+                                "[[maybe_unused]] const auto {held_ref} = {src_ref};"
+                            ));
+                            held_ref
+                        } else {
+                            src_ref
+                        },
+                    );
                 }
                 value
             } else if let Some(ref_params) = &ref_params
@@ -755,9 +786,9 @@ impl<'a> Printer<'a> {
                         .get(local)
                         .cloned()
                         .unwrap_or_else(|| self.supply(emitter, scope, &input.from)),
-                    Operand::Temp { .. } => {
-                        let value = self.supply(emitter, scope, &input.from);
-                        if let Some(ref_port) = self.ref_of(scope, op) {
+                    Operand::Temp { .. } | Operand::Hir { .. } => {
+                        let (value, ref_port) = self.supply_with_ref(emitter, scope, &input.from);
+                        if let Some(ref_port) = ref_port {
                             scope.before.push(format!("static_cast<void>({value});"));
                             ref_port
                         } else {
@@ -789,7 +820,23 @@ impl<'a> Printer<'a> {
                 text = Self::hold(emitter, scope, "argument", &ty, text);
             }
             if is_split {
-                extra_refs.insert(input.parameter, split_ref.unwrap_or_else(|| text.clone()));
+                let ref_text = match split_ref {
+                    Some(ref_port) => ref_port,
+                    None => {
+                        // EXPR-2, FN-9: hold any non-trivial expression once
+                        // before reusing it in the extra split-ref slot.
+                        if !sequenced
+                            && !matches!(
+                                input.from,
+                                Ok(Operand::Temp { .. } | Operand::Local { .. })
+                            )
+                        {
+                            text = Self::hold(emitter, scope, "argument", "auto", text);
+                        }
+                        text.clone()
+                    }
+                };
+                extra_refs.insert(input.parameter, ref_text);
             }
             written[index] = text;
         }
@@ -797,7 +844,8 @@ impl<'a> Printer<'a> {
         self.last_ref = forwarded_ref;
         if used_split {
             written.extend(extra_refs.into_values());
-            Some(format!("{called}_refs_({})", written.join(", ")))
+            let split_name = names::split_refs_name(&called);
+            Some(format!("{split_name}({})", written.join(", ")))
         } else {
             Some(format!("{called}({})", written.join(", ")))
         }

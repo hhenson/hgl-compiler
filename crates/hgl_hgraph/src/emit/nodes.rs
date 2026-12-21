@@ -1563,8 +1563,11 @@ impl Emitter<'_> {
         if let Some(split_called) = split_called {
             let mut full_params = parameters;
             full_params.extend(split_parameters);
-            let split_prototype =
-                format!("{result} {}_refs_({})", placed.name, full_params.join(", "));
+            let split_prototype = format!(
+                "{result} {}({})",
+                names::split_refs_name(&placed.name),
+                full_params.join(", ")
+            );
             declaration_text.push_str(&format!("{split_prototype};\n"));
             definition_text.push_str(&self.debug_stamp(
                 placed.at,

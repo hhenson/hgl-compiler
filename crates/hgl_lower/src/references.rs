@@ -718,14 +718,13 @@ impl<'a> RefUseAnalysis<'a> {
                         .inputs
                         .iter()
                         .map(|input| match &input.source {
-                            MapSource::Whole(parent) => parent
-                                .binding
-                                .from
-                                .as_ref()
-                                .ok()
-                                .and_then(|op| self.operand_node(op, scope, inputs, demand)),
+                            MapSource::Whole(parent) => {
+                                parent.binding.from.as_ref().ok().and_then(|op| {
+                                    self.operand_node(op, scope, locals, inputs, demand)
+                                })
+                            }
                             MapSource::Captured(Ok(op)) => {
-                                self.operand_node(op, scope, inputs, demand)
+                                self.operand_node(op, scope, locals, inputs, demand)
                             }
                             MapSource::Key
                             | MapSource::Split(_)
@@ -743,7 +742,7 @@ impl<'a> RefUseAnalysis<'a> {
                             .from
                             .as_ref()
                             .ok()
-                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
+                            .and_then(|op| self.operand_node(op, scope, locals, inputs, demand))
                     }));
                     let child_scope = demand.fresh_scope();
                     self.collect_steps(&fold.child.steps, child_scope, locals, &mapped, demand);
@@ -770,7 +769,7 @@ impl<'a> RefUseAnalysis<'a> {
                 self.collect_hir_expr(list, None, Some(proj), locals, None, false, demand);
             }
             Over::Children { list: Ok(op), .. } => {
-                if let Some(node) = self.operand_node(op, scope, inputs, demand) {
+                if let Some(node) = self.operand_node(op, scope, locals, inputs, demand) {
                     demand.seed_proj(node);
                 }
             }
@@ -804,7 +803,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let Ok(op) = &input.from else {
                         continue;
                     };
-                    let node = self.operand_node(op, scope, inputs, demand);
+                    let node = self.operand_node(op, scope, locals, inputs, demand);
                     if let Some(node) = node {
                         let need_ref = summary.ref_params.contains(&input.parameter)
                             && (!summary.projected_params.contains(&input.parameter)
@@ -827,13 +826,13 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             Wired::Alias { of: Ok(op), .. } => {
-                let node = self.operand_node(op, scope, inputs, demand);
+                let node = self.operand_node(op, scope, locals, inputs, demand);
                 if let (Some(dst), Some(src)) = (target, node) {
                     demand.both_edge(src, dst);
                 }
             }
             Wired::View { of: Ok(op), ty, .. } => {
-                let node = self.operand_node(op, scope, inputs, demand);
+                let node = self.operand_node(op, scope, locals, inputs, demand);
                 let widens = is_nullable_type(ty) && !operand_nullable(op, scope, locals, demand);
                 if let Some(src) = node {
                     if widens {
@@ -857,7 +856,7 @@ impl<'a> RefUseAnalysis<'a> {
                             .from
                             .as_ref()
                             .ok()
-                            .and_then(|op| self.operand_node(op, scope, inputs, demand))
+                            .and_then(|op| self.operand_node(op, scope, locals, inputs, demand))
                     })
                     .collect();
                 let child_scope = demand.fresh_scope();
@@ -866,13 +865,13 @@ impl<'a> RefUseAnalysis<'a> {
             Wired::Lifted { lifted, .. } => {
                 for input in &lifted.call.inputs {
                     if let Ok(op) = &input.from {
-                        self.operand_node(op, scope, inputs, demand);
+                        self.operand_node(op, scope, locals, inputs, demand);
                     }
                 }
             }
             Wired::Child { of, by, .. } => {
                 if let Ok(op) = of
-                    && let Some(node) = self.operand_node(op, scope, inputs, demand)
+                    && let Some(node) = self.operand_node(op, scope, locals, inputs, demand)
                 {
                     demand.seed_proj(node);
                 }
@@ -882,17 +881,17 @@ impl<'a> RefUseAnalysis<'a> {
             }
             Wired::Read { of, other, .. } => {
                 if let Ok(op) = of {
-                    self.operand_node(op, scope, inputs, demand);
+                    self.operand_node(op, scope, locals, inputs, demand);
                 }
                 if let Some(Ok(op)) = other {
-                    self.operand_node(op, scope, inputs, demand);
+                    self.operand_node(op, scope, locals, inputs, demand);
                 }
             }
             Wired::Captured { capture, .. } => {
-                self.operand_node(capture, scope, inputs, demand);
+                self.operand_node(capture, scope, locals, inputs, demand);
             }
             Wired::Constant { value, .. } => {
-                self.operand_node(value, scope, inputs, demand);
+                self.operand_node(value, scope, locals, inputs, demand);
             }
             Wired::Made { .. }
             | Wired::Alias { of: Err(_), .. }
@@ -905,6 +904,7 @@ impl<'a> RefUseAnalysis<'a> {
         &mut self,
         operand: &Operand,
         scope: usize,
+        locals: &[Local],
         inputs: &[Option<DemandNode>],
         demand: &mut DemandGraph,
     ) -> Option<DemandNode> {
@@ -912,7 +912,15 @@ impl<'a> RefUseAnalysis<'a> {
             Operand::Local { local, .. } => Some(DemandNode::Local(*local)),
             Operand::Temp { name, .. } => Some(DemandNode::Temp(scope, name.0)),
             Operand::Input { index, .. } => inputs.get(*index).copied().flatten(),
-            Operand::Hir { value, .. } | Operand::Value { value, .. } => {
+            Operand::Hir { value, .. } => {
+                // CTRL-1, CTRL-13, FN-16, TIME-10: propagate reference and
+                // value-route demand into wiring-time choices so both arms
+                // preserve dual routes when passed to a `ref` or split input.
+                let node = demand.fresh_node();
+                self.collect_hir_expr(value, Some(node), Some(node), locals, None, false, demand);
+                Some(node)
+            }
+            Operand::Value { value, .. } => {
                 self.collect_hir_expr(value, None, None, &[], None, false, demand);
                 None
             }
@@ -1533,7 +1541,7 @@ pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) 
         return None;
     }
     let mut analysis = PureReturnAnalysis::new(program, instances);
-    match &call.callee {
+    let target = match &call.callee {
         Callee::Anonymous(function) if !function.template.value => {
             let signature = anonymous_signature(function);
             analysis.body(
@@ -1550,12 +1558,18 @@ pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) 
             (None, Some((module, declaration))) => analysis.declared(module, declaration),
             _ => None,
         },
-    }
+    }?;
+    // EXPR-2, TIME-10: reject the forwarding shortcut only when the returned
+    // parameter itself has internal `ref` demand; sibling parameters keep
+    // their own demand via `call_ref_params`.
+    let mut ref_analysis = RefUseAnalysis::new(program, instances);
+    let summary = ref_analysis.lowered_callee_summary(call);
+    (!summary.ref_params.contains(&target)).then_some(target)
 }
 
-/// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): checks
-/// every evaluated argument of nested calls and caches completed callee
-/// summaries so shared call DAGs stay linear.
+/// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks
+/// unchanged returned parameters independently of sibling arguments and caches
+/// completed callee summaries so shared call DAGs stay linear.
 struct PureReturnAnalysis<'a> {
     program: &'a Program,
     instances: &'a Instances,
@@ -1754,65 +1768,28 @@ impl<'a> PureReturnAnalysis<'a> {
                 ..
             } => {
                 let (target, instance, signature) = self.callee_param(callee, arguments)?;
-                let mut returned = None;
-                for arg in arguments {
-                    let param = instance.map_or_else(
+                let arg = arguments.iter().find(|arg| {
+                    instance.map_or_else(
                         || arg.parameter.filter(|_| arg.pack.is_none()),
                         |item| item.parameter(arg),
-                    );
-                    if param == Some(target) {
-                        let param_ty = instance
-                            .and_then(|item| item.signature.parameters.get(target))
-                            .or_else(|| {
-                                signature
-                                    .as_ref()
-                                    .and_then(|sig| sig.parameters.get(target))
-                            })
-                            .map(|p| &p.ty);
-                        if arg.value.widened
-                            || param_ty.is_some_and(|to| is_nullable_widening(&arg.value.ty, to))
-                        {
-                            return None;
-                        }
-                        returned = Some(self.expr_param(&arg.value, aliases)?);
-                    } else if !self.is_pure_arg(&arg.value) {
-                        // EXPR-2, TIME-10: sibling arguments must also be pure
-                        // so internal `ref` demand on any argument is never
-                        // overridden by the value-route forwarding shortcut.
-                        return None;
-                    }
+                    ) == Some(target)
+                })?;
+                let param_ty = instance
+                    .and_then(|item| item.signature.parameters.get(target))
+                    .or_else(|| {
+                        signature
+                            .as_ref()
+                            .and_then(|sig| sig.parameters.get(target))
+                    })
+                    .map(|p| &p.ty);
+                if arg.value.widened
+                    || param_ty.is_some_and(|to| is_nullable_widening(&arg.value.ty, to))
+                {
+                    return None;
                 }
-                returned
+                self.expr_param(&arg.value, aliases)
             }
             _ => None,
-        }
-    }
-
-    fn is_pure_arg(&mut self, expr: &Expr) -> bool {
-        if expr.widened {
-            return false;
-        }
-        match &expr.kind {
-            ExprKind::Literal(_)
-            | ExprKind::Constant { .. }
-            | ExprKind::Local(_)
-            | ExprKind::GenericValue { .. }
-            | ExprKind::EnumMember { .. } => true,
-            ExprKind::Block {
-                statements,
-                value: Some(tail),
-            } if statements.is_empty() => self.is_pure_arg(tail),
-            ExprKind::Call {
-                callee,
-                arguments,
-                lifted: false,
-                text: None,
-                ..
-            } => {
-                self.callee_param(callee, arguments).is_some()
-                    && arguments.iter().all(|arg| self.is_pure_arg(&arg.value))
-            }
-            _ => false,
         }
     }
 }

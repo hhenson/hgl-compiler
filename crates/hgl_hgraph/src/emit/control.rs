@@ -229,6 +229,27 @@ impl Emitter<'_> {
         }
     }
 
+    /// Like [`Self::composed_value`], also carrying a paired reference-route
+    /// expression when either branch of a wiring-time `if` selects a
+    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10).
+    pub(super) fn composed_value_with_ref(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+    ) -> (String, Option<String>) {
+        match &value.kind {
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } if !scope.ref_ports.is_empty() => {
+                self.composed_if_with_ref(scope, value, condition, then, otherwise.as_deref())
+            }
+            _ => (self.composed_value(scope, value), None),
+        }
+    }
+
     /// Bindings established only in this path are usable while it is
     /// emitted, but do not become definite in the enclosing graph (CTRL-11).
     pub(super) fn with_scoped_bindings<T>(&mut self, write: impl FnOnce(&mut Self) -> T) -> T {
@@ -699,6 +720,161 @@ impl Emitter<'_> {
             context.result = result;
         }
         text
+    }
+
+    /// Emits a wiring-time `if` that keeps both value and reference routes in
+    /// a `std::pair` held once whenever either arm carries a reference route
+    /// (CTRL-1, CTRL-13, FN-16, TIME-10). Falls back to a single `Port<S>`
+    /// lambda when neither arm produces a separate reference route.
+    fn composed_if_with_ref(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        condition: &Expr,
+        then: &Expr,
+        otherwise: Option<&Expr>,
+    ) -> (String, Option<String>) {
+        let (then_statements, then_value) = parts(then);
+        let other = otherwise.map(parts);
+        let returns = may_return(then_statements)
+            || returning(then_value)
+            || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
+        if returns {
+            return (
+                self.composed_if(scope, value, condition, then, otherwise),
+                None,
+            );
+        }
+        let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
+            return ("0".to_string(), None);
+        };
+        let tested = self.expression(scope, condition);
+        let result = self
+            .temporal
+            .as_mut()
+            .map(|context| context.result.replace(value.ty.clone()));
+        let render_arm = |emitter: &mut Self,
+                          (statements, given): (&[Stmt], Option<&Expr>)|
+         -> (String, Option<(String, Option<String>)>) {
+            // This lambda stays inline inside the enclosing C++ function, so
+            // it can read the enclosing `ref_ports` without mutating `scope`.
+            let mut branch_scope =
+                Scope::with_names(emitter.program, scope.body, scope.local_names.clone());
+            branch_scope.ref_ports = scope.ref_ports.clone();
+            branch_scope.conditional = scope.conditional;
+            let mut body = String::new();
+            emitter.statements(&mut branch_scope, statements, 2, &mut body);
+            let tail = if let Some(given) = given {
+                let run = emitter.at_site(&branch_scope, |site| {
+                    hgl_lower::wire::connection(site, given, &value.ty)
+                });
+                let pair = match run {
+                    Ok(run) => {
+                        let mut printer = super::graphs::Printer::run(
+                            emitter,
+                            &mut branch_scope,
+                            run.steps,
+                            super::graphs::HeldInputs::default(),
+                        );
+                        let (val, ref_port) =
+                            printer.operand_with_ref(emitter, &mut branch_scope, &run.result);
+                        (val.unwrap_or_else(|| "0".into()), ref_port)
+                    }
+                    Err(error) => (emitter.unwritten_wire(&error), None),
+                };
+                for line in std::mem::take(&mut branch_scope.before) {
+                    for part in line.lines() {
+                        body.push_str(&format!("{INDENT}{INDENT}{part}\n"));
+                    }
+                }
+                Some(pair)
+            } else {
+                None
+            };
+            (body, tail)
+        };
+        let mut bindings = AlternativeBindings::default();
+        let mut then_arm = (String::new(), None);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| then_arm = render_arm(emitter, (then_statements, then_value)),
+        );
+        let mut else_arm = (String::new(), None);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| else_arm = render_arm(emitter, other.unwrap_or((&[], None))),
+        );
+        bindings.finish(self, false);
+        if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
+            context.result = result;
+        }
+        let saw_ref = then_arm.1.as_ref().is_some_and(|(_, r)| r.is_some())
+            || else_arm.1.as_ref().is_some_and(|(_, r)| r.is_some());
+        if saw_ref {
+            let mut format_arm = |(mut body, tail): (String, Option<(String, Option<String>)>),
+                                  stmts: &[Stmt]|
+             -> String {
+                match tail {
+                    Some((val, Some(r))) => {
+                        body.push_str(&format!("{INDENT}{INDENT}return {{{val}, {r}}};\n"));
+                    }
+                    Some((val, None)) => {
+                        let held = names::temporary("selected", self.temporary());
+                        body.push_str(&format!(
+                            "{INDENT}{INDENT}const auto {held} = {val};\n\
+                                 {INDENT}{INDENT}return {{{held}, {held}}};\n"
+                        ));
+                    }
+                    None if !always_returns(self.program, stmts) => {
+                        let never = names::temporary("never", self.temporary());
+                        body.push_str(&format!(
+                                "{INDENT}{INDENT}const auto {never} = ::{}::never<{schema}>({WIRING});\n\
+                                 {INDENT}{INDENT}return {{{never}, {never}}};\n",
+                                runtime::NAMESPACE
+                            ));
+                    }
+                    None => {}
+                }
+                body
+            };
+            let then_body = format_arm(then_arm, then_statements);
+            let else_stmts = other.map_or(&[][..], |(s, _)| s);
+            let else_body = format_arm(else_arm, else_stmts);
+            let pair_ty =
+                format!("::std::pair<::hgraph::Port<{schema}>, ::hgraph::Port<{schema}>>");
+            let lambda = format!(
+                "[&]() -> {pair_ty} {{\n{INDENT}if ({tested})\n{INDENT}{{\n{then_body}{INDENT}}}\n{INDENT}else\n{INDENT}{{\n{else_body}{INDENT}}}\n}}()"
+            );
+            let held = super::graphs::Printer::hold(self, scope, "choice", "auto", lambda);
+            (format!("{held}.first"), Some(format!("{held}.second")))
+        } else {
+            let format_arm = |(mut body, tail): (String, Option<(String, Option<String>)>),
+                              stmts: &[Stmt]|
+             -> String {
+                match tail {
+                    Some((val, _)) => body.push_str(&format!("{INDENT}{INDENT}return {val};\n")),
+                    None if !always_returns(self.program, stmts) => {
+                        body.push_str(&format!(
+                            "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
+                            runtime::NAMESPACE
+                        ));
+                    }
+                    None => {}
+                }
+                body
+            };
+            let then_body = format_arm(then_arm, then_statements);
+            let else_stmts = other.map_or(&[][..], |(s, _)| s);
+            let else_body = format_arm(else_arm, else_stmts);
+            (
+                format!(
+                    "[&]() -> ::hgraph::Port<{schema}> {{\n{INDENT}if ({tested})\n{INDENT}{{\n{then_body}{INDENT}}}\n{INDENT}else\n{INDENT}{{\n{else_body}{INDENT}}}\n}}()"
+                ),
+                None,
+            )
+        }
     }
 
     /// Prints `selection` as hgraph's `switch_` over its key, with a child
