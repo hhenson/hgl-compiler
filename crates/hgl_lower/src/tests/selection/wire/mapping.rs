@@ -6,6 +6,92 @@ use crate::wire::MapSource;
 
 const SOURCE: &str = include_str!("../../fixtures/mapping/m.hgl");
 
+/// MAP-2, FN-16: only the split given to the reference reader needs the
+/// selected entry's designation, even with arguments in reverse order.
+#[test]
+fn split_reference_follows_the_callback_slot() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn mixed(x: i64, ref y: i64) -> i64 {
+    when modified(y) && valid(x) { return x }
+}
+fn apply(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(mixed, y: b, x: a)
+"#,
+    )]);
+    let at = At::new(&program, "apply", 0);
+    let run = steps(&program, "apply");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert_eq!(
+        crate::references::map_split_references(&program, &at.instances, at.body, map),
+        [1].into()
+    );
+}
+
+/// MAP-2, EXPR-7, FN-16: only a designation reader needs the original
+/// split dictionary through an alias and a returned entry.
+#[test]
+fn split_reference_follows_a_returned_dictionary_entry() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn selected(items: dict<i64, i64>) -> i64 => items[7]
+fn observe(ref x: i64, y: i64) -> i64 {
+    when modified(x) && valid(y) { return y }
+}
+fn callback(left: dict<i64, i64>, right: dict<i64, i64>) -> i64 {
+    let entry = selected(left)
+    return observe(entry, selected(right))
+}
+fn apply(a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(callback, a, b)
+"#,
+    )]);
+    let at = At::new(&program, "apply", 0);
+    let run = steps(&program, "apply");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert_eq!(
+        crate::references::map_split_references(&program, &at.instances, at.body, map),
+        [0].into()
+    );
+}
+
+/// MAP-2, EXPR-7, FN-16: graph and node projections need the split
+/// tuple's designation only where the position is used by reference.
+#[test]
+fn split_tuple_projections_distinguish_reference_and_value_readers() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn elem(items: tuple<i64, i64>, tick: i64) -> ref i64 {
+    when modified(tick) { return items[0] }
+}
+fn observe(ref x: i64, y: i64, ref z: i64) -> i64 {
+    when modified(x) && modified(z) && valid(y) { return y }
+}
+fn callback(a: tuple<i64, i64>, b: tuple<i64, i64>, c: tuple<i64, i64>, tick: i64) -> i64 =>
+    observe(a[1], b[0], elem(c, tick))
+fn apply(a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>,
+    c: dict<str, tuple<i64, i64>>, tick: i64) -> dict<str, i64> =>
+    map(callback, a, b, c, tick)
+"#,
+    )]);
+    let at = At::new(&program, "apply", 0);
+    let run = steps(&program, "apply");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert_eq!(
+        crate::references::map_split_references(&program, &at.instances, at.body, map),
+        [0, 2].into()
+    );
+}
+
 fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     assert_eq!(child.captures.inputs, inputs);
     assert_eq!(child.captures.configured, configured);

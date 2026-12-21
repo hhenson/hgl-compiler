@@ -1,0 +1,571 @@
+module demo.map_switches
+
+fn choose_keys(flag: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn pick(flag: bool, ref a: dict<i64, i64>, ref b: dict<i64, i64>) -> ref dict<i64, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+# MAP-5, MAP-7: a key that stays present keeps its count across slot changes.
+fn visits(data: i64, tick: i64) -> i64 {
+    state count: i64 = 0
+    when modified(tick) {
+        count += 1
+        return count * 100 + data
+    }
+}
+
+fn explicit(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>, tick: i64) -> dict<i64, i64> =>
+    map{keys: choose_keys(flag, a, b)}(visits, x, tick)
+
+test overlap_and_reentry {
+    assert eval explicit(flag: [false, true, false], a: [{1, 2}], b: [{2, 3}],
+        x: [{1: 10, 2: 20, 3: 30}], tick: [0, 1, 2]) == [
+        {1: 110, 2: 120}, {2: 220, 3: 130}, {1: 110, 2: 320},
+    ]
+}
+
+test opposite_insertion_orders {
+    assert eval explicit(flag: [false, _, true, false], a: [{1,}, {1, 2}], b: [{2,}, {1, 2}],
+        x: [{1: 10, 2: 20}], tick: [0, 1, 2, 3]) == [
+        {1: 110}, {1: 210, 2: 120}, {1: 310, 2: 220}, {1: 410, 2: 320},
+    ]
+}
+
+# MAP-2, MAP-7, END-2, TIME-10: a held entry ticks once on a change of binding.
+fn samples(data: i64) -> i64 {
+    state count: i64 = 0
+    when modified(data) {
+        count += 1
+        return count * 100 + data
+    }
+}
+
+fn inferred(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(samples, pick(flag, a, b))
+
+fn fixed(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {2,}}(samples, pick(flag, a, b))
+
+test single_split_samples_and_sparse_changes {
+    assert eval fixed(flag: [false, true, true, false], a: [{2: 20}], b: [{2: 22}]) ==
+        [{2: 120}, {2: 222}, _, {2: 320}]
+    assert eval inferred(flag: [false, true, true, _, _, false],
+        a: [{1: 10, 2: 20}, _, _, {1: 10, 2: 21}, _, delta<dict<i64, i64>>(updated: {1: 11})],
+        b: [{2: 22, 3: 30}, _, _, _, delta<dict<i64, i64>>(updated: {3: 31})]) == [
+        {1: 110, 2: 120}, {2: 222, 3: 130}, _, _,
+        delta<dict<i64, i64>>(updated: {3: 231}), {1: 111, 2: 321},
+    ]
+}
+
+# MAP-5, MAP-7: forward sparse membership changes between switches. Only
+# the returning key starts over. Its sibling runs again on its next write.
+test sparse_split_removal_and_reentry {
+    assert eval inferred(flag: [false, true], a: [{1: 10, 2: 20}], b: [
+        {1: 11, 2: 21},
+        _,
+        delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {1: 12}),
+        delta<dict<i64, i64>>(updated: {2: 22}),
+    ]) == [
+        {1: 110, 2: 120}, {1: 211, 2: 221},
+        delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {1: 112}),
+        delta<dict<i64, i64>>(updated: {2: 322}),
+    ]
+}
+
+# MAP-2, FN-16, TIME-10, END-10: the reference follows the selected
+# entry. A write to its value alone does not change the designation.
+fn designations(ref data: i64) -> i64 {
+    state count: i64 = 0
+    when modified(data) {
+        count += 1
+        return count
+    }
+}
+
+fn by_designation(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(designations, pick(flag, a, b))
+
+fn forwarded(data: i64) -> i64 => designations(data)
+
+fn by_forwarder(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {1,}}(forwarded, pick(flag, a, b))
+
+test changes_of_split_designation {
+    assert eval by_designation(flag: [false, true, false], a: [{1: 10}], b: [{1: 20}]) ==
+        [{1: 1}, {1: 2}, {1: 3}]
+    assert eval by_forwarder(flag: [false, true, true, _, false, _],
+        a: [{1: 10}, _, _, _, _, {1: 12}], b: [{1: 10}, _, _, {1: 11}]) ==
+        [{1: 1}, {1: 2}, _, _, {1: 3}, _]
+}
+
+# MAP-2, FN-16, END-10: projecting a split dictionary does not erase its
+# designation for a second reader. A nested split also needs that source.
+fn choose_books(flag: bool, ref a: dict<str, dict<i64, i64>>,
+    ref b: dict<str, dict<i64, i64>>) -> ref dict<str, dict<i64, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn count_ref(ref items: dict<i64, i64>) -> i64 {
+    state count: i64 = 0
+    when modified(items) {
+        count += 1
+        return count
+    }
+}
+
+fn read_entry(value: i64) -> i64 {
+    when { return value }
+}
+
+fn mixed(items: dict<i64, i64>) -> i64 => count_ref(items) * 100 + read_entry(items[7])
+
+fn by_mixed(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(mixed, choose_books(flag, a, b))
+
+fn projected_only(items: dict<i64, i64>) -> i64 => designations(items[7])
+
+fn by_projection(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(projected_only, choose_books(flag, a, b))
+
+fn inner(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
+
+fn by_nested(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> =>
+    map(inner, choose_books(flag, a, b))
+
+# TIME-10: the late write to b keeps the two replays distinct while
+# both hold equal entries at each switch. The old source stays quiet.
+test projected_and_forwarded_split {
+    assert eval by_mixed(flag: [false, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, _, {"a": {7: 11}}]) ==
+        [{"a": 110}, {"a": 210}, {"a": 310}, _]
+}
+
+# MAP-2, EXPR-7, FN-16, END-10: only the selected child has a ref reader.
+# A switch changes its designation. A value write at the same key does not.
+test projected_split_designation {
+    assert eval by_projection(flag: [false, true, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, {"a": {7: 11}}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test nested_split_designation {
+    assert eval by_nested(flag: [false, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, _, {"a": {7: 11}}]) ==
+        [{"a": {7: 1}}, {"a": {7: 2}}, {"a": {7: 3}}, _]
+}
+
+# MAP-2, EXPR-7, FN-16: a tuple position can reach a ref reader through
+# a graph projection or a node that designates the position itself.
+fn choose_pairs(flag: bool, ref a: dict<str, tuple<i64, i64>>,
+    ref b: dict<str, tuple<i64, i64>>) -> ref dict<str, tuple<i64, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn projected(items: tuple<i64, i64>) -> i64 => designations(items[0])
+
+fn by_tuple(flag: bool, a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>) -> dict<str, i64> =>
+    map(projected, choose_pairs(flag, a, b))
+
+fn elem(items: tuple<i64, i64>, tick: i64) -> ref i64 {
+    when modified(tick) { return items[0] }
+}
+
+fn via_node(items: tuple<i64, i64>, tick: i64) -> i64 => designations(elem(items, tick))
+
+fn by_node(flag: bool, a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>, tick: i64) -> dict<str, i64> =>
+    map(via_node, choose_pairs(flag, a, b), tick)
+
+# TIME-10, END-10: switching equal tuples changes the selected endpoint.
+# A write to that endpoint while the same source stays selected is quiet.
+test tuple_projection {
+    assert eval by_tuple(flag: [false, true, true, false], a: [{"a": (10, 20)}],
+        b: [{"a": (10, 20)}, _, {"a": (11, 20)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test node_projection {
+    assert eval by_node(flag: [false, true, true, false], a: [{"a": (10, 20)}],
+        b: [{"a": (10, 20)}, _, {"a": (11, 20)}], tick: [0, 1, 2, 3]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+# MAP-2, EXPR-7, FN-16: follow both positions from the selected entry.
+# The intermediate tuple changes endpoint even when its values are equal.
+fn choose_nested_pairs(flag: bool, ref a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    ref b: dict<str, tuple<tuple<i64, i64>, i64>>) -> ref dict<str, tuple<tuple<i64, i64>, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn deep(items: tuple<tuple<i64, i64>, i64>) -> i64 => designations(items[0][1])
+
+fn deep_elem(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> ref i64 {
+    when modified(tick) { return items[0][1] }
+}
+
+fn deep_via_node(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> i64 =>
+    designations(deep_elem(items, tick))
+
+fn deep_mixed(items: tuple<tuple<i64, i64>, i64>) -> i64 =>
+    100 * deep(items) + read_entry(items[0][1])
+
+fn by_deep_tuple(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map(deep, choose_nested_pairs(flag, a, b))
+
+fn by_deep_node(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map(deep_via_node, choose_nested_pairs(flag, a, b), tick)
+
+fn by_deep_mixed(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map(deep_mixed, choose_nested_pairs(flag, a, b))
+
+# TIME-10, END-10: reselection with a write changes just the value.
+test nested_tuple_projection {
+    assert eval by_deep_tuple(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+    assert eval by_deep_tuple(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test nested_node_projection {
+    assert eval by_deep_node(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}], tick: [0, 1, 2, 3]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test nested_mixed_projection {
+    assert eval by_deep_mixed(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 120}, {"a": 222}, {"a": 221}, {"a": 320}]
+}
+
+# EXPR-7, FN-16, END-10: the same path through a direct ref result.
+fn choose_tuple(flag: bool, ref a: tuple<tuple<i64, i64>, i64>,
+    ref b: tuple<tuple<i64, i64>, i64>) -> ref tuple<tuple<i64, i64>, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn direct(flag: bool, a: tuple<tuple<i64, i64>, i64>, b: tuple<tuple<i64, i64>, i64>) -> i64 =>
+    deep(choose_tuple(flag, a, b))
+
+test direct_nested_projection {
+    assert eval direct(flag: [false, true, true, false], a: [((10, 20), 0)],
+        b: [((11, 22), 1), _, ((10, 21), 0)]) == [1, 2, _, 3]
+}
+
+# MAP-8, TIME-10, END-10: a missing input has no designation. An explicit
+# key keeps the child's state through the interval without an entry.
+fn fixed_refs(items: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {1, 2}}(designations, items)
+
+fn present(ref data: i64, pulse: i64) -> bool {
+    when modified(pulse) && valid([]) { return valid(data) }
+}
+
+fn check_presence(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> dict<i64, bool> =>
+    map{keys: {1,}}(present, pick(flag, a, b), pulse)
+
+test missing_split_has_no_designation {
+    assert eval fixed_refs(items: [{2: 20}, _, {1: 10, 2: 20}, {2: 20}, {1: 11, 2: 20}]) ==
+        [{2: 1}, _, delta<dict<i64, i64>>(updated: {1: 1}), _, delta<dict<i64, i64>>(updated: {1: 2})]
+    assert eval check_presence(flag: [false, true, false], a: [{1: 10}], b: [{2: 20}], pulse: [0, 1, 2]) ==
+        [{1: true}, {1: false}, {1: true}]
+}
+
+# MAP-8, EXPR-7, FN-16: the child survives a missing tuple. Its leaf
+# has no designation until the split has an entry again.
+fn fixed_pair(items: dict<str, tuple<i64, i64>>) -> dict<str, i64> =>
+    map{keys: {"a",}}(projected, items)
+
+fn fixed_deep(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map{keys: {"a",}}(deep, choose_nested_pairs(flag, a, b))
+
+fn deep_with_anchor(items: tuple<tuple<i64, i64>, i64>, anchor: i64) -> i64 => deep(items)
+
+fn outer_deep(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, anchor: dict<str, i64>) -> dict<str, i64> =>
+    map{join: .outer}(deep_with_anchor, choose_nested_pairs(flag, a, b), anchor)
+
+fn deep_present(items: tuple<tuple<i64, i64>, i64>, pulse: i64) -> bool =>
+    present(items[0][1], pulse)
+
+fn fixed_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, pulse: i64) -> dict<str, bool> =>
+    map{keys: {"a",}}(deep_present, choose_nested_pairs(flag, a, b), pulse)
+
+fn outer_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, pulse: dict<str, i64>) -> dict<str, bool> =>
+    map{join: .outer}(deep_present, choose_nested_pairs(flag, a, b), pulse)
+
+# TIME-10, END-10: no initial tick, no tick on removal, and one on return.
+test missing_tuple_under_explicit_keys {
+    assert eval fixed_pair(items: [{"a": (10, 20)},
+        delta<dict<str, tuple<i64, i64>>>(removed: ["a"]), {"a": (10, 20)}]) ==
+        [{"a": 1}, _, {"a": 2}]
+    assert eval fixed_deep(flag: [true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
+        [{:}, {"a": 1}]
+    assert eval fixed_deep(flag: [false, true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
+        [{"a": 1}, _, {"a": 2}]
+    assert eval fixed_deep_presence(flag: [true, false, true, false],
+        a: [{"a": ((10, 20), 0)}], b: [{:}], pulse: [0, 1, 2, 3]) ==
+        [{"a": false}, {"a": true}, {"a": false}, {"a": true}]
+}
+
+test missing_tuple_under_outer_join {
+    assert eval outer_deep(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{:}], anchor: [{"a": 1}]) == [{:}, {"a": 1}, _, {"a": 2}]
+    assert eval outer_deep_presence(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{:}], pulse: [{"a": 0}, {"a": 1}, {"a": 2}, {"a": 3}]) ==
+        [{"a": false}, {"a": true}, {"a": false}, {"a": true}]
+}
+
+# FN-16, MAP-8: the node chooses its path just once. When the entry
+# disappears its result must release the old leaf and keep the path.
+fn returned_leaf(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> i64 =>
+    read_entry(deep_elem(items, tick))
+
+fn fixed_returned(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map{keys: {"a",}}(returned_leaf, choose_nested_pairs(flag, a, b), tick)
+
+fn fixed_returned_count(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map{keys: {"a",}}(deep_via_node, choose_nested_pairs(flag, a, b), tick)
+
+fn outer_returned(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: dict<str, i64>) -> dict<str, i64> =>
+    map{join: .outer}(returned_leaf, choose_nested_pairs(flag, a, b), tick)
+
+fn outer_returned_count(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: dict<str, i64>) -> dict<str, i64> =>
+    map{join: .outer}(deep_via_node, choose_nested_pairs(flag, a, b), tick)
+
+fn returned_present(items: tuple<tuple<i64, i64>, i64>, tick: i64, pulse: i64) -> bool =>
+    present(deep_elem(items, tick), pulse)
+
+fn fixed_returned_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64, pulse: i64) -> dict<str, bool> =>
+    map{keys: {"a",}}(returned_present, choose_nested_pairs(flag, a, b), tick, pulse)
+
+fn outer_returned_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: dict<str, i64>, pulse: i64) -> dict<str, bool> =>
+    map{join: .outer}(returned_present, choose_nested_pairs(flag, a, b), tick, pulse)
+
+# END-4, END-10, TIME-10: the write at 2 us stays quiet. At 3 us the
+# returning entry supplies its held value with no new tick to deep_elem.
+test returned_tuple_leaf_under_explicit_keys {
+    assert eval fixed_returned(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [0]) ==
+        [{"a": 20}, _, _, {"a": 21}]
+}
+
+# MAP-8, END-4: a separate pulse sees the withdrawal immediately.
+test returned_tuple_presence_under_explicit_keys {
+    assert eval fixed_returned_presence(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [0], pulse: [0, 1, 2, 3]) ==
+        [{"a": true}, {"a": false}, {"a": false}, {"a": true}]
+}
+
+# FN-16, TIME-10: reattaching to the same held endpoint counts once.
+test returned_tuple_count_under_explicit_keys {
+    assert eval fixed_returned_count(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}], b: [{:}], tick: [0]) ==
+        [{"a": 1}, _, _, {"a": 2}]
+}
+
+test returned_tuple_leaf_under_outer_join {
+    assert eval outer_returned(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [{"a": 0}]) ==
+        [{"a": 20}, _, _, {"a": 21}]
+}
+
+test returned_tuple_presence_under_outer_join {
+    assert eval outer_returned_presence(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}],
+        tick: [{"a": 0}], pulse: [0, 1, 2, 3]) ==
+        [{"a": true}, {"a": false}, {"a": false}, {"a": true}]
+}
+
+test returned_tuple_count_under_outer_join {
+    assert eval outer_returned_count(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}], b: [{:}], tick: [{"a": 0}]) ==
+        [{"a": 1}, _, _, {"a": 2}]
+}
+
+# MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
+fn first_live(left: i64, right: i64) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        if valid(left) { return count * 100 + left }
+        if valid(right) { return count * 100 + right }
+        return count * 100
+    }
+}
+
+fn by_left(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, other: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .left}(first_live, right: other, left: pick(flag, a, b))
+
+fn by_outer(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .outer}(first_live, pick(flag, a, b), pick(flag, b, a))
+
+fn by_inner(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .inner}(first_live, pick(flag, a, b), pick(flag, b, a))
+
+test joins_keep_common_children {
+    let low: dict<i64, i64> = {1: 10, 2: 20}
+    let high: dict<i64, i64> = {2: 22, 3: 30}
+    assert eval by_left(flag: [false, true, false], a: [low], b: [high], other: [{:}]) ==
+        [{1: 110, 2: 120}, {2: 222, 3: 130}, {1: 110, 2: 320}]
+    assert eval by_outer(flag: [false, true, false], a: [low], b: [high]) == [
+        {1: 110, 2: 120, 3: 130}, {1: 210, 2: 222, 3: 230}, {1: 310, 2: 320, 3: 330},
+    ]
+    assert eval by_inner(flag: [false, true, false], a: [low], b: [high]) ==
+        [{2: 120}, {2: 222}, {2: 320}]
+}
+
+# MAP-2, TIME-10, END-2, END-5: count evaluations and encode each binding's tick.
+fn ticks(left: i64, right: i64) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        if modified(left) {
+            if modified(right) { return count * 100 + 11 }
+            return count * 100 + 10
+        }
+        if modified(right) { return count * 100 + 1 }
+        return count * 100
+    }
+}
+
+fn pair(l: bool, r: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {2,}}(ticks, pick(l, a, b), pick(r, a, b))
+
+test equal_held_values_tick_only_the_changed_binding {
+    assert eval pair(l: [false, true, true, _, false, _, true, true], r: [true],
+        a: [{2: 20}], b: [{2: 20}, _, _, {2: 23}, _, {2: 24}, {2: 25}]) ==
+        [{2: 111}, {2: 210}, _, {2: 311}, {2: 410}, {2: 501}, {2: 611}, _]
+    assert eval pair(l: [true], r: [false, true], a: [{2: 20}, _, {2: 21}], b: [{2: 20}]) ==
+        [{2: 111}, {2: 201}, _]
+    assert eval pair(l: [false, true], r: [false, true], a: [{2: 20}, _, {2: 21}], b: [{2: 20}]) ==
+        [{2: 111}, {2: 211}, _]
+}
+
+# MAP-7, END-5: count starts, stops and evaluations independently of output.
+fn tracked(data: i64) -> i64 {
+    inject global_state
+    state count: i64 = 0
+    start { put(global_state, "starts", get<i64>(global_state, "starts") + 1) }
+    when {
+        put(global_state, "runs", get<i64>(global_state, "runs") + 1)
+        if modified(data) {
+            count += 1
+            return (count - 1) * 1000 + data
+        }
+    }
+    stop { put(global_state, "stops", get<i64>(global_state, "stops") + 1) }
+}
+
+fn watch(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>) -> dict<i64, i64> {
+    inject global_state
+    put(global_state, "starts", 0)
+    put(global_state, "stops", 0)
+    put(global_state, "runs", 0)
+    return map{keys: choose_keys(flag, a, b)}(tracked, x)
+}
+
+# Only the observer gets the pulse. Its dependency on the map orders the reads.
+fn totals(mapped: dict<i64, i64>, pulse: i64) -> list<i64, 3> {
+    inject global_state
+    when modified(pulse) {
+        return [get<i64>(global_state, "starts"), get<i64>(global_state, "stops"), get<i64>(global_state, "runs")]
+    }
+}
+
+fn observe(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>, pulse: i64) -> list<i64, 3> =>
+    totals(watch(flag, a, b, x), pulse)
+
+const fn book(n: i64) -> dict<i64, i64> {
+    var values: dict<i64, i64> = {:}
+    for k in 0..<n { values[k] = k }
+    return values
+}
+
+test only_entering_and_leaving_keys_change_lifetime {
+    assert eval observe(flag: [false, true, false], a: [{1, 2}], b: [{2, 3}],
+        x: [{1: 10, 2: 20, 3: 30}], pulse: [0, 1, 2]) == [[2, 0, 2], [3, 1, 3], [4, 2, 4]]
+}
+
+# MAP-5, MAP-7: change slot history before switching. Each sparse write runs one child.
+test a_key_set_switch_does_not_broadcast {
+    let all = book(1024)
+    let smaller = keys(book(1023))
+    assert eval watch(
+        flag: [false, _, _, _, _, true, _, false, _],
+        a: [keys(all), _, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})],
+        b: [smaller],
+        x: [all, delta<dict<i64, i64>>(updated: {3: 99}), _, _,
+            delta<dict<i64, i64>>(updated: {3: 88}), _, delta<dict<i64, i64>>(updated: {3: 77}), _,
+            delta<dict<i64, i64>>(updated: {3: 66})],
+    ) == [
+        all, delta<dict<i64, i64>>(updated: {3: 1099}),
+        delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {1: 1}),
+        delta<dict<i64, i64>>(updated: {3: 2088}), delta<dict<i64, i64>>(removed: {1023,}),
+        delta<dict<i64, i64>>(updated: {3: 3077}), delta<dict<i64, i64>>(updated: {1023: 1023}),
+        delta<dict<i64, i64>>(updated: {3: 4066}),
+    ]
+    assert eval observe(
+        flag: [false, _, _, _, _, true, _, false, _],
+        a: [keys(all), _, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})],
+        b: [smaller],
+        x: [all, delta<dict<i64, i64>>(updated: {3: 99}), _, _,
+            delta<dict<i64, i64>>(updated: {3: 88}), _, delta<dict<i64, i64>>(updated: {3: 77}), _,
+            delta<dict<i64, i64>>(updated: {3: 66})],
+        pulse: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    ) == [
+        [1024, 0, 1024], [1024, 0, 1025], [1024, 1, 1025], [1025, 1, 1026], [1025, 1, 1027],
+        [1025, 2, 1027], [1025, 2, 1028], [1026, 2, 1029], [1026, 2, 1030],
+    ]
+}
+
+# TIME-10: a second reader of the same selected set still sees equal-valued samples.
+fn ordinary(members: set<i64>, mapped: dict<i64, i64>) -> bool {
+    when modified(members) && valid([]) { return modified(mapped) }
+}
+
+fn shared(flag: bool, a: set<i64>, b: set<i64>, data: dict<i64, i64>) -> bool {
+    let members = choose_keys(flag, a, b)
+    return ordinary(members, map{keys: members}(samples, data))
+}
+
+test ordinary_set_reader_sees_the_switch {
+    assert eval shared(flag: [false, true, true, false], a: [{2,}], b: [{2,}, _, _, _, {3,}], data: [{2: 20}]) ==
+        [true, false, _, false, _]
+}

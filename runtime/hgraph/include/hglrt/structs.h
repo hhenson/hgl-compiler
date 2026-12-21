@@ -66,6 +66,11 @@ struct bundle_schema<hgraph::UnNamedTSB<F...>> : std::true_type {
     using fields = std::tuple<F...>;
 };
 
+template <class S>
+inline constexpr bool tuple_schema = false;
+template <class... F>
+inline constexpr bool tuple_schema<hgraph::UnNamedTSB<F...>> = true;
+
 /// True where `S` is a struct's or a tuple's schema.
 template <class S>
 concept bundle = bundle_schema<S>::value;
@@ -106,6 +111,42 @@ auto value_of(const E& view);
 /// Publishes `value`, a whole value or a delta, to the child output `view`.
 template <class E, class V>
 void publish_part(const E& view, const V& value, std::source_location where);
+
+// EXPR-7, FN-16, TIME-10: a path through a REF to a tuple must follow
+// the selected tuple's own children. Projecting several positions through
+// the SDK's value view can leave a ref reader attached to a stable
+// intermediate bundle even as the selected entry changes (MAP-2).
+template <std::size_t I, class S>
+struct TupleChildReference {
+    static constexpr auto name = "hgl.tuple_child_reference";
+    using ChildSchema = typename field_of<I, S>::schema;
+
+    static void eval(hgraph::In<"parent", hgraph::REF<S>, hgraph::InputValidity::Unchecked> parent,
+                     hgraph::Out<hgraph::REF<ChildSchema>> out) {
+        // MAP-8: an absent split has no designation to publish.
+        if (!parent.valid()) {
+            if (out.valid()) {
+                static_cast<void>(out.begin_mutation(out.evaluation_time()).invalidate());
+            }
+            return;
+        }
+        const auto reference = parent.value();
+        // A structural tuple already carries a reference per position.
+        // For a single output, take its child endpoint without reading it.
+        hgraph::TimeSeriesReference child;
+        if (reference.is_non_peered()) {
+            child = reference[I];
+        } else if (reference.is_peered()) {
+            auto target = reference.target_output().view(out.evaluation_time()).indexed_child_at(I);
+            if (target.bound()) {
+                child = hgraph::TimeSeriesReference{target};
+            }
+        }
+        if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == child)) {
+            out.set(child);
+        }
+    }
+};
 
 } // namespace detail
 
@@ -151,6 +192,18 @@ auto child(const E& view) {
 template <std::size_t I, class S>
 hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::Port<S>& port) {
     using Field = typename detail::field_of<I, S>::schema;
+    // MAP-2, MAP-8, END-10: split_reference presents a REF<S> as a Port<S>.
+    // Follow it through every position, including the leaf. Projecting the
+    // leaf through the value view gives an absent entry a valid empty REF.
+    if constexpr (detail::tuple_schema<S>) {
+        if (port.node() && port.path().empty() && port.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
+            const auto* type = port.node()->builder.type().schema();
+            if (type && type->output_schema == hgraph::schema_descriptor<hgraph::REF<S>>::ts_meta()) {
+                return hgraph::wire<detail::TupleChildReference<I, S>>(port.checked_wiring(), port)
+                    .template as<Field>();
+            }
+        }
+    }
     const hgraph::TSValueTypeMetaData* schema = hgraph::schema_descriptor<Field>::ts_meta();
     return hgraph::Port<Field>{
         port.wiring(),

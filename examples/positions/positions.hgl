@@ -273,3 +273,21 @@ test a_returning_price_starts_a_new_session {
         delta<dict<str, i64>>(removed: ["AAPL"]), ["AAPL": 2],
     ]
 }
+
+fn choose_prices(use_backup: bool, ref primary: dict<str, f64>, ref backup: dict<str, f64>) -> ref dict<str, f64> {
+    when modified(use_backup) {
+        if use_backup { return backup }
+        return primary
+    }
+}
+
+fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f64>) -> dict<str, i64> =>
+    quote_sessions(choose_prices(use_backup, primary, backup))
+
+test a_feed_switch_keeps_an_uninterrupted_session {
+    assert eval feed_sessions(
+        use_backup: [false, true, true, false],
+        primary: [["AAPL": 10.0]],
+        backup: [["MSFT": 25.0, "AAPL": 10.0]],
+    ) == [["AAPL": 1], ["AAPL": 1, "MSFT": 2], _, ["AAPL": 1]]
+}
