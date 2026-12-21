@@ -1397,3 +1397,28 @@ fn every_return_of_a_refs_form_forwards_both_routes() {
         "{refs}"
     );
 }
+
+// CTRL-2, CTRL-5, CTRL-14, EXPR-7: a selection over a connection controls
+// only its own returns and writes, and a returned local keeps both routes
+// even where a reference reader also uses it.
+#[test]
+fn only_a_selection_over_a_connection_makes_a_new_endpoint() {
+    let cpp = capture_routes();
+    let refs_of = |name: &str| {
+        let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+        body[body.find("struct impl_refs_").unwrap()..].to_owned()
+    };
+    let inner = refs_of("choose_inner");
+    assert!(
+        inner.contains("return {a_hgl, ref_") && inner.contains("return {b_hgl, ref_"),
+        "{inner}"
+    );
+    let written = refs_of("choose_written");
+    assert!(written.contains("return {x_hgl, ref_alias_"), "{written}");
+    let seen = refs_of("choose_seen");
+    assert!(
+        seen.contains("w_::choose_hgl_refs_(wiring_, yes_hgl, a_hgl, b_hgl, ref_")
+            && seen.contains("return {x_hgl, ref_alias_"),
+        "{seen}"
+    );
+}

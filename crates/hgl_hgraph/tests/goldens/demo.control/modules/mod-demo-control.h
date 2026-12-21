@@ -143,6 +143,11 @@ namespace w_
 // gated_product(open: bool, price: i64, const factors: list<i64>) -> i64 (graph), module demo.control, line 303
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_product_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, const ::hglrt::list<::hgraph::Int>& factors_hgl);
 }  // namespace w_
+namespace w_
+{
+// gated_product(open: bool, price: i64, const factors: list<i64>) -> i64 (graph), module demo.control, line 303, with separate designations
+::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> gated_product_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, const ::hglrt::list<::hgraph::Int>& factors_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_01_);
+}  // namespace w_
 
 namespace w_
 {

@@ -360,7 +360,6 @@ pub fn graph_routes(
         true,
         &mut demand,
     );
-    let uses = demand.solve_uses();
     // The same computation as a caller's summary of this graph.
     let summary = analysis.compute_callable(signature, Some(Phase::Graph), Some(body));
     // FN-20: a guarded graph returns no parameter unchanged to its caller.
@@ -369,28 +368,52 @@ pub fn graph_routes(
     } else {
         UnchangedReturnAnalysis::new(program, instances).compute_body(signature, body)
     };
+    let forwarded = only_unchanged(
+        unchanged,
+        &summary.split_ref_params,
+        summary.forwarded_params,
+    );
+    if !forwarded.is_empty() {
+        // EXPR-7, FN-16: the form returns the value and the designation, so
+        // a local it returns keeps both routes, whatever else reads it.
+        demand.seed_ref(DemandNode::Return);
+        demand.seed_proj(DemandNode::Return);
+    }
     GraphRoutes {
-        forwarded: only_unchanged(
-            unchanged,
-            &summary.split_ref_params,
-            summary.forwarded_params,
-        ),
+        forwarded,
         split: summary.split_ref_params,
-        uses,
+        uses: demand.solve_uses(),
     }
 }
 
-/// CTRL-2: `statements` contain a selection over a connection.
-fn runtime_selection(statements: &[Stmt]) -> bool {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
+/// CTRL-5: `expr` has a `return`.
+fn expression_returns(expr: &Expr) -> bool {
     let mut found = false;
-    walk_statement_nodes(statements, &mut |node| {
+    expr.walk_nodes(&mut |node| {
+        found |= matches!(
+            node,
+            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
+        );
+    });
+    found
+}
+
+/// CTRL-2, CTRL-5: `expr` has a selection over a connection that may return,
+/// so a `return` of `expr` is among its branches.
+fn selection_returns(expr: &Expr) -> bool {
+    use hgl_analyser::hir::Node;
+    let mut found = false;
+    expr.walk_nodes(&mut |node| {
         found |= match node {
-            Node::Statement(Stmt::Switch { selector, .. }) => selector.is_connection(),
-            Node::Expression(Expr {
-                kind: ExprKind::If { condition, .. },
-                ..
-            }) => condition.is_connection(),
+            Node::Statement(stmt @ Stmt::Switch { selector, .. }) => {
+                selector.is_connection() && crate::graphs::may_return(std::slice::from_ref(stmt))
+            }
+            Node::Expression(
+                value @ Expr {
+                    kind: ExprKind::If { condition, .. },
+                    ..
+                },
+            ) => condition.is_connection() && expression_returns(value),
             _ => false,
         };
     });
@@ -587,6 +610,17 @@ impl<'body> DemandGraph<'body> {
         let node = self.fresh_node();
         self.writes.insert((local, at), node);
         node
+    }
+
+    /// CTRL-2, CTRL-5, CTRL-14: after a selection over a connection, what
+    /// follows is among its branches where it may return, and each variable
+    /// it assigns is bound to its output, a new endpoint.
+    fn selected(&mut self, returns: bool, assigned: impl IntoIterator<Item = usize>) {
+        self.selected_return |= returns;
+        for local in assigned {
+            let output = self.fresh_node();
+            self.bindings.writes.insert(local, output);
+        }
     }
 
     /// CTRL-4, CTRL-14: a later read can see any continuing arm's last
@@ -1458,21 +1492,10 @@ impl<'a> RefUseAnalysis<'a> {
             if demand.bindings.stopped {
                 break;
             }
-            let stmts = std::slice::from_ref(stmt);
-            let selects = demand.forwarding && runtime_selection(stmts);
-            // CTRL-2, CTRL-5: a statement with a selection over a connection
-            // that may return, and what follows it, are among its branches.
-            demand.selected_return |= selects && crate::graphs::may_return(stmts);
+            // CTRL-5: what follows a selection over a connection that may
+            // return is among its branches.
             let track_return = track_return && !demand.selected_return;
             self.collect_hir_stmt(stmt, locals, result_type, track_return, demand);
-            if selects {
-                // CTRL-14: a variable the selection assigns is bound to its
-                // output, a new endpoint.
-                for local in crate::graphs::assigned_outside(stmts, None) {
-                    let output = demand.fresh_node();
-                    demand.bindings.writes.insert(local, output);
-                }
-            }
         }
     }
 
@@ -1545,7 +1568,10 @@ impl<'a> RefUseAnalysis<'a> {
                         demand,
                     );
                 } else {
-                    let ret = track_return.then_some(DemandNode::Return);
+                    // CTRL-2, CTRL-5: a selection in the value that may
+                    // return makes this return one of its branches too.
+                    let selected = demand.forwarding && selection_returns(value);
+                    let ret = (track_return && !selected).then_some(DemandNode::Return);
                     self.collect_hir_expr(
                         value,
                         ret,
@@ -1603,7 +1629,8 @@ impl<'a> RefUseAnalysis<'a> {
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
                 // CTRL-2: a selection over a connection returns a new endpoint.
-                let track_return = track_return && !(demand.forwarding && selector.is_connection());
+                let selects = demand.forwarding && selector.is_connection();
+                let track_return = track_return && !selects;
                 let entry = demand.bindings.clone();
                 let mut paths = Vec::new();
                 for case in cases {
@@ -1628,6 +1655,18 @@ impl<'a> RefUseAnalysis<'a> {
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
                 demand.bindings = demand.merged(paths);
+                if selects {
+                    let arms: Vec<&[Stmt]> = cases
+                        .iter()
+                        .map(|case| case.body.as_slice())
+                        .chain(default.as_deref())
+                        .collect();
+                    demand.selected(
+                        arms.iter().any(|arm| crate::graphs::may_return(arm)),
+                        arms.iter()
+                            .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
+                    );
+                }
             }
             Stmt::AssignPlace { place, value, .. } => {
                 self.collect_hir_expr(place, None, None, locals, result_type, false, demand);
@@ -1809,7 +1848,8 @@ impl<'a> RefUseAnalysis<'a> {
                 let (yes, no) =
                     self.condition(condition, locals, result_type, track_return, demand);
                 // CTRL-2: a selection over a connection returns a new endpoint.
-                let (ref_target, track_return) = if demand.forwarding && condition.is_connection() {
+                let selects = demand.forwarding && condition.is_connection();
+                let (ref_target, track_return) = if selects {
                     (None, false)
                 } else {
                     (ref_target, track_return)
@@ -1838,6 +1878,13 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 let after_else = std::mem::take(&mut demand.bindings);
                 demand.bindings = demand.merged([after_then, after_else]);
+                if selects {
+                    let arms = std::iter::once(&**then).chain(otherwise.as_deref());
+                    demand.selected(
+                        arms.clone().any(expression_returns),
+                        arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
+                    );
+                }
             }
             ExprKind::Widen(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.

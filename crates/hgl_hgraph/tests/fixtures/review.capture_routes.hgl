@@ -542,3 +542,66 @@ fn s_split_early(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
 test forward_split_early_start { assert eval c_split_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
 test forward_split_early_late { assert eval c_split_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
 test forward_split_early_switch { assert eval s_split_early([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# CTRL-1, CTRL-2, CTRL-4, CTRL-5, CTRL-14, EXPR-7: a selection over a
+# connection beside a return, or beside a wiring-time write, controls neither;
+# a returned local a reference reader also uses keeps both routes (#2105).
+fn choose_inner(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if yes {
+        let _x = if probe == 1 { a.left } else { b.left }
+        return a
+    }
+    return b
+}
+fn chosen_inner(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_inner(probe, yes, p, q))
+fn choose_written(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    var x = b
+    if yes {
+        let _x = if probe == 1 { a.left } else { b.left }
+        x = a
+    }
+    return x
+}
+fn chosen_written(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_written(probe, yes, p, q))
+fn choose_seen(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let x = choose(yes, a, b)
+    let _side = pair_presence(probe, x)
+    return x
+}
+fn chosen_seen(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_seen(probe, yes, p, q))
+
+fn c_inner(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_inner, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_inner(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_inner(probe, x, raw, true) } else { 0 }
+}
+test forward_inner_start { assert eval c_inner([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_inner_late { assert eval c_inner([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_inner_switch { assert eval s_inner([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_written(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_written, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_written(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_written(probe, x, raw, true) } else { 0 }
+}
+test forward_written_start { assert eval c_written([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_written_late { assert eval c_written([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_written_switch { assert eval s_written([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_seen(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_seen, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_seen(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_seen(probe, x, raw, true) } else { 0 }
+}
+test forward_seen_start { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_seen_late { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_seen_switch { assert eval s_seen([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
