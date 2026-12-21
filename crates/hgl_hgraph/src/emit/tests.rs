@@ -320,17 +320,31 @@ impl Emitter<'_> {
     }
 
     /// The held type for `hold` and the template arguments of the trace
-    /// (TST-5, TST-16). A dictionary holds a window as a list but records
-    /// its arrival (TYPE-11, TYPE-16), so name core's exact delta type.
+    /// (TST-5, TST-16).
     pub(super) fn trace_types(&mut self, ty: &Type, at: Location) -> Option<(String, String)> {
         let held = self.trace_payload_type(ty, at)?;
-        let types = if matches!(ty, Type::Dict { .. }) && super::composites::changes_whole(ty) {
-            let delta = self.written_type(&Type::delta(ty.clone()), at)?;
-            format!("{held}, {delta}")
-        } else {
-            held.clone()
-        };
+        let types = self.held_and_delta(ty, held.clone(), at)?;
         Some((held, types))
+    }
+
+    /// The template arguments of a trace of `ty`, and of each of its cells
+    /// (TST-5, TST-16): `held`, and, after it, core's exact delta type
+    /// where that is no delta of `held`. A dictionary, a list or a tuple
+    /// holds a window as a list but records its arrival (TYPE-11,
+    /// TYPE-16), at any depth.
+    pub(super) fn held_and_delta(
+        &mut self,
+        ty: &Type,
+        held: String,
+        at: Location,
+    ) -> Option<String> {
+        let composite = matches!(ty, Type::Dict { .. } | Type::List { .. } | Type::Tuple(_));
+        if composite && super::composites::changes_whole(ty) {
+            let delta = self.written_type(&Type::delta(ty.clone()), at)?;
+            Some(format!("{held}, {delta}"))
+        } else {
+            Some(held)
+        }
     }
 
     /// `value`, a trace written out (TST-5 to TST-7), of `ty`: dense, or

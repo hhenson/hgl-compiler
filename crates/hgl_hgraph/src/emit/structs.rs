@@ -625,13 +625,16 @@ impl Family for Structs {
                 ));
             }
         };
+        // TST-5, TYPE-11: a tuple's cell has the trace's delta
+        // (`trace_types`), a window's position its arrival.
+        let types = emitter.held_and_delta(ty, written.clone(), value.at)?;
         let made = emitter.expression(scope, value);
         if !publication.is_delta() {
             Some(format!(
-                "{testing}::Cell<{written}>{{{testing}::Whole<{written}>{{{made}}}}}"
+                "{testing}::Cell<{types}>{{{testing}::Whole<{written}>{{{made}}}}}"
             ))
         } else {
-            Some(format!("{testing}::Cell<{written}>{{{made}}}"))
+            Some(format!("{testing}::Cell<{types}>{{{made}}}"))
         }
     }
 

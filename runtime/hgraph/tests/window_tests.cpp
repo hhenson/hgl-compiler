@@ -157,6 +157,22 @@ struct Twice {
     }
 };
 
+/// END-4, END-5: the third arrival follows a withdrawal in the same evaluation.
+template <class W>
+struct Restart {
+    static constexpr auto name = "test::restart_window";
+
+    static void eval(hgraph::In<"reading", hgraph::TS<i64>> reading, hgraph::Out<W> out) {
+        hglrt::WindowArrival<hgraph::Out<W>> arrival{out};
+        arrival.run([&] {
+            if (reading.value() == 3) {
+                arrival.invalidate();
+            }
+            arrival.hold(reading.value());
+        });
+    }
+};
+
 /// A node that writes its window and then fails, and takes the failure
 /// itself, as a `capture` around it takes it (ERR-8).
 template <class W>
@@ -232,6 +248,19 @@ TEST_CASE("a window of a duration with a minimum of zero (END-9)") {
                              {start + 4us, true, true, true, std::nullopt, 1, list<i64>{2}, start + 4us},
                              {start + 5us, true, true, false, std::nullopt, 2, std::nullopt, start + 5us},
                          });
+}
+
+TEST_CASE("an arrival after same-cycle withdrawal starts a fresh window (END-3, END-4, END-9)") {
+    const Dense<i64> readings{1, 2, 3, 4};
+    SUBCASE("a full count window") {
+        watched<hgraph::TSW<i64, 2, 1>, Restart>(readings);
+    }
+    SUBCASE("a duration window due to expire its oldest sample") {
+        watched<hgraph::TSWDuration<i64, 1, 0>, Restart>(readings);
+    }
+    REQUIRE(window_seen.size() >= 4);
+    CHECK(window_seen[2] == Seen{start + 2us, true, true, true, 3, std::nullopt, list<i64>{3}, start + 2us});
+    CHECK(window_seen[3] == Seen{start + 3us, true, true, true, 4, std::nullopt, list<i64>{3, 4}, start + 3us});
 }
 
 TEST_CASE("two writes of a window in one evaluation are its one arrival (END-5, TYPE-11)") {

@@ -1605,6 +1605,9 @@ fn configurations_run_on_the_sdk() {
 /// (TYPE-11, END-9). A changed branch starts a window afresh (CTRL-2).
 /// A dictionary of windows records an arrival and an empty change on
 /// expiry, both visible to a value helper (TYPE-16, TST-16, CEVAL-4).
+/// A list, a fixed list and a tuple of windows record, compare and replay
+/// each arrival as their delta, and one written whole empty replaces what
+/// it held (TST-5, TST-9, TIME-7, #2072).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn windows_run_on_the_sdk() {
@@ -1653,7 +1656,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

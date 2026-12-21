@@ -42,6 +42,19 @@
 namespace hglrt {
 
 namespace detail {
+/// TYPE-11, CTRL-2, END-3: an input can sample through a rebind, or a
+/// publisher can copy the whole window into owned storage. In both cases
+/// even a coincident arrival belongs only to the held value.
+inline bool window_has_arrival(const auto& view) {
+    if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+        if (view.base().delta_is_sampled_rebind()) {
+            return false;
+        }
+    }
+    // END-9: on an expiry alone hgraph supplies no arrival.
+    return !view.data_view().replaced(view.evaluation_time()) && view.delta_value().has_value();
+}
+
 /// What a window of `V` is read as, for its tick count's form and its
 /// duration's alike (END-3, END-9).
 template <class V>
@@ -57,19 +70,10 @@ struct window_read {
         return viewed(window).delta_value().template checked_as<V>();
     }
 
-    /// CTRL-2, TYPE-11: the input link records a sampled rebind even if
-    /// the producer published at the same time. Its arrival is part of
-    /// the sampled value only. Output views have no input link.
+    /// TYPE-11: a window can tick without an arrival.
     template <class E>
     static bool has_delta(const E& window) {
-        const auto& view = viewed(window);
-        if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
-            if (view.base().delta_is_sampled_rebind()) {
-                return false;
-            }
-        }
-        // END-9: on an expiry alone hgraph supplies no arrival.
-        return view.delta_value().has_value();
+        return window_has_arrival(viewed(window));
     }
 
     /// END-9: "`all_valid(x)` where it holds at least its minimum: of a
@@ -161,12 +165,12 @@ struct publisher<S> {
     }
 };
 
-/// END-4: discard the samples and their times. Bare hgraph invalidation
-/// retains window history, and a structural clear exposes the old samples
-/// as removals. Empty sample replacement starts the next write fresh.
-template <window_view E>
-void window_invalidate(const E& window) {
-    if (!window.valid()) {
+/// END-4, END-9: bare hgraph invalidation retains window history. Clear
+/// it first. A clear discards the samples without reporting an eviction
+/// and lets a same-cycle push carry its own delta. Replacing with an empty
+/// sample would mark that push as part of a sample too (TYPE-11).
+inline void window_invalidate(const hgraph::TSWOutputView& window) {
+    if (!window.valid() && window.empty()) {
         return;
     }
     const auto now = window.evaluation_time();
@@ -175,9 +179,7 @@ void window_invalidate(const E& window) {
         // A same-cycle arrival or expiry already used the window's write.
         withdraw();
     }
-    const auto* list = hgraph::TypeRegistry::instance().list(window.data_view().schema()->value_type);
-    const hgraph::Value empty{hgraph::ValuePlanFactory::instance().type_for(list)};
-    window.begin_mutation(now).replace_samples(empty.view(), {});
+    window.begin_mutation(now).clear();
     withdraw();
 }
 
