@@ -759,7 +759,7 @@ fn warning(
 /// `include_str!` puts a file's text in the compiler when the compiler
 /// is built, so the module is the one at the `spec/hgl_core` pin. A
 /// test fails when the pin adds a file this list does not have.
-pub const CORE_FILES: [(&str, &str); 17] = [
+pub const CORE_FILES: [(&str, &str); 19] = [
     (
         "<core>/core/calendar.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/calendar.hgl"),
@@ -795,6 +795,11 @@ pub const CORE_FILES: [(&str, &str); 17] = [
         "<core>/core/mapping.hgl",
         include_str!("../../../spec/hgl_core/hgl/core/mapping.hgl"),
     ),
+    // CSVC-4, CSVC-7: channel_status and response<Req, Resp>.
+    (
+        "<core>/core/services.hgl",
+        include_str!("../../../spec/hgl_core/hgl/core/services.hgl"),
+    ),
     (
         "<core>/native/capabilities.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/capabilities.hgl"),
@@ -826,6 +831,11 @@ pub const CORE_FILES: [(&str, &str); 17] = [
     (
         "<core>/native/scalar_operators.hgl",
         include_str!("../../../spec/hgl_core/hgl/native/scalar_operators.hgl"),
+    ),
+    // CSVC-6, CSVC-23: the two opaque IDs and their conversions to str.
+    (
+        "<core>/native/services.hgl",
+        include_str!("../../../spec/hgl_core/hgl/native/services.hgl"),
     ),
     (
         "<core>/native/tenors.hgl",

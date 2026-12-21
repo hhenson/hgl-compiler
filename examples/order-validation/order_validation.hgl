@@ -136,7 +136,8 @@ test a_refusal_is_a_value {
     let none: i64? = checked(odd)
     assert none == null
     assert describe(good, checked(good)) == "a1: accepted 3 lots"
-    assert describe(odd, checked(odd)) == "a2: refused: quantity must be whole lots"
+    let reply = response<Order, i64>(request: odd, outcome: checked(odd))
+    assert describe(reply.request, reply.outcome) == "a2: refused: quantity must be whole lots"
     assert describe(bad_limit, checked(bad_limit)) == "a3: refused: limit must be positive"
     assert code_of(error(message: "no code")) == "uncoded"
 }

@@ -199,6 +199,9 @@ unsupported case blocks only the pieces that depend on it.
 | LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
 | EXPR-9 | Check dictionary keys and set members whose equality becomes known only when a generic body is specialized (GEN-7). |
 | END-5 | Enforce the rule for changing input activity during stop. |
+| END-3 to END-6, TIME-7, TIME-9, FN-16 | Check writes after invalidation and reads of the result's tick. Finish net changes and preserve the pre-evaluation timestamp of `out`. |
+| TYPE-16, OPS-4, FMT-5 | Track removals in struct and tuple deltas and implement nonempty tuple delta text. |
+| CSVC-4, CSVC-6, CSVC-7, CSVC-23 | The four types and both ID conversions are in the prelude. Service analysis (#1995, #1996) and runtime ID conversions (#1999) remain. |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
 ## The hgraph target's runtime library
