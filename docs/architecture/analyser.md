@@ -1407,6 +1407,10 @@ A negated or disjunctive quantifier only tests resolved data. Empty `any`
 is false, while empty `each` is true. Their bound types and keys remain
 available inside nested written types.
 
+`resolve` reads the form of a law predicate (`Law`, `predicate_term`), as it does
+whether a name is in a type position (`type_position`), so that it calls
+neither `laws` nor `read` (#2017, stage 4 of #1951); `laws` checks the laws.
+
 GEN-18 law predicates read the public operator's property domains, not
 its implementation's arithmetic. A plain or anonymous function has no
 law. Only the bool generic default form may inspect a formal function
