@@ -552,45 +552,38 @@ impl GraphDestinations {
                 at,
                 ..
             }) if whole(element) && !self.list_assignments.contains(at) => {
+                let settled = self.expressions.contains(at);
                 for entry in entries {
-                    if self.expressions.contains(at) {
-                        // A newly inferred type constrains earlier known
-                        // entries as well as the one that just settled.
-                        if matches!(entry.kind, ExprKind::Literal(Value::Null))
-                            && matches!(**element, Type::Nullable(_))
-                        {
-                            entry.ty = (**element).clone();
-                        } else if whole(&entry.ty) && entry.ty != **element {
-                            *entry =
-                                typer.fit(entry.clone(), element, "an element, as the first is,");
-                        }
-                    } else {
-                        self.fit(typer, entry, element, "an element", false);
-                    }
+                    self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Sequence(entries),
                 ty: Type::Set(element),
+                at,
                 ..
             }) if whole(element) => {
+                let settled = self.expressions.contains(at);
                 for entry in entries {
-                    self.fit(typer, entry, element, "an element", false);
+                    self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Pairs(entries),
                 ty: Type::Dict { key, value },
+                at,
                 ..
             }) => {
+                let settled = (self.expressions.contains(at), true);
                 for (entry_key, entry_value) in entries {
                     if whole(key) {
-                        self.fit(typer, entry_key, key, "a dictionary's key", false);
+                        self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);
                     }
                     if whole(value) {
-                        self.fit(typer, entry_value, value, "a dictionary's value", false);
+                        let place = "a dictionary's value";
+                        self.fit_entry(typer, entry_value, value, place, settled);
                     }
                 }
                 return;
@@ -618,6 +611,35 @@ impl GraphDestinations {
                 typer.fit_input(value.clone(), ty, place)
             } else {
                 typer.fit(value.clone(), ty, place)
+            };
+        }
+    }
+
+    /// EXPR-9: fits an entry of a collection to the type its entries share.
+    /// One `settled` only in this graph constrains the entries that were
+    /// already known as well as those that just settled. With `parts`, as in
+    /// a dictionary, a later entry is read with the first one's type as its
+    /// place, and otherwise it has to be of that type itself.
+    fn fit_entry(
+        &self,
+        typer: &mut Typer<'_>,
+        entry: &mut Expr,
+        ty: &Type,
+        place: &str,
+        (settled, parts): (bool, bool),
+    ) {
+        if !settled {
+            self.fit(typer, entry, ty, place, false);
+        } else if matches!(entry.kind, ExprKind::Literal(Value::Null))
+            && matches!(ty, Type::Nullable(_))
+        {
+            entry.ty = ty.clone();
+        } else if whole(&entry.ty) && entry.ty != *ty {
+            let place = format!("{place}, as the first is,");
+            *entry = if parts {
+                typer.fit_parts(entry.clone(), ty, &place)
+            } else {
+                typer.fit(entry.clone(), ty, &place)
             };
         }
     }

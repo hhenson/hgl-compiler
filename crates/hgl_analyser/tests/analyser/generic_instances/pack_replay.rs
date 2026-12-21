@@ -932,6 +932,73 @@ fn a_partial_tuple_decides_nothing_once_the_graph_settles() {
     }
 }
 
+/// EXPR-9, GEN-2b: the type a set or a dictionary takes once it settles holds
+/// for the entries that were already known, as it does in a list.
+#[test]
+fn a_late_collection_is_held_to_every_entry() {
+    for (chosen, first, second, codes) in [
+        ("1", "{chosen,}", "[chosen, true]", &[MISMATCH][..]),
+        ("1", "{chosen,}", "{chosen, true}", &[MISMATCH]),
+        ("1", "{chosen, true}", "{chosen,}", &[MISMATCH]),
+        ("1", "[chosen]", "[chosen, true]", &[MISMATCH]),
+        ("1", "{1: chosen}", "{1: chosen, true: 1}", &[MISMATCH]),
+        (
+            "1",
+            "{1: [chosen]}",
+            "{1: [chosen], 2: [\"x\"]}",
+            &[MISMATCH],
+        ),
+        ("1", "{chosen,}", "[chosen, 1]", &[]),
+        ("1", "{1: chosen}", "{1: chosen, 2: 1}", &[]),
+        ("1.5", "{1: [chosen]}", "{1: [chosen], 2: [1]}", &[]),
+    ] {
+        let call = format!("f((1, {first}), (1, {second}))");
+        let fields = constructed(&format!("a: (1, {first}), b: (1, {second})"));
+        check_both_codes(TWO_TUPLES, &[(chosen, &call, codes)]);
+        check_both_codes(TWO_FIELDS, &[(chosen, &fields, codes)]);
+    }
+    // The first entry of a list is no place for the next, as the first value
+    // of a dictionary is.
+    check_both_codes(
+        ONE_TUPLE,
+        &[("1.5", "f((1, [[chosen], [1]]))", &[MISMATCH])],
+    );
+    check_both_codes(ONE_TUPLE, &[("1.5", "f((1, {1: [chosen], 2: [1]}))", &[])]);
+}
+
+/// ERR-12, EXPR-5, GEN-7: a `T?` given where only the shape of the `T` is
+/// known is read once the graph settles it, and not rejected before.
+#[test]
+fn a_nullable_waits_for_the_type_of_its_place() {
+    let maybe = "const fn maybe() -> list<i64>? => [1]\n";
+    for (first, second, codes) in [
+        ("[chosen]", "if true { [1] }", &[][..]),
+        ("[chosen]", "{ if true { [1] } }", &[]),
+        ("[chosen]", "if true { if true { [1] } }", &[]),
+        ("[chosen]", "if true { [] }", &[]),
+        ("[chosen]", "maybe()", &[]),
+        ("(chosen, 1)", "if true { (1, 1) }", &[]),
+        ("{chosen,}", "if true { {1,} }", &[]),
+        ("{1: [chosen]}", "{1: if true { [1] }}", &[]),
+        ("[chosen]", "if true { \"x\" }", &[MISMATCH]),
+        ("[chosen]", "if true { [\"x\"] }", &[MISMATCH]),
+        ("[chosen]", "if true { null } else { [1] }", &[MISMATCH]),
+    ] {
+        let call = format!("f((1, {first}), (1, {second}))");
+        let fields = constructed(&format!("a: (1, {first}), b: (1, {second})"));
+        let function = format!("{maybe}{TWO_TUPLES}");
+        check_both_codes(&function, &[("1", &call, codes)]);
+        check_both_codes(&format!("{maybe}{TWO_FIELDS}"), &[("1", &fields, codes)]);
+        // GEN-7: so where no instance is made.
+        if codes.is_empty() {
+            let declared = late(&format!(
+                "{function}\nfn wrapper<T>(const input: T) -> bool {{\n    let chosen = if predicate(input) {{ 1 }}\n    return {call}\n}}\n"
+            ));
+            assert_eq!(declared.summary(), NONE, "{call}\n{}", declared.report);
+        }
+    }
+}
+
 /// GEN-3: so a collection that settles late is held to the `requires`.
 #[test]
 fn a_settled_collection_is_held_to_the_requirement() {

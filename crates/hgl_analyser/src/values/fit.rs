@@ -185,6 +185,16 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(expected, &value.ty) {
             return self.take_with(value, taken, context);
         }
+        // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
+        // read there, once its type is known. A T that cannot fit reports now.
+        if self.modes.graph
+            && !self.env.signature.generics.is_empty()
+            && !whole(&value.ty)
+            && !self.admits(expected, &value.ty)
+            && matches!(&value.ty, Type::Nullable(payload) if self.admits(expected, payload))
+        {
+            return value;
+        }
         mark_widened(&mut value, expected);
         self.conforms(&value.ty, expected, value.at, what);
         value
