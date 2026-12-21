@@ -529,7 +529,13 @@ impl<'a> Typer<'a> {
             if !mentions(pattern, &unfound) {
                 continue;
             }
-            let ty = input(&field.value)?;
+            let source = contextual.iter().find(|source| source.position == position);
+            let ty = match source.and_then(|source| source.offers.as_ref()) {
+                Some(ty) if whole(ty) => ty.clone(),
+                // Its parts can still say what the whole does not.
+                Some(_) => self.contextual_input_type(&field.value),
+                None => input(&field.value)?,
+            };
             if ty == Type::Unknown {
                 continue;
             }
@@ -538,10 +544,7 @@ impl<'a> Typer<'a> {
             let pattern = field_pattern.as_ref().unwrap_or(pattern);
             // GEN-2b, item 4: a partial field decides no pack, even where
             // another field gave its open part a type.
-            let partial = contextual
-                .iter()
-                .find(|source| source.position == position)
-                .map_or(&[][..], |source| &source.partial);
+            let partial = source.map_or(&[][..], |source| &source.partial);
             let ty = without_packs(pattern, ty, generics, partial);
             let actual = self.inference_input(pattern, &ty, generics, &found, None);
             infer_complete(pattern, actual, generics, &mut found);

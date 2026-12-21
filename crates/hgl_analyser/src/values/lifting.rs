@@ -967,7 +967,7 @@ pub(super) fn record_with(
                     if composition
                         && (pending_function_inference(&value.kind)
                             // TYPE-5: so for the fields kept with a type pack.
-                            || whole(&value.ty) && pending_fields(&value.kind)) =>
+                            || pending_fields(&value.kind)) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals
@@ -1284,7 +1284,7 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
 /// part of its place was known (GEN-2), as beside a tuple whose `list<_>`
 /// had yet to settle, can be of another type: it then has its own, which
 /// the settled place judges (EXPR-5).
-fn settle_type(value: &mut Expr, inferred: Type) -> bool {
+pub(super) fn settle_type(value: &mut Expr, inferred: Type) -> bool {
     if whole(&value.ty) {
         return false;
     }

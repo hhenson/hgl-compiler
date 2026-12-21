@@ -27,11 +27,11 @@ use super::inference::{
     has_tuple_equation, infer_complete, infer_from_place, mentions, pack_bounds, placed,
     revisit_tuple_inputs, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
-use super::lifting::{fill_type, join_categories, preferred_call_role};
+use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
-use super::shared_packs::{is_pack, offers_input, waiting_for_input, without_packs};
+use super::shared_packs::{is_pack, offers_input, waiting_for_part, without_packs};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -2420,6 +2420,11 @@ impl<'a> Typer<'a> {
         if signature.generics.len() != generics.len() {
             return false;
         }
+        let listed = owner.declarations[*declaration].kind.role() == Some(Role::Value);
+        let place = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
+        if !self.settle_offers(contextual, arguments, place, (listed, Takes::Parameters)) {
+            return false;
+        }
         let mut found = Vec::new();
         // GEN-10: each pack has one entry, including an empty pack.
         // A missing entry can still be supplied by a late tuple.
@@ -2499,7 +2504,6 @@ impl<'a> Typer<'a> {
         // in written order for evaluation (GEN-12, EXPR-13).
         supplied.sort_by_key(|(slot, ..)| *slot);
         let declared = &owner.declarations[*declaration];
-        let listed = declared.kind.role() == Some(Role::Value);
         let unfound: Vec<_> = signature
             .generics
             .iter()
@@ -2642,10 +2646,7 @@ impl<'a> Typer<'a> {
             let parameter = &signature.parameters[slot];
             // EXPR-2, FN-8: consume each contextual source in written
             // order, including entries of a heterogeneous value pack.
-            // One that decided a pack by its own type is fitted instead.
-            let source = sources
-                .next_if(|(source, _)| source.position == position)
-                .filter(|(source, _)| !(source.decides && whole(&argument.value.ty)));
+            let source = sources.next_if(|(source, _)| source.position == position);
             let ty = if let Some(index) = type_pack(parameter, &signature.generics) {
                 let at = positions[slot];
                 positions[slot] += 1;
@@ -2798,6 +2799,11 @@ impl<'a> Typer<'a> {
         else {
             return false;
         };
+        if !whole(ty) {
+            let fields = (arguments.as_mut_slice(), pending.contextual.as_mut_slice());
+            let settled = self.settled_construction(ty, fields, structure);
+            return settled.is_some_and(|settled| settle_type(value, settled));
+        }
         let (
             Some(types),
             Type::Named {
@@ -2809,7 +2815,7 @@ impl<'a> Typer<'a> {
         };
         if arguments
             .iter()
-            .any(|argument| waiting_for_input(self, &argument.value))
+            .any(|argument| waiting_for_part(self, &argument.value))
             || !self.may_reread()
         {
             return false;
@@ -2831,9 +2837,6 @@ impl<'a> Typer<'a> {
             let Some(index) = argument.parameter else {
                 continue;
             };
-            if source.decides && whole(&argument.value.ty) {
-                continue;
-            }
             let slot = Slot {
                 name: &structure.members[index].name,
                 configuration: false,
@@ -2981,6 +2984,69 @@ impl<'a> Typer<'a> {
                 }
             }));
         previous
+    }
+
+    /// GEN-2, GEN-7, EXPR-9: reads each retained argument whose graph values
+    /// have settled with nothing expected of it, for what it says of the
+    /// parameters, as where no graph has to settle first. The reading is taken
+    /// back. False while one still waits.
+    fn settle_offers<'t>(
+        &mut self,
+        contextual: &mut [hir::ContextualArgument],
+        arguments: &mut [hir::Argument],
+        place: impl Fn(usize) -> Option<&'t Type>,
+        (listed, takes): (bool, Takes),
+    ) -> bool {
+        let mut settled = true;
+        for source in contextual {
+            if source.offers.is_some() {
+                continue;
+            }
+            let argument = &mut arguments[source.position];
+            if waiting_for_part(self, &argument.value) {
+                settled = false;
+                continue;
+            }
+            let Some(node) = self.contextual_source(source.at) else {
+                return false;
+            };
+            // The settled place judges its branches, and nothing before it.
+            argument.value.walk_mut(&mut |part| {
+                if let ExprKind::If { inference, .. } = &mut part.kind {
+                    *inference = hir::IfInference::None;
+                }
+            });
+            let reads = !matches!(
+                argument.parameter.and_then(&place),
+                None | Some(Type::Function(_))
+            ) && !super::operands::takes_its_type(&node);
+            source.offers = Some(if reads && self.may_reread() {
+                self.index_instance_locals();
+                let mark = self.mark();
+                let previous = self.replay_facts(source);
+                let value = self.read_source(&node, Some(&Type::Unknown));
+                let offered = self.inferred_from(listed, &value, takes);
+                self.flow.present = previous;
+                self.take_back(mark, false);
+                offered
+            } else {
+                Type::Unknown
+            });
+        }
+        settled
+    }
+
+    /// TYPE-5, GEN-2: the type of the construction `ty` once each retained
+    /// field says what it offers. `None` while one waits.
+    fn settled_construction(
+        &mut self,
+        ty: &Type,
+        (fields, contextual): (&mut [hir::Argument], &mut [hir::ContextualArgument]),
+        structure: &crate::types::StructType,
+    ) -> Option<Type> {
+        let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        self.settle_offers(contextual, fields, place, (false, Takes::Fields))
+            .then(|| self.infer_settled_fields(ty.clone(), (fields, contextual)))?
     }
 
     /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
@@ -3193,56 +3259,55 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
         let mut evidence = Vec::new();
-        let mut inputs = Vec::new();
-        let mut partial: Vec<&[usize]> = Vec::new();
+        let mut inputs: Vec<(Type, Type, &[usize])> = Vec::new();
         for (slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
             if let Some(source) = replay {
-                let from = inputs.len();
-                if waiting_for_input(self, value) {
-                    return false;
+                let partial = source.partial.as_slice();
+                match &source.offers {
+                    None => return false,
+                    Some(ty) if whole(ty) => {
+                        inputs.push((parameter.ty.clone(), ty.clone(), partial))
+                    }
+                    // Its parts can still say what the whole does not.
+                    Some(_) => {
+                        let mut parts = Vec::new();
+                        let program = self.env.program;
+                        contextual_inputs(program, signature, &parameter.ty, value, &mut parts);
+                        inputs.extend(parts.into_iter().map(|(pattern, part)| {
+                            (pattern, self.contextual_input_type(part), partial)
+                        }));
+                    }
                 }
-                contextual_inputs(
-                    self.env.program,
-                    signature,
-                    &parameter.ty,
-                    value,
-                    &mut inputs,
-                );
-                partial.extend(inputs[from..].iter().map(|_| source.partial.as_slice()));
             } else {
                 if self.category(value) == ValueCategory::Unsettled || !whole(&value.ty) {
                     return false;
                 }
-                inputs.push((parameter.ty.clone(), value));
-                partial.push(&[]);
+                let ty = self.inferred_from(listed, value, Takes::Parameters);
+                inputs.push((parameter.ty.clone(), ty, &[]));
             }
         }
-        for ((pattern, value), partial) in inputs.into_iter().zip(partial) {
-            let widenable = bare_parameter(&pattern, &signature.generics).filter(|&index| {
+        for (pattern, actual, partial) in &inputs {
+            let actual = actual.clone();
+            let widenable = bare_parameter(pattern, &signature.generics).filter(|&index| {
                 inferred_here[index]
                     && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
             });
-            let tuple = has_tuple_equation(&pattern, &signature.generics);
+            let tuple = has_tuple_equation(pattern, &signature.generics);
             if !tuple
                 && widenable.is_none()
                 && !signature
                     .generics
                     .iter()
                     .zip(found.iter())
-                    .any(|(generic, value)| value.is_none() && mentions(&pattern, &[generic.at]))
+                    .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
             {
                 continue;
             }
-            let actual = if whole(&value.ty) {
-                self.inferred_from(listed, value, Takes::Parameters)
-            } else {
-                self.contextual_input_type(value)
-            };
-            let actual = without_packs(&pattern, actual, &signature.generics, partial);
-            let actual = self.inference_input(&pattern, &actual, &signature.generics, found, None);
+            let actual = without_packs(pattern, actual, &signature.generics, partial);
+            let actual = self.inference_input(pattern, &actual, &signature.generics, found, None);
             // GEN-2: a later abstract parent can widen a bare
             // parameter inferred from an earlier argument.
             if let Some(index) = widenable {
@@ -3253,14 +3318,14 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            infer_complete(&pattern, actual, &signature.generics, found);
+            infer_complete(pattern, actual, &signature.generics, found);
             if tuple {
                 evidence.push((pattern, actual.clone()));
             }
         }
         let inputs: Vec<_> = evidence
             .iter()
-            .map(|(pattern, actual)| (pattern, actual))
+            .map(|(pattern, actual): &(&Type, Type)| (*pattern, actual))
             .collect();
         revisit_tuple_inputs(&inputs, &signature.generics, found, infer_complete);
         true

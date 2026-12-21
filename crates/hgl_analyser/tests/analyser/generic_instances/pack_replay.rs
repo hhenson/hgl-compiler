@@ -1052,8 +1052,10 @@ fn a_placed_argument_is_read_in_its_settled_type() {
             &[],
         ),
         ("1.5", "[[chosen]]", "[[chosen], [1]]", &[]),
-        // GEN-2: the first tuple decides the pack, and is read on its own.
+        // GEN-2, EXPR-9: a list of two types decides nothing, and takes the
+        // type the next tuple gives the pack.
         ("1.5", "[[chosen], [1]]", "[[1]]", &[MISMATCH]),
+        ("1.5", "[[chosen], [1]]", "[[1.5]]", &[]),
     ] {
         let call = format!("f((1, {first}), (1, {second}))");
         let fields = constructed(&format!("a: (1, {first}), b: (1, {second})"));
@@ -1083,6 +1085,110 @@ fn a_placed_branch_is_held_to_the_requirement() {
     ] {
         let call = format!("f((1, {first}), (1, {second}))");
         check_both_codes(function, &[("1", &call, &["constraint/requires.unmet"])]);
+    }
+}
+
+/// EXPR-9, TYPE-5, GEN-3: so is a constructor that holds the tuple.
+#[test]
+fn a_placed_constructor_is_read_in_its_settled_type() {
+    const BOX: &str = "struct Box<V> { val: V }\n";
+    let function =
+        format!("{BOX}const fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>>) -> bool => true");
+    let fields = format!("{BOX}struct S<...Ps> {{ a: tuple<...Ps>\n b: Box<tuple<...Ps>> }}");
+    let held = function.replace(
+        "=> true",
+        "requires each A in types(Ps) { A == str } => true",
+    );
+    const UNMET: &str = "constraint/requires.unmet";
+    for (entry, codes, required) in [
+        ("if true { [1, true] }", &[MISMATCH][..], MISMATCH),
+        ("[1, true]", &[MISMATCH], MISMATCH),
+        (
+            "if true { if true { [1] } else { [true] } }",
+            &[MISMATCH],
+            MISMATCH,
+        ),
+        ("if true { if true { [1] } else { [2] } }", &[], UNMET),
+        ("[1]", &[], UNMET),
+        ("[]", &[], UNMET),
+    ] {
+        for value in [
+            format!("Box(val: (1, {entry}))"),
+            format!("{{ Box(val: (1, {entry})) }}"),
+        ] {
+            let call = format!("f((1, [chosen]), {value})");
+            let built = constructed(&format!("a: (1, [chosen]), b: {value}"));
+            check_both_codes(&function, &[("1", &call, codes)]);
+            check_both_codes(&fields, &[("1", &built, codes)]);
+            check_both_codes(&held, &[("1", &call, &[required])]);
+        }
+    }
+}
+
+/// CTRL-10, CTRL-13, GEN-2b: a conditional whose branches settle late decides
+/// the pack with their type, alone or before another tuple.
+#[test]
+fn a_late_conditional_decides_the_pack() {
+    for (chosen, entry, next, codes) in [
+        (
+            "1",
+            "if true { [chosen] } else { [chosen] }",
+            "[1]",
+            &[][..],
+        ),
+        ("1.5", "if true { [chosen] } else { [chosen] }", "[1]", &[]),
+        ("1.5", "if true { [chosen] } else { [1.5] }", "[1]", &[]),
+        ("1.5", "if true { [1.5] } else { [chosen] }", "[1]", &[]),
+        ("1.5", "if true { [chosen] } else { [1] }", "[1]", &[]),
+        ("1.5", "if true { [chosen] } else { null }", "[1]", &[]),
+        ("1.5", "if true { null } else { [chosen] }", "null", &[]),
+        (
+            "1.5",
+            "{ if true { if true { [chosen] } else { [chosen] } } else { [chosen] } }",
+            "[1]",
+            &[],
+        ),
+        (
+            "1",
+            "if true { (chosen, 1) } else { (chosen, 1) }",
+            "(1, 1)",
+            &[],
+        ),
+        (
+            "1",
+            "if true { [chosen] } else { [chosen] }",
+            "[true]",
+            &[MISMATCH],
+        ),
+    ] {
+        let alone = format!("f((1, {entry}))");
+        check_both_codes(ONE_TUPLE, &[(chosen, &alone, &[])]);
+        let call = format!("f((1, {entry}), (1, {next}))");
+        let fields = constructed(&format!("a: (1, {entry}), b: (1, {next})"));
+        check_both_codes(TWO_TUPLES, &[(chosen, &call, codes)]);
+        check_both_codes(TWO_FIELDS, &[(chosen, &fields, codes)]);
+    }
+    let branches = "f((1, if true { [chosen] } else { [true] }))";
+    check_both_codes(ONE_TUPLE, &[("1", branches, &[MISMATCH])]);
+}
+
+/// GEN-2b, TYPE-5, EXPR-5: the construction then has that type where it is
+/// used.
+#[test]
+fn a_late_conditional_field_gives_the_construction_its_type() {
+    let declaration = "struct S<...Ps> { a: tuple<...Ps> }";
+    for entry in [
+        "if true { [chosen] } else { [chosen] }",
+        "if true { [chosen] } else { [1] }",
+        "{ if true { [chosen] } else { [chosen] } }",
+        "if true { if true { [chosen] } else { [1] } } else { [chosen] }",
+        "if true { [chosen, 1] } else { [1, chosen] }",
+        "[chosen]",
+    ] {
+        for (ty, codes) in [("list<str>", &[MISMATCH][..]), ("list<i64>", &[])] {
+            let used = format!("{{ let s = S(a: (1, {entry}))\n let used: {ty} = s.a[1]\n true }}");
+            check_both_codes(declaration, &[("1", &used, codes)]);
+        }
     }
 }
 

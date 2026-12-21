@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::{Given, Place};
 use super::dependent_packs::{PackTypes, reflected_bounds};
-use super::fit::{not_null, nullable, whole};
+use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
 use super::inference::{
     expanded_pack, has_tuple_equation, infer, infer_complete, revisit_tuple_inputs,
     tuple_pack_bindings, tuple_pack_cardinality, type_pack,
@@ -1378,15 +1378,6 @@ impl PartialGiven<'_> {
     /// its graph values settle, says of the pack at `index`: the types it has
     /// now, nothing where even its width is to come. `None` for no such tuple.
     fn deciding_tuple(&self, index: usize) -> Option<Option<TypePackArgument>> {
-        let (_, (pattern, actual)) = self.deciding_evidence(index)?;
-        let mut found = vec![None; self.generics.len()];
-        infer(pattern, actual, self.generics, &mut found);
-        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
-        Some(captured.into_iter().find(|pack| pack.parameter == index))
-    }
-
-    /// The equation of that tuple, and the slot it is given to.
-    fn deciding_evidence(&self, index: usize) -> Option<(usize, &(Type, Type))> {
         let at = self.generics[index].at;
         let supplies = |slot: usize| {
             self.assigned
@@ -1394,35 +1385,15 @@ impl PartialGiven<'_> {
                 .filter(|entry| entry.slot == Some(slot))
                 .all(|entry| !never_supplies(&entry.value, self.patterns[slot], self.generics, at))
         };
-        let slots = self.evidence_slots.iter().copied();
-        slots
-            .zip(self.evidence)
-            .find(|(slot, (pattern, _))| mentions(pattern, &[at]) && supplies(*slot))
-    }
-
-    /// GEN-2, GEN-7, EXPR-5: the slots of a `pending` pack, and whether each
-    /// decides it, as a value does where no tuple does. One that decides it is
-    /// read on its own, and the others take a type from it.
-    fn pending_slots(&self, pending: &HashSet<Location>) -> Vec<(usize, bool)> {
-        let mut slots = Vec::new();
-        for (index, generic) in self.generics.iter().enumerate() {
-            if !is_pack(generic) || !pending.contains(&generic.at) {
-                continue;
-            }
-            let decides = self.deciding_evidence(index).map(|(slot, _)| slot);
-            slots.extend(
-                (0..self.slots.len())
-                    .filter(|&slot| mentions(self.patterns[slot], &[generic.at]))
-                    .map(|slot| {
-                        let own = match decides {
-                            Some(decides) => slot == decides,
-                            None => self.slots[slot].type_pack == Some(index),
-                        };
-                        (slot, own)
-                    }),
-            );
-        }
-        slots
+        let ((pattern, actual), _) = self
+            .evidence
+            .iter()
+            .zip(self.evidence_slots)
+            .find(|((pattern, _), slot)| mentions(pattern, &[at]) && supplies(**slot))?;
+        let mut found = vec![None; self.generics.len()];
+        infer(pattern, actual, self.generics, &mut found);
+        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
+        Some(captured.into_iter().find(|pack| pack.parameter == index))
     }
 }
 
@@ -1881,15 +1852,14 @@ impl Typer<'_> {
     /// GEN-2b, GEN-10, FN-8: gives each partial pack the types of the values
     /// that share it, where those are whole, and tells which packs are left
     /// with a type that nothing will give. The second answer is of those whose
-    /// width is still to come, which are then `late` and without an entry, and
-    /// the third of [`PartialGiven::pending_slots`].
+    /// width is still to come, which are then `late` and without an entry.
     pub(super) fn settle_partial_packs(
         &mut self,
         given: &PartialGiven<'_>,
         packs: &mut Vec<TypePackArgument>,
         late: &mut HashSet<Location>,
         pending: &mut HashSet<Location>,
-    ) -> (Vec<Location>, Vec<usize>, Vec<(usize, bool)>) {
+    ) -> (Vec<Location>, Vec<usize>) {
         let mut open = Vec::new();
         let mut undecided = Vec::new();
         for pack in packs.iter_mut() {
@@ -1934,7 +1904,7 @@ impl Typer<'_> {
         }
         packs.retain(|pack| !undecided.contains(&pack.parameter));
         open.extend(uncaptured_packs(given, (late, pending)));
-        (open, undecided, given.pending_slots(pending))
+        (open, undecided)
     }
 
     /// GEN-2b, EXPR-8, EXPR-9: fits a settled value to a type found only
@@ -2258,10 +2228,26 @@ impl Typer<'_> {
     /// Keep the HIR untouched until the final contextual read.
     pub(super) fn contextual_input_type(&self, value: &Expr) -> Type {
         if whole(&value.ty) {
-            return value.ty.clone();
+            return if self.conflicting(value) {
+                Type::Unknown
+            } else {
+                value.ty.clone()
+            };
         }
         let part = |entry: &Expr| self.contextual_input_type(entry);
         match &value.kind {
+            // CTRL-10: one branch gives a `null` beside it its type.
+            ExprKind::If {
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => match (part(then), part(otherwise)) {
+                (ty, _) if gives_null(otherwise) => nullable(ty),
+                (_, ty) if gives_null(then) => nullable(ty),
+                (first, second) if !whole(&first) || !whole(&second) => Type::Unknown,
+                (first, second) if self.admits(&second, &first) => second,
+                (first, _) => first,
+            },
             ExprKind::Block {
                 value: Some(tail), ..
             } => part(tail),
@@ -2282,7 +2268,7 @@ impl Typer<'_> {
                 )
                 .unwrap_or_else(|| value.ty.clone()),
             ExprKind::Sequence(entries) => {
-                let element = Box::new(self.contextual_element(entries.iter()));
+                let element = Box::new(self.contextual_element(entries.iter(), true));
                 match &value.ty {
                     Type::Set(_) => Type::Set(element),
                     Type::List { size, .. } => Type::List {
@@ -2293,15 +2279,45 @@ impl Typer<'_> {
                 }
             }
             ExprKind::Pairs(entries) => Type::Dict {
-                key: Box::new(self.contextual_element(entries.iter().map(|(key, _)| key))),
-                value: Box::new(self.contextual_element(entries.iter().map(|(_, value)| value))),
+                key: Box::new(self.contextual_element(entries.iter().map(|(key, _)| key), false)),
+                value: Box::new(
+                    self.contextual_element(entries.iter().map(|(_, value)| value), false),
+                ),
             },
             _ => value.ty.clone(),
         }
     }
 
-    /// EXPR-9: only whole entries decide a collection's element type.
-    fn contextual_element<'e>(&self, entries: impl Iterator<Item = &'e Expr>) -> Type {
+    /// EXPR-9: whether a list or a set written out holds entries of two
+    /// types. It took the first one's as it settled, and has none to offer.
+    fn conflicting(&self, value: &Expr) -> bool {
+        match (&value.kind, &value.ty) {
+            (
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+                _,
+            ) => self.conflicting(tail),
+            (ExprKind::Tuple(entries), _) => entries.iter().any(|entry| self.conflicting(entry)),
+            (ExprKind::Sequence(entries), Type::List { element, .. } | Type::Set(element)) => {
+                entries.iter().any(|entry| {
+                    let widens = is_integer_literal(entry) && accepts_float(element);
+                    !widens && whole(&entry.ty) && !self.admits(element, &entry.ty)
+                        || self.conflicting(entry)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// EXPR-9: only whole entries decide a collection's element type. Those of
+    /// a list or a set, of `one_type`, decide none where they are of two; a
+    /// dictionary's first value does, and is the place of the others.
+    fn contextual_element<'e>(
+        &self,
+        entries: impl Iterator<Item = &'e Expr>,
+        one_type: bool,
+    ) -> Type {
         let mut known = Vec::new();
         let mut nullable = false;
         for entry in entries {
@@ -2311,11 +2327,18 @@ impl Typer<'_> {
             } else {
                 let ty = self.contextual_input_type(tail);
                 if whole(&ty) {
-                    known.push(ty);
+                    known.push((ty, is_integer_literal(tail)));
                 }
             }
         }
-        super::lifting::settled_element(&known.iter().collect::<Vec<_>>(), nullable)
+        let types: Vec<_> = known.iter().map(|(ty, _)| ty).collect();
+        super::lifting::settled_element(&types, nullable)
+            .filter(|element| {
+                !one_type
+                    || known.iter().all(|(ty, literal)| {
+                        self.admits(element, ty) || *literal && accepts_float(element)
+                    })
+            })
             .unwrap_or(Type::Unknown)
     }
 
@@ -2335,7 +2358,7 @@ pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
 }
 
 /// GEN-7: the same for the graph leaves alone.
-fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
+pub(super) fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
     waiting(typer, value, false)
 }
 
