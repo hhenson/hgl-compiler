@@ -2,8 +2,8 @@
 //! dependent constants and callbacks once their places settle.
 
 use super::{
-    Argument, Checked, ConstantValue, NONE, body, first_call, instance_called_by, late,
-    late_pack_call, late_written_call,
+    Argument, Body, Callee, Checked, ConstantValue, Expr, ExprKind, NONE, body, first_call,
+    instance_called_by, late, late_pack_call, late_written_call, module, walk_statements,
 };
 
 /// GEN-2b, TYPE-5: each nested constructor received a provisional
@@ -233,4 +233,203 @@ fn settled_pack_uses_independent_parts_of_written_constants() {
         "f((chosen,), [], x: (1, 2))",
     );
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// The same call where every type is known at the first reading.
+fn early_pack_call(declaration: &str, chosen: &str, call: &str) -> Checked {
+    module(&format!(
+        "{declaration}\n\
+         const fn run_it() -> bool {{\n\
+             let chosen = {chosen}\n\
+             return {call}\n\
+         }}\n"
+    ))
+}
+
+/// The codes a call reports, read at once and in a graph instance.
+fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
+    [early_pack_call, late_pack_call].map(|check| {
+        let checked = check(declaration, chosen, call);
+        let codes = checked.findings.iter().map(|finding| finding.code.clone());
+        codes.collect()
+    })
+}
+
+/// The types the first call of a body gives its packs.
+fn pack_types(body: &Body) -> Vec<Vec<String>> {
+    let mut found = None;
+    walk_statements(&body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call {
+            callee: Callee::Function { type_packs, .. },
+            ..
+        } = &value.kind
+            && !type_packs.is_empty()
+        {
+            found.get_or_insert_with(|| {
+                type_packs
+                    .iter()
+                    .map(|pack| pack.types.iter().map(ToString::to_string).collect())
+                    .collect()
+            });
+        }
+    });
+    found.expect("the body calls a function with a pack")
+}
+
+/// Both readings accept the call and give the pack these whole types.
+fn check_pack_types(declaration: &str, chosen: &str, call: &str, expected: &[&str]) {
+    let early = early_pack_call(declaration, chosen, call);
+    assert_eq!(early.summary(), NONE, "{call}\n{}", early.report);
+    assert_eq!(pack_types(body(&early, "run_it")), [expected], "{call}");
+    let late = late_pack_call(declaration, chosen, call);
+    assert_eq!(late.summary(), NONE, "{call}\n{}", late.report);
+    let instance = instance_called_by(&late, body(&late, "run_it"));
+    let types = pack_types(&instance);
+    assert_eq!(types.len(), 1, "{call}: {types:?}");
+    assert_eq!(types[0].len(), expected.len(), "{call}: {types:?}");
+    assert!(
+        types[0].iter().all(|ty| !ty.contains('_')),
+        "{call}: {types:?}"
+    );
+}
+
+const ONE_TUPLE: &str = "const fn f<...Ps>(a: tuple<...Ps>) -> bool => true";
+const TWO_TUPLES: &str = "const fn f<...Ps>(a: tuple<...Ps>, b: tuple<...Ps>) -> bool => true";
+const TUPLE_AND_VALUES: &str = "const fn f<...Ps>(a: tuple<...Ps>, xs: ...Ps) -> bool => true";
+const TUPLE_AND_CALLBACK: &str =
+    "const fn f<...Ps>(a: tuple<...Ps>, cb: const fn(tuple<...Ps>) -> bool) -> bool => cb(a)";
+
+/// GEN-2b (item 4), TYPE-7, TYPE-14, EXPR-9, ERR-2: an entry nothing
+/// gives a type rejects beside a typed one (#2076). That is the one
+/// report, before a `requires` over the open pack (GEN-3, ERR-9).
+#[test]
+fn partial_pack_reports_the_entry_that_lacks_context() {
+    let required = "const fn f<...Ps>(a: tuple<...Ps>) -> bool requires each T in types(Ps) { T == str } => true";
+    for (declaration, entry, code) in [
+        (required, "null", "type/null.context_type"),
+        (required, "[]", "type/sequence.context_type"),
+        (required, "[null]", "type/sequence.context_type"),
+        (required, ".bad", "type/enum.context_type"),
+        (required, "ok(1)", "type/result.context_type"),
+        (required, "(null, 2)", "type/null.context_type"),
+        (ONE_TUPLE, "null", "type/null.context_type"),
+        (
+            "const fn f<...Ps>(a: tuple<...Ps>?) -> bool => true",
+            "null",
+            "type/null.context_type",
+        ),
+        (
+            "const fn f<U, ...Ps>(a: tuple<U, ...Ps>) -> bool requires U == str => true",
+            "[]",
+            "type/sequence.context_type",
+        ),
+    ] {
+        let call = format!("f((chosen, {entry}))");
+        for codes in both_codes(declaration, "1", &call) {
+            assert_eq!(codes, [code], "{declaration}\n{call}");
+        }
+    }
+}
+
+/// CTRL-1, CTRL-10: so in the tail of a block and the sides of an `if`,
+/// which a graph instance does not read again.
+#[test]
+fn partial_pack_reports_an_entry_inside_a_block_or_an_if() {
+    for (call, codes) in [
+        ("f((chosen, { let k = 1\n null }))", 1),
+        ("f((chosen, if true { null } else { null }))", 2),
+        ("f(if true { (chosen, null) } else { (2, 3) })", 1),
+    ] {
+        for found in both_codes(ONE_TUPLE, "1", call) {
+            assert_eq!(found, vec!["type/null.context_type"; codes], "{call}");
+        }
+    }
+}
+
+/// TYPE-5: a constructor's field that captures a pack does the same.
+#[test]
+fn partial_pack_reports_an_entry_of_a_constructor_field() {
+    let checked = module(
+        "struct S<...Ps> { a: tuple<...Ps> }\nconst fn probe() -> bool {\n    let s = S(a: (1, null))\n    return true\n}\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:22 type/null.context_type TYPE-14"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2b (item 4): parts of two arguments do not combine.
+#[test]
+fn partial_packs_of_two_tuples_do_not_combine() {
+    for codes in both_codes(TWO_TUPLES, "1", "f((null, 1), (chosen, null))") {
+        assert_eq!(codes, ["type/null.context_type", "type/null.context_type"]);
+    }
+}
+
+/// GEN-2b (item 4), GEN-12: a later whole tuple decides the pack, its
+/// width included, and the earlier one is held to it.
+#[test]
+fn partial_pack_is_decided_by_a_later_whole_tuple() {
+    check_pack_types(
+        &format!("enum Side {{ buy, sell }}\n{TWO_TUPLES}"),
+        "1",
+        "f((chosen, .buy), (chosen, Side.sell))",
+        &["i64", "Side"],
+    );
+    for (chosen, call) in [
+        ("1", "f((chosen, null), (1, 2))"),
+        ("(1, 2)", "f((null, 1), chosen)"),
+        ("(1, 2, 3)", "f((null, 1), chosen)"),
+    ] {
+        for codes in both_codes(TWO_TUPLES, chosen, call) {
+            assert_eq!(codes, ["type/type.mismatch"], "{chosen}\n{call}");
+        }
+    }
+}
+
+/// GEN-10, FN-8: values that share the pack decide it where the tuple
+/// is not whole.
+#[test]
+fn partial_pack_is_decided_by_the_values_that_share_it() {
+    check_pack_types(
+        &format!("enum Side {{ buy, sell }}\n{TUPLE_AND_VALUES}"),
+        "1",
+        "f((1, .buy), chosen, Side.sell)",
+        &["i64", "Side"],
+    );
+    check_pack_types(
+        TUPLE_AND_VALUES,
+        "1",
+        "f((chosen, []), 1, [2])",
+        &["i64", "list<i64>"],
+    );
+    for codes in both_codes(TUPLE_AND_VALUES, "1", "f((chosen, null), 1, 2)") {
+        assert_eq!(codes, ["type/type.mismatch"]);
+    }
+}
+
+/// GEN-2, FN-17: a callback's written input is whole, and decides the
+/// pack beside a partial tuple or with no tuple at all.
+#[test]
+fn partial_pack_is_decided_by_a_callback_input() {
+    check_pack_types(
+        TUPLE_AND_CALLBACK,
+        "1",
+        "f((chosen, null), fn(t: tuple<i64, i64?>) => true)",
+        &["i64", "i64?"],
+    );
+    for codes in both_codes(
+        TUPLE_AND_CALLBACK,
+        "1",
+        "f((1, null), fn(t: tuple<i64, i64>) => true)",
+    ) {
+        assert_eq!(codes, ["type/type.mismatch"]);
+    }
+    let named = module(
+        "const fn whole(t: tuple<i64, i64?>) -> bool => true\nconst fn f<...Ps>(cb: const fn(tuple<...Ps>) -> bool) -> bool => true\nconst fn probe() -> bool => f(whole)\n",
+    );
+    assert_eq!(named.summary(), NONE, "{}", named.report);
+    assert_eq!(pack_types(body(&named, "probe")), [["i64", "i64?"]]);
 }

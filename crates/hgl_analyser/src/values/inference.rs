@@ -17,7 +17,9 @@ use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
-use super::shared_packs::{Reflections, SharedPack};
+use super::shared_packs::{
+    OpenPacks, PartialGiven, Reflections, SharedPack, open_callback_inputs, open_pack, reopen,
+};
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
 pub(super) use crate::declared::mentions;
@@ -75,9 +77,10 @@ impl<'a> Typer<'a> {
             .zip(found.iter())
             .map(|(generic, value)| (generic.at, value.as_ref().unwrap_or(&unknown)))
             .collect();
-        let Type::Function(template) = substitute_within(pattern, &map) else {
+        let Type::Function(mut template) = substitute_within(pattern, &map) else {
             return None;
         };
+        open_callback_inputs(pattern, generics, found, &mut template);
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let fn_node = node.ungrouped();
@@ -1443,6 +1446,9 @@ impl<'a> Typer<'a> {
             ));
         }
         let mut late = std::collections::HashSet::new();
+        // GEN-2b, GEN-7: packs a graph value that has yet to settle can
+        // still decide. One left open by settled inputs alone stays open.
+        let mut pending = std::collections::HashSet::new();
         let mut tuple_evidence = Vec::new();
         // The parameter each tuple equation came from, in `tuple_evidence`'s order.
         let mut tuple_slots: Vec<usize> = Vec::new();
@@ -1538,9 +1544,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .zip(&found)
                 .filter(|(generic, found)| {
-                    matches!(generic.kind, GenericKind::Pack { .. })
-                        && matches!(found, Some(Argument::Type(Type::Tuple(types)))
-                            if !types.iter().all(whole))
+                    matches!(generic.kind, GenericKind::Pack { .. }) && open_pack(found)
                 })
                 .map(|(generic, _)| generic.at)
                 .collect();
@@ -1595,6 +1599,7 @@ impl<'a> Typer<'a> {
                 {
                     return;
                 }
+                pending.extend(this.pending_packs(value, pattern, generics));
                 let before: Vec<bool> = found.iter().map(Option::is_some).collect();
                 infer(pattern, actual, generics, found);
                 for (index, was) in before.into_iter().enumerate() {
@@ -1701,6 +1706,14 @@ impl<'a> Typer<'a> {
                 unfitted[position] = by_place;
             }
         }
+        // GEN-2b, item 4: a tuple whose type is not whole decides no pack.
+        reopen(
+            (generics, patterns),
+            &tuple_evidence,
+            &by_argument,
+            (&late, &pending),
+            &mut found,
+        );
         self.signal_fields(signal_fields);
         self.infer_written_values(places, &assigned, &late, &mut found);
         // FN-17: a later ordinary argument can supply a callback's
@@ -1994,6 +2007,21 @@ impl<'a> Typer<'a> {
                 .filter_map(|position| Some((position, values[position].clone()?)))
                 .collect()
         };
+        // Where the call's sources disagree, that is the report (ERR-9).
+        let open_packs = if self.results.diagnostics.len() == before_packs {
+            let given = PartialGiven {
+                generics,
+                slots,
+                patterns,
+                assigned: &assigned,
+                values: &values,
+                named: written_pack.map(|(parameter, _)| parameter),
+                takes,
+            };
+            self.settle_partial_packs(&given, &mut type_packs, &late, &mut pending)
+        } else {
+            OpenPacks::default()
+        };
         let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.
         let unresolved = Argument::Type(Type::Unknown);
@@ -2026,9 +2054,10 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let from_tuple = late.contains(&generic.at)
-                    || type_packs
-                        .iter()
-                        .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
+                    || !open_packs.settled.contains(&generic.at)
+                        && type_packs
+                            .iter()
+                            .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
                 let from_values =
                     value_pack != Some(index) && supplies_pack(slots, &assigned, index);
                 if from_tuple || from_values {
@@ -2206,10 +2235,14 @@ impl<'a> Typer<'a> {
                 // have no reading of their own. An unwritten type pack
                 // learns each argument's type separately (GEN-8). A
                 // captured or reflected eval input stays a trace while
-                // its cells' type is settled (TST-5).
+                // its cells' type is settled (TST-5). A tuple with an
+                // entry nothing gives a type leaves its pack open: read
+                // so, the entry reports what it lacks (GEN-2b, item 4).
                 let unfound_type = match slot.type_pack {
                     Some(_) => written_type.is_none(),
-                    None => mentions(patterns[index], &unfound),
+                    None => [&unfound, &open_packs.settled, &open_packs.lone]
+                        .iter()
+                        .any(|packs| mentions(pattern, packs)),
                 };
                 let placeless = *settled
                     && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))

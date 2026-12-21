@@ -3,22 +3,34 @@
 //! or that callbacks share with other callbacks or positional and named values.
 //! Part of the typing pass ([`super`]).
 //!
+//! A tuple that captures its pack only in part, as `(1, null)` does,
+//! decides nothing (GEN-2b, item 4): the end of this file finds what else
+//! does, and which packs are left with no source.
+//!
 //! The first source in declared parameter order binds the pack whole, and
 //! each later one is held to it (GEN-2, FN-17). A source the call wrote
 //! before any of them, a written pack or a result place, comes first.
 
+use std::collections::HashSet;
+
 use hgl_diagnostics::{Category, Location};
 
-use super::arguments::{Assigned, Slot};
+use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::{Given, Place};
 use super::dependent_packs::reflected_bounds;
 use super::fit::whole;
-use super::inference::{has_tuple_equation, tuple_pack_cardinality, type_pack};
+use super::inference::{
+    has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_cardinality, type_pack,
+};
+use super::lifting::{contextual_type_is_pending, fill_type};
+use super::operands::takes_its_type;
 use super::{SourceUse, Typer};
 use crate::declared::mentions;
-use crate::hir::{Expr, PackKey, TypePackArgument};
+use crate::hir::{Expr, ExprKind, PackKey, TypePackArgument, Value, ValueCategory};
 use crate::program::Role;
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::types::{
+    Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature, Type,
+};
 use crate::{codes, error};
 
 /// What a call gave one pack, as the parameters and arguments say it.
@@ -1334,4 +1346,279 @@ pub(super) enum PackConflict {
     Candidate,
     /// A tuple and a callback disagree at this argument.
     Tuple(Location, String),
+}
+
+/// A call's arguments and the places they are given to.
+pub(super) struct PartialGiven<'a> {
+    /// The generic parameters of the callee.
+    pub(super) generics: &'a [GenericParameter],
+    /// Each place, and the type it is declared with.
+    pub(super) slots: &'a [Slot<'a>],
+    pub(super) patterns: &'a [&'a Type],
+    /// The arguments, and the reading each has so far.
+    pub(super) assigned: &'a [Assigned],
+    pub(super) values: &'a [Option<Expr>],
+    /// The pack whose types the call writes, which nothing else decides.
+    pub(super) named: Option<usize>,
+    /// Whether a callable or a constructor takes them.
+    pub(super) takes: Takes,
+}
+
+/// The packs left with a type unknown that no argument will give.
+#[derive(Default)]
+pub(super) struct OpenPacks {
+    /// Every argument that names one has settled.
+    pub(super) settled: Vec<Location>,
+    /// One argument alone names it, and a graph value in that one has yet
+    /// to settle.
+    pub(super) lone: Vec<Location>,
+}
+
+/// What the values given to a pack say of its types.
+enum PackValues {
+    /// Every value has a whole type of its own.
+    Whole(Vec<Type>),
+    /// A graph value has yet to settle.
+    Pending,
+    /// A value has no type of its own, or none is given.
+    Open,
+}
+
+/// A pack bound to a tuple that left one of its types unknown.
+pub(super) fn open_pack(found: &Option<Argument>) -> bool {
+    matches!(found, Some(Argument::Type(Type::Tuple(types))) if !types.iter().all(whole))
+}
+
+fn is_pack(generic: &GenericParameter) -> bool {
+    matches!(generic.kind, GenericKind::Pack { .. })
+}
+
+/// GEN-2b, item 4: takes back what a partial tuple said of a pack, so that
+/// a later whole input decides it. Where there is none, the caller reads
+/// the evidence again for the width alone. A pack that callbacks reflect
+/// is settled with them, in order (GEN-17), and one that a graph value may
+/// still complete is left to the instance (GEN-7).
+pub(super) fn reopen(
+    (generics, patterns): (&[GenericParameter], &[&Type]),
+    evidence: &[(Type, Type)],
+    by_argument: &[bool],
+    (late, pending): (&HashSet<Location>, &HashSet<Location>),
+    found: &mut [Option<Argument>],
+) {
+    let mut reopened = false;
+    for (index, generic) in generics.iter().enumerate() {
+        let reflected = patterns.iter().any(|pattern| {
+            matches!(pattern, Type::Function(template)
+                if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+        });
+        if by_argument[index]
+            && !reflected
+            && !pending.contains(&generic.at)
+            && open_pack(&found[index])
+        {
+            found[index] = None;
+            reopened = true;
+        }
+    }
+    if !reopened {
+        return;
+    }
+    let late: Vec<_> = late.iter().copied().collect();
+    let inputs: Vec<_> = evidence
+        .iter()
+        .filter(|(pattern, _)| !mentions(pattern, &late))
+        .map(|(pattern, actual)| (pattern, actual))
+        .collect();
+    revisit_tuple_inputs(&inputs, generics, found, infer_complete);
+}
+
+/// GEN-10: a pack nothing has decided has no width either. A tuple of it is
+/// no tuple of one unknown type, so a callback's place in `template` is left
+/// open and the callback's own written input says what the pack is (GEN-2).
+pub(super) fn open_callback_inputs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+    template: &mut FunctionType,
+) {
+    let Type::Function(declared) = pattern else {
+        return;
+    };
+    let open: Vec<_> = generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, value)| is_pack(generic) && value.is_none())
+        .map(|(generic, _)| generic.at)
+        .collect();
+    for (input, place) in template.parameters.iter_mut().zip(&declared.parameters) {
+        if let FunctionParameter::Fixed { ty, .. } = input
+            && mentions(place.ty(), &open)
+        {
+            *ty = Type::Unknown;
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// GEN-7: the packs `pattern` names, where a graph value in `value` has
+    /// yet to settle and can still give them a type.
+    pub(super) fn pending_packs(
+        &self,
+        value: &Expr,
+        pattern: &Type,
+        generics: &[crate::types::GenericParameter],
+    ) -> Vec<Location> {
+        if !self.modes.graph || self.modes.hook.is_some() || whole(&value.ty) {
+            return Vec::new();
+        }
+        if self.category(value) != ValueCategory::Unsettled && !waiting_for_input(self, value) {
+            return Vec::new();
+        }
+        generics
+            .iter()
+            .filter(|generic| is_pack(generic) && mentions(pattern, &[generic.at]))
+            .map(|generic| generic.at)
+            .collect()
+    }
+
+    /// GEN-2b, GEN-10, FN-8: gives each partial pack the types of the values
+    /// that share it, where those are whole, and tells which packs are left
+    /// with no source at all.
+    pub(super) fn settle_partial_packs(
+        &mut self,
+        given: &PartialGiven<'_>,
+        packs: &mut [TypePackArgument],
+        late: &HashSet<Location>,
+        pending: &mut HashSet<Location>,
+    ) -> OpenPacks {
+        let mut open = OpenPacks::default();
+        for pack in packs {
+            let at = given.generics[pack.parameter].at;
+            if pack.types.iter().all(whole)
+                || pack.reflected.is_some()
+                || pack.forwarded_from.is_some()
+                || late.contains(&at)
+                || given.named == Some(pack.parameter)
+            {
+                continue;
+            }
+            if !pending.contains(&at) {
+                match self.types_from_values(given, pack) {
+                    PackValues::Whole(types) => pack.types = types,
+                    PackValues::Open => open.settled.push(at),
+                    PackValues::Pending => {
+                        pending.insert(at);
+                    }
+                }
+                continue;
+            }
+            // GEN-2b, item 4: what a tuple that is not whole says is no
+            // place for another argument. Only its width is kept.
+            pack.types.fill(Type::Unknown);
+            let sources = given
+                .assigned
+                .iter()
+                .filter_map(|entry| entry.slot)
+                .filter(|&slot| {
+                    given.slots[slot].type_pack == Some(pack.parameter)
+                        || mentions(given.patterns[slot], &[at])
+                });
+            if sources.count() == 1 {
+                open.lone.push(at);
+            }
+        }
+        open
+    }
+
+    /// GEN-10, FN-8: the types the values given to `pack` have on their
+    /// own. Each is read with nothing expected of it, and that reading is
+    /// taken back.
+    fn types_from_values(
+        &mut self,
+        given: &PartialGiven<'_>,
+        pack: &TypePackArgument,
+    ) -> PackValues {
+        let shared: Vec<_> = given
+            .assigned
+            .iter()
+            .zip(given.values)
+            .filter_map(|(entry, value)| {
+                let slot = entry.slot?;
+                (given.slots[slot].type_pack == Some(pack.parameter)
+                    && !matches!(given.patterns[slot], Type::Trace { .. } | Type::Endpoint(_)))
+                .then_some((&entry.value, value, given.slots[slot].listed))
+            })
+            .collect();
+        // The count is held to the tuple's width where the pack settles.
+        if shared.is_empty() || shared.len() != pack.types.len() {
+            return PackValues::Open;
+        }
+        let mut types = Vec::with_capacity(shared.len());
+        let mut unsettled = false;
+        for (node, value, listed) in shared {
+            if takes_its_type(node) {
+                return PackValues::Open;
+            }
+            let (ty, waits) = if let Some(value) = value {
+                self.type_offered(value, listed, given.takes)
+            } else {
+                if !self.may_reread() {
+                    return PackValues::Open;
+                }
+                let mark = self.mark();
+                let value = self.read_source(node, Some(&Type::Unknown));
+                let offered = self.type_offered(&value, listed, given.takes);
+                self.take_back(mark, false);
+                offered
+            };
+            unsettled |= waits && !whole(&ty);
+            types.push(ty);
+        }
+        if types.iter().all(whole) {
+            PackValues::Whole(types)
+        } else if unsettled && self.modes.graph {
+            PackValues::Pending
+        } else {
+            PackValues::Open
+        }
+    }
+
+    /// The type a value says a parameter is, and whether it can change.
+    fn type_offered(&self, value: &Expr, listed: bool, takes: Takes) -> (Type, bool) {
+        (
+            self.inferred_from(listed, value, takes).clone(),
+            self.category(value) == ValueCategory::Unsettled,
+        )
+    }
+}
+
+/// GEN-7: graph traversal is preorder. Wait for a pending aggregate
+/// update as well as the graph leaves that supply that update.
+pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
+    let mut waiting = false;
+    value.walk(&mut |part| {
+        if waiting || whole(&part.ty) {
+            return;
+        }
+        waiting = match &part.kind {
+            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Block { .. } => {
+                contextual_type_is_pending(typer, part)
+            }
+            ExprKind::Construct {
+                arguments,
+                infer_types: true,
+                ..
+            } => typer
+                .infer_settled_fields(part.ty.clone(), arguments)
+                .is_some_and(|ty| fill_type(&mut part.ty.clone(), ty)),
+            ExprKind::Literal(Value::Null)
+            | ExprKind::Unread
+            | ExprKind::StaticCallable(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Construct { .. }
+            | ExprKind::Tagged { .. } => false,
+            _ => true,
+        };
+    });
+    waiting
 }
