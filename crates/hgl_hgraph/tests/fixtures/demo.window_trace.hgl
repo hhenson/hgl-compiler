@@ -55,3 +55,84 @@ test recorded {
         delta<dict<i64, rolling_window<i64, 2us, 0s>>>(),
     ]
 }
+
+# TST-5, TST-9, TYPE-11, TYPE-16: a struct input with a window field replays
+# each arrival as the field's delta instead of a list delta (#2041).
+struct Box {
+    price: rolling_window<i64, 3>
+}
+
+fn price(b: Box) -> i64? {
+    when modified(b) { return delta_value(b).price }
+}
+
+test struct_window_input {
+    assert eval price(b: [delta<Box>(price: 1), delta<Box>(price: 2)]) == [1, 2]
+}
+
+test struct_window_timed {
+    assert eval price(b: [0s: delta<Box>(price: 1), 2us: delta<Box>(price: 2)]) ==
+        [0s: 1, 2us: 2]
+}
+
+fn wrap(x: i64) -> Box {
+    when { return delta<Box>(price: x) }
+}
+
+fn observed(x: i64) -> i64? => price(wrap(x))
+
+test struct_window_via_node {
+    assert eval observed(x: [1, 2]) == [1, 2]
+}
+
+# TST-5, TST-9: a struct holding both a list field and a window field keeps
+# position changes for the list and arrivals for the window through replay.
+struct Both {
+    items: list<i64>
+    price: rolling_window<i64, 3>
+}
+
+fn both_delta(b: Both) -> Both {
+    when modified(b) { return delta_value(b) }
+}
+
+fn both_held(b: Both) -> str {
+    when modified(b) {
+        if all_valid(b.price) && valid(b.items) {
+            let held: list<i64> = b.price
+            return convert<str>((b.items, held))
+        }
+        return "early"
+    }
+}
+
+test struct_list_and_window_input {
+    assert eval both_delta(b: [
+        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(price: 3),
+    ]) == [
+        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(price: 3),
+    ]
+    assert eval both_delta(b: [
+        0s: delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
+        2us: delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
+        4us: delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        6us: delta<Both>(price: 3),
+    ]) == [
+        0s: delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
+        2us: delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
+        4us: delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        6us: delta<Both>(price: 3),
+    ]
+    assert eval both_held(b: [
+        delta<Both>(items: delta<list<i64>>(updated: [0: 10], size_modified: 1), price: 1),
+        delta<Both>(items: delta<list<i64>>(updated: [1: 20], size_modified: 2), price: 2),
+        delta<Both>(items: delta<list<i64>>(removed: [1], size_modified: 1)),
+        delta<Both>(price: 3),
+    ]) == ["early", "early", "early", "([10], [1, 2, 3])"]
+}
