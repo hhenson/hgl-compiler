@@ -185,9 +185,10 @@ hgraph: partial
   Equality of sets, dictionaries and their deltas requires hashable keys.
 - Boxed struct text checks the values it renders across recursive fields
   (TYPE-3, TYPE-6). A generic argument used only in the name needs its
-  type name alone. A missing name selects the existing fallback text,
-  including for structs and deltas containing C++ `std::expected<void, E>`
-  because `result<T, E>` needs both type names (ERR-2).
+  type name alone. A struct or delta that names `result<T, E>` uses fallback
+  text if either argument lacks a name. A boxed result needs only payload
+  text to print `ok(...)` or `err(...)`, including `ok()` for a C++ void
+  success (ERR-2).
 - `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.
 - `value_form<type_value>` supplies `Type`'s name, hash and text (TYPE-18) so
   boxed `Type` values work with `any::text()`.

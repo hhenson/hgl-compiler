@@ -595,6 +595,16 @@ TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through rendered fie
     CHECK(nullable.text() == "Wrap<A?>(inner: null)");
 }
 
+TEST_CASE("TYPE-8, ERR-2: boxed result text needs no name for a void success") {
+    using void_result = std::expected<void, hglrt::error>;
+    static_assert(hglrt::detail::can_text<void_result>::value);
+    static_assert(!hglrt::detail::can_text<std::expected<void, BoxedField>>::value);
+    const any success = void_result{};
+    const any failure = void_result{std::unexpect, hglrt::make_error("broken")};
+    CHECK(success.text() == "ok()");
+    CHECK(failure.text() == R"(err(error(message: "broken")))");
+}
+
 TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argument names") {
     using void_result = std::expected<void, hglrt::error>;
     static_assert(!hglrt::detail::has_hgl_name<void_result>::value);
@@ -607,6 +617,12 @@ TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argume
     const any change = hglrt::nullable_delta<void_result>{void_result{}};
     CHECK(change.text().starts_with("a value of "));
     CHECK_FALSE(change.holds_f64()); // TYPE-1
+
+    // Label uses the result only in its name, so no field needs error text.
+    using unnamed_error = std::expected<i64, BoxedField>;
+    static_assert(!hglrt::detail::has_hgl_name<unnamed_error>::value);
+    const any label = Label<unnamed_error>{7};
+    CHECK(label.text().starts_with("a value of "));
 
     using int_result = std::expected<i64, hglrt::error>;
     static_assert(hglrt::detail::has_hgl_name<int_result>::value);

@@ -420,6 +420,11 @@ struct has_hgl_name
 template <class T>
 struct trait_base<text_tag, T> : has_hgl_name<T> {};
 
+// ERR-2, TYPE-8: ok(...) and err(...) print only the tag and payload.
+// The child edges check payload text even when the result has no type name.
+template <class V, class E>
+struct trait_base<text_tag, std::expected<V, E>> : std::true_type {};
+
 template <class T>
 struct can_text
     : std::bool_constant<trait_reach<false>(&trait_node_holder<text_tag, std::remove_cvref_t<T>>::value)> {};
