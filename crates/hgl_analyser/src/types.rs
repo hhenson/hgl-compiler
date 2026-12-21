@@ -838,7 +838,7 @@ impl fmt::Display for Argument {
             // `W<5m>`. The source text remains the fallback
             // where no value is known (UNIT-13).
             Argument::Constant(argument) => {
-                f.write_str(&crate::type_values::constant_spelling(argument))
+                f.write_str(&crate::type_facts::constant_spelling(argument))
             }
             Argument::NoResult => write!(f, "none"),
         }
@@ -876,7 +876,7 @@ impl fmt::Display for Type {
                 Some(size) => write!(
                     f,
                     "list<{element}, {}>",
-                    crate::type_values::constant_spelling(size)
+                    crate::type_facts::constant_spelling(size)
                 ),
                 None => write!(f, "list<{element}>"),
             },
@@ -890,13 +890,13 @@ impl fmt::Display for Type {
                 Some(minimum) => write!(
                     f,
                     "rolling_window<{value}, {}, {}>",
-                    crate::type_values::constant_spelling(maximum),
-                    crate::type_values::constant_spelling(minimum)
+                    crate::type_facts::constant_spelling(maximum),
+                    crate::type_facts::constant_spelling(minimum)
                 ),
                 None => write!(
                     f,
                     "rolling_window<{value}, {}>",
-                    crate::type_values::constant_spelling(maximum)
+                    crate::type_facts::constant_spelling(maximum)
                 ),
             },
             Type::Endpoint(target) => write!(f, "endpoint<{target}>"),

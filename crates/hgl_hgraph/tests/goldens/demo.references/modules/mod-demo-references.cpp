@@ -95,20 +95,33 @@ struct impl_
     struct state_type_
     {
         ::hgraph::Int wakes_hgl{};
+        // TIME-3, TIME-10: true until the first evaluation in the start cycle.
+        bool ref_start_pending_{true};
+        ::hgraph::DateTime ref_start_time_{};
     };
 
-    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::DateTime ref_start_now_)
     {
         state_.set(state_type_{});
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& wakes_hgl = kept_.wakes_hgl;
+        kept_.ref_start_time_ = ref_start_now_;
         wakes_hgl = 0;
     }
 
-    static void eval([[maybe_unused]] ::hgraph::In<"probe", ::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::In<"target", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> target_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
+    static void eval([[maybe_unused]] ::hgraph::In<"probe", ::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::In<"target", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> target_hgl, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_, [[maybe_unused]] ::hgraph::DateTime ref_start_now_)
     {
         state_type_& kept_ = state_.modify();
         [[maybe_unused]] auto& wakes_hgl = kept_.wakes_hgl;
+        // TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback in the start cycle.
+        if (kept_.ref_start_pending_)
+        {
+            kept_.ref_start_pending_ = false;
+            if (ref_start_now_ == kept_.ref_start_time_ && !((::hglrt::fn_is_active(probe_hgl) && ::hglrt::ticked(probe_hgl)) || (::hglrt::fn_is_active(target_hgl) && (::hglrt::fn_valid(target_hgl) || ::hglrt::ticked(target_hgl)))))
+            {
+                return;
+            }
+        }
         // when, line 39 (TIME-3)
         if (::hglrt::fn_modified(target_hgl))
         {

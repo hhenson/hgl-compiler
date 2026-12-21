@@ -26,7 +26,7 @@ impl Emitter<'_> {
             over,
             names,
             pass,
-            entry: _,
+            ..
         } = each;
         self.with_statement_prelude(scope, depth, text, |emitter, scope, text| {
             let indent = INDENT.repeat(depth);

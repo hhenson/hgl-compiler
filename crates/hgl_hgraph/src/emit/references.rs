@@ -23,6 +23,7 @@
 //! | `out = ...` of a `ref` result | as the `return`, and the evaluation goes on |
 //! | `invalidate(out)` of a `ref` result that follows an input | the result follows none, then is invalidated |
 //! | `prices[key]` of a dictionary connection in a graph (EXPR-7), the key a connection or a value | a node of its own, `selected_00_`, written in the graph's struct as a lifted call's is, whose `REF` result designates the entry the key names (`::hglrt::select_entry`, hgraph's own form of an entry by key: the dictionary observed for its membership), given as a connection of the entry |
+//! | A captured connection of a `switch_` that flows to a `ref` parameter or whole-parameter designation follower (CTRL-2, TIME-10, FN-16) | passed to `compiled::switch_` as `.as<::hgraph::REF<S>>().erased()`, so the branch boundary preserves the original designation (`hgl_lower::references::preserved_inputs`) |
 //!
 //! Not written yet, and reported: a designation of any other child; an input
 //! designated whole and by a position in one node; and a `ref` result of a
@@ -34,6 +35,8 @@ use hgl_diagnostics::Location;
 use hgl_lower::nodes::{
     Designated, Handler, designated, designates, designations, is_out, is_reference,
 };
+use hgl_lower::references::SwitchReferences;
+use hgl_lower::selection::Selection;
 
 use super::Emitter;
 use super::forms::Family;
@@ -768,5 +771,17 @@ impl Emitter<'_> {
                 None
             }
         }
+    }
+
+    /// CTRL-2, TIME-10, FN-16 (core's END-10): reference and value routing
+    /// plan for captured inputs of `selection`, decided by lowering so the
+    /// parent `switch_` preserves original designations while keeping a value
+    /// route for child projections.
+    pub(super) fn preserved_switch_references(
+        &self,
+        body: &Body,
+        selection: &Selection,
+    ) -> SwitchReferences {
+        hgl_lower::references::preserved_inputs(self.program, self.instances, body, selection)
     }
 }

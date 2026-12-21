@@ -17,14 +17,13 @@ use super::env::Env;
 use super::fit::{open, whole};
 use super::operands::{ungrouped, written_null};
 use super::{BOOL, Typer};
+use crate::RUN_CONFIG;
 use crate::declared::names_parameter;
 use crate::hir::{
     self, BinaryOperator, Body, Expr, ExprKind, Hook, LocalId, Publication, Run, Stmt, Value,
     ValueCategory,
 };
-use crate::program::{
-    Declaration, DeclarationKind, Injectable, LocalKind, RUN_CONFIG, Role, StoreStatement,
-};
+use crate::program::{Declaration, DeclarationKind, Injectable, LocalKind, Role, StoreStatement};
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
 

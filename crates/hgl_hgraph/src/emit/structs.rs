@@ -897,7 +897,7 @@ impl Emitter<'_> {
         save_parent: bool,
     ) -> Option<String> {
         let form = form(self, parent)?;
-        let port = printer.supply(self, scope, of);
+        let port = printer.projection_parent(self, scope, of);
         let ns = runtime::NAMESPACE;
         Some(match form {
             Form::Atomic(_) => {
@@ -1089,6 +1089,23 @@ impl Emitter<'_> {
         } else {
             parameters.to_vec()
         };
+        // TYPE-3, TYPE-8: applied_struct_name needs each type argument's
+        // name, even if no field has that type. Value arguments name themselves.
+        let type_args = read
+            .generics
+            .iter()
+            .zip(parameters)
+            .filter(|(param, _)| !matches!(param.kind, GenericKind::Value(_)))
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>();
+        let arguments = if type_args.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{INDENT}using type_arguments = ::std::tuple<{}>;\n",
+                type_args.join(", ")
+            )
+        };
         let entries: Vec<(&str, bool)> = [(qualified, false)]
             .into_iter()
             .chain(delta.map(|delta| (delta, true)))
@@ -1120,7 +1137,7 @@ impl Emitter<'_> {
             };
             text.push_str(&format!(
                 "{specialized}struct {ns}::type_named<{of}>\n{{\n\
-                 {INDENT}{name}\n\
+                 {arguments}{INDENT}{name}\n\
                  {INDENT}static constexpr ::std::array<::std::string_view, {}> fields{{{}}};\n\
                  {INDENT}static constexpr bool delta = {is_delta};\n}};\n",
                 field_names.len(),

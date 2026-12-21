@@ -119,6 +119,7 @@ mod test_candidates;
 pub use test_candidates::TestCandidateScope;
 mod layout_queries;
 pub use layout_queries::LayoutApplications;
+mod type_facts;
 mod type_values;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
@@ -138,7 +139,7 @@ pub use declared::substitute_within;
 pub use program::{
     Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, Import, ImportKind,
     Injectable, LocalKind, Module, ModuleFile, NameUse, OperatorRef, PartEquality, Phase,
-    PreludeName, Program, RUN_CONFIG, Role, Test,
+    PreludeName, Program, Role, Test,
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
@@ -853,5 +854,10 @@ pub const INJECTABLES: [&str; 7] = [
     "scheduler",
     "alarm",
     "global_state",
-    program::RUN_CONFIG,
+    RUN_CONFIG,
 ];
+
+/// The capability that is a run's configuration (RUN-6): an
+/// application's and an integration test's, and no function's, and the
+/// one capability an `inject` gives a configuration in braces.
+pub const RUN_CONFIG: &str = "run_config";

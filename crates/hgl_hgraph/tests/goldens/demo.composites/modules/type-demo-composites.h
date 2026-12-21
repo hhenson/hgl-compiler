@@ -1088,6 +1088,7 @@ struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Box"); }
     static constexpr ::std::array<::std::string_view, 2> fields{"value", "count"};
     static constexpr bool delta = false;
@@ -1095,6 +1096,7 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Box_hgl<T_p_>>
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Box_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Box") + ">"; }
     static constexpr ::std::array<::std::string_view, 2> fields{"value", "count"};
     static constexpr bool delta = true;
@@ -1332,6 +1334,7 @@ struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Tagged"); }
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "tag"};
     static constexpr bool delta = false;
@@ -1339,6 +1342,7 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Tagged_hgl<T_p_>>
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Tagged") + ">"; }
     static constexpr ::std::array<::std::string_view, 3> fields{"id", "name", "tag"};
     static constexpr bool delta = true;
@@ -1576,6 +1580,7 @@ struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return ::hglrt::applied_struct_name<T_p_>("demo.composites::Shelf"); }
     static constexpr ::std::array<::std::string_view, 1> fields{"items"};
     static constexpr bool delta = false;
@@ -1583,6 +1588,7 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Shelf_hgl<T_p_>>
 template <class T_p_>
 struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_>>
 {
+    using type_arguments = ::std::tuple<T_p_>;
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Shelf") + ">"; }
     static constexpr ::std::array<::std::string_view, 1> fields{"items"};
     static constexpr bool delta = true;

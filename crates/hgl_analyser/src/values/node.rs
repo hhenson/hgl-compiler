@@ -17,11 +17,12 @@ use super::modes::Initializer;
 use super::operands::ungrouped;
 use super::symbols::symbol_span;
 use super::{Fact, Typer, children};
+use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
     ValueCategory,
 };
-use crate::program::{Injectable, LocalKind, RUN_CONFIG};
+use crate::program::{Injectable, LocalKind};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
 

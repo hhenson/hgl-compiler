@@ -2,6 +2,7 @@
 //! They share the immutable store, so cloning one never copies a subtree.
 //! The borrowed view is the same Written used by the direct readers.
 
+pub(crate) use crate::program_tables::SourceUse;
 use std::sync::Arc;
 
 use hgl_diagnostics::Location;
@@ -9,7 +10,7 @@ use hgl_source::Span;
 
 use super::{Typer, Written};
 use crate::body::terms::{Aggregate, Head, Literal, Match, NameKey, Operand, Primitive, Role};
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, Term, TermId, TokenSite, Use, walk};
+use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
 
@@ -80,17 +81,6 @@ fn unwrapped_tail(store: &BodyStore, site: Site) -> Option<Site> {
         });
     }
     Some(site)
-}
-
-/// An operand whose lifetime can outlast the typer that first read it.
-#[derive(Clone)]
-pub(crate) struct SourceUse {
-    /// The analysis this occurrence belongs to.
-    pub(super) store: Arc<BodyStore>,
-    /// The owner of both indices in the use.
-    pub(crate) owner: OwnerId,
-    /// The term and its written occurrence, including grouping.
-    pub(crate) used: Use,
 }
 
 impl PartialEq for SourceUse {

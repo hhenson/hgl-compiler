@@ -30,6 +30,63 @@ use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, co
 use super::fit::whole;
 use super::{Env, Typer};
 
+impl Program {
+    /// How `==` compares two values of the part's type `ty`, with the
+    /// candidates of `test_candidates` in view (OPS-2, TST-1): see
+    /// [`PartEquality`].
+    pub fn part_equality(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+    ) -> PartEquality {
+        part_equality(self, ty, test_candidates)
+    }
+
+    /// The call of a part's equality `answer` ([`PartEquality::Declared`])
+    /// for two values of `ty`, at `at`, as the analyser would have written
+    /// it with the candidates of `test_candidates` in view (TST-1): of the
+    /// candidate the program declares, or, for core's default `==`, of the
+    /// `compare_` it reads (OPS-12). Its arguments are unread values of
+    /// `ty`. A stage after the analyser finds the call's instance by it.
+    pub fn part_call(
+        &self,
+        answer: &Answer,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+        at: Location,
+    ) -> Option<crate::hir::Expr> {
+        part_call(self, answer, ty, test_candidates, at)
+    }
+
+    /// The calls ([`Program::part_call`]) of each equality a program
+    /// declares that `==` of two values of `ty` reaches through its
+    /// parts at any depth, with the candidates of `test_candidates` in
+    /// view (OPS-2).
+    pub fn part_calls(
+        &self,
+        ty: &Type,
+        test_candidates: Option<crate::TestCandidateScope>,
+        at: Location,
+    ) -> Vec<crate::hir::Expr> {
+        part_calls(self, ty, test_candidates, at)
+    }
+
+    /// OPS-2: the types of the parts of a value of `ty` that core's
+    /// structural `==` compares, each by its own type's `==`: a tuple's
+    /// positions, a nullable's payload, a result's value and error, a
+    /// list's element, a dictionary's value and a concrete struct's
+    /// fields. An empty vector for any other type.
+    pub fn equality_parts(&self, ty: &Type) -> Vec<Type> {
+        parts(self, ty)
+    }
+
+    /// Core's native `eq_<T>(lhs: T, rhs: T) requires !compare_(T, T)`,
+    /// OPS-2's structural `==`, as its module and declaration.
+    pub fn structural_equality(&self) -> Option<(usize, usize)> {
+        structural_equality(self)
+    }
+}
+
 impl Env<'_> {
     /// OPS-2, GEN-7 (I1), GEN-13: the instance decides a part's equality
     /// for a value argument such as `Tag<N>` or `Tag<N + 1>` just as for

@@ -26,6 +26,7 @@ use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
@@ -338,9 +339,13 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
-        let port = printer
-            .wire(self, scope, &wire)
-            .unwrap_or_else(|| "0".into());
+        let demand = scope.demands.for_wire(&wire);
+        let Ports {
+            value: port,
+            reference,
+        } = printer
+            .wire_with_demand(self, scope, &wire, demand)
+            .unwrap_or_else(|| Ports::single("0".into()));
         let indent = INDENT.repeat(depth);
         match wire.gives {
             Some(Output::Var(local)) => {
@@ -354,9 +359,37 @@ impl Emitter<'_> {
                         let qualifier = if kind == LocalKind::Var { "" } else { "const " };
                         if let Some(schema) = self.temporal_schema(&declared.ty, declared.at) {
                             text.push_str(&format!("{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {name} = {port};\n"));
+                            // CTRL-2, CTRL-14, TIME-10, FN-16: propagate or
+                            // mirror the reference route for aliases, calls
+                            // returning an input, and mutable locals in scopes
+                            // that carry dual-routed reference ports.
+                            if let Some(src_ref) = reference {
+                                let ref_alias = names::temporary("ref_alias", self.temporary());
+                                text.push_str(&format!(
+                                    "{indent}[[maybe_unused]] {qualifier}auto {ref_alias} = {src_ref};\n"
+                                ));
+                                scope.ref_ports.insert(local, ref_alias);
+                            } else if kind == LocalKind::Var && !scope.ref_ports.is_empty() {
+                                let ref_alias = names::temporary("ref_alias", self.temporary());
+                                text.push_str(&format!(
+                                    "{indent}[[maybe_unused]] auto {ref_alias} = {name};\n"
+                                ));
+                                scope.ref_ports.insert(local, ref_alias);
+                            } else if demand == Demand::Reference {
+                                scope.ref_ports.insert(local, name);
+                            }
                         }
                     }
-                    None => text.push_str(&format!("{indent}{name} = {port};\n")),
+                    None => {
+                        text.push_str(&format!("{indent}{name} = {port};\n"));
+                        // CTRL-14, TIME-10, FN-16: update the variable's
+                        // reference route on rebinding so a later `ref` reader
+                        // never keeps observing the previous endpoint.
+                        if let Some(ref_var) = scope.ref_ports.get(&local) {
+                            let updated = reference.as_deref().unwrap_or(&name);
+                            text.push_str(&format!("{indent}{ref_var} = {updated};\n"));
+                        }
+                    }
                 }
             }
             Some(Output::Returned(_)) => {
@@ -389,6 +422,26 @@ impl Emitter<'_> {
     }
 }
 
+/// The two routes of a single evaluated connection (EXPR-2, EXPR-7, FN-16).
+/// Each temporary has one consumer. Pass both routes to it together so that
+/// evaluating a sibling or projecting a child cannot change the pairing.
+pub(super) struct Ports {
+    /// Ordinary connection, also used to project fields and elements.
+    pub(super) value: String,
+    /// Original designation, when it travels on a separate port.
+    pub(super) reference: Option<String>,
+}
+
+impl Ports {
+    /// A value port without a separate designation.
+    pub(super) fn single(value: String) -> Self {
+        Self {
+            value,
+            reference: None,
+        }
+    }
+}
+
 /// EXPR-2: visit operands in written order, including ordinary operands
 /// between producers. Each step stays in its slot until its only reader
 /// asks for it, so a refused call also skips its operands' diagnostics.
@@ -401,7 +454,7 @@ pub(super) struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    fn run(
+    pub(super) fn run(
         emitter: &mut Emitter,
         scope: &mut Scope,
         steps: Vec<Step>,
@@ -434,20 +487,34 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         slot: usize,
-    ) -> Option<String> {
+        demand: Demand,
+    ) -> Option<Ports> {
         let step = self.steps[slot].take().expect("a temp has one reader");
-        let port = match step {
-            Step::Wire(wire) => self.wire(emitter, scope, &wire)?,
-            Step::Selection(selection) => emitter.selection(scope, selection)?,
-            Step::Each(each) => emitter.list_comprehension_port(scope, self, each),
-            Step::KeyedMap(map) => emitter.keyed_map(scope, self, *map),
-            Step::Reduction(fold) => emitter.ordered_reduction(scope, self, *fold),
+        let mut ports = match step {
+            Step::Wire(wire) => self.wire_with_demand(emitter, scope, &wire, demand)?,
+            Step::Selection(selection) => Ports::single(emitter.selection(scope, selection)?),
+            Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
+            Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, *map)),
+            Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, *fold)),
             Step::Hir(_) => unreachable!("statements precede the pass result"),
         };
-        if self.held.sink && slot + 1 == self.steps.len() {
-            return Some(port);
+        ports.reference = ports
+            .reference
+            .map(|port| Self::hold_ref(emitter, scope, port));
+        if !(self.held.sink && slot + 1 == self.steps.len()) {
+            ports.value = Self::hold(emitter, scope, "port", "auto", ports.value);
         }
-        Some(Self::hold(emitter, scope, "port", "auto", port))
+        Some(ports)
+    }
+
+    // EXPR-2: snapshot the designation before later operands can rebind it.
+    // A value-only consumer can discard this half of the pair.
+    fn hold_ref(emitter: &mut Emitter, scope: &mut Scope, port: String) -> String {
+        let name = names::temporary("ref_temp", emitter.temporary());
+        scope
+            .before
+            .push(format!("[[maybe_unused]] const auto {name} = {port};"));
+        name
     }
 
     /// EXPR-2: snapshot a port or copy a value out of its proxy before
@@ -470,8 +537,25 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         operand: &Operand,
     ) -> Option<String> {
-        match operand {
-            Operand::Local { local, .. } => Some(scope.local(*local)),
+        self.operand_with_demand(emitter, scope, operand, Demand::Ordinary)
+            .map(|ports| ports.value)
+    }
+
+    /// Render an operand once, carrying a separate designation if available.
+    pub(super) fn operand_with_demand(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        operand: &Operand,
+        demand: Demand,
+    ) -> Option<Ports> {
+        let value = match operand {
+            Operand::Local { local, .. } => {
+                return Some(Ports {
+                    value: scope.local(*local),
+                    reference: scope.ref_ports.get(local).cloned(),
+                });
+            }
             Operand::Input { index, .. } => self
                 .held
                 .given
@@ -482,9 +566,14 @@ impl<'a> Printer<'a> {
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
-            Operand::Hir { value, .. } => Some(emitter.composed_value(scope, value)),
-            Operand::Temp { name, .. } => self.producer(emitter, scope, name.0 as usize),
-        }
+            Operand::Hir { value, .. } => {
+                return Some(emitter.composed_value_with_ref(scope, value, demand));
+            }
+            Operand::Temp { name, .. } => {
+                return self.producer(emitter, scope, name.0 as usize, demand);
+            }
+        };
+        value.map(Ports::single)
     }
 
     /// EXPR-17: each pass has its own run and result.
@@ -527,10 +616,21 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         wire: &Wire,
     ) -> Option<String> {
+        self.wire_with_demand(emitter, scope, wire, Demand::Ordinary)
+            .map(|ports| ports.value)
+    }
+
+    fn wire_with_demand(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        wire: &Wire,
+        demand: Demand,
+    ) -> Option<Ports> {
         let at = wire.at;
-        match &wire.what {
+        let value = match &wire.what {
             Wired::Alias { of, .. } => match of {
-                Ok(from) => self.operand(emitter, scope, from),
+                Ok(from) => return self.operand_with_demand(emitter, scope, from, demand),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
             Wired::Constant { value, ty, .. } => {
@@ -552,7 +652,10 @@ impl<'a> Printer<'a> {
                 }
                 // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
                 let port = match of {
-                    Ok(from) => self.operand(emitter, scope, from)?,
+                    Ok(from) => {
+                        self.operand_with_demand(emitter, scope, from, Demand::Projected)?
+                            .value
+                    }
                     Err(error) => emitter.unwritten_wire(error),
                 };
                 let schema = emitter.temporal_schema(ty, at)?;
@@ -590,16 +693,25 @@ impl<'a> Printer<'a> {
                         _ => unreachable!("ERR-15 specifies a result read"),
                     };
                     if emitter.temporal_schema(&read.ty, read.at).is_none() {
-                        return Some(emitter.missing_reason(read.at, reason));
+                        return Some(Ports::single(emitter.missing_reason(read.at, reason)));
                     }
                     form
                 } else {
                     ResultForm::Whole
                 };
                 let called = emitter.called(at, call, form)?;
-                self.arguments(emitter, scope, call, wire.sequenced, called)
+                return self.arguments(
+                    emitter,
+                    scope,
+                    call,
+                    wire.sequenced,
+                    called,
+                    demand,
+                    wire.gives.is_some(),
+                );
             }
-        }
+        };
+        value.map(Ports::single)
     }
 
     /// Report lowering and printing refusals in the same walk so neither
@@ -618,6 +730,34 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// EXPR-7, TYPE-9: child selectors need a structural parent, even
+    /// through a chain of intermediate calls and wiring-time choices.
+    pub(super) fn projection_parent(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+    ) -> String {
+        self.supply_with_demand(emitter, scope, from, Demand::Projected)
+            .value
+    }
+
+    fn supply_with_demand(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+        demand: Demand,
+    ) -> Ports {
+        match from {
+            Ok(op) => self
+                .operand_with_demand(emitter, scope, op, demand)
+                .unwrap_or_else(|| Ports::single("0".into())),
+            Err(error) => Ports::single(emitter.unwritten_wire(error)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn arguments(
         &mut self,
         emitter: &mut Emitter,
@@ -625,16 +765,83 @@ impl<'a> Printer<'a> {
         call: &Call,
         sequenced: bool,
         called: String,
-    ) -> Option<String> {
+        demand: Demand,
+        has_value_dest: bool,
+    ) -> Option<Ports> {
         let mut written = vec![String::new(); call.inputs.len()];
+        let routes = if scope.ref_ports.is_empty() {
+            Default::default()
+        } else {
+            hgl_lower::references::call_references(emitter.program, emitter.instances, call, demand)
+        };
+        let mut extra_refs = std::collections::BTreeMap::new();
+        let mut used_split = false;
+        let mut forwarded_ref = None;
+        let mut forwarded_val = None;
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
-            let mut text = self.supply(emitter, scope, &input.from);
+            let is_split = routes.split_params.contains(&input.parameter);
+            let mut split_ref = None;
+            let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
+            let argument = routes.arguments.get(input.parameter);
+            let Ports { value, reference } =
+                self.supply_with_demand(emitter, scope, &input.from, argument);
+            let mut text = if let Some(info) = routes.unchanged
+                && info.param == input.parameter
+            {
+                forwarded_ref = reference.map(|port| {
+                    if snapshot {
+                        Self::hold_ref(emitter, scope, port)
+                    } else {
+                        port
+                    }
+                });
+                // EXPR-2, EXPR-7, FN-16: only the callee's own uses select its
+                // input. A caller requesting a reference can itself forward
+                // the value to a projection, at any depth of nested calls.
+                if info.needs_ref
+                    && let Some(port) = &forwarded_ref
+                {
+                    if has_value_dest {
+                        forwarded_val = Some(if snapshot {
+                            Self::hold(emitter, scope, "argument", "auto", value)
+                        } else {
+                            value
+                        });
+                    } else {
+                        scope.before.push(format!("static_cast<void>({value});"));
+                    }
+                    port.clone()
+                } else {
+                    value
+                }
+            } else if is_split {
+                // FN-16, TIME-10: give the node both its child follower's
+                // value and the original reference when available.
+                if let Some(port) = reference {
+                    used_split = true;
+                    split_ref = Some(if snapshot {
+                        Self::hold_ref(emitter, scope, port)
+                    } else {
+                        port
+                    });
+                }
+                value
+            } else if argument == Demand::Reference
+                && let Some(port) = reference
+            {
+                if !matches!(input.from, Ok(Operand::Local { .. })) {
+                    scope.before.push(format!("static_cast<void>({value});"));
+                }
+                port
+            } else {
+                value
+            };
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {
-                    return Some(
+                    return Some(Ports::single(
                         emitter.missing_reason(*at, reasons::with(&reasons::VALUE_TYPE, &[list])),
-                    );
+                    ));
                 };
                 // TYPE-10: hold the fixed list by value. A reference could
                 // name part of a temporary that dies at the end of its
@@ -642,17 +849,54 @@ impl<'a> Printer<'a> {
                 let entries = Self::hold(emitter, scope, "entries", "auto", text);
                 text = format!("{ty}({entries}.begin(), {entries}.end())");
             }
-            if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
+            if snapshot {
                 let ty = match &input.constant {
                     Some((ty, at)) => emitter.written_type(ty, *at)?,
                     None => "auto".into(),
                 };
                 text = Self::hold(emitter, scope, "argument", &ty, text);
             }
+            if is_split {
+                let ref_text = match split_ref {
+                    Some(ref_port) => ref_port,
+                    None => {
+                        // EXPR-2, FN-9: hold any non-trivial expression once
+                        // before reusing it in the extra split-ref slot.
+                        if !sequenced
+                            && !matches!(
+                                input.from,
+                                Ok(Operand::Temp { .. } | Operand::Local { .. })
+                            )
+                        {
+                            text = Self::hold(emitter, scope, "argument", "auto", text);
+                        }
+                        text.clone()
+                    }
+                };
+                extra_refs.insert(input.parameter, ref_text);
+            }
             written[index] = text;
         }
         written.insert(0, WIRING.into());
-        Some(format!("{called}({})", written.join(", ")))
+        let call_text = if used_split {
+            written.extend(extra_refs.into_values());
+            let split_name = names::split_refs_name(&called);
+            format!("{split_name}({})", written.join(", "))
+        } else {
+            format!("{called}({})", written.join(", "))
+        };
+        let value = if let Some(original) = forwarded_val {
+            // The call still wires its sinks exactly once (EXPR-2).
+            let held = Self::hold(emitter, scope, "port", "auto", call_text);
+            scope.before.push(format!("static_cast<void>({held});"));
+            original
+        } else {
+            call_text
+        };
+        Some(Ports {
+            value,
+            reference: forwarded_ref,
+        })
     }
 }
 
@@ -683,6 +927,17 @@ impl Family for Graphs {
                     text.push_str(&format!(
                         "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
                     ));
+                    // UNIT-12, END-10: a switch can reserve a let as well
+                    // as a var. Its case initializes both ports of the alias.
+                    if !scope.ref_ports.is_empty()
+                        && matches!(declared.kind, LocalKind::Var | LocalKind::Let)
+                    {
+                        let ref_alias = names::temporary("ref_alias", emitter.temporary());
+                        text.push_str(&format!(
+                            "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
+                        ));
+                        scope.ref_ports.insert(local, ref_alias);
+                    }
                 }
             }
             Ok(Some(Statement::Steps(steps))) => emitter.write_steps(scope, steps, depth, text),

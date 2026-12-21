@@ -34,6 +34,8 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+pub(crate) use crate::type_facts::{mentions, names_one_of};
+
 /// A declaration, by the position of its module in `Program::modules`
 /// and its own in that module's `declarations`.
 type Id = (usize, usize);
@@ -816,30 +818,6 @@ fn spread(types: Vec<Type>) -> Vec<Type> {
             other => other,
         })
         .collect()
-}
-
-/// True when `ty` names one of the generic parameters declared at
-/// `declared`, itself or inside it.
-pub(crate) fn names_one_of(ty: &Type, declared: &[Location]) -> bool {
-    if declared.is_empty() {
-        return false;
-    }
-    ty.any_part(
-        &|part| match part {
-            Type::Parameter { at, .. } => declared.contains(at),
-            Type::PackMember { pack, key, .. } => {
-                declared.contains(pack) || key.value.names_one_of(declared)
-            }
-            _ => false,
-        },
-        &|_| false,
-    )
-}
-
-/// True when a type, a size or a constant argument nested in it names a
-/// parameter of the enclosing generic declaration (GEN-2, TYPE-18).
-pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
-    names_one_of(ty, own) || ty.any_part(&|_| false, &|constant| constant.value.names_one_of(own))
 }
 
 /// The most a type may weigh once arguments stand for its parameters.

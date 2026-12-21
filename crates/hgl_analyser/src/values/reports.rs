@@ -11,13 +11,12 @@ use hgl_diagnostics::Location;
 use super::{Typer, Written};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
+use crate::instance_set::Decision;
+pub(crate) use crate::instance_set::TestEqualities;
 use crate::types::Argument as Binding;
 use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
-
-/// The requested output and the decision made with that request.
-type Decision = (Option<Requested>, Outcome);
 
 #[derive(Clone)]
 pub(super) enum Event {
@@ -34,11 +33,6 @@ pub(super) enum Event {
     /// A comparison called by a default at this operator token (OPS-12).
     Comparison(Location, Rc<(Identity, bool, Selected)>),
 }
-
-/// OPS-12: the equality checked in each concrete inequality default
-/// for a particular module's visible candidates (TST-1).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct TestEqualities(HashMap<(TestCandidateScope, Location), Decision>);
 
 impl TestEqualities {
     pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {

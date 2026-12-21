@@ -506,3 +506,99 @@ fn round_four_optional_any_delta_and_null_reads() {
         "expected optional has_value() checks, type \"any?\", and direct any -> delta<any?>? return:\n{unit}"
     );
 }
+
+/// CTRL-10, TYPE-8, TYPE-14 (#2073): an `if` over `any` with no `else`, or
+/// with a null branch, is an `any?` that holds null, not an empty box.
+#[test]
+fn conditional_any_with_a_null_side_is_a_nullable_any() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn no_else(c: bool, p: any) -> any? => if c { p }\n",
+                "const fn null_else(c: bool, p: any) -> any? => if c { p } else { null }\n",
+                "const fn null_then(c: bool, p: any) -> any? => if c { null } else { p }\n",
+                "const fn local_no_else(c: bool, p: any) -> bool {\n",
+                "    let x = if c { p }\n",
+                "    return x == null\n",
+                "}\n",
+                "const fn local_null_else(c: bool, p: any) -> any? {\n",
+                "    let x = if c { p } else { null }\n",
+                "    return x\n",
+                "}\n",
+                "const fn local_null_then(c: bool, p: any) -> any? {\n",
+                "    let x = if c { null } else { p }\n",
+                "    return x\n",
+                "}\n",
+                "const fn nested(c: bool, d: bool, p: any) -> any? {\n",
+                "    let x = if c { p } else if d { p } else { null }\n",
+                "    return x\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for (written, count) in [
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(p_hgl) : ::std::optional<::hglrt::any>())",
+            2,
+        ),
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(p_hgl) : ::std::optional<::hglrt::any>(::std::nullopt))",
+            2,
+        ),
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(::std::nullopt) : ::std::optional<::hglrt::any>(p_hgl))",
+            2,
+        ),
+        ("return (!x_hgl.has_value());", 1),
+    ] {
+        assert_eq!(unit.matches(written).count(), count, "`{written}`:\n{unit}");
+    }
+    assert!(!unit.contains("::hglrt::any()"), "{unit}");
+}
+
+/// CTRL-10, TYPE-8, TYPE-14, ERR-12 (#2073): the `any?` of an `if` with a
+/// null side is refused where an `any` is expected, as any other `any?` is.
+#[test]
+fn conditional_any_with_a_null_side_is_refused_as_an_any() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
+                "const fn null_else(c: bool, p: any) -> any => if c { p } else { null }\n",
+                "const fn null_then(c: bool, p: any) -> any => if c { null } else { p }\n",
+                "const fn chain(c: bool, d: bool, p: any) -> any => if c { p } else if d { p }\n",
+                "const fn local(c: bool, p: any) -> any {\n",
+                "    let x = if c { p }\n",
+                "    return x\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:2:45",
+            "m.hgl:3:47",
+            "m.hgl:4:47",
+            "m.hgl:5:52",
+            "m.hgl:8:12",
+        ]
+        .map(|at| format!(
+            "{at} the hgraph target does not write a conversion from `any?` to `any` yet"
+        ))
+    );
+}

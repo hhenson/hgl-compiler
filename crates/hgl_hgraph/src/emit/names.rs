@@ -369,6 +369,36 @@ pub(super) fn reader_suffix(number: usize, after_underscore: bool) -> String {
     }
 }
 
+/// The name of a node's dual-route wiring helper (FN-16, TIME-10).
+/// Omits the leading `_` when `base` already ends in `_` (for example a
+/// candidate ending in `_d0_` or a reader variant ending in `_read_0_`)
+/// so no C++ reserved `__` is formed.
+pub(super) fn split_refs_name(base: &str) -> String {
+    if base.ends_with('_') {
+        format!("{base}refs_")
+    } else {
+        format!("{base}_refs_")
+    }
+}
+
+#[cfg(test)]
+mod split_refs_tests {
+    use super::split_refs_name;
+
+    #[test]
+    fn avoids_double_underscore_after_trailing_underscore() {
+        assert_eq!(split_refs_name("route_pair_hgl"), "route_pair_hgl_refs_");
+        assert_eq!(
+            split_refs_name("route_pair_i64_Pair_i64_d0_"),
+            "route_pair_i64_Pair_i64_d0_refs_"
+        );
+        assert_eq!(
+            split_refs_name("route_pair_hgl_read_0_"),
+            "route_pair_hgl_read_0_refs_"
+        );
+    }
+}
+
 /// The alias for a source's mixed whole and delta payload (TIME-7).
 /// Its final `_` and internal `_t` cannot occur together in a name
 /// from [`identifier`].

@@ -279,6 +279,7 @@ analyser: done
 lowering: partial
 
 - A child of a connection is followed by its readers as its designation changes (`hgl_lower::wire::children`).
+- `hgl_lower::references` tracks captured selection inputs that may flow to a reference input or whole-parameter designation follower while tracking reference-preserving returns separately, stopping backward demand at nullable widening including widened bindings and returns (TYPE-14), and keeping a value route for child projections, fixed-list iterations (CTRL-15), nullable widenings, and non-whole node designation followers (#2051).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -288,7 +289,22 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- Parent `switch_` boundaries pass `::hgraph::REF<S>` for captured inputs that flow to
+  a reference input (including across forwarding graphs and sink branches), keeping a
+  value route beside it when the same input also needs a value route, keeping captured
+  `var` bindings mutable, updating reference routes on rebinding, propagating them
+  through aliases and calls returning an input unchanged, and passing both ports to a node's `*_refs_`
+  helper when its `ref` result also follows a child of a `ref` parameter (#2051).
+- Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
+  node's start cycle unless a genuine initial designation, active input tick
+  (including a sampled input on branch entry), or due timer woke the node; runs before
+  input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
+  and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
+  #1930, #2050).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
+  Whole and captured map arguments remain open in #2052. Widening `ref T` to
+  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
+  both a value route for projections and a reference route into the same callee.
 
 ## TIME-11
 

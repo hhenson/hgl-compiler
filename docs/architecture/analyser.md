@@ -766,7 +766,8 @@ parameter, or a symbol over one, as written (`N + 1`), which is worked
 out where the parameter is given a value; `Unevaluated` for what is not
 worked out; `Unknown` for what was reported. The written text stays
 beside it (`Constant::text`), for messages, and nothing compares or keys
-by it. Two questions are asked of two constants, each by one function.
+by it. Two questions are asked of two constants, each by one function,
+both in `type_facts`, beside the types they compare.
 `ConstantValue::same` says whether they are the same constant: the same
 value of the type (`1.0` is `1.00`, `60s` is `1m`, two datetimes as
 instants, a zoned datetime as an instant and a zone), which for an `f64`
@@ -1221,7 +1222,8 @@ the body is declared, under what its `requires` states (GEN-7): a named
 operator requirement makes it the required operation; a membership
 (`T in {i64, f64}`) authorises it where "each listed type has one"
 (GEN-3), and each instance then selects its own
-(`values::Selecting`, which `Program::make_instance` reads for the target);
+(`Selecting`, kept beside `Program` in `program_tables` and filled in
+`values::candidates`, which `Program::make_instance` reads for the target);
 otherwise it is rejected there. Only
 the calls that reach one of those are followed, each instance once
 however many calls make it, and at most `hgl_analyser::INSTANCES`

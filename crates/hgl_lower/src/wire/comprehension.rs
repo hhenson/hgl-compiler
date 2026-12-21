@@ -61,6 +61,7 @@ impl Builder<'_, '_> {
         selection::bind_expression(&mut self.bound, sequence);
         let mut bound = self.bound.to_vec();
         bound.extend(names);
+        let rebound = crate::graphs::assigned_outside(&[], Some(entry));
         let mut pass = Vec::new();
         while let ExprKind::Block {
             statements,
@@ -89,6 +90,7 @@ impl Builder<'_, '_> {
             over,
             names: names.to_vec(),
             pass: body.steps,
+            rebound,
             entry: Some(Entry {
                 from,
                 gives: Output::Value {

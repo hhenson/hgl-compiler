@@ -13,12 +13,48 @@ analyser: done
 lowering: partial
 
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
+- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower).
+- One branch analysis covers captures, locals, wiring-time arms and every output
+  expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). For both locals and temporaries,
+  a projection of a call result requires the value port of each input the call
+  may return, even through a sink that reads the reference (EXPR-7, TYPE-9).
+  A nested return in a call argument rules out treating the result as an
+  unchanged input (CTRL-5, EXPR-2).
+- Each whole assignment has its own readers. Its right-hand side reads the
+  previous binding. A read after a choice can see the last binding from each
+  continuing arm, including the incoming binding if an arm leaves it alone
+  (EXPR-3, CTRL-4, CTRL-14, TIME-10, END-10). An unmatched switch fails
+  and contributes no binding, even inside a continuing alternative. A
+  hoisted `let` or `var` keeps its designation alongside its value where
+  both are needed (CTRL-5/6, UNIT-12, END-10).
+- Scalar conditions keep separate true and false exits through short-circuit
+  operators, so a skipped operand contributes only to the arm it can reach.
+  A `while` exits through its condition's false path (EXPR-6, CTRL-15).
+- Loops and comprehensions carry writes only for outer variables they can
+  change. Lowering follows immutable locals in range bounds and composes
+  the passes of a known count. A reader inside the loop can see each pass,
+  while a later projection sees the binding after the last pass. Zero passes
+  keep the incoming bindings (EXPR-3/16/17, CTRL-15). For set and dictionary
+  literals, lowering includes shorter runs when members or keys can coincide.
+  Lists retain one pass per entry, including pairs (EXPR-9, CTRL-15/17).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - A temporal `if` or `switch` wires only the selected child to run. It starts a new
   child on selection changes and leaves outside producers running.
+- Captured inputs that flow to a reference input cross the parent `switch_` boundary
+  as `::hgraph::REF<S>` so the original designation survives, including across nested
+  forwarding graphs and sink branches (#2051). When the same input also requires a value
+  route (child projection, fixed-list iteration, nullable widening, or non-whole node
+  designation follower), the boundary keeps a value route beside the reference route,
+  binding non-projecting arms directly to the reference route (keeping captured `var`
+  bindings mutable under CTRL-14), propagating the reference route through aliases and
+  calls returning an input unchanged, updating it on rebinding, and substituting it on
+  direct non-projecting `ref` calls or passing both ports to a node's `*_refs_` helper
+  when its `ref` result also follows a child of a `ref` parameter.
+  Nested calls returning an input unchanged run once each, including their sinks,
+  and carry both ports through to the caller (EXPR-2, EXPR-7, FN-16).
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent
@@ -32,7 +68,7 @@ hgraph: partial
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
 - Mapping children start on entry (CTRL-7, MAP-7).
-- Left: several split growing lists (#370).
+- Left: several split growing lists (#370), whole/captured map arguments (#2052), separate structural inputs (#2049), and a forwarding graph parameter that both projects a child and passes the whole input to a `ref` parameter in the same callee.
 
 ## CTRL-3
 
@@ -218,6 +254,7 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
+- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
 
 lowering: partial
 
