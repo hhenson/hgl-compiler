@@ -227,3 +227,49 @@ test window_positions_replayed {
     let second: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (8, null)
     assert eval head(r: [0s: first, 2us: second]) == [0s: "[7]", 2us: "[7, 8]"]
 }
+
+# TST-5, TST-9, TIME-7: an empty collection of windows written whole holds
+# no window's samples. It publishes first as an empty list, and after an
+# arrival it removes each position or key it held.
+fn ticks(r: list<rolling_window<i64, 3, 1>>) -> i64 {
+    when modified(r) { return 1 }
+}
+
+fn none(r: list<rolling_window<i64, 3, 1>, 0>) -> i64 {
+    when modified(r) { return 1 }
+}
+
+fn echo(r: list<rolling_window<i64, 3, 1>>) -> list<rolling_window<i64, 3, 1>> {
+    when modified(r) { return delta_value(r) }
+}
+
+fn echo_beside(r: tuple<list<rolling_window<i64, 3, 1>>, i64>) -> tuple<list<rolling_window<i64, 3, 1>>, i64> {
+    when modified(r) { return delta_value(r) }
+}
+
+fn echo_keyed(d: dict<i64, rolling_window<i64, 3, 1>>) -> dict<i64, rolling_window<i64, 3, 1>> {
+    when modified(d) { return delta_value(d) }
+}
+
+test empty_windows_replayed {
+    assert eval ticks(r: [[]]) == [1]
+    assert eval none(r: [[]]) == [1]
+    assert eval echo(r: [
+        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
+        [],
+        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 8], size_modified: 1),
+    ]) == [
+        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
+        delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0),
+        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 8], size_modified: 1),
+    ]
+    let arrived: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
+        (delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), 1)
+    let emptied: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
+        (delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), 3)
+    assert eval echo_beside(r: [0s: arrived, 2us: ([], 3)]) == [0s: arrived, 2us: emptied]
+    assert eval echo_keyed(d: [delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {1: 7}), {:}]) == [
+        delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {1: 7}),
+        delta<dict<i64, rolling_window<i64, 3, 1>>>(removed: [1]),
+    ]
+}

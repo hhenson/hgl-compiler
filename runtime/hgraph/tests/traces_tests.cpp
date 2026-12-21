@@ -324,10 +324,52 @@ TEST_CASE("a list or a tuple of windows keeps each arrival through its trace (TS
     const Timed<Paired, PairedChange> pairs{{{0us, PairedChange{7, 1}}, {2us, PairedChange{8, std::nullopt}}}};
     CHECK(hglrt::testing::replay_items(pairs, start) ==
           Recorded<PairedChange>{{start, PairedChange{7, 1}}, {start + 2us, PairedChange{8, std::nullopt}}});
-    // A whole cell holding a window replays no arrival: the analyser
-    // refuses one, so the generated code that gives one is at fault.
+    // A window given whole names no arrival: the analyser refuses its
+    // samples written whole, so the generated code that gives one is at
+    // fault.
     CHECK_THROWS_AS((void)hglrt::testing::replay_items(Dense<Paired, PairedChange>{Whole<Paired>{{{7}, 1}}}, start),
                     std::logic_error);
+}
+
+TEST_CASE("an empty collection of windows written whole replaces what was held (TST-5, TST-9, TIME-7)") {
+    // `[]` first publishes and changes nothing; after an arrival at a new
+    // position it removes the position and gives the new size.
+    using Grown = list<Values>;
+    using GrownChange = hglrt::list_delta<Grown, i64>;
+    const GrownChange arrived{.updated = {{0, 7}}, .size_modified = 1};
+    CHECK(hglrt::testing::replay_items(
+              Dense<Grown, GrownChange>{Whole<Grown>{{}}, arrived, Whole<Grown>{{}}, Whole<Grown>{{}}}, start) ==
+          Recorded<GrownChange>{{start, GrownChange{}},
+                                {start + 1us, arrived},
+                                {start + 2us, GrownChange{.removed = {0}, .size_modified = 0}},
+                                {start + 3us, GrownChange{}}});
+    CHECK(hglrt::testing::replay_items(Timed<Grown, GrownChange>{{{0us, arrived}, {2us, Whole<Grown>{{}}}}}, start) ==
+          Recorded<GrownChange>{{start, arrived}, {start + 2us, GrownChange{.removed = {0}, .size_modified = 0}}});
+    CHECK(hglrt::testing::publications(Dense<Grown, GrownChange>{arrived, Whole<Grown>{{}}}) ==
+          Recorded<GrownChange>{{start, arrived}, {start + 1us, GrownChange{.removed = {0}, .size_modified = 0}}});
+    // A delta's shrink is followed: a later whole `[]` removes nothing more.
+    CHECK(std::get<1>(hglrt::testing::replay_items(
+              Dense<Grown, GrownChange>{arrived, GrownChange{.removed = {0}, .size_modified = 0}, Whole<Grown>{{}}},
+              start)[2]) == GrownChange{});
+    // A fixed list of no position.
+    using None = std::array<Values, 0>;
+    using NoneChange = hglrt::list_delta<None, i64>;
+    CHECK(hglrt::testing::replay_items(Dense<None, NoneChange>{Whole<None>{{}}}, start) ==
+          Recorded<NoneChange>{{start, NoneChange{}}});
+    // A tuple whose list of windows is written `[]` beside a value.
+    using Beside = std::tuple<Grown, i64>;
+    using BesideChange = std::tuple<std::optional<GrownChange>, Maybe>;
+    static_assert(!std::is_same_v<BesideChange, hglrt::delta_t<Beside>>);
+    CHECK(hglrt::testing::replay_items(
+              Dense<Beside, BesideChange>{BesideChange{arrived, std::nullopt}, Whole<Beside>{{{}, 3}}}, start) ==
+          Recorded<BesideChange>{{start, BesideChange{arrived, std::nullopt}},
+                                 {start + 1us, BesideChange{GrownChange{.removed = {0}, .size_modified = 0}, 3}}});
+    // A dictionary of windows written `{:}` removes each key it held.
+    using Windows = hglrt::dict<i64, Values>;
+    using Change = hglrt::dict_delta<i64, Values, i64>;
+    const Change keyed{{{1, 7}}, {}};
+    CHECK(hglrt::testing::replay_items(Dense<Windows, Change>{Whole<Windows>{{}}, keyed, Whole<Windows>{{}}}, start) ==
+          Recorded<Change>{{start, Change{}}, {start + 1us, keyed}, {start + 2us, Change{{}, {1}}}});
 }
 
 TEST_CASE("what a `const fn` is given for a trace written out (TST-16)") {

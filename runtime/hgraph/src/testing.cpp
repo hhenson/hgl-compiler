@@ -101,8 +101,8 @@ void detail::nothing_held() {
 
 void detail::window_written_whole() {
     throw std::logic_error(
-        "hglrt: a cell written whole replays a value that holds a window, whose delta records "
-        "an arrival");
+        "hglrt: a cell written whole replays a window's samples, which name no arrival "
+        "(a window's delta)");
 }
 
 TraceKey detail::relative_key(const TraceKey& key, const std::optional<datetime>& start) {

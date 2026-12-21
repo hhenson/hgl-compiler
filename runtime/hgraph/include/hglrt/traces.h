@@ -35,6 +35,15 @@
 #include <variant>
 #include <vector>
 
+namespace hglrt {
+// Declared in collections.h, which a trace of a dictionary includes; a
+// trace's writer of one (`Writer`) names them alone.
+template <class K, class V>
+struct dict;
+template <class K, class V, class D>
+struct dict_delta;
+} // namespace hglrt
+
 namespace hglrt::testing {
 
 using hglrt::text_of;
@@ -157,10 +166,11 @@ namespace detail {
 /// fault of the generated code, and no HGL failure.
 [[noreturn]] void nothing_held();
 
-/// Fails the replay of a cell written whole of a value that holds a
-/// window, whose delta records an arrival (TYPE-11): the analyser refuses
-/// one, so one here is an internal fault of the generated code, and no HGL
-/// failure.
+/// Fails the replay of a window written whole (TYPE-11): its delta is
+/// the value that arrived, and a whole one names none. The analyser
+/// refuses a window's samples written whole, so one here is an internal
+/// fault of the generated code, and no HGL failure. An empty collection
+/// written whole holds no window and replays (`Writer`).
 [[noreturn]] void window_written_whole();
 
 /// The key `key` of a timed trace read against a run that started at
@@ -625,29 +635,235 @@ delta_t<T> whole_delta(const T& value, std::size_t size) {
 }
 
 /// What each cell of a trace written out of a T, whose HGL delta is D,
-/// publishes, in order (TST-9, TST-16). Where D is `delta_t<T>`, the
-/// `Publisher` of T says. Otherwise T holds a window as the list of its
-/// samples, and D records the window's arrival (TYPE-11, TYPE-16): no
-/// whole value of T can be written there, and each cell, a delta, is
-/// published as it is.
+/// publishes, in order (TST-9, TST-16): a delta as it is, and a whole value
+/// as the delta that replaces what the input held. Where D is
+/// `delta_t<T>`, the `Publisher` of T says. Otherwise T holds a window as
+/// the list of its samples, and D records the window's arrival (TYPE-11,
+/// TYPE-16): the specializations below keep what each position or entry
+/// held, as `Publisher` does, and give D. A whole value holds no window's
+/// samples but where it is empty, `[]`, `{:}` or `([], 3)`, which TIME-7
+/// publishes: it removes what was held. A window given whole, which has
+/// no arrival, fails (`window_written_whole`).
 template <class T, class D>
-class Writing {
+class Writer {
   public:
     D operator()(const Cell<T, D>& cell) {
-        if constexpr (std::is_same_v<D, delta_t<T>>) {
+        if constexpr (same) {
             return publish_(cell);
         } else if constexpr (publishes_whole<T>) {
             return D(cell);
         } else {
-            if (cell.index() != 0) {
-                window_written_whole();
+            if (cell.index() == 0) {
+                return std::get<0>(cell);
             }
-            return std::get<0>(cell);
+            return whole(std::get<1>(cell).value);
+        }
+    }
+
+    /// The delta that publishing `value` whole records here.
+    D whole(const T& value) {
+        if constexpr (same) {
+            return whole_part(publish_, value);
+        } else if constexpr (std::is_constructible_v<D, const T&>) {
+            return D(value);
+        } else {
+            static_cast<void>(value);
+            window_written_whole();
+        }
+    }
+
+    /// Keeps what publishing `change` here leaves held.
+    void changed(const D& change) {
+        if constexpr (same) {
+            changed_part(publish_, change);
+        } else {
+            static_cast<void>(change);
         }
     }
 
   private:
-    Publisher<T> publish_{};
+    static constexpr bool same = std::is_same_v<D, delta_t<T>>;
+    // What T's `Publisher` keeps, where it gives D; nothing otherwise.
+    std::conditional_t<same, Publisher<T>, std::monostate> publish_{};
+};
+
+/// A growing list whose positions hold a window, at any depth: a whole
+/// list removes the tail past it and gives the new size where it moves,
+/// as `Publisher<list<V>>` does.
+template <class V, class DV>
+    requires(!std::is_same_v<list_delta<list<V>, DV>, delta_t<list<V>>>)
+class Writer<list<V>, list_delta<list<V>, DV>> {
+  public:
+    using D = list_delta<list<V>, DV>;
+
+    D operator()(const Cell<list<V>, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const list<V>& value) {
+        D delta;
+        for (std::size_t position = value.size(); position < positions_.size(); ++position) {
+            delta.removed.insert(static_cast<i64>(position));
+        }
+        if (value.size() != positions_.size()) {
+            delta.size_modified = static_cast<i64>(value.size());
+        }
+        positions_.resize(value.size());
+        for (std::size_t position = 0; position < value.size(); ++position) {
+            const V element = value[position];
+            delta.updated.emplace(static_cast<i64>(position), positions_[position].whole(element));
+        }
+        return delta;
+    }
+
+    void changed(const D& change) {
+        const std::size_t size = hglrt::detail::list_size_after(positions_.size(), change);
+        positions_.resize(size);
+        for (const i64 position : change.removed) {
+            if (position >= 0 && static_cast<std::size_t>(position) < size) {
+                positions_[static_cast<std::size_t>(position)] = Writer<V, DV>{};
+            }
+        }
+        for (const auto& [position, part] : change.updated) {
+            if (position >= 0 && static_cast<std::size_t>(position) < size) {
+                positions_[static_cast<std::size_t>(position)].changed(part);
+            }
+        }
+    }
+
+  private:
+    std::vector<Writer<V, DV>> positions_{};
+};
+
+/// A fixed list whose positions hold a window: a whole one gives each
+/// position, none where it has none (`list<rolling_window<i64, 3>, 0>`).
+template <class V, std::size_t N, class DV>
+    requires(!std::is_same_v<list_delta<std::array<V, N>, DV>, delta_t<std::array<V, N>>>)
+class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
+  public:
+    using D = list_delta<std::array<V, N>, DV>;
+
+    D operator()(const Cell<std::array<V, N>, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const std::array<V, N>& value) {
+        D delta;
+        for (std::size_t position = 0; position < N; ++position) {
+            delta.updated.emplace(static_cast<i64>(position), positions_[position].whole(value[position]));
+        }
+        return delta;
+    }
+
+    void changed(const D& change) {
+        for (const i64 position : change.removed) {
+            if (position >= 0 && static_cast<std::size_t>(position) < N) {
+                positions_[static_cast<std::size_t>(position)] = Writer<V, DV>{};
+            }
+        }
+        for (const auto& [position, part] : change.updated) {
+            if (position >= 0 && static_cast<std::size_t>(position) < N) {
+                positions_[static_cast<std::size_t>(position)].changed(part);
+            }
+        }
+    }
+
+  private:
+    std::array<Writer<V, DV>, N> positions_{};
+};
+
+/// A tuple one of whose positions holds a window: a whole one gives each
+/// position, as `Publisher<std::tuple<V...>>` does.
+template <class... V, class... DV>
+    requires(sizeof...(V) == sizeof...(DV) &&
+             !std::is_same_v<std::tuple<std::optional<DV>...>, delta_t<std::tuple<V...>>>)
+class Writer<std::tuple<V...>, std::tuple<std::optional<DV>...>> {
+  public:
+    using D = std::tuple<std::optional<DV>...>;
+
+    D operator()(const Cell<std::tuple<V...>, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const std::tuple<V...>& value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return D{std::get<I>(positions_).whole(std::get<I>(value))...};
+        }(std::index_sequence_for<V...>{});
+    }
+
+    void changed(const D& change) {
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    if (std::get<I>(change).has_value()) {
+                        std::get<I>(positions_).changed(*std::get<I>(change));
+                    }
+                }(),
+                ...);
+        }(std::index_sequence_for<V...>{});
+    }
+
+  private:
+    std::tuple<Writer<V, DV>...> positions_{};
+};
+
+/// A dictionary whose values hold a window (collections.h, keyed.h): a
+/// whole one gives each entry and removes each key held that it lacks, as
+/// `Publisher<dict<K, V>>` does.
+template <class K, class V, class DV>
+    requires(!std::is_same_v<dict_delta<K, V, DV>, delta_t<dict<K, V>>>)
+class Writer<dict<K, V>, dict_delta<K, V, DV>> {
+  public:
+    using D = dict_delta<K, V, DV>;
+
+    D operator()(const Cell<dict<K, V>, D>& cell) {
+        if (cell.index() == 0) {
+            changed(std::get<0>(cell));
+            return std::get<0>(cell);
+        }
+        return whole(std::get<1>(cell).value);
+    }
+
+    D whole(const dict<K, V>& value) {
+        D delta;
+        for (const auto& [key, entry] : value) {
+            delta.updated.insert_or_assign(key, entries_[key].whole(entry));
+        }
+        for (auto at = entries_.begin(); at != entries_.end();) {
+            if (value.contains(at->first)) {
+                ++at;
+            } else {
+                delta.removed.insert(at->first);
+                at = entries_.erase(at);
+            }
+        }
+        return delta;
+    }
+
+    void changed(const D& change) {
+        for (const K& key : change.removed) {
+            entries_.erase(key);
+        }
+        for (const auto& [key, part] : change.updated) {
+            entries_[key].changed(part);
+        }
+    }
+
+  private:
+    /// What each key held publishes from, by key.
+    dict<K, Writer<V, DV>> entries_{};
 };
 } // namespace detail
 
@@ -665,7 +881,7 @@ replay_items(const std::vector<std::optional<C>>& trace, datetime start) {
     using T = typename detail::value_of_cell<C>::type;
     using D = typename detail::value_of_cell<C>::delta;
     Recorded<D> items;
-    detail::Writing<T, D> publish;
+    detail::Writer<T, D> publish;
     for (const auto& seen : detail::relative(trace, start)) {
         items.emplace_back(add__datetime_duration(start, std::get<duration>(seen.key)),
                            publish(*seen.written));
@@ -679,7 +895,7 @@ replay_items(const std::vector<std::optional<C>>& trace, datetime start) {
 template <class T, class D>
 Recorded<D> replay_items(const Timed<T, D>& trace, datetime start) {
     Recorded<D> items;
-    detail::Writing<T, D> publish;
+    detail::Writer<T, D> publish;
     for (const auto& seen : detail::relative(trace, start)) {
         const duration after = std::get<duration>(seen.key);
         if (after < duration::zero()) {
@@ -716,7 +932,7 @@ Recorded<typename detail::trace_of<Trace>::delta> publications(const Trace& trac
     using T = typename detail::trace_of<Trace>::type;
     using D = typename detail::trace_of<Trace>::delta;
     Recorded<D> items;
-    detail::Writing<T, D> publish;
+    detail::Writer<T, D> publish;
     for (const auto& seen : detail::relative(trace, std::nullopt)) {
         const datetime at = std::holds_alternative<duration>(seen.key)
                                 ? add__datetime_duration(earliest_start(), std::get<duration>(seen.key))

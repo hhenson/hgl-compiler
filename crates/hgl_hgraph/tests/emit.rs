@@ -1816,6 +1816,11 @@ fn list_and_tuple_traces_keep_the_window_arrival_delta() {
     assert!(contains(&format!(
         "testing::replay_items(::hglrt::testing::Timed<{paired_change}>"
     )));
+    // TST-9, TIME-7: an empty list of windows written whole is a cell of
+    // the same delta.
+    assert!(contains(&format!(
+        "testing::Cell<{grown}, ::hglrt::list_delta<{grown}, ::hgraph::Int>>{{::hglrt::testing::Whole<{grown}>{{"
+    )));
 }
 
 /// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
