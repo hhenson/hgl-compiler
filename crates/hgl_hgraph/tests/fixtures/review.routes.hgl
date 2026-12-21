@@ -428,3 +428,59 @@ test only_reaching_copies_supply_the_projection {
     assert eval condition_writes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
 }
+
+# EXPR-9, CTRL-15/17, TIME-10, END-10. With flag true, the two
+# members or keys coincide. Only one pass runs, so last designates p.
+fn set_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for i in ({flag, true}) {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+fn dict_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for k, v in ({flag: 1, true: 2}) {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+fn list_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for i in [flag, true] {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+test collection_passes_follow_membership {
+    assert eval set_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval set_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+    assert eval dict_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval dict_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+    assert eval list_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,2,3,2,2,3]
+    assert eval list_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+}

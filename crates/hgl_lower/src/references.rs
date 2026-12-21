@@ -30,6 +30,7 @@ use crate::selection::{Branch, Output, Selection, Step};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
 mod passes;
+use passes::PassCount;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
 /// TIME-10, FN-16).
@@ -308,11 +309,11 @@ impl<'body> DemandGraph<'body> {
         }
     }
 
-    fn range_bound(&self, program: &Program, expr: &Expr) -> Option<i64> {
+    fn with_known_locals<T>(&self, read: impl Fn(&[(usize, Rc<Expr>)]) -> Option<T>) -> Option<T> {
         use hgl_analyser::hir::{Node, walk_statement_nodes};
-        // Most bounds are literals. Retry with the enclosing immutable
+        // Most bounds and keys are literals. Retry with the enclosing immutable
         // declarations only if the bounded reader needs more context.
-        program.range_bound(expr, &[]).or_else(|| {
+        read(&[]).or_else(|| {
             let body = self.body?;
             let known = self.known.get_or_init(|| {
                 let mut values = Vec::new();
@@ -332,7 +333,7 @@ impl<'body> DemandGraph<'body> {
                 });
                 values
             });
-            program.range_bound(expr, known)
+            read(known)
         })
     }
 
@@ -438,15 +439,19 @@ impl<'body> DemandGraph<'body> {
 
     /// CTRL-15, EXPR-16/17: only unknown counts can both skip the
     /// body and take its back edge an arbitrary number of times.
-    fn passes(&mut self, count: Option<u64>, rebound: &[usize], visit: impl FnOnce(&mut Self)) {
+    fn passes(
+        &mut self,
+        count: Option<PassCount>,
+        rebound: &[usize],
+        visit: impl FnOnce(&mut Self),
+    ) {
         if self.bindings.stopped {
             return;
         }
         match count {
-            Some(0) => {}
-            Some(1) => visit(self),
-            Some(_) if rebound.is_empty() => visit(self),
-            Some(n) => self.fixed_passes(n, rebound, visit),
+            Some(n) if n == PassCount::exact(0) => {}
+            Some(n) if n == PassCount::exact(1) || rebound.is_empty() => visit(self),
+            Some(n) => self.bounded_passes(n, rebound, visit),
             None => {
                 let headers = self.loop_headers(rebound);
                 let exit = self.bindings.clone();
@@ -957,17 +962,35 @@ impl<'a> RefUseAnalysis<'a> {
     }
 
     // EXPR-16: a half-open range with reversed bounds is empty.
-    fn range_count(&self, lower: &Expr, upper: &Expr, demand: &DemandGraph) -> Option<u64> {
-        let start = demand.range_bound(self.program, lower)?;
-        let end = demand.range_bound(self.program, upper)?;
-        Some(if start < end { start.abs_diff(end) } else { 0 })
+    fn range_count(&self, lower: &Expr, upper: &Expr, demand: &DemandGraph) -> Option<PassCount> {
+        let bound =
+            |expr| demand.with_known_locals(|locals| self.program.range_bound(expr, locals));
+        let (start, end) = (bound(lower)?, bound(upper)?);
+        Some(PassCount::exact(if start < end {
+            start.abs_diff(end)
+        } else {
+            0
+        }))
     }
 
-    fn pass_count(&self, sequence: &Expr, demand: &DemandGraph) -> Option<u64> {
+    fn pass_count(&self, sequence: &Expr, demand: &DemandGraph) -> Option<PassCount> {
+        let identity = |key: &Expr| {
+            demand.with_known_locals(|locals| self.program.collection_key(key, locals))
+        };
         match &sequence.kind {
             ExprKind::Range { lower, upper } => self.range_count(lower, upper, demand),
-            ExprKind::Sequence(entries) => Some(entries.len() as u64),
-            ExprKind::Pairs(entries) => Some(entries.len() as u64),
+            // EXPR-9: the checked collection type distinguishes keyed
+            // collections from lists, including lists of pairs.
+            ExprKind::Sequence(entries) => Some(match &sequence.ty {
+                Type::Set(member) => PassCount::keyed(entries.iter().map(identity), member),
+                _ => PassCount::exact(entries.len() as u64),
+            }),
+            ExprKind::Pairs(entries) => Some(match &sequence.ty {
+                Type::Dict { key, .. } => {
+                    PassCount::keyed(entries.iter().map(|(k, _)| identity(k)), key)
+                }
+                _ => PassCount::exact(entries.len() as u64),
+            }),
             _ => {
                 let Type::List { size, .. } = &sequence.ty else {
                     return None;
@@ -976,7 +999,7 @@ impl<'a> RefUseAnalysis<'a> {
                 else {
                     return None;
                 };
-                u64::try_from(count).ok()
+                u64::try_from(count).ok().map(PassCount::exact)
             }
         }
     }
@@ -1011,8 +1034,8 @@ impl<'a> RefUseAnalysis<'a> {
         }
         let count = match &each.over {
             Over::Range { lower, upper } => self.range_count(lower, upper, demand),
-            Over::Positions { count, .. } => Some(*count),
-            Over::Children { count, .. } => u64::try_from(*count).ok(),
+            Over::Positions { count, .. } => Some(PassCount::exact(*count)),
+            Over::Children { count, .. } => u64::try_from(*count).ok().map(PassCount::exact),
             Over::Values(list) => self.pass_count(list, demand),
         };
         demand.passes(count, &each.rebound, |demand| {
@@ -2240,13 +2263,60 @@ const fn local_count(a: i64, b: i64) -> i64 {
         );
     }
 
+    // EXPR-3/9, CTRL-12/15/17: each pass shifts one more parameter into
+    // first. The return distinguishes all lengths from zero through four.
+    #[test]
+    fn collection_copies_follow_only_possible_pass_counts() {
+        for (iteration, expected) in [
+            ("i in ({x, y, w})", &[1, 2, 3][..]),
+            ("i in ({x, 1, 2})", &[2, 3]),
+            ("i in ({flag, true, false})", &[2]),
+            ("i in ({one, 1})", &[1]),
+            ("k, v in ({one: 1, 2: 1})", &[2]),
+            ("i in [x: 1, 1: 1]", &[2]),
+        ] {
+            let src = format!(
+                "module review.extent
+const fn shift(a: i64, b: i64, c: i64, d: i64, e: i64, x: i64, y: i64, w: i64, flag: bool) -> i64 {{
+    let one = 1
+    var first = a
+    var second = b
+    var third = c
+    var fourth = d
+    for {iteration} {{
+        first = second
+        second = third
+        third = fourth
+        fourth = e
+    }}
+    return first
+}}
+"
+            );
+            let program = program(&[("review.extent.hgl", &src)]);
+            let body = body(&program, "review.extent", "shift");
+            let instances = Instances::default();
+            let mut demand = DemandGraph::for_body(body);
+            RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
+                &body.statements,
+                &body.locals,
+                None,
+                true,
+                &mut demand,
+            );
+            let returned = demand.solve_return_value();
+            let reached: Vec<_> = (0..5).filter(|id| returned.contains(id)).collect();
+            assert_eq!(reached, expected, "{iteration}");
+        }
+    }
+
     // CTRL-15, EXPR-3: a swap has period two. A reader inside the loop
     // sees both inputs, but the exit sees just the one selected by parity.
     #[test]
     fn repeated_copies_keep_exact_exit_and_accumulate_internal_reads() {
         for count in [2, 3, u64::MAX - 1, u64::MAX] {
             let mut demand = DemandGraph::default();
-            demand.passes(Some(count), &[0, 1], |demand| {
+            demand.passes(Some(PassCount::exact(count)), &[0, 1], |demand| {
                 let a = demand.read(0);
                 let b = demand.read(1);
                 demand.seed_ref(a);

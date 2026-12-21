@@ -1,10 +1,53 @@
-//! CTRL-15, EXPR-16/17: exact flow through a fixed number of composition
+//! CTRL-15/17, EXPR-9/16/17: flow through a bounded number of composition
 //! passes. Lowering visits the body once. Its two demand graphs describe
 //! which incoming bindings each outgoing binding can read.
 
 use std::collections::{BTreeSet, HashMap};
 
+use hgl_analyser::{Scalar, Type};
+
 use super::{DemandGraph, DemandNode};
+
+/// A literal collection can bound the number of passes even when some
+/// of its members or keys have no known identity until composition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PassCount {
+    required: u64,
+    optional: u64,
+}
+
+impl PassCount {
+    pub(super) fn exact(required: u64) -> Self {
+        Self {
+            required,
+            optional: 0,
+        }
+    }
+
+    /// EXPR-9: distinct known keys survive. Each unknown key can add at
+    /// most one member, and a nonempty literal always retains at least one.
+    pub(super) fn keyed(keys: impl Iterator<Item = Option<String>>, ty: &Type) -> Self {
+        let mut known = BTreeSet::new();
+        let mut unknown = 0;
+        for key in keys {
+            if let Some(key) = key {
+                known.insert(key);
+            } else {
+                unknown += 1;
+            }
+        }
+        let distinct = known.len() as u64;
+        let required = distinct.max(u64::from(unknown > 0));
+        let mut upper = distinct + unknown;
+        if matches!(ty, Type::Scalar(Scalar::Bool)) {
+            upper = upper.min(2);
+        }
+        Self {
+            required,
+            optional: upper - required,
+        }
+    }
+}
 
 /// A private input isolates a pass from the initial binding. A copy in
 /// the last pass may read a write in the previous pass instead (EXPR-3).
@@ -17,10 +60,10 @@ struct Carry {
 
 impl DemandGraph<'_> {
     /// Connect the loop exits to the inputs and writes supplying them
-    /// after exactly `count` passes, independently for the two routes.
-    pub(super) fn fixed_passes(
+    /// after any feasible pass count, independently for the two routes.
+    pub(super) fn bounded_passes(
         &mut self,
-        count: u64,
+        count: PassCount,
         rebound: &[usize],
         visit: impl FnOnce(&mut Self),
     ) {
@@ -85,11 +128,26 @@ fn compose(later: &Sources, earlier: &Sources) -> Sources {
         .collect()
 }
 
+// Repeated squaring needs at most 64 rounds even for an i64 range
+// spanning both extremes. Nested loops do not duplicate the body.
+fn repeat(mut result: Sources, mut step: Sources, mut count: u64) -> Sources {
+    while count != 0 {
+        if count & 1 != 0 {
+            result = compose(&result, &step);
+        }
+        count >>= 1;
+        if count != 0 {
+            step = compose(&step, &step);
+        }
+    }
+    result
+}
+
 fn connect(
     edges: &mut Vec<(DemandNode, DemandNode)>,
     start: usize,
     carried: &[Carry],
-    mut count: u64,
+    count: PassCount,
 ) {
     let incoming = DemandGraph::incoming(&edges[start..]);
     let initial: HashMap<_, _> = carried.iter().map(|c| (c.input, c.initial)).collect();
@@ -114,17 +172,18 @@ fn connect(
         result.insert(key, BTreeSet::from([key]));
     }
 
-    // Repeated squaring needs at most 64 rounds even for an i64 range
-    // spanning both extremes. Nested loops do not duplicate the body.
-    while count != 0 {
-        if count & 1 != 0 {
-            result = compose(&result, &step);
+    // EXPR-9, CTRL-15/17: an optional pass either executes or leaves
+    // each binding alone. Repeating that union includes every shorter
+    // run down to the required count, without admitting a zero-pass
+    // exit for a nonempty collection.
+    if count.optional != 0 {
+        let mut optional = step.clone();
+        for (&key, row) in &mut optional {
+            row.insert(key);
         }
-        count >>= 1;
-        if count != 0 {
-            step = compose(&step, &step);
-        }
+        result = repeat(result, optional, count.optional);
     }
+    result = repeat(result, step, count.required);
     for (key, exit) in carried
         .iter()
         .map(|c| (c.input, c.exit))

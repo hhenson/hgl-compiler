@@ -220,6 +220,15 @@ impl Program {
         }
     }
 
+    /// EXPR-9: compare known set members and dictionary keys using the
+    /// same normalized identity as a constant dictionary lookup.
+    pub fn collection_key(&self, expr: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<String> {
+        let value = immediate_value(self, expr, &[], locals).ok()?;
+        let mut key = String::new();
+        key_value(&value, &mut key).ok()?;
+        Some(key)
+    }
+
     /// Whether a compile-time check in this declaration needs const inputs.
     pub fn needs_const_inputs(&self, declaration: Declaration) -> bool {
         self.const_demands

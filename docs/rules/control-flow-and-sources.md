@@ -34,7 +34,9 @@ lowering: partial
   change. Lowering follows immutable locals in range bounds and composes
   the passes of a known count. A reader inside the loop can see each pass,
   while a later projection sees the binding after the last pass. Zero passes
-  keep the incoming bindings (EXPR-3/16/17, CTRL-15).
+  keep the incoming bindings (EXPR-3/16/17, CTRL-15). For set and dictionary
+  literals, lowering includes shorter runs when members or keys can coincide.
+  Lists retain one pass per entry, including pairs (EXPR-9, CTRL-15/17).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

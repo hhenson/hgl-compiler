@@ -1131,3 +1131,22 @@ fn hoisted_let_keeps_the_reference_of_its_initializer() {
         "{body}"
     );
 }
+
+// EXPR-9, CTRL-15/17, TIME-10, END-10: only the set and dictionary
+// can stop after one pass. The list always overwrites the first copy.
+#[test]
+fn collection_passes_keep_designations_for_possible_collisions() {
+    let mut dual = Vec::new();
+    for name in ["set_passes", "dict_passes", "list_passes"] {
+        let body = route_body(name);
+        let inputs = all_switch_inputs(body);
+        assert_eq!(inputs.len(), 1, "{body}");
+        assert!(inputs[0].contains("p_hgl.erased()"), "{body}");
+        assert!(inputs[0].contains("raw_hgl.as<::hgraph::REF<"), "{body}");
+        // raw is always a reference. Only p can need a second slot.
+        if inputs[0].matches(".as<::hgraph::REF<").count() == 2 {
+            dual.push(name);
+        }
+    }
+    assert_eq!(dual, ["set_passes", "dict_passes"]);
+}
