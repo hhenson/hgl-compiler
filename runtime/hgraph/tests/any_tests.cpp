@@ -45,6 +45,20 @@ struct BoxedField {
     friend bool operator==(const BoxedField&, const BoxedField&) = default;
 };
 
+struct Link {
+    hglrt::recursive<Link> next;
+    BoxedField payload;
+
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+template <class T>
+struct Label {
+    i64 id;
+
+    friend bool operator==(const Label&, const Label&) = default;
+};
+
 struct NoHash {
     i64 value;
 
@@ -220,6 +234,7 @@ struct hglrt::fields<Wrap<T>> {
 
 template <class T>
 struct hglrt::type_named<Wrap<T>> {
+    using type_arguments = std::tuple<T>;
     static std::string name() { return "Wrap<" + hglrt::type_name<T>() + ">"; }
     static constexpr std::array<std::string_view, 1> fields{"inner"};
     static constexpr bool delta = false;
@@ -323,6 +338,31 @@ struct hglrt::fields<MaybePrice> {
 template <>
 struct hglrt::fields<BoxedField> {
     static constexpr auto members = std::tuple{&BoxedField::value};
+};
+
+template <>
+struct hglrt::fields<Link> {
+    static constexpr auto members = std::tuple{&Link::next, &Link::payload};
+};
+
+template <>
+struct hglrt::type_named<Link> {
+    static constexpr std::string_view name = "Link";
+    static constexpr std::array<std::string_view, 2> fields{"next", "payload"};
+    static constexpr bool delta = false;
+};
+
+template <class T>
+struct hglrt::fields<Label<T>> {
+    static constexpr auto members = std::tuple{&Label<T>::id};
+};
+
+template <class T>
+struct hglrt::type_named<Label<T>> {
+    using type_arguments = std::tuple<T>;
+    static std::string name() { return "Label<" + hglrt::type_name<T>() + ">"; }
+    static constexpr std::array<std::string_view, 1> fields{"id"};
+    static constexpr bool delta = false;
 };
 
 template <>
@@ -529,7 +569,18 @@ TEST_CASE("TYPE-1, TYPE-8: key_hash rejects unstable any keys and accepts stable
     check_unstable(Shape{BoxedShape{1, 1.0}});
 }
 
-TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through all fields") {
+TEST_CASE("TYPE-3, TYPE-6, TYPE-8: a generic name does not render its arguments' fields") {
+    static_assert(hglrt::detail::has_hgl_name<Link>::value);
+    static_assert(!hglrt::detail::can_text<Link>::value);
+    const any link = Link{std::nullopt, BoxedField{1}};
+    CHECK(link.text().starts_with("a value of "));
+    const any label = Label<Link>{7};
+    CHECK(label.text() == "Label<Link>(id: 7)");
+    const any nested = Label<hglrt::recursive<Link>>{7};
+    CHECK(nested.text() == "Label<Link?>(id: 7)");
+}
+
+TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through rendered fields") {
     static_assert(!hglrt::detail::has_hgl_name<Wrap<BoxedField>>::value);
     const any unnamed = Wrap<BoxedField>{BoxedField{1}};
     CHECK(unnamed.text().starts_with("a value of "));

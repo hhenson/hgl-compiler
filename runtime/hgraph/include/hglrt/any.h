@@ -129,6 +129,7 @@ struct eq_tag {};
 struct hash_tag {};
 struct f64_tag {};
 struct name_tag {};
+struct text_tag {};
 
 template <class Tag, class T>
 struct trait_base;
@@ -158,15 +159,15 @@ struct tuple_edges<Tag, std::tuple<Ts...>> {
     static constexpr std::span<const trait_node* const> value{trait_edge_holder<Tag, Ts...>::value};
 };
 
-template <class Tag, class Tuple, class Arguments = std::tuple<>>
+template <class Tag, class Tuple>
 struct member_edges {
     static constexpr std::span<const trait_node* const> value{};
 };
 
-template <class Tag, class S, class... Member, class... Args>
-struct member_edges<Tag, std::tuple<Member S::*...>, std::tuple<Args...>> {
+template <class Tag, class S, class... Member>
+struct member_edges<Tag, std::tuple<Member S::*...>> {
     static constexpr std::span<const trait_node* const> value{
-        trait_edge_holder<Tag, Member..., Args...>::value};
+        trait_edge_holder<Tag, Member...>::value};
 };
 
 template <class T>
@@ -252,6 +253,14 @@ template <class Tag, class T>
 constexpr std::span<const trait_node* const> trait_children_for() {
     if constexpr (is_tuple<T>::value) {
         return tuple_edges<Tag, T>::value;
+    } else if constexpr (std::same_as<Tag, name_tag>) {
+        // TYPE-3: applied_struct_name names the arguments of a nominal
+        // type. Its fields play no part in that name.
+        if constexpr (requires { typename type_named<T>::type_arguments; }) {
+            return tuple_edges<Tag, typename type_named<T>::type_arguments>::value;
+        } else {
+            return {};
+        }
     } else if constexpr (requires { typename abstract_fields<T>::types; }) {
         if constexpr (std::same_as<Tag, f64_tag>) {
             return tuple_edges<Tag, typename abstract_fields<T>::types>::value;
@@ -259,11 +268,11 @@ constexpr std::span<const trait_node* const> trait_children_for() {
             return {};
         }
     } else if constexpr (requires { fields<T>::members; }) {
-        using Members = std::remove_cvref_t<decltype(fields<T>::members)>;
-        if constexpr (std::same_as<Tag, name_tag> && requires { typename type_named<T>::type_arguments; }) {
-            return member_edges<Tag, Members, typename type_named<T>::type_arguments>::value;
+        if constexpr (std::same_as<Tag, text_tag> &&
+                      !requires(const T& value) { value_form<T>::text(value); }) {
+            return {};
         } else {
-            return member_edges<Tag, Members>::value;
+            return member_edges<Tag, std::remove_cvref_t<decltype(fields<T>::members)>>::value;
         }
     } else {
         return {};
@@ -399,12 +408,19 @@ struct trait_base<eq_tag, set_delta<K>> : can_hash<K> {};
 template <class K, class V, class D>
 struct trait_base<eq_tag, dict_delta<K, V, D>> : can_hash<K> {};
 
-/// TYPE-3, TYPE-6, TYPE-8: text_of needs names for every field and every
-/// type argument in a generated name. A recursive field can lead back to
-/// this struct, so use the same visited graph as equality and hashing.
+/// TYPE-3, TYPE-6: whether type_name can spell T and its type arguments.
 template <class T>
 struct has_hgl_name
     : std::bool_constant<trait_reach<false>(&trait_node_holder<name_tag, std::remove_cvref_t<T>>::value)> {};
+
+// TYPE-8: text_of renders values, including fields of recursive structs.
+// Check names separately so a type used only in a name needs no field text.
+template <class T>
+struct trait_base<text_tag, T> : has_hgl_name<T> {};
+
+template <class T>
+struct can_text
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<text_tag, std::remove_cvref_t<T>>::value)> {};
 
 /// Normalizes C++ signed integer literal/width types (`int`, `long`,
 /// `long long`) to `hglrt::i64` and `std::vector<bool>` bit proxies to `bool`
@@ -569,7 +585,7 @@ class any final {
         }
 
         [[nodiscard]] std::string text() const override {
-            if constexpr (detail::has_hgl_name<T>::value) {
+            if constexpr (detail::can_text<T>::value) {
                 return ::hglrt::text_of(value_);
             } else {
                 return std::string{"a value of "} + typeid(T).name();

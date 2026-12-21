@@ -14,7 +14,10 @@ const SOURCE: &str = concat!(
     // TYPE-3, TYPE-8 (#2075): Holder has no generated HGL name.
     "struct Box<T> { value: T }\n",
     "struct Label<...Ts> { id: i64 }\n",
-    "struct Link { next: Link? = null }\n",
+    "struct Link {\n",
+    "    next: Link? = null\n",
+    "    payload: Holder\n",
+    "}\n",
     "\n",
     "struct OptRow {\n",
     "    x: any?\n",
@@ -137,7 +140,8 @@ const SOURCE: &str = concat!(
     "    assert same(1) == true\n",
     "    assert same(Box<Holder>(value: Holder(v: 7))) == true\n",
     "    assert same(Label<Holder>(id: 7)) == true\n",
-    // TYPE-3, TYPE-6, TYPE-8: a recursive nullable in a generated name.
+    // TYPE-3, TYPE-6, TYPE-8: Link's payload is absent from these names.
+    "    assert same(Label<Link>(id: 7)) == true\n",
     "    assert same(Label<Link?>(id: 7)) == true\n",
     "    assert is_missing() == true\n",
     "    assert is_missing(1) == false\n",
