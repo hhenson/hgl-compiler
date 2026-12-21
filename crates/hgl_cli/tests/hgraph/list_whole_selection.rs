@@ -1,0 +1,206 @@
+//! TIME-10, TYPE-16, END-3, END-10: a reader of a fixed list that takes
+//! another list whole (a `ref` result, a temporal `if`, a projection that
+//! moves) samples the new list. Its first delta holds the new list's values
+//! and no removal the new list made as it was taken (TYPE-16e.1, TIME-7); a
+//! reader that keeps its list, or a list assembled from separate connections
+//! whose bid alone switches, still reports a real removal (hgl-compiler#2169).
+//! The recording and `delta_value` reads are each checked.
+
+use super::{hgl_in, scratch, sdk_named, text, write};
+
+/// Cases for the `#2169` repro (first selection and kept, each read by a
+/// handler and as a recording), a simultaneous bid update, a temporal `if`,
+/// a second removal after a refill, a passive reader first probed at the
+/// removal, a switch from a list that held the ask, a bid-only switch (by
+/// value and by `ref`), and a shrink that moves the last row.
+const SOURCE: &str = r#"module probe.list_whole_selection
+
+fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
+    when modified(go) {
+        if go { return b }
+        return a
+    }
+}
+
+fn report(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let change = delta_value(q)
+        let held: dict<i64, i64> = {0: 8}
+        let gone: set<i64> = {1,}
+        return (change.updated == held, change.removed == gone)
+    }
+}
+
+fn read(go: bool, a: list<i64, 2>, b: list<i64, 2>) -> tuple<bool, bool> =>
+    report(pick(go, a, b))
+
+fn probe(step: bool, q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(step) && valid(q) {
+        let change = delta_value(q)
+        let held: dict<i64, i64> = {0: 8}
+        let gone: set<i64> = {1,}
+        return (change.updated == held, change.removed == gone)
+    }
+}
+
+fn probe_pick(step: bool, go: bool, a: list<i64, 2>, b: list<i64, 2>) -> tuple<bool, bool> =>
+    probe(step, pick(go, a, b))
+
+fn if_read(go: bool, a: list<i64, 2>, b: list<i64, 2>) -> tuple<bool, bool> {
+    let q = if go { b } else { a }
+    return report(q)
+}
+
+fn offer_until_zero(x: i64) -> i64 {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn bid(go: bool, a: i64, b: i64) -> i64 {
+    when modified(go) || modified(a) || modified(b) {
+        if go { return b }
+        return a
+    }
+}
+
+fn separate(go: bool, a: i64, b: i64, ask: i64) -> tuple<bool, bool> {
+    let q: list<i64, 2> = [bid(go, a, b), offer_until_zero(ask)]
+    return report(q)
+}
+
+test first_selection {
+    assert eval read([_, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [_, (true, false)]
+}
+test first_selection_recording {
+    assert eval pick([_, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [_, delta<list<i64, 2>>(updated: {0: 8})]
+}
+test kept_selection {
+    assert eval read([true, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (false, true)]
+}
+test kept_selection_recording {
+    assert eval pick([true, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[8, 9], delta<list<i64, 2>>(removed: {1,})]
+}
+test second_removal_after_refill_recording {
+    assert eval pick([_, true, _, true], [_],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,}), [8, 9], delta<list<i64, 2>>(removed: {1,})])
+        == [_, delta<list<i64, 2>>(updated: {0: 8}), [8, 9], delta<list<i64, 2>>(removed: {1,})]
+}
+test second_removal_after_refill_reader {
+    assert eval read([_, true, _, true], [_],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,}), [8, 9], delta<list<i64, 2>>(removed: {1,})])
+        == [_, (true, false), (false, false), (false, true)]
+}
+test passive_probe_first_read_switching {
+    assert eval probe_pick([_, true], [false, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [_, (true, false)]
+}
+test passive_probe_first_read_staying {
+    assert eval probe_pick([_, true], [true, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [_, (false, true)]
+}
+test simultaneous_bid_update {
+    assert eval if_read([false, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[5, 9], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]) == [(false, false), (true, false)]
+}
+test temporal_if_switch {
+    assert eval if_read([false, true], [delta<list<i64, 2>>(updated: {0: 7})],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+}
+test bid_only_switch_keeps_the_ask_loss {
+    assert eval separate([false, true], [7], [8], [9, 0]) == [(false, false), (true, true)]
+}
+
+fn last_quote(rows: list<list<i64, 2>>) -> list<i64, 2> => rows[-1]
+fn first_quote(rows: list<list<i64, 2>>) -> list<i64, 2> => rows[0]
+
+test last_row_moves_recording {
+    assert eval last_quote(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [delta<list<i64, 2>>(updated: {0: 7}), delta<list<i64, 2>>(updated: {0: 8})]
+}
+test first_row_keeps_loss_recording {
+    assert eval first_quote(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [[8, 9], delta<list<i64, 2>>(removed: {1,})]
+}
+
+test switch_from_a_held_ask {
+    assert eval read([false, true], [[7, 9]],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+}
+test switch_from_a_held_ask_recording {
+    assert eval pick([false, true], [[7, 9]],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[7, 9], delta<list<i64, 2>>(updated: {0: 8})]
+}
+test switch_onto_old_vacancy {
+    assert eval read([false, true], [[7, 9], _, _],
+        [delta<list<i64, 2>>(updated: {0: 8}), _, _]) == [(false, false), (true, false)]
+}
+
+fn pick_bid(go: bool, ref a: i64, ref b: i64) -> ref i64 {
+    when modified(go) {
+        if go { return b }
+        return a
+    }
+}
+fn separate_ref(go: bool, a: i64, b: i64, ask: i64) -> tuple<bool, bool> {
+    let q: list<i64, 2> = [pick_bid(go, a, b), offer_until_zero(ask)]
+    return report(q)
+}
+test bid_ref_switch_keeps_the_ask_loss {
+    assert eval separate_ref([false, true], [7], [8], [9, 0]) == [(false, false), (true, true)]
+}
+
+fn last_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[-1])
+fn first_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[0])
+
+test a_shrink_moves_the_last_row_reader_to_a_row_that_held_the_ask {
+    assert eval last_row_report(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [(false, false), (true, false)]
+    assert eval first_row_report(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [(false, false), (false, true)]
+}
+"#;
+
+/// TIME-10, TYPE-16, END-3: a fixed list taken whole is sampled, and a kept
+/// one or one assembled from separate connections keeps its removals.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn list_whole_selection_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("list-whole-selection");
+    let file = write(&root, "probe.list_whole_selection.hgl", SOURCE);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 18 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

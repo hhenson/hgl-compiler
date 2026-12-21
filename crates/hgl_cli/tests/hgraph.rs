@@ -58,6 +58,8 @@ mod instance_obligations;
 mod list_branch_entry;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
+#[path = "hgraph/list_whole_selection.rs"]
+mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
 #[path = "hgraph/nullable_default.rs"]

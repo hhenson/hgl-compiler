@@ -208,6 +208,46 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 // ---- Validity and deltas (TIME-9, TYPE-16; core's END-3, END-7) ------------
 
+namespace detail {
+
+/// TIME-10, TYPE-16e.1, END-3, END-10: whether the reader of a fixed list has
+/// taken a different list this cycle, rather than kept the one it had. hgraph
+/// reports a rebind of the whole list only at a position, not at the list
+/// itself (its `delta_is_sampled_rebind` is false there). A list bound as one
+/// connection (one output behind every position) is rebound as one, so a
+/// valid position that reports a rebind says the whole of it was: a reader
+/// that kept its list has no valid position sampled, one that lost a value
+/// shows it only at the position that lost it. A list assembled from separate
+/// connections (`[bid, ask]`) has no whole binding, so one switching its bid
+/// alone keeps the ask's loss. A list with no valid position has nothing to
+/// show of a rebind, and keeps what its producer removed.
+template <class V>
+bool whole_binding_sampled(const V& view) {
+    if constexpr (requires { view.base().is_bindable(); }) {
+        const auto& root = view.base();
+        if (!root.is_bindable() || !root.bound_output().bound()) {
+            return false;
+        }
+        for (std::size_t index = 0; index < view.size(); ++index) {
+            const auto child = view[index];
+            // A typed child (a struct's, a list's) holds the untyped view as its base.
+            const auto& position = [&]() -> decltype(auto) {
+                if constexpr (requires { child.base(); }) {
+                    return child.base();
+                } else {
+                    return child;
+                }
+            }();
+            if (position.valid() && position.delta_is_sampled_rebind()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace detail
+
 /// A temporal list. `valid` is hgraph's own, as TIME-9 has it: "`valid` of a
 /// collection is true where any element ... is valid", and "A published empty
 /// list ... is valid".
@@ -263,7 +303,12 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
         // CTRL-2, TYPE-16, END-3: output views have no input link.
         if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
-            if (view.base().delta_is_sampled_rebind()) {
+            // TIME-10: a fixed list moved to another list is sampled as one.
+            bool sampled = view.base().delta_is_sampled_rebind();
+            if constexpr (!Shape::growing) {
+                sampled = sampled || detail::whole_binding_sampled(view);
+            }
+            if (sampled) {
                 if constexpr (Shape::growing) {
                     if (const std::size_t size = view.size(); size != 0) {
                         change.size_modified = static_cast<i64>(size);

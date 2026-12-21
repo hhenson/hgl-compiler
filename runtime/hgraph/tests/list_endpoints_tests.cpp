@@ -1050,4 +1050,48 @@ TEST_CASE("a sampled fixed list omits prior removals until a later loss (CTRL-2,
                         });
 }
 
+/// `fn select_pair(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2>`:
+/// designates `b` where `go` is nonzero and `a` otherwise, and designates
+/// again at each tick of `go`, as the generated `pick` does.
+struct SelectPair {
+    static constexpr auto name = "test::select_pair";
+
+    static void eval(hgraph::In<"go", hgraph::TS<i64>> go,
+                     hgraph::In<"a", Pair, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> a,
+                     hgraph::In<"b", Pair, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> b,
+                     hgraph::Out<hgraph::REF<Pair>> out) {
+        out.set(go.value() != 0 ? b.base().reference() : a.base().reference());
+    }
+};
+
+TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept one reports its loss "
+          "(TIME-10, TYPE-16, END-3)") {
+    using D = list_delta<std::array<i64, 2>>;
+    using Seen = std::vector<std::optional<D>>;
+    // `go` selects between two sources; each source's steps are SampledFixedSource's.
+    const auto run_case = [](const Dense<i64>& go, const Dense<i64>& a_steps, const Dense<i64>& b_steps) {
+        fixed_seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto a = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, a_steps));
+            const auto b = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, b_steps));
+            const auto chosen = hgraph::wire<SelectPair>(wiring, replayed(wiring, go), a, b);
+            hgraph::wire<Sink<hgraph::TS<i64>>>(wiring, hgraph::wire<RecordFixed>(wiring, chosen.as<Pair>()));
+        });
+        return fixed_seen;
+    };
+
+    // First selection, as the book loses its ask: the bid alone (the removal is not the reader's).
+    CHECK(run_case(Dense<i64>{std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}}}});
+    // Selecting it again from a list that held both: the sample is again the held bid.
+    CHECK(run_case(Dense<i64>{0, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}}});
+    // Keeping the list throughout: the removal is the reader's own loss.
+    CHECK(run_case(Dense<i64>{1, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}});
+    // After a refill the next loss reaches the reader.
+    CHECK(run_case(Dense<i64>{std::nullopt, 1, std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1, 2, 1}) ==
+          Seen{D{.updated = {{0, 10}}}, D{.updated = {{0, 10}, {1, 21}}}, D{.removed = {1}}});
+}
+
 } // namespace

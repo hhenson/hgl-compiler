@@ -292,6 +292,15 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
+- A reader of a fixed list bound as one connection that is moved to another list samples the
+  new one: its first delta holds the new values and no removal the new list made as it was
+  taken, from a `ref` result, a temporal `if` outside the branch, or a projection such as
+  `rows[-1]` that moves as a list shrinks, read by `delta_value` or recorded. hgraph reports
+  the rebind at each position, not at the list, so a valid position that reports one says the
+  whole list was taken (`list_endpoints.h`, #2169). A reader that keeps its list, and a list
+  assembled from separate connections whose bid alone switches, keep a real removal. Left: a
+  list taken with no valid position has no sample to show and keeps the producer's removals; a
+  growing list is decided by hgraph's own report at the list.
 - A keyed map samples each switched split independently. A `ref` reader observes the
   selected entry's designation. The map's membership reader leaves the selected
   set's sample visible to ordinary readers (MAP-2, MAP-5, END-10, #2061).
