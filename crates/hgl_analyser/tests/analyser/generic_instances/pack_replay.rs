@@ -1192,6 +1192,119 @@ fn a_late_conditional_field_gives_the_construction_its_type() {
     }
 }
 
+/// GEN-2b (item 4), TYPE-5, EXPR-9, ERR-9: a constructor in an argument or a
+/// field reports the entry of its own that lacks a type, and does so once.
+#[test]
+fn partial_pack_reports_an_entry_of_a_nested_constructor() {
+    const ENUM: &str = "type/enum.context_type";
+    let structs = "struct Box<V> { val: V }\nstruct In<...Ps> { t: tuple<...Ps> }\nstruct Two<V> { n: i64?\n v: V }";
+    let boxed = "Box<tuple<...Ps>>";
+    for (ty, value, codes) in [
+        (boxed, "Box(val: (chosen, []))", &[EMPTY][..]),
+        (boxed, "Box(val: (chosen, null))", &[NULL]),
+        (boxed, "Box(val: (chosen, .bad))", &[ENUM]),
+        (boxed, "Box(val: (chosen, Box(val: [])))", &[EMPTY]),
+        (boxed, "Box(val: (chosen, 1))", &[]),
+        (
+            boxed,
+            "{ let q = chosen\n Box(val: (q, Box(val: ([q], [])))) }",
+            &[EMPTY],
+        ),
+        (
+            boxed,
+            "if true { Box(val: (chosen, [])) } else { Box(val: (1, null)) }",
+            &[EMPTY, NULL],
+        ),
+        (
+            "Box<Box<tuple<...Ps>>>",
+            "Box(val: Box(val: (chosen, [])))",
+            &[EMPTY],
+        ),
+        (
+            "list<Box<tuple<...Ps>>>",
+            "[Box(val: (chosen, null))]",
+            &[NULL],
+        ),
+        ("In<...Ps>", "In(t: (chosen, null))", &[NULL]),
+        ("In<...Ps>", "In(t: (chosen, 1))", &[]),
+        (
+            "Two<tuple<...Ps>>",
+            "Two(v: (chosen, []), n: null)",
+            &[EMPTY],
+        ),
+    ] {
+        let function = format!("{structs}\nconst fn f<...Ps>(a: {ty}) -> bool => true");
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        let construction = format!("{structs}\nstruct S<...Ps> {{ a: {ty} }}");
+        check_both_codes(
+            &construction,
+            &[("1", &constructed(&format!("a: {value}")), codes)],
+        );
+    }
+    let used = "{ let s = S(a: Box(val: (chosen, [])))\n let bad: str = s.a.val[0]\n true }";
+    let late = late_pack_call(
+        &format!("{structs}\nstruct S<...Ps> {{ a: {boxed} }}"),
+        "1",
+        used,
+    );
+    assert!(
+        late.findings.iter().any(|finding| finding.code == EMPTY),
+        "{}",
+        late.report
+    );
+}
+
+/// GEN-2b, GEN-7, GEN-10, FN-8: a shared value that settles late, a
+/// conditional too, gives the pack the type it then has.
+#[test]
+fn a_late_value_decides_the_pack() {
+    for (chosen, value, ty) in [
+        ("1", "[chosen]", "list<i64>"),
+        ("1", "if true { [chosen] } else { [chosen] }", "list<i64>"),
+        ("1.5", "if true { [chosen] } else { [1.5] }", "list<f64>"),
+        ("1", "{ [chosen] }", "list<i64>"),
+        ("1", "[[chosen]]", "list<list<i64>>"),
+        ("1", "[chosen, null]", "list<i64?>"),
+    ] {
+        let types = &["i64", ty];
+        check_pack_types(
+            TUPLE_AND_VALUES,
+            chosen,
+            &format!("f((1, []), 1, {value})"),
+            types,
+        );
+    }
+    let required = "const fn f<...Ps>(a: tuple<...Ps>, xs: ...Ps) -> bool requires each T in types(Ps) { T == str } => true";
+    check_both_codes(
+        required,
+        &[
+            (
+                "1",
+                "f((1, []), 1, [chosen])",
+                &["constraint/requires.unmet"],
+            ),
+            ("1", "f((1, []), 1, [])", &[EMPTY, EMPTY]),
+        ],
+    );
+}
+
+/// GEN-2, TYPE-5: a constructor in the argument that decides the pack has
+/// the type its fields give it; one after it is read in the settled type.
+#[test]
+fn a_deciding_constructor_keeps_its_own_type() {
+    let alone =
+        "struct Box<V> { val: V }\nconst fn f<...Ps>(a: Box<tuple<...Ps>?>) -> bool => true";
+    let after = "struct Box<V> { val: V }\nconst fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>?>) -> bool => true";
+    check_both_codes(alone, &[("1", "f(Box(val: (chosen, 2)))", &[MISMATCH])]);
+    check_both_codes(
+        after,
+        &[
+            ("1", "f((1, [chosen]), Box(val: (1, [chosen])))", &[]),
+            ("1", "f((1, [chosen]), Box(val: (1, [])))", &[]),
+        ],
+    );
+}
+
 /// GEN-3: so a collection that settles late is held to the `requires`.
 #[test]
 fn a_settled_collection_is_held_to_the_requirement() {

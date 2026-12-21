@@ -2478,6 +2478,7 @@ impl<'a> Typer<'a> {
                 found.push(Some(argument.clone()));
             }
         }
+        let undecided = undecided_parameters(signature, &found, type_packs);
         // FN-17: synthesized captures are not arguments written at
         // this call. They do not take part in inference or source replay.
         let written = |argument: &hir::Argument| {
@@ -2548,7 +2549,7 @@ impl<'a> Typer<'a> {
             listed,
             &mut found,
             &mut packs,
-            (arguments, &tuple_fed),
+            (arguments, contextual, &tuple_fed),
         ) else {
             return false;
         };
@@ -2639,6 +2640,7 @@ impl<'a> Typer<'a> {
         let pack_types = PackTypes::new(&signature.generics, &packs);
         // Category recording rebuilds captures from the completed callbacks.
         arguments.retain(written);
+        let deciding = deciding_arguments(signature, &undecided, (arguments, contextual));
         let mut sources = sources.into_iter().peekable();
         let mut positions = vec![0; signature.parameters.len()];
         for (position, argument) in arguments.iter_mut().enumerate() {
@@ -2688,7 +2690,8 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                 };
-                self.replay_argument(argument, (source, &node), &slot, Takes::Parameters);
+                let source = (source, &node, deciding[position]);
+                self.replay_argument(argument, source, &slot, Takes::Parameters);
                 continue;
             }
             if !matches!(ty, Type::Function(_))
@@ -2848,7 +2851,7 @@ impl<'a> Typer<'a> {
                 type_pack: None,
                 listed: false,
             };
-            self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
+            self.replay_argument(argument, (source, &node, false), &slot, Takes::Fields);
         }
         pending.contextual.clear();
         true
@@ -3049,16 +3052,47 @@ impl<'a> Typer<'a> {
             .then(|| self.infer_settled_fields(ty.clone(), (fields, contextual)))?
     }
 
+    /// TYPE-5: whether a struct in a value of type `offer` is not the one its
+    /// settled `place` holds there.
+    fn builds_another(&self, place: &Type, offer: &Type) -> bool {
+        match (place, offer) {
+            (Type::Named { .. }, Type::Named { .. }) => !self.admits(place, offer),
+            (Type::Nullable(place), Type::Nullable(offer)) => self.builds_another(place, offer),
+            (Type::Nullable(place), _) => self.builds_another(place, offer),
+            (Type::Tuple(places), Type::Tuple(offers)) => places
+                .iter()
+                .zip(offers)
+                .any(|(place, offer)| self.builds_another(place, offer)),
+            (Type::List { element: place, .. }, Type::List { element: offer, .. })
+            | (Type::Set(place), Type::Set(offer)) => self.builds_another(place, offer),
+            (Type::Dict { key, value }, Type::Dict { key: k, value: v }) => {
+                self.builds_another(key, k) || self.builds_another(value, v)
+            }
+            _ => false,
+        }
+    }
+
     /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
     /// One that reports is not judged again with the graph's destinations
-    /// (ERR-9).
+    /// (ERR-9). A struct built in the argument that decides a parameter has
+    /// the type its own fields give it (GEN-2, TYPE-5).
     fn replay_argument(
         &mut self,
         argument: &mut hir::Argument,
-        (source, node): (&hir::ContextualArgument, &SourceUse),
+        (source, node, decides): (&hir::ContextualArgument, &SourceUse, bool),
         slot: &Slot,
         takes: Takes,
     ) {
+        if let Some(offer) = source.offers.as_ref().filter(|_| decides)
+            && self.builds_another(&slot.ty, offer)
+        {
+            let place = format!("the parameter `{}`", slot.name);
+            argument.value.ty.clone_from(offer);
+            self.fit_input(argument.value.clone(), &slot.ty, &place);
+            argument.value.kind = ExprKind::Unread;
+            argument.value.ty.clone_from(&slot.ty);
+            return;
+        }
         let before = self.results.diagnostics.len();
         let previous = self.replay_facts(source);
         argument.value = self
@@ -3151,7 +3185,7 @@ impl<'a> Typer<'a> {
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
-        (arguments, tuple_fed): (&[hir::Argument], &[bool]),
+        (arguments, contextual, tuple_fed): (&[hir::Argument], &[hir::ContextualArgument], &[bool]),
     ) -> Option<Vec<usize>> {
         for pack in packs.iter() {
             if pack.infer_from_arguments {
@@ -3187,7 +3221,7 @@ impl<'a> Typer<'a> {
                         // GEN-2b, item 4: parts of two inputs do not combine.
                         pack.types.fill(Type::Unknown);
                     }
-                    if !self.fill_from_values(signature, listed, arguments, pack) {
+                    if !self.fill_from_values(signature, listed, (arguments, contextual), pack) {
                         if tuple_fed[pack.parameter] {
                             pack.types.fill(Type::Unknown);
                         }
@@ -3215,13 +3249,14 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-10, FN-8: the types of the values given to `pack`, where no
-    /// whole tuple decides it. Every value has settled, so false says that
+    /// whole tuple decides it, each kept one's from what it offers. Every
+    /// value has settled, so false says that
     /// nothing gives one of its types.
     fn fill_from_values(
         &self,
         signature: &Signature,
         listed: bool,
-        arguments: &[hir::Argument],
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
         pack: &mut hir::TypePackArgument,
     ) -> bool {
         let Some(slot) = signature.parameters.iter().position(|parameter| {
@@ -3231,15 +3266,22 @@ impl<'a> Typer<'a> {
         };
         let captured: Vec<_> = arguments
             .iter()
-            .filter(|argument| argument.parameter == Some(slot))
+            .enumerate()
+            .filter(|(_, argument)| argument.parameter == Some(slot))
             .collect();
         if captured.len() != pack.types.len() {
             return false;
         }
-        for (ty, argument) in pack.types.iter_mut().zip(captured) {
+        for (ty, (position, argument)) in pack.types.iter_mut().zip(captured) {
             if !whole(ty) {
-                let actual = match &argument.value.ty {
-                    Type::Endpoint(payload) => payload.as_ref().clone(),
+                let offer = contextual
+                    .binary_search_by_key(&position, |source| source.position)
+                    .ok()
+                    .and_then(|index| contextual[index].offers.as_ref())
+                    .filter(|offer| whole(offer));
+                let actual = match (offer, &argument.value.ty) {
+                    (Some(offer), _) => offer.clone(),
+                    (None, Type::Endpoint(payload)) => payload.as_ref().clone(),
                     _ => self.inferred_from(listed, &argument.value, Takes::Parameters),
                 };
                 fill_type(ty, actual);
@@ -3745,6 +3787,65 @@ fn contextual_inputs<'a>(
         _ if offers_input(value) => inputs.push((pattern.clone(), value)),
         _ => {}
     }
+}
+
+/// GEN-2, GEN-10: the parameters the arguments of a call still decide.
+fn undecided_parameters(
+    signature: &Signature,
+    found: &[Option<Argument>],
+    packs: &[hir::TypePackArgument],
+) -> Vec<Location> {
+    let provisional = |index| {
+        packs
+            .iter()
+            .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+    };
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .enumerate()
+        .filter(|(index, (_, found))| found.is_none() || provisional(*index))
+        .map(|(_, (generic, _))| generic.at)
+        .collect()
+}
+
+/// GEN-2: which arguments decide one of the `undecided` parameters of the
+/// callee: no whole argument of an earlier parameter names it.
+fn deciding_arguments(
+    signature: &Signature,
+    undecided: &[Location],
+    (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+) -> Vec<bool> {
+    let pattern = |argument: &hir::Argument| {
+        let slot = argument.parameter?;
+        Some((slot, &signature.parameters.get(slot)?.ty))
+    };
+    let decides = |position: usize, argument: &hir::Argument| {
+        let ty = contextual
+            .binary_search_by_key(&position, |source| source.position)
+            .ok()
+            .and_then(|index| contextual[index].offers.as_ref());
+        whole(ty.unwrap_or(&argument.value.ty))
+    };
+    arguments
+        .iter()
+        .map(|argument| {
+            let Some((slot, own)) = pattern(argument) else {
+                return false;
+            };
+            undecided
+                .iter()
+                .filter(|&&at| mentions(own, &[at]))
+                .any(|&at| {
+                    !arguments.iter().enumerate().any(|(position, earlier)| {
+                        pattern(earlier)
+                            .is_some_and(|(other, ty)| other < slot && mentions(ty, &[at]))
+                            && decides(position, earlier)
+                    })
+                })
+        })
+        .collect()
 }
 
 /// GEN-2, UNIT-8: true where an argument supplies a tuple that can

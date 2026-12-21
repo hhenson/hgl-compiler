@@ -31,7 +31,8 @@ use crate::declared::mentions;
 use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
 use crate::program::Role;
 use crate::types::{
-    Argument, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature, Type,
+    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
+    Type,
 };
 use crate::{codes, error};
 
@@ -2082,6 +2083,10 @@ impl Typer<'_> {
             if let Some(tail) = node.tail() {
                 self.report_missing_context(&tail, place, given, (from, true));
             }
+            // Its names are in scope where it is read whole.
+            if !inside && mentions(place, open) {
+                self.read_alone(&node, from);
+            }
             return;
         }
         if node.conditional() {
@@ -2140,8 +2145,52 @@ impl Typer<'_> {
                     self.report_missing_context(&payload.retain(), side, given, (from, inside));
                 }
             }
+            (Type::Named { .. }, None) => {
+                if let Some(fields) = self.written_fields(&node, place) {
+                    for (field, place) in &fields {
+                        self.report_missing_context(field, place, given, (from, inside));
+                    }
+                } else if !inside && mentions(place, open) {
+                    self.read_alone(&node, from);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// TYPE-5, GEN-2: the fields `node` writes, each with the type that the
+    /// struct `place` gives it, where `node` constructs that struct and
+    /// leaves its generic arguments to be found.
+    fn written_fields(&self, node: &SourceUse, place: &Type) -> Option<Vec<(SourceUse, Type)>> {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = place
+        else {
+            return None;
+        };
+        let program = self.env.program;
+        let (owner, named) = self.named_declarations(&node.callee()?)?;
+        let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+            return None;
+        };
+        if owner != *module || !named.contains(declaration) {
+            return None;
+        }
+        let types = program.specialized_members(read, arguments)?;
+        Some(
+            node.view()
+                .arguments()
+                .filter_map(|(name, value)| {
+                    let name = name?;
+                    let mut members = read.members.iter().zip(&types);
+                    let (_, ty) = members.find(|(member, _)| member.name == *name.text)?;
+                    Some((value.retain(), ty.clone()))
+                })
+                .collect(),
+        )
     }
 
     /// Reads `node` with nothing expected of it for its reports alone, where
