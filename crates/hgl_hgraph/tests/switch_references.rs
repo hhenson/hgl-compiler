@@ -908,7 +908,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 }
 
 fn route_body(name: &str) -> &'static str {
-    // All four tests share the same immutable translation of the SDK fixture.
+    // The route tests share the same immutable translation of the SDK fixture.
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let cpp = CPP.get_or_init(|| {
         emit_modules(&[(
@@ -982,4 +982,37 @@ fn multi_output_branch_propagates_reference_demand() {
             && body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
         "{body}"
     );
+}
+
+// CTRL-1, CTRL-13, EXPR-2, EXPR-7, TYPE-9: a projected choice keeps
+// structural inputs even through taps that observe the selected reference.
+#[test]
+fn projection_reaches_choice_through_sink_calls() {
+    for name in ["project_tapped_choice", "project_direct"] {
+        let body = route_body(name);
+        assert_eq!(body.matches("::tap_pair_hgl(wiring_").count(), 1, "{body}");
+        assert_eq!(
+            body.matches("::choose_pair_hgl(wiring_").count(),
+            1,
+            "{body}"
+        );
+        assert!(
+            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), p_hgl, q_hgl)"),
+            "{body}"
+        );
+    }
+}
+
+// FN-16, TIME-10, END-10: a projection on a sibling use of p does not
+// force the selected argument onto the value route for a ref-only tap.
+#[test]
+fn reference_only_choice_through_sink_keeps_designation() {
+    // The tap itself requires a designation even if its result is unused.
+    for name in ["read_tapped_choice", "tap_only"] {
+        let body = route_body(name);
+        assert!(
+            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), ref_"),
+            "{body}"
+        );
+    }
 }

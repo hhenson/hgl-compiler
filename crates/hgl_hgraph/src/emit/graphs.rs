@@ -26,6 +26,7 @@ use hgl_analyser::hir::{Body, Callee, Expr, Stmt, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
+use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
@@ -338,15 +339,15 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
-        let want_ref = matches!(
-            wire.gives,
-            Some(Output::Var(local)) if scope.ref_only_locals.contains(&local)
-        );
+        let demand = match wire.gives {
+            Some(Output::Var(local)) => scope.demands.get(local),
+            _ => Demand::Ordinary,
+        };
         let Ports {
             value: port,
             reference,
         } = printer
-            .wire_with_ref(self, scope, &wire, want_ref)
+            .wire_with_demand(self, scope, &wire, demand)
             .unwrap_or_else(|| Ports::single("0".into()));
         let indent = INDENT.repeat(depth);
         match wire.gives {
@@ -377,7 +378,7 @@ impl Emitter<'_> {
                                     "{indent}[[maybe_unused]] auto {ref_alias} = {name};\n"
                                 ));
                                 scope.ref_ports.insert(local, ref_alias);
-                            } else if want_ref {
+                            } else if demand == Demand::Reference {
                                 scope.ref_ports.insert(local, name);
                             }
                         }
@@ -489,11 +490,11 @@ impl<'a> Printer<'a> {
         emitter: &mut Emitter,
         scope: &mut Scope,
         slot: usize,
-        want_ref: bool,
+        demand: Demand,
     ) -> Option<Ports> {
         let step = self.steps[slot].take().expect("a temp has one reader");
         let mut ports = match step {
-            Step::Wire(wire) => self.wire_with_ref(emitter, scope, &wire, want_ref)?,
+            Step::Wire(wire) => self.wire_with_demand(emitter, scope, &wire, demand)?,
             Step::Selection(selection) => Ports::single(emitter.selection(scope, selection)?),
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, *map)),
@@ -539,17 +540,17 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         operand: &Operand,
     ) -> Option<String> {
-        self.operand_with_ref_mode(emitter, scope, operand, false)
+        self.operand_with_demand(emitter, scope, operand, Demand::Ordinary)
             .map(|ports| ports.value)
     }
 
     /// Render an operand once, carrying a separate designation if available.
-    pub(super) fn operand_with_ref_mode(
+    pub(super) fn operand_with_demand(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
         operand: &Operand,
-        want_ref: bool,
+        demand: Demand,
     ) -> Option<Ports> {
         let value = match operand {
             Operand::Local { local, .. } => {
@@ -569,10 +570,10 @@ impl<'a> Printer<'a> {
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
             Operand::Hir { value, .. } => {
-                return Some(emitter.composed_value_with_ref(scope, value, want_ref));
+                return Some(emitter.composed_value_with_ref(scope, value, demand));
             }
             Operand::Temp { name, .. } => {
-                return self.producer(emitter, scope, name.0 as usize, want_ref);
+                return self.producer(emitter, scope, name.0 as usize, demand);
             }
         };
         value.map(Ports::single)
@@ -618,21 +619,21 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         wire: &Wire,
     ) -> Option<String> {
-        self.wire_with_ref(emitter, scope, wire, false)
+        self.wire_with_demand(emitter, scope, wire, Demand::Ordinary)
             .map(|ports| ports.value)
     }
 
-    fn wire_with_ref(
+    fn wire_with_demand(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
         wire: &Wire,
-        want_ref: bool,
+        demand: Demand,
     ) -> Option<Ports> {
         let at = wire.at;
         let value = match &wire.what {
             Wired::Alias { of, .. } => match of {
-                Ok(from) => return self.operand_with_ref_mode(emitter, scope, from, want_ref),
+                Ok(from) => return self.operand_with_demand(emitter, scope, from, demand),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
             Wired::Constant { value, ty, .. } => {
@@ -654,7 +655,10 @@ impl<'a> Printer<'a> {
                 }
                 // TYPE-14, NATIVE-7: a refused producer leaves no port to widen.
                 let port = match of {
-                    Ok(from) => self.operand(emitter, scope, from)?,
+                    Ok(from) => {
+                        self.operand_with_demand(emitter, scope, from, Demand::Projected)?
+                            .value
+                    }
                     Err(error) => emitter.unwritten_wire(error),
                 };
                 let schema = emitter.temporal_schema(ty, at)?;
@@ -705,7 +709,7 @@ impl<'a> Printer<'a> {
                     call,
                     wire.sequenced,
                     called,
-                    want_ref,
+                    demand,
                     wire.gives.is_some(),
                 );
             }
@@ -729,16 +733,28 @@ impl<'a> Printer<'a> {
         }
     }
 
-    fn supply_with_ref(
+    /// EXPR-7, TYPE-9: child selectors need a structural parent, even
+    /// through a chain of intermediate calls and wiring-time choices.
+    pub(super) fn projection_parent(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
         from: &Result<Operand, wire::Unwritten>,
-        want_ref: bool,
+    ) -> String {
+        self.supply_with_demand(emitter, scope, from, Demand::Projected)
+            .value
+    }
+
+    fn supply_with_demand(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+        demand: Demand,
     ) -> Ports {
         match from {
             Ok(op) => self
-                .operand_with_ref_mode(emitter, scope, op, want_ref)
+                .operand_with_demand(emitter, scope, op, demand)
                 .unwrap_or_else(|| Ports::single("0".into())),
             Err(error) => Ports::single(emitter.unwritten_wire(error)),
         }
@@ -752,19 +768,14 @@ impl<'a> Printer<'a> {
         call: &Call,
         sequenced: bool,
         called: String,
-        want_ref: bool,
+        demand: Demand,
         has_value_dest: bool,
     ) -> Option<Ports> {
         let mut written = vec![String::new(); call.inputs.len()];
         let routes = if scope.ref_ports.is_empty() {
             Default::default()
         } else {
-            hgl_lower::references::call_references(
-                emitter.program,
-                emitter.instances,
-                call,
-                want_ref,
-            )
+            hgl_lower::references::call_references(emitter.program, emitter.instances, call, demand)
         };
         let mut extra_refs = std::collections::BTreeMap::new();
         let mut used_split = false;
@@ -775,12 +786,12 @@ impl<'a> Printer<'a> {
             let is_split = routes.split_params.contains(&input.parameter);
             let mut split_ref = None;
             let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
+            let argument = routes.arguments.get(input.parameter);
+            let Ports { value, reference } =
+                self.supply_with_demand(emitter, scope, &input.from, argument);
             let mut text = if let Some(info) = routes.unchanged
                 && info.param == input.parameter
             {
-                let arg_want_ref = !info.projected && (want_ref || info.needs_ref);
-                let Ports { value, reference } =
-                    self.supply_with_ref(emitter, scope, &input.from, arg_want_ref);
                 forwarded_ref = reference.map(|port| {
                     if snapshot {
                         Self::hold_ref(emitter, scope, port)
@@ -810,8 +821,6 @@ impl<'a> Printer<'a> {
             } else if is_split {
                 // FN-16, TIME-10: give the node both its child follower's
                 // value and the original reference when available.
-                let Ports { value, reference } =
-                    self.supply_with_ref(emitter, scope, &input.from, false);
                 if let Some(port) = reference {
                     used_split = true;
                     split_ref = Some(if snapshot {
@@ -821,19 +830,15 @@ impl<'a> Printer<'a> {
                     });
                 }
                 value
-            } else if routes.ref_params.contains(&input.parameter) {
-                let Ports { value, reference } =
-                    self.supply_with_ref(emitter, scope, &input.from, true);
-                if let Some(port) = reference {
-                    if !matches!(input.from, Ok(Operand::Local { .. })) {
-                        scope.before.push(format!("static_cast<void>({value});"));
-                    }
-                    port
-                } else {
-                    value
+            } else if argument == Demand::Reference
+                && let Some(port) = reference
+            {
+                if !matches!(input.from, Ok(Operand::Local { .. })) {
+                    scope.before.push(format!("static_cast<void>({value});"));
                 }
+                port
             } else {
-                self.supply(emitter, scope, &input.from)
+                value
             };
             if let Some((list, at)) = &input.entries {
                 let Some(ty) = emitter.named_type(list) else {

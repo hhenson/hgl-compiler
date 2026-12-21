@@ -44,7 +44,7 @@ impl Printer<'_> {
                     });
             }
             Selector::At(index) => {
-                let port = self.supply(emitter, scope, of);
+                let port = self.projection_parent(emitter, scope, of);
                 if wire.sequenced {
                     let held = Self::hold(emitter, scope, "list", "auto", port);
                     let index = emitter.expression(scope, index);
@@ -83,7 +83,7 @@ impl Printer<'_> {
             },
         };
         // EXPR-2: hold the parent before evaluating a dependent selector.
-        let port = self.supply(emitter, scope, of);
+        let port = self.projection_parent(emitter, scope, of);
         let port = if wire.sequenced && !matches!(of, Ok(Operand::Temp { .. })) {
             Self::hold(emitter, scope, label, "auto", port)
         } else {

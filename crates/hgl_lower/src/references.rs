@@ -34,18 +34,42 @@ pub struct SwitchReferences {
     /// boundary must keep a value route beside the reference route.
     pub projected: BTreeSet<usize>,
     /// Demand for each branch, in selection order.
-    pub branches: Vec<BranchReferences>,
+    pub branches: Vec<RouteDemands>,
 }
 
-/// A single solution for a branch's captures, bindings and output expressions
-/// (CTRL-1, CTRL-4, CTRL-13, CTRL-14). Wiring-time arms share these local IDs.
+/// Use of a connection that determines its route when a producer has only
+/// one result port (CTRL-1, CTRL-13, EXPR-7, FN-16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Demand {
+    /// No constraint on the port beyond the ordinary connection type.
+    #[default]
+    Ordinary,
+    /// Preserve the original designation for a reference reader.
+    Reference,
+    /// Keep the value port for a child projection or nullable widening.
+    Projected,
+}
+
+/// Combined uses of branch locals or call arguments. Wiring-time arms
+/// share the enclosing branch's local IDs (CTRL-1, CTRL-4, CTRL-13, CTRL-14).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct BranchReferences {
-    /// Locals that need a value port, including through a projected arm tail.
-    pub projected: BTreeSet<usize>,
-    /// Locals with reference demand and no value projection. Their producers
-    /// can use the reference route even when they return a choice of inputs.
-    pub ref_only_locals: BTreeSet<usize>,
+pub struct RouteDemands {
+    references: BTreeSet<usize>,
+    projected: BTreeSet<usize>,
+}
+
+impl RouteDemands {
+    /// A projection needs its structural parent even if a sink also uses the
+    /// connection. A separate designation can still feed that sink (EXPR-7).
+    pub fn get(&self, index: usize) -> Demand {
+        if self.projected.contains(&index) {
+            Demand::Projected
+        } else if self.references.contains(&index) {
+            Demand::Reference
+        } else {
+            Demand::Ordinary
+        }
+    }
 }
 
 impl SwitchReferences {
@@ -81,8 +105,8 @@ pub fn preserved_inputs(
                 plan.preserved.insert(local);
             }
         }
-        plan.branches.push(BranchReferences {
-            ref_only_locals: refs.difference(&projected).copied().collect(),
+        plan.branches.push(RouteDemands {
+            references: refs,
             projected,
         });
     }
@@ -97,8 +121,8 @@ pub fn preserved_inputs(
 /// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
 #[derive(Default)]
 pub struct CallReferences {
-    /// Parameters that receive a reference route when one is available.
-    pub ref_params: BTreeSet<usize>,
+    /// Uses of each parameter, including downstream uses of the result.
+    pub arguments: RouteDemands,
     /// Node parameters that receive both routes for child followers.
     pub split_params: BTreeSet<usize>,
     /// A parameter whose two routes can be carried through the call.
@@ -112,19 +136,25 @@ pub fn call_references(
     program: &Program,
     instances: &Instances,
     call: &Call,
-    want_ref: bool,
+    demand: Demand,
 ) -> CallReferences {
     let mut summary = RefUseAnalysis::new(program, instances).lowered_callee_summary(call);
     let unchanged = unchanged_return_param(program, instances, call, &summary);
-    if want_ref {
-        summary.ref_params.extend(summary.returned_ref_params);
+    // CTRL-1, CTRL-13, EXPR-7: a call may choose among several parameters.
+    // Pass demand back along the same return edges as for a named local,
+    // independently of whether the result aliases one fixed parameter.
+    match demand {
+        Demand::Reference => summary.ref_params.extend(summary.returned_ref_params),
+        Demand::Projected => summary
+            .projected_params
+            .extend(summary.returned_value_params),
+        Demand::Ordinary => {}
     }
     CallReferences {
-        ref_params: summary
-            .ref_params
-            .difference(&summary.projected_params)
-            .copied()
-            .collect(),
+        arguments: RouteDemands {
+            references: summary.ref_params,
+            projected: summary.projected_params,
+        },
         split_params: summary.split_ref_params,
         unchanged,
     }
@@ -1516,8 +1546,6 @@ pub struct UnchangedReturn {
     pub param: usize,
     /// True when `param` also has internal `ref` demand inside the callee.
     pub needs_ref: bool,
-    /// True when `param` is projected inside the callee.
-    pub projected: bool,
 }
 
 /// Returns [`UnchangedReturn`] when `call` returns one runtime parameter
@@ -1561,7 +1589,6 @@ fn unchanged_return_param(
     Some(UnchangedReturn {
         param: target,
         needs_ref,
-        projected,
     })
 }
 

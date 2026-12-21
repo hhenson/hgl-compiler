@@ -15,8 +15,11 @@ lowering: partial
 - Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
 - `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower).
 - One branch analysis covers captures, locals, wiring-time arms and every output
-  expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). A nested return in any call
-  argument rules out treating the result as an unchanged input (CTRL-5, EXPR-2).
+  expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). For both locals and temporaries,
+  a projection of a call result requires the value port of each input the call
+  may return, even through a sink that reads the reference (EXPR-7, TYPE-9).
+  A nested return in a call argument rules out treating the result as an
+  unchanged input (CTRL-5, EXPR-2).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

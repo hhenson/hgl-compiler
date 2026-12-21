@@ -85,10 +85,9 @@ pub(super) struct Scope<'b> {
     /// Separate reference-route parameter names for dual-routed captured
     /// inputs inside a `switch_` branch (CTRL-2, TIME-10, FN-16).
     pub(super) ref_ports: std::collections::BTreeMap<usize, String>,
-    /// Locals in the current block that flow only to `ref` consumers and are
-    /// not projected, so initializers may propagate `want_ref` (CTRL-1,
-    /// CTRL-2, TIME-10, END-10).
-    pub(super) ref_only_locals: std::collections::BTreeSet<usize>,
+    /// Uses of branch locals, including through wiring-time choices and
+    /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
+    pub(super) demands: hgl_lower::references::RouteDemands,
 }
 
 impl<'b> Scope<'b> {
@@ -121,7 +120,7 @@ impl<'b> Scope<'b> {
             result: None,
             local_names,
             ref_ports: std::collections::BTreeMap::new(),
-            ref_only_locals: std::collections::BTreeSet::new(),
+            demands: Default::default(),
         }
     }
 

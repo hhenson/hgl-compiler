@@ -93,3 +93,44 @@ test output_reads_reference {
     assert eval two_outputs(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) == [_,0,3,0,0,3]
 }
+
+fn project_tapped_choice(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open {
+        let z = if flag {
+            tap_pair(probe, choose_pair(flag, p, q))
+        } else { q }
+        read_ord(probe, z.left)
+    }
+}
+
+fn project_direct(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, tap_pair(probe, choose_pair(flag, p, q))).left) }
+}
+
+test enclosing_projection_reaches_temporary {
+    assert eval project_tapped_choice(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        q: [Pair(left: 3, right: 4),_,_,_], probe: [1,2,3,4], flag: true) == [_,false,true,true]
+    assert eval project_direct(open: [false,true,_,_], p: [Pair(left: 3, right: 4),_,_,_],
+        q: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4], flag: false) == [_,false,true,true]
+}
+
+fn read_tapped_choice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+}
+
+fn tap_only(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> bool {
+    let p = pick_pair(sel, raw)
+    if open {
+        let _unused = tap_pair(probe, choose_pair(flag, p, raw))
+        read_ord(probe, p.left)
+    }
+}
+
+test reference_only_temporary_keeps_designation {
+    assert eval read_tapped_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+}

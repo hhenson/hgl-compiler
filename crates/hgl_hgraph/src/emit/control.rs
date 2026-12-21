@@ -57,6 +57,7 @@ use hgl_lower::graphs::{
     always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
 };
 use hgl_lower::reasons as lowering;
+use hgl_lower::references::{Demand, RouteDemands};
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
 
 use super::Emitter;
@@ -231,13 +232,13 @@ impl Emitter<'_> {
 
     /// Like [`Self::composed_value`], also carrying a paired reference-route
     /// expression when either branch of a wiring-time `if` selects a
-    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10). When
-    /// `want_ref` is true, downstream `ref` demand propagates into each arm.
+    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10).
+    /// Each arm inherits the demand on the result, including projections.
     pub(super) fn composed_value_with_ref(
         &mut self,
         scope: &mut Scope,
         value: &Expr,
-        want_ref: bool,
+        demand: Demand,
     ) -> Ports {
         match &value.kind {
             ExprKind::If {
@@ -251,7 +252,7 @@ impl Emitter<'_> {
                 condition,
                 then,
                 otherwise.as_deref(),
-                want_ref,
+                demand,
             ),
             _ => Ports::single(self.composed_value(scope, value)),
         }
@@ -740,7 +741,7 @@ impl Emitter<'_> {
         condition: &Expr,
         then: &Expr,
         otherwise: Option<&Expr>,
-        want_ref: bool,
+        demand: Demand,
     ) -> Ports {
         let (then_statements, then_value) = parts(then);
         let other = otherwise.map(parts);
@@ -768,9 +769,7 @@ impl Emitter<'_> {
             branch_scope.ref_ports = scope.ref_ports.clone();
             // CTRL-1, CTRL-13: the enclosing branch already followed both
             // routes through this arm's tail to every consumer of the choice.
-            branch_scope
-                .ref_only_locals
-                .clone_from(&scope.ref_only_locals);
+            branch_scope.demands.clone_from(&scope.demands);
             branch_scope.conditional = scope.conditional;
             let mut body = String::new();
             emitter.statements(&mut branch_scope, statements, 2, &mut body);
@@ -787,12 +786,7 @@ impl Emitter<'_> {
                             super::graphs::HeldInputs::default(),
                         );
                         printer
-                            .operand_with_ref_mode(
-                                emitter,
-                                &mut branch_scope,
-                                &run.result,
-                                want_ref,
-                            )
+                            .operand_with_demand(emitter, &mut branch_scope, &run.result, demand)
                             .unwrap_or_else(|| Ports::single("0".into()))
                     }
                     Err(error) => Ports::single(emitter.unwritten_wire(&error)),
@@ -1014,7 +1008,7 @@ impl Emitter<'_> {
             let mut ref_bindings = Vec::new();
             let mut branch_ref_ports = std::collections::BTreeMap::new();
             for (&local, (port, schema)) in inputs.iter().zip(&ports) {
-                if switch_refs.needs_dual_route(local) && !demand.projected.contains(&local) {
+                if switch_refs.needs_dual_route(local) && demand.get(local) != Demand::Projected {
                     let value_param = names::temporary("value", local);
                     let ref_port = names::temporary("ref", local);
                     parameters.push(format!(
@@ -1291,7 +1285,7 @@ impl Emitter<'_> {
         schemas: &[String],
         ref_bindings: &[(usize, String, String, String)],
         branch_ref_ports: &std::collections::BTreeMap<usize, String>,
-        demand: &hgl_lower::references::BranchReferences,
+        demand: &RouteDemands,
         inputs: &[usize],
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
@@ -1418,9 +1412,7 @@ impl Emitter<'_> {
             // CTRL-4, CTRL-14: use the same demand as the captures, including
             // every output even when a multi-output tail stays in sources.
             if !branch_ref_ports.is_empty() {
-                branch_scope
-                    .ref_only_locals
-                    .clone_from(&demand.ref_only_locals);
+                branch_scope.demands.clone_from(demand);
             }
             emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
             if let Some(schema) = output {
