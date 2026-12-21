@@ -112,7 +112,8 @@ impl Emitter<'_> {
             }
             given.push((position, child_name));
         }
-        let (before, call) = Printer::callback(self, scope, map.child.steps, &callback, &given);
+        let (before, call) =
+            Printer::callback(self, scope, map.child.steps, &callback, &given, &[]);
         let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
             return "0".to_string();
         };

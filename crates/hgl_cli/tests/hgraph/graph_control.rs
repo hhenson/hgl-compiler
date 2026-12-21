@@ -991,3 +991,34 @@ fn branch_local_routes_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// ERR-7, TIME-10, FN-16, TIME-3, FN-20, END-4 and END-10 (#2105): a `ref`
+/// result passed into `capture` keeps its designation across the boundary,
+/// on both routes where the child also projects it, through nested
+/// captures, branches, forwarding graphs, unchanged returns, named
+/// wiring-time choices and reordered named arguments.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn capture_routes_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("capture-routes");
+    let file = write(
+        &root,
+        "review.capture_routes.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/review.capture_routes.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 83 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

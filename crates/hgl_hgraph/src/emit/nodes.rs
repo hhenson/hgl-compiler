@@ -133,6 +133,9 @@ pub(super) struct Context {
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
+    /// True in a graph's `*_refs_` form that returns its result's value and
+    /// designation as a pair (FN-16).
+    pub(super) routes_return: bool,
 }
 
 impl Context {
@@ -154,6 +157,7 @@ impl Context {
             run_recorder: false,
             owns_result: false,
             selection_branch: false,
+            routes_return: false,
         }
     }
 }
