@@ -1044,10 +1044,9 @@ void an_entry_of_a_dictionary_is_read_checked_hgl()
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_011_ = [&]() {
+        const auto left_011_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_04_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}, {::hgraph::Str{"B"}, 2}})}, ::std::nullopt};
         const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"B"}, ::hgraph::Str{"A"}};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_07_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_06_, start_));
         const auto argument_08_ = input_05_;
@@ -1055,31 +1054,27 @@ void an_entry_of_a_dictionary_is_read_checked_hgl()
         const auto port_010_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_08_, argument_09_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_010_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_012_ = ::hglrt::testing::Dense<::hgraph::Int>{2, 1};
         ::hglrt::testing::expect_same(left_011_, right_012_);
     }();
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.unset_read", [&] {
-        static_cast<void>([&]() {
+        static_cast<void>(::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_013_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}};
         const auto trace_015_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"C"}};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_014_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_013_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_016_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_015_, start_));
         const auto argument_017_ = input_014_;
         const auto argument_018_ = input_016_;
         const auto port_019_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_at_hgl(wiring_, argument_017_, argument_018_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_019_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-    }());
+    }));
     });
     ::hglrt::testing::statement();
     [&] {
-        const auto left_027_ = [&]() {
+        const auto left_027_ = ::hglrt::testing::evaluate<::hgraph::Str>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_020_ = ::hglrt::testing::Dense<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::testing::Whole<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"A"}, 1}})}, ::std::nullopt};
         const auto trace_022_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::hgraph::Str{"C"}};
-        return ::hglrt::testing::evaluate<::hgraph::Str>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>> input_021_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1dict_1str_1_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_020_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_023_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_022_, start_));
         const auto argument_024_ = input_021_;
@@ -1087,7 +1082,6 @@ void an_entry_of_a_dictionary_is_read_checked_hgl()
         const auto port_026_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::entry_or_code_hgl(wiring_, argument_024_, argument_025_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_str_hgl(wiring_, port_026_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_028_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"ok"}, ::hgraph::Str{"value.unset_read"}};
         ::hglrt::testing::expect_same(left_027_, right_028_);
     }();

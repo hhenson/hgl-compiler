@@ -2540,10 +2540,12 @@ fn the_store_and_applications_are_written() {
 }
 
 /// UNIT-14, RUN-6, EXPR-2: an application's run configuration and its
-/// store are set first, in the order written; then its entry's arguments
-/// and the defaults of those it leaves out, each held in the order
-/// written, as its HGL type, where more than one may fail, and the run's
-/// bounds of its configuration, before the run.
+/// store are set first, in the order written; then the run's bounds of
+/// its configuration, which the run checks before its graph is built
+/// (CRUN-2, CRUN-3); then, in the entry, as the graph is built (RUN-4,
+/// #2078), its arguments and the defaults of those it leaves out, each
+/// held in the order written, as its HGL type, where more than one may
+/// fail.
 #[test]
 fn an_applications_parts_are_evaluated_in_the_order_written() {
     let emitted = emit_with(
@@ -2586,14 +2588,115 @@ fn an_applications_parts_are_evaluated_in_the_order_written() {
     );
     assert!(at("const ::hglrt::RunConfig run_config_hgl = ") < at("put_GlobalState_str_V"));
     assert!(at("put_GlobalState_str_V") < at(values));
+    assert!(at("put_GlobalState_str_V") < at("const ::hglrt::testing::Bounds bounds_ = "));
+    assert!(at("bounds_ = ") < at("::hglrt::application::run"));
+    assert!(at("::hglrt::application::run") < at(values));
     assert!(at(values) < at(every));
-    assert!(at(every) < at("const ::hglrt::testing::Bounds bounds_ = "));
     // The entry, wired in the run, is given what was held.
     assert!(
         at(
             "argument_05_ = argument_03_;\n        const ::hgraph::TimeDelta argument_06_ = argument_04_;"
-        ) > at("bounds_ = ")
+        ) > at(every)
     );
+}
+
+/// CRUN-2, CRUN-3, RUN-4, CRUN-6 (#2078): a run's bounds are evaluated
+/// ahead of it and checked before its graph is built; its entry's
+/// arguments are evaluated in the entry, as the graph is built, whether
+/// the plan holds each (more than one may fail) or writes it in the call.
+/// So the precedence of a bounds failure over an argument's, and the
+/// construction phase of an argument's, are the same in both plans.
+#[test]
+fn a_runs_failing_arguments_are_evaluated_in_its_entry_after_its_bounds() {
+    let emitted = emit_with(
+        &[
+            (
+                "m.hgl",
+                concat!(
+                    "module m\n",
+                    "export const fn inverse(x: i64) -> i64 => 1 // x\n",
+                    "fn one(const a: i64) { when {} }\n",
+                    "fn two(const a: i64, const b: i64) { when {} }\n",
+                    "export fn pair(const a: i64, const b: i64) -> i64 { yield 1us: a + b }\n",
+                    "test written {\n",
+                    "    let zero = 0\n",
+                    "    assert raises(\"run.end_and_length\") {\n",
+                    "        eval{end: @2026-01-01T00:00:00Z, length: 2us} one(a: 1 // zero)\n",
+                    "    }\n",
+                    "}\n",
+                    "test held {\n",
+                    "    let zero = 0\n",
+                    "    assert raises(\"run.end_and_length\") {\n",
+                    "        eval{end: @2026-01-01T00:00:00Z, length: 2us} two(a: 1 // zero, b: 2 // zero)\n",
+                    "    }\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "m.app.hgl",
+                concat!(
+                    "application m.app\n",
+                    "use m::{inverse, pair}\n",
+                    "inject run_config{end: @2026-01-01T00:00:00Z, length: 2us}\n",
+                    "eval pair(a: inverse(0), b: inverse(1))\n",
+                ),
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    assert_eq!(emitted.blocked("written"), None);
+    assert_eq!(emitted.blocked("held"), None);
+    let unit = |path: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap_or_else(|| panic!("{path}"))
+            .text
+            .clone()
+    };
+    let tests = unit("modules/test-mod-m.cpp");
+    let body = |name: &str| {
+        let after = tests
+            .split(&format!("void {name}_hgl()"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("the test `{name}` in\n{tests}"));
+        after.split("\n}\n").next().unwrap().to_string()
+    };
+    let divide = "::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>";
+    // Written in the call: the bounds are the run's argument, the division
+    // the entry's.
+    let written = body("written");
+    let entry = written.find("::hglrt::testing::run([&]").expect("the run");
+    assert!(entry < written.find(divide).unwrap(), "{written}");
+    assert!(
+        written.find(divide).unwrap() < written.find("::hglrt::testing::Bounds{").unwrap(),
+        "{written}"
+    );
+    // Held: the bounds ahead of the run, each argument in its entry.
+    let held = body("held");
+    let bounds = held.find("const auto bounds_").expect("the bounds held");
+    let entry = held.find("::hglrt::testing::run([&]").expect("the run");
+    let first = held
+        .find(&format!("argument_01_ = {divide}(1,"))
+        .expect("`a` held");
+    let second = held
+        .find(&format!("argument_02_ = {divide}(2,"))
+        .expect("`b` held");
+    assert!(bounds < entry && entry < first && first < second, "{held}");
+    // An application's: its bounds ahead of the run, each argument held in
+    // its entry.
+    let application = unit("modules/mod-m-app.cpp");
+    let at = |text: &str| {
+        application
+            .find(text)
+            .unwrap_or_else(|| panic!("{text} in\n{application}"))
+    };
+    assert!(at("const ::hglrt::testing::Bounds bounds_ = ") < at("::hglrt::application::run"));
+    assert!(at("::hglrt::application::run") < at("inverse_hgl(0);"));
+    assert!(at("inverse_hgl(0);") < at("inverse_hgl(1);"));
 }
 
 /// The fixtures of what the run's store holds (CAP-6): the module and its
@@ -4998,7 +5101,7 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
 /// node's configuration, an `hgraph::Scalar` of the `std::optional`
 /// (FN-1, ERR-6), which the call in the node reads; a failure's null is
 /// the held value. An eval of a value function (TST-8) holds the default
-/// before its run's configuration and gives it to the node. A `T?` with
+/// in its run, as the graph is built, and gives it to the node. A `T?` with
 /// no default is still null in the node's call (UNIT-8).
 #[test]
 fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
@@ -5103,8 +5206,8 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
         ),
         "{unit}"
     );
-    // The eval holds the default, before its run's configuration, and the
-    // node ahead of the test is given it.
+    // The eval holds the default in its run, as the graph is built (RUN-4,
+    // #2078), and the node ahead of the test is given it.
     let tests = unit
         .split("void evaluated_hgl()")
         .nth(1)
@@ -5115,7 +5218,13 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
     let evaluate = tests
         .find("::hglrt::testing::evaluate<::hgraph::Int>")
         .expect("the run");
-    assert!(held < evaluate, "{tests}");
+    assert!(evaluate < held, "{tests}");
+    assert!(
+        held < tests
+            .find("::hgraph::wire<lifted_00_")
+            .expect("the node wired"),
+        "{tests}"
+    );
     assert!(
         tests.contains("::hgraph::wire<lifted_00_")
             && tests

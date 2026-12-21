@@ -961,7 +961,7 @@ hgraph: done
 
 - Resolves inclusive start and exclusive end from the supplied configuration, including
   length and defaults, and refuses simultaneous end and length before graph
-  construction.
+  construction, before an entry argument is evaluated, held or not (#2078).
 
 runner: planned
 
@@ -973,7 +973,8 @@ hgraph: done
 
 - Uses the runtime's microsecond cycle resolution and sentinel bounds. Dense traces use
   the same smallest step.
-- An out-of-range start or end fails with `run.bounds` before graph construction.
+- An out-of-range start or end fails with `run.bounds` before graph construction,
+  before an entry argument is evaluated, held or not (#2078).
 
 runner: planned
 
