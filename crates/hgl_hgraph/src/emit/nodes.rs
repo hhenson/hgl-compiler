@@ -77,6 +77,13 @@ const REF_START_TIME: &str = "ref_start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
 /// evaluation time into `start()` and `eval()` for [`REF_START_TIME`].
 const REF_START_NOW: &str = "ref_start_now_";
+/// The `eval()` local, written by [`ref_start_designation`], that holds
+/// whether the node's start cycle has an active `ref` parameter's initial
+/// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
+/// startup filter and the wake guards that follow, the designation
+/// prologue's and the failure-watched inputs', count it as an input wake,
+/// since that designation need not tick (hgl-compiler#2098).
+const REF_START_DESIGNATED: &str = "ref_start_designated_";
 
 /// What the code being written is part of, where it is temporal: the
 /// emitter holds one while it writes a node's hook, a source's body, a
@@ -875,33 +882,54 @@ impl Emitter<'_> {
             return;
         };
         written.push_str(&made);
-        written.push_str(&super::scheduling::woken(&context, body, &inputs));
+        // TIME-3, TIME-10, FN-20: the start cycle's initial designation of
+        // an active `ref` wakes the node as a tick does, for the alarm's
+        // precedence (TIME-11), the startup filter and the guards below
+        // (hgl-compiler#2098).
+        let start_designated = filters_ref_start.then_some(REF_START_DESIGNATED);
         if filters_ref_start {
             hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
-            written.push_str(&ref_start_filter(
+            written.push_str(&ref_start_designation(
                 &inputs,
                 &active,
                 signature,
+                body,
+                &local_names,
+                !states.is_empty(),
+            ));
+        }
+        written.push_str(&super::scheduling::woken(
+            &context,
+            body,
+            &inputs,
+            start_designated,
+        ));
+        if filters_ref_start {
+            written.push_str(&ref_start_filter(
+                &inputs,
+                &active,
                 body,
                 &local_names,
                 context.timer.is_some(),
                 !states.is_empty(),
             ));
         }
+        let mut also_woken = Vec::new();
+        if context.timer.is_some() {
+            also_woken.push(super::scheduling::TIMER_WOKE.to_string());
+        }
+        also_woken.extend(start_designated.map(str::to_string));
         written.push_str(&self.designation_prologue(
             &designated,
             body,
             &local_names,
             &inputs,
             &active,
-            context.timer.is_some(),
+            &also_woken,
         ));
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
-            let mut wakes = Vec::new();
-            if context.timer.is_some() {
-                wakes.push(super::scheduling::TIMER_WOKE.to_string());
-            }
+            let mut wakes = also_woken.clone();
             for &local in &inputs {
                 let name = local_names.local(&body.locals, local);
                 wakes.push(format!(
@@ -1826,25 +1854,62 @@ fn prologue(
     text
 }
 
-/// Guard the first evaluation in the node's start cycle for a node with an
-/// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
-/// designations (including ordinary connections with no payload), active input
-/// ticks (including sampled inputs on branch entry), and due timers. Passive
-/// ticks alone do not qualify. Scoping to `REF_START_TIME` keeps a delayed
-/// first evaluation (for example when node-wide validity blocked entry at
-/// start) from being suppressed, and clearing the flag immediately keeps later
-/// active withdrawals.
-fn ref_start_filter(
+/// Whether an active `ref` parameter's initial designation woke the node
+/// in its start cycle (TIME-3, TIME-10, FN-20): the `const bool`
+/// [`REF_START_DESIGNATED`], read before what woke the node is (TIME-11)
+/// and before [`ref_start_filter`], and false outside the first
+/// evaluation of the start cycle, so a later evaluation still needs a
+/// tick (hgl-compiler#2098). `has_kept` says the state is bound as
+/// [`KEPT`].
+fn ref_start_designation(
     inputs: &[usize],
     active: &[usize],
     signature: &Signature,
+    body: &Body,
+    local_names: &names::LocalNames,
+    has_kept: bool,
+) -> String {
+    let library = runtime::NAMESPACE;
+    let designations: Vec<String> = inputs
+        .iter()
+        .filter(|&&local| active.contains(&local) && signature.parameters[local].reference)
+        .map(|&local| {
+            let name = local_names.local(&body.locals, local);
+            format!("(::{library}::fn_is_active({name}) && ::{library}::fn_valid({name}))")
+        })
+        .collect();
+    let state = if has_kept {
+        KEPT.to_string()
+    } else {
+        format!("{STATE}.ref()")
+    };
+    let indent = INDENT.repeat(2);
+    format!(
+        "{indent}// TIME-3, TIME-10, FN-20: an active `ref`'s initial designation wakes the start cycle.\n\
+         {indent}const bool {REF_START_DESIGNATED} = {state}.{REF_START_PENDING} && \
+         {REF_START_NOW} == {state}.{REF_START_TIME} && ({});\n",
+        designations.join(" || ")
+    )
+}
+
+/// Guard the first evaluation in the node's start cycle for a node with an
+/// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
+/// designations ([`REF_START_DESIGNATED`], including ordinary connections
+/// with no payload), active input ticks (including sampled inputs on branch
+/// entry), and due timers. Passive ticks alone do not qualify. Scoping to
+/// `REF_START_TIME` keeps a delayed first evaluation (for example when
+/// node-wide validity blocked entry at start) from being suppressed, and
+/// clearing the flag immediately keeps later active withdrawals.
+fn ref_start_filter(
+    inputs: &[usize],
+    active: &[usize],
     body: &Body,
     local_names: &names::LocalNames,
     has_timer: bool,
     has_kept: bool,
 ) -> String {
     let library = runtime::NAMESPACE;
-    let mut wakes = Vec::new();
+    let mut wakes = vec![REF_START_DESIGNATED.to_string()];
     if has_timer {
         wakes.push(super::scheduling::TIMER_WOKE.to_string());
     }
@@ -1853,14 +1918,9 @@ fn ref_start_filter(
             continue;
         }
         let name = local_names.local(&body.locals, local);
-        let cond = if signature.parameters[local].reference {
-            format!(
-                "(::{library}::fn_is_active({name}) && (::{library}::fn_valid({name}) || ::{library}::ticked({name})))"
-            )
-        } else {
-            format!("(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))")
-        };
-        wakes.push(cond);
+        wakes.push(format!(
+            "(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))"
+        ));
     }
     let indent = INDENT.repeat(2);
     let inner = INDENT.repeat(3);

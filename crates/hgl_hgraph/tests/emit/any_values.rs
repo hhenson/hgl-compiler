@@ -506,3 +506,203 @@ fn round_four_optional_any_delta_and_null_reads() {
         "expected optional has_value() checks, type \"any?\", and direct any -> delta<any?>? return:\n{unit}"
     );
 }
+
+/// CTRL-10, TYPE-8, TYPE-14 (#2073): an `if` over `any` with no `else`, or
+/// with a null branch, is an `any?` that holds null, not an empty box.
+#[test]
+fn conditional_any_with_a_null_side_is_a_nullable_any() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn no_else(c: bool, p: any) -> any? => if c { p }\n",
+                "const fn null_else(c: bool, p: any) -> any? => if c { p } else { null }\n",
+                "const fn null_then(c: bool, p: any) -> any? => if c { null } else { p }\n",
+                "const fn local_no_else(c: bool, p: any) -> bool {\n",
+                "    let x = if c { p }\n",
+                "    return x == null\n",
+                "}\n",
+                "const fn local_null_else(c: bool, p: any) -> any? {\n",
+                "    let x = if c { p } else { null }\n",
+                "    return x\n",
+                "}\n",
+                "const fn local_null_then(c: bool, p: any) -> any? {\n",
+                "    let x = if c { null } else { p }\n",
+                "    return x\n",
+                "}\n",
+                "const fn nested(c: bool, d: bool, p: any) -> any? {\n",
+                "    let x = if c { p } else if d { p } else { null }\n",
+                "    return x\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    for (written, count) in [
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(p_hgl) : ::std::optional<::hglrt::any>())",
+            2,
+        ),
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(p_hgl) : ::std::optional<::hglrt::any>(::std::nullopt))",
+            2,
+        ),
+        (
+            "(c_hgl ? ::std::optional<::hglrt::any>(::std::nullopt) : ::std::optional<::hglrt::any>(p_hgl))",
+            2,
+        ),
+        ("return (!x_hgl.has_value());", 1),
+    ] {
+        assert_eq!(unit.matches(written).count(), count, "`{written}`:\n{unit}");
+    }
+    assert!(!unit.contains("::hglrt::any()"), "{unit}");
+}
+
+/// CTRL-10, TYPE-8, TYPE-14, ERR-12 (#2073): the `any?` of an `if` with a
+/// null side is refused where an `any` is expected, as any other `any?` is.
+#[test]
+fn conditional_any_with_a_null_side_is_refused_as_an_any() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn no_else(c: bool, p: any) -> any => if c { p }\n",
+                "const fn null_else(c: bool, p: any) -> any => if c { p } else { null }\n",
+                "const fn null_then(c: bool, p: any) -> any => if c { null } else { p }\n",
+                "const fn chain(c: bool, d: bool, p: any) -> any => if c { p } else if d { p }\n",
+                "const fn local(c: bool, p: any) -> any {\n",
+                "    let x = if c { p }\n",
+                "    return x\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:2:45",
+            "m.hgl:3:47",
+            "m.hgl:4:47",
+            "m.hgl:5:52",
+            "m.hgl:8:12",
+        ]
+        .map(|at| format!(
+            "{at} the hgraph target does not write a conversion from `any?` to `any` yet"
+        ))
+    );
+}
+
+/// TYPE-8, TYPE-14, LIST-1, CAP-6 (#2074): generic native functions and
+/// candidates (`append`, `get`, `put`) substitute `Type::Parameter` before
+/// checking `any` / `any?` conversions, accepting `any` arguments and
+/// refusing `i64?`, `any?`, `null` into `any` and `any` into `i64`.
+#[test]
+fn generic_native_calls_substitute_type_parameters_for_any_checks() {
+    let accepted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn append_any(p: any) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, p)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn append_opt_any(p: any) -> list<any?> {\n",
+                "    var xs: list<any?> = []\n",
+                "    append(xs, p)\n",
+                "    append(xs, null)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn extend_any(ys: list<any>) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    extend(xs, ys)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn get_boxed_key(d: dict<any, i64>, k: i64) -> result<i64, error> => get(d, k)\n",
+                "const fn put_i64(store: GlobalState, v: i64) {\n",
+                "    put(store, \"k\", v)\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(accepted.reported, Vec::<String>::new());
+    let unit = &accepted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::fn_append<::hglrt::any>(xs_hgl, p_hgl);")
+            && unit.contains("::hglrt::fn_append<::std::optional<::hglrt::any>>(xs_hgl, p_hgl);")
+            && unit.contains("::hglrt::fn_extend<::hglrt::any>(xs_hgl, ys_hgl);")
+            && unit.contains("::hglrt::get_dict_result<::hglrt::any, ::hgraph::Int>(d_hgl, k_hgl)")
+            && unit.contains("::hglrt::put_GlobalState_str_V<::hgraph::Int>"),
+        "expected substituted generic native calls to emit cleanly:\n{unit}"
+    );
+
+    let refused = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn bad_append_opt_i64(opt_i64: i64?) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, opt_i64)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_opt_any(opt_any: any?) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, opt_any)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_null() -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, null)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_i64(p: any) -> list<i64> {\n",
+                "    var xs: list<i64> = []\n",
+                "    append(xs, p)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_get_opt_i64(d: dict<any, i64>, opt_i64: i64?) -> result<i64, error> => get(d, opt_i64)\n",
+                "const fn bad_get_opt_any(d: dict<any, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+                "const fn bad_get_null(d: dict<any, i64>) -> result<i64, error> => get(d, null)\n",
+                "const fn bad_get_i64_opt_any(d: dict<i64, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `i64?` to `any`", 2),
+        ("a conversion from `any?` to `any`", 2),
+        ("a conversion from `null` to `any`", 2),
+        ("a conversion from `any` to `i64`", 2),
+    ] {
+        let actual = refused
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual == count,
+            "expected {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            refused.reported
+        );
+    }
+}

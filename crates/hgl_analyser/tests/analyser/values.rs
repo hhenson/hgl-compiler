@@ -1559,6 +1559,38 @@ fn a_block_and_an_if_have_the_value_of_their_last_expression() {
     );
 }
 
+/// CTRL-10, TYPE-8, TYPE-14 (#2073): a null side makes an `any` an `any?`,
+/// as it makes any other `T` a `T?`.
+#[test]
+fn an_if_of_an_any_and_a_null_is_a_nullable_any() {
+    let checked = module(concat!(
+        "const fn typed(p: any, c: bool, d: bool) {\n",
+        "    let short = if c { p }\n",
+        "    let maybe = if c { p } else { null }\n",
+        "    let first = if c { null } else { p }\n",
+        "    let chain = if c { p } else if d { p }\n",
+        "    let none = if c { p } else if d { null } else { p }\n",
+        "    let nested = if c { if d { p } } else { p }\n",
+        "}\n",
+        "const fn given(p: any, c: bool) -> any? => if c { p }\n",
+    ));
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(
+        locals(&checked, "typed"),
+        [
+            "p: any",
+            "c: bool",
+            "d: bool",
+            "short: any?",
+            "maybe: any?",
+            "first: any?",
+            "chain: any?",
+            "none: any?",
+            "nested: any?",
+        ]
+    );
+}
+
 /// CTRL-11: "a `var` declared with no value is assigned after an `if`
 /// when every branch that does not return assigns it, so not by an `if`
 /// with no `else`; after a `switch` when every case that does not return

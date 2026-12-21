@@ -1,0 +1,309 @@
+module demo.mapped_windows
+
+# TYPE-11, END-3, MAP-10. Observe the live dictionary before selecting a key.
+# A null cell means the dictionary ticked with no arrival. A gap is silence.
+
+fn outer(member: i64, w: rolling_window<i64, 3>) -> rolling_window<i64, 3> => w
+
+fn collect(x: i64) -> rolling_window<i64, 3> {
+    when { return x }
+}
+
+fn record_update(d: dict<i64, rolling_window<i64, 3>>) -> i64? {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return item }
+        return null
+    }
+}
+
+fn holds(d: dict<i64, rolling_window<i64, 3>>) -> bool {
+    when modified(d) { return valid(d[1]) }
+}
+
+fn held(d: dict<i64, rolling_window<i64, 3>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[1]) { return d[1] }
+    }
+}
+
+fn read_delta(w: rolling_window<i64, 3>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn parent(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> i64? => record_update(map(outer, members, w))
+
+fn parent_holds(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> bool => holds(map(outer, members, w))
+
+fn parent_held(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> list<i64> => held(map(outer, members, w))
+
+fn direct(members: dict<i64, i64>, w: rolling_window<i64, 3>) -> i64? => read_delta(map(outer, members, w)[1])
+
+fn fresh(ticks: dict<i64, i64>) -> i64? => record_update(map(collect, ticks))
+
+fn fresh_direct(ticks: dict<i64, i64>) -> i64? => read_delta(map(collect, ticks)[1])
+
+# A child that returns a window from outside: a sample.
+test join_coincident {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [null, _, _, null, 5]
+}
+
+test join_quiet {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, _, 4]) == [null, _, _, null, 4]
+}
+
+test join_first_value {
+    assert eval parent(members: [{:}, _, _, {1: 7}, _], w: [_, _, _, 4, 5]) == [null, _, _, null, 5]
+}
+
+test join_in_first_cycle {
+    assert eval parent(members: [{1: 7}, _, _], w: [1, 2, 3]) == [null, 2, 3]
+}
+
+test join_holds_key {
+    assert eval parent_holds(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [false, _, _, true, true]
+}
+
+test join_holds_values {
+    assert eval parent_held(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [_, _, _, [2, 3, 4], [3, 4, 5]]
+}
+
+test join_read_by_key {
+    assert eval direct(members: [{:}, _, _, {1: 7}, _], w: [1, 2, 3, 4, 5]) == [_, _, _, null, 5]
+}
+
+test join_read_by_key_in_first_cycle {
+    assert eval direct(members: [{1: 7}, _, _], w: [1, 2, 3]) == [null, 2, 3]
+}
+
+# A child already there when the outside window takes its first value: an arrival.
+test window_starts_after_child {
+    assert eval parent(members: [{1: 7}, _, _], w: [_, 2, 3]) == [null, 2, 3]
+}
+
+test window_starts_after_late_child {
+    assert eval parent(members: [{:}, {1: 7}, _, _], w: [_, _, 4, 5]) == [null, _, 4, 5]
+}
+
+# A child that makes its own window: its arrival is the entry's delta.
+test fresh_child {
+    assert eval fresh(ticks: [{:}, _, {1: 4}, {1: 5}]) == [null, _, 4, 5]
+}
+
+test fresh_child_in_first_cycle {
+    assert eval fresh(ticks: [{1: 4}, {1: 5}]) == [4, 5]
+}
+
+# A reader that selects that entry as it appears: a sample.
+test fresh_child_read_by_key {
+    assert eval fresh_direct(ticks: [{:}, _, {1: 4}, {1: 5}]) == [_, _, null, 5]
+}
+
+test fresh_child_read_by_key_in_first_cycle {
+    assert eval fresh_direct(ticks: [{1: 4}, {1: 5}]) == [null, 5]
+}
+
+# TYPE-16, END-3. The inner dictionary carries the child's own arrival.
+fn book(x: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
+    when { return delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {2: x}) }
+}
+
+fn nested(d: dict<i64, dict<i64, rolling_window<i64, 3, 1>>>) -> dict<i64, i64> {
+    when modified(d) {
+        for key, item in delta_value(d).updated { return item.updated }
+        return {:}
+    }
+}
+
+fn books(ticks: dict<i64, i64>) -> dict<i64, i64> => nested(map(book, ticks))
+
+test nested_entry {
+    assert eval books(ticks: [{:}, _, {1: 4}, {1: 5}]) == [{:}, _, {2: 4}, {2: 5}]
+}
+
+# TYPE-11, CTRL-2. Sampling a dictionary samples the window it owns.
+fn outer_book(member: i64, b: dict<i64, rolling_window<i64, 3, 1>>) -> dict<i64, rolling_window<i64, 3, 1>> => b
+
+fn arrival(d: dict<i64, dict<i64, rolling_window<i64, 3, 1>>>) -> i64? {
+    when modified(d) {
+        for key, item in delta_value(d).updated {
+            for position, value in item.updated { return value }
+        }
+        return null
+    }
+}
+
+fn sampled_books(members: dict<i64, i64>, x: i64) -> i64? => arrival(map(outer_book, members, book(x)))
+
+test book_join_and_rejoin {
+    assert eval sampled_books(members: [{1: 7}, {:}, {1: 8}, _], x: [10, 20, 30, 40]) == [null, null, null, 40]
+    assert eval sampled_books(members: [{:}, _, _, {1: 7}, _], x: [10, 20, 30, 40, 50]) == [null, _, _, null, 50]
+    assert eval sampled_books(members: [{1: 7}, _, _], x: [_, 20, 30]) == [null, 20, 30]
+}
+
+fn choose(open: bool, left: dict<i64, rolling_window<i64, 3, 1>>, right: dict<i64, rolling_window<i64, 3, 1>>) -> dict<i64, rolling_window<i64, 3, 1>> {
+    if open { return left } else { return right }
+}
+
+fn contents(d: dict<i64, dict<i64, rolling_window<i64, 3, 1>>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[1][2]) { return d[1][2] }
+    }
+}
+
+fn switched(members: dict<i64, bool>, x: i64, y: i64) -> i64? =>
+    arrival(map(choose, members, book(x), book(y)))
+
+fn switched_values(members: dict<i64, bool>, x: i64, y: i64) -> list<i64> =>
+    contents(map(choose, members, book(x), book(y)))
+
+test switch_while_published {
+    assert eval switched(members: [{1: true}, {1: false}, _], x: [10, _, _], y: [20, 40, 50]) == [null, null, 50]
+    assert eval switched_values(members: [{1: true}, {1: false}, _], x: [10, _, _], y: [20, 40, 50]) == [
+        [10], [20, 40], [20, 40, 50],
+    ]
+}
+
+# MAP-10, END-4, END-9. The explicit key survives a position's withdrawal.
+fn make_fixed(x: i64) -> list<rolling_window<i64, 2, 1>, 1> {
+    when {
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: [0]) }
+        return delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: x})
+    }
+}
+
+fn history(d: dict<i64, rolling_window<i64, 2, 1>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[1]) { return d[1] }
+    }
+}
+
+fn projected(x: i64) -> rolling_window<i64, 2, 1> => make_fixed(x)[0]
+
+fn forwarded(ticks: dict<i64, i64>) -> list<i64> => history(map{keys: [1]}(projected, ticks))
+
+test forwarded_position_starts_again {
+    assert eval forwarded(ticks: [{1: 1}, {1: 2}, {1: 0}, {1: 3}, {1: 0}, {1: 4}]) == [
+        [1], [1, 2], _, [3], _, [4],
+    ]
+}
+
+# TYPE-16c, END-4, END-9, MAP-10. The sibling keeps the growing list
+# valid while position zero withdraws, first at capacity and then below it.
+fn make_growing(x: i64) -> list<rolling_window<i64, 2, 1>> {
+    when {
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>>>(removed: [0]) }
+        return delta<list<rolling_window<i64, 2, 1>>>(updated: {0: x, 1: 9})
+    }
+}
+
+fn pass(member: i64, values: list<rolling_window<i64, 2, 1>>) -> list<rolling_window<i64, 2, 1>> => values
+
+fn first_position(d: list<list<rolling_window<i64, 2, 1>>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[0][0]) { return d[0][0] }
+        return []
+    }
+}
+
+fn positional(items: list<i64>, x: i64) -> list<i64> => first_position(map(pass, items, make_growing(x)))
+
+test growing_position_starts_again {
+    assert eval positional(items: [[7]], x: [1, 2, 0, 3, 0, 4]) == [[1], [1, 2], [], [3], [], [4]]
+}
+
+# TYPE-16c, END-4. An inner fixed position can withdraw without
+# withdrawing the containing element of the growing list.
+fn rows(x: i64) -> list<list<rolling_window<i64, 2, 1>, 2>> {
+    when {
+        if x < 0 {
+            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(removed: [0], updated: {
+                1: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x}),
+            })
+        }
+        if x == 0 {
+            return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
+                0: delta<list<rolling_window<i64, 2, 1>, 2>>(removed: [0]),
+            })
+        }
+        return delta<list<list<rolling_window<i64, 2, 1>, 2>>>(updated: {
+            0: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x, 1: 9}),
+            1: delta<list<rolling_window<i64, 2, 1>, 2>>(updated: {0: x}),
+        })
+    }
+}
+
+fn pass_rows(member: i64, values: list<list<rolling_window<i64, 2, 1>, 2>>) -> list<list<rolling_window<i64, 2, 1>, 2>> => values
+
+fn first_cell(d: list<list<list<rolling_window<i64, 2, 1>, 2>>>) -> list<i64> {
+    when modified(d) {
+        if valid(d[0][0][0]) { return d[0][0][0] }
+        return []
+    }
+}
+
+fn nested_positions(items: list<i64>, x: i64) -> list<i64> => first_cell(map(pass_rows, items, rows(x)))
+
+test nested_position_starts_again {
+    assert eval nested_positions(items: [[7]], x: [1, 2, 0, 3]) == [[1], [1, 2], [], [3]]
+}
+
+# END-3, TYPE-16c, CTRL-2, MAP-10. A whole row leaves while its sibling
+# ticks. Discarding the row's windows must preserve the outer removal.
+fn row_removals(d: list<list<rolling_window<i64, 2, 1>, 2>>) -> set<i64> {
+    when modified(d) { return delta_value(d).removed }
+}
+
+fn mapped_removals(d: list<list<list<rolling_window<i64, 2, 1>, 2>>>) -> set<i64> {
+    when modified(d) {
+        for index, item in delta_value(d).updated { return item.removed }
+        return []
+    }
+}
+
+fn choose_rows(open: bool, left: list<list<rolling_window<i64, 2, 1>, 2>>,
+               right: list<list<rolling_window<i64, 2, 1>, 2>>) -> list<list<rolling_window<i64, 2, 1>, 2>> {
+    if open { return left } else { return right }
+}
+
+fn direct_rows(x: i64) -> set<i64> => row_removals(rows(x))
+
+fn forwarded_rows(items: list<i64>, x: i64) -> set<i64> => mapped_removals(map(pass_rows, items, rows(x)))
+
+fn switched_rows(open: list<bool>, x: i64, y: i64) -> set<i64> =>
+    mapped_removals(map(choose_rows, open, rows(x), rows(y)))
+
+test a_forwarded_row_leaves_the_growing_list {
+    assert eval direct_rows(x: [1, -1]) == [[], [0]]
+    assert eval forwarded_rows(items: [[7]], x: [1, -1]) == [[], [0]]
+}
+
+test a_sampled_gap_removes_the_old_row {
+    assert eval switched_rows(open: [[true], [false]], x: [1], y: [2, -1]) == [[], [0]]
+}
+
+# CTRL-2, END-4, END-9, TIME-7. The old position would expire at 3us.
+# Only the new branch's sibling expires, at 4us. Position zero stays absent.
+fn timed_positions(x: i64) -> list<rolling_window<i64, 2us, 0us>> {
+    when modified(x) {
+        if x == 0 {
+            return delta<list<rolling_window<i64, 2us, 0us>>>(removed: [0], updated: {1: 9})
+        }
+        return delta<list<rolling_window<i64, 2us, 0us>>>(updated: {0: x})
+    }
+}
+
+fn choose_positions(open: bool, left: list<rolling_window<i64, 2us, 0us>>,
+                    right: list<rolling_window<i64, 2us, 0us>>) -> list<rolling_window<i64, 2us, 0us>> {
+    if open { return left } else { return right }
+}
+
+fn position_valid(d: list<list<rolling_window<i64, 2us, 0us>>>) -> bool {
+    when modified(d) { return valid(d[0][0]) }
+}
+
+fn timed_switch(open: list<bool>, x: i64, y: i64) -> bool =>
+    position_valid(map(choose_positions, open, timed_positions(x), timed_positions(y)))
+
+test a_gap_does_not_expire_the_old_window {
+    assert eval timed_switch(open: [[true], [false]], x: [10], y: [20, 0]) == [true, false, _, _, false]
+}

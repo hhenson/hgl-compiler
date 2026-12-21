@@ -61,12 +61,19 @@ hgraph: partial
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, #1501, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, #2070, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
+- At branch entry (a sampled rebind, `delta_is_sampled_rebind()`), a list
+  reader omits the producer's prior removals and size delta: a growing list
+  reports its nonzero held size (leaving an empty sample's size `null`), and
+  both growing and fixed lists report no removals (`list_endpoints.h`,
+  #1494; TYPE-16, END-3). Continuing readers keep the producer's delta.
+  Verified on SDK 0.9.35 for the non-map cases; SDK 0.9.36 and map cases run
+  on the builders (#1930).
 - Mapping children start on entry (CTRL-7, MAP-7).
 - Left: several split growing lists (#370), whole/captured map arguments (#2052), separate structural inputs (#2049), and a forwarding graph parameter that both projects a child and passes the whole input to a `ref` parameter in the same callee.
 
@@ -254,6 +261,7 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
+- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
 
 lowering: partial
 
