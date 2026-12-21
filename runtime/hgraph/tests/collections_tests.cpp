@@ -381,6 +381,35 @@ TEST_CASE("a window member delta names the held list instead of slicing the arri
           "delta<dict<i64, list<i64>?>>");
 }
 
+TEST_CASE("a nullable-element window member delta keeps its outer list "
+          "(TST-4, TYPE-11, TYPE-16)") {
+    // hgl-compiler#2099: `rolling_window<W?, ...>` holds `list<W?>` while its
+    // delta is `nullable_delta<W, W>`, named `delta<W?>`; the held list's
+    // name must not be sliced out of that.
+    using Items = hglrt::list<i64>;
+    using NullI64 = hglrt::nullable_delta<i64, i64>;
+    using NullItems = hglrt::nullable_delta<Items, Items>;
+    using WindowI64 = hglrt::list<std::optional<i64>>;
+    using WindowItems = hglrt::list<std::optional<Items>>;
+    // Scalar W, in a dictionary and in a list.
+    CHECK(hglrt::type_name<hglrt::dict_delta<i64, WindowI64, NullI64>>() ==
+          "delta<dict<i64, list<i64?>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<WindowI64>, NullI64>>() ==
+          "delta<list<list<i64?>>>");
+    // Composite W.
+    CHECK(hglrt::type_name<hglrt::dict_delta<i64, WindowItems, NullItems>>() ==
+          "delta<dict<i64, list<list<i64>?>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<WindowItems>, NullItems>>() ==
+          "delta<list<list<list<i64>?>>>");
+    // The value text names it the same way.
+    CHECK(hglrt::text_of(hglrt::dict_delta<i64, WindowI64, NullI64>{.updated = {{1, NullI64{7}}}}) ==
+          "delta<dict<i64, list<i64?>>>(updated: [1: delta<i64?>(7)], removed: [])");
+    // Controls: the non-nullable window and an ordinary list element.
+    CHECK(hglrt::type_name<hglrt::dict_delta<i64, Items, i64>>() == "delta<dict<i64, list<i64>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Items>>>() == "delta<list<list<i64>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<i64>>>() == "delta<list<i64>>");
+}
+
 TEST_CASE("a struct is a key through its fields") {
     const f64 nan = std::numeric_limits<f64>::quiet_NaN();
     const Point odd{nan, 0.0};
