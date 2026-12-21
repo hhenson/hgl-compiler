@@ -19,17 +19,198 @@
 //! The table keeps the instances in the order they were first asked
 //! for, so the output is the same from run to run.
 
-use std::cell::Ref;
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostics, Severity};
+use hgl_diagnostics::{Diagnostics, Location, Severity};
 
-use crate::Program;
 use crate::canonical::{canonical, canonical_argument};
-use crate::hir::{Answer, Body, Callee, PackKey, TypePackArgument, walk_statements};
-use crate::instance::{CheckedInstance, InstanceInputs};
+use crate::hir::{
+    Answer, Body, Callee, Expectations, Expr, ExprKind, PackInput, PackKey, TypePackArgument,
+    needs_pack_inputs, walk_statements,
+};
+use crate::program_tables::StoreInputContext;
+use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, Detail, GenericKind, Signature, Type};
+use crate::{Program, TestCandidateScope};
+
+// ---- What a making call gives an instance, and what it is read as ----
+
+/// The compile-time call inputs that specialize a declaration (FN-17, FN-19).
+#[derive(Clone, Copy, Default)]
+pub struct InstanceInputs<'a> {
+    /// Each function supplied at an original parameter slot.
+    pub functions: &'a [(usize, Callee)],
+    /// Generic type and reflected packs of the declaration.
+    pub type_packs: &'a [TypePackArgument],
+    /// Concrete entries held by the caller's packs, including an empty shape.
+    pub pack_inputs: Option<&'a [PackInput]>,
+    /// Ordinary const inputs read by a compile-time check, by original slot.
+    pub constants: &'a [ConstInput],
+    /// The active test's module when reading this callable for a test run (TST-1).
+    pub test_candidates: Option<crate::TestCandidateScope>,
+}
+
+/// A known ordinary const input that participates in the instance identity.
+#[derive(Clone, Debug)]
+pub struct ConstInput {
+    /// The parameter's position in its declaration, including configuration.
+    pub slot: usize,
+    /// The normalized value, independent of the caller's spelling or location.
+    pub(crate) value: Expr,
+    /// The identity of the value for both analyser and lowering keys.
+    pub key: String,
+    /// This call's store route proves this input fixed, independently of
+    /// other calls of the same declaration.
+    pub(crate) store_fixed: bool,
+}
+
+/// Two inputs are one where their slot and value are (GEN-13: "each value
+/// one constant"); where each was written does not tell them apart.
+impl PartialEq for ConstInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.slot == other.slot && self.key == other.key && self.store_fixed == other.store_fixed
+    }
+}
+
+/// A specialized callable, with any reports from rechecking the uses
+/// of an operator result whose type changed (GEN-7).
+#[derive(Debug, Clone)]
+pub(crate) struct CheckedInstance {
+    /// The concrete signature used to read the body.
+    pub(crate) signature: Signature,
+    /// The body with its concrete types and callees.
+    pub(crate) body: Body,
+    /// The declaration's `expect` lines, placed as the body is (FN-20):
+    /// `None` for a declaration with none, and where they do not read in
+    /// the instance: read again with its types (GEN-7), they report an
+    /// error, which is the instance's own.
+    pub(crate) expectations: Option<Expectations>,
+    /// The instance read the body from its store root with concrete types.
+    pub(crate) reread_body: bool,
+    /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
+    pub(crate) selected_pack_branches: Vec<Location>,
+    /// Checks made when a selected result differs from the admitting result.
+    pub(crate) result_uses: Option<ResultUseChecks>,
+    /// CTRL-6: labels of one `switch` of the placed body that come to
+    /// one value. The generic pass could not judge a label that names a
+    /// generic value parameter (CTRL-12); placement gives it the value
+    /// the call passes (GEN-13).
+    pub(crate) label_reports: Diagnostics,
+}
+
+/// The calls whose results changed and the checks their new types caused.
+#[derive(Debug, Clone)]
+pub(crate) struct ResultUseChecks {
+    /// Written locations of the calls that selected a different result.
+    pub(crate) changed_results: Vec<Location>,
+    /// Type checks from reading the body with the selected results.
+    pub(crate) reports: Diagnostics,
+}
+
+// ---- Store inputs (TIME-12, proposed) ----
+
+/// Restores the outer store proof even when instance checking stops early.
+pub(crate) struct StoreInputScope<'a> {
+    contexts: &'a RefCell<Vec<StoreInputContext>>,
+    depth: usize,
+}
+
+impl Drop for StoreInputScope<'_> {
+    fn drop(&mut self) {
+        self.contexts.borrow_mut().truncate(self.depth);
+    }
+}
+
+impl Program {
+    /// Keep store-only input provenance local to this making call's check.
+    pub(crate) fn store_input_scope(
+        &self,
+        (module, declaration): (usize, usize),
+        inputs: &[ConstInput],
+    ) -> StoreInputScope<'_> {
+        let mut context = StoreInputContext::default();
+        if let Some(Detail::Callable(signature)) = self.modules[module].details.get(declaration) {
+            context
+                .fixed
+                .extend(
+                    inputs
+                        .iter()
+                        .filter(|input| input.store_fixed)
+                        .filter_map(|input| {
+                            signature
+                                .parameters
+                                .get(input.slot)
+                                .map(|parameter| parameter.at)
+                        }),
+                );
+            if !context.fixed.is_empty() {
+                context.parameters.extend(
+                    signature
+                        .parameters
+                        .iter()
+                        .filter(|p| p.constant)
+                        .map(|p| p.at),
+                );
+            }
+        }
+        let mut contexts = self.store_input_contexts.borrow_mut();
+        let depth = contexts.len();
+        contexts.push(context);
+        StoreInputScope {
+            contexts: &self.store_input_contexts,
+            depth,
+        }
+    }
+}
+
+// ---- Test equalities (OPS-12, TST-1) ----
+
+/// The requested output and the decision made with that request.
+pub(crate) type Decision = (Option<Requested>, Outcome);
+
+/// OPS-12: the equality checked in each concrete inequality default
+/// for a particular module's visible candidates (TST-1).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TestEqualities(pub(crate) HashMap<(TestCandidateScope, Location), Decision>);
+
+// ---- Nested HIR walks (FN-14, FN-19) ----
+
+/// Whether a body needs its concrete pack inputs for a spread or entry read.
+pub(crate) fn has_forwarded_calls(body: &crate::hir::Body) -> bool {
+    statements_need_pack_inputs(&body.statements)
+}
+
+/// Whether checking these statements needs the instance's pack inputs.
+pub(crate) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bool {
+    let mut pending = false;
+    walk_nested_calls(statements, &mut |value| {
+        pending |= needs_pack_inputs(value);
+    });
+    pending
+}
+
+/// Include anonymous bodies, which have their own local tables and
+/// are separate from an ordinary HIR expression walk (FN-14).
+pub(crate) fn visit_anonymous_bodies(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    visit(value);
+    let callee = match &value.kind {
+        ExprKind::Call { callee, .. } => callee,
+        ExprKind::StaticCallable(callee) => callee,
+        _ => return,
+    };
+    if let Callee::Anonymous(function) = callee {
+        walk_nested_calls(&function.body.statements, visit);
+    }
+}
+
+/// Walk expressions in the body and its nested anonymous functions.
+pub(crate) fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(&Expr)) {
+    crate::hir::walk_statements(statements, &mut |value| {
+        visit_anonymous_bodies(value, visit)
+    });
+}
 
 /// A type in an instance's key. TYPE-3 tells types apart by their
 /// complete canonical arguments. Until the analyser compares types

@@ -30,6 +30,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_lexer::literal::decode_string;
 use hgl_source::FileId;
 
+use crate::RUN_CONFIG;
 use crate::body::walk::{Written, extras, own, roots, written, written_short_of};
 use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
@@ -38,7 +39,7 @@ use crate::body::{
         CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
     },
 };
-use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, RUN_CONFIG, Role};
+use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, Role};
 use crate::types::Detail;
 use crate::{codes, error};
 

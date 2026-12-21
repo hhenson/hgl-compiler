@@ -11,9 +11,10 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use hgl_diagnostics::Location;
 
-use crate::body::{OwnerId, Site, Use};
-use crate::hir::{Callee, PackInput};
-use crate::types::Type;
+use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use};
+use crate::hir::{self, Callee, Expr, Form, PackInput};
+use crate::program::OperatorRef;
+use crate::types::{Argument, FunctionType, Type};
 
 // Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
@@ -224,6 +225,33 @@ pub(crate) type Values = HashMap<QueryKey, Type>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LayoutQueries(pub(crate) OnceLock<Arc<RwLock<Values>>>);
 
+impl LayoutQueries {
+    /// The checked identities, made empty on first use.
+    pub(crate) fn table(&self) -> &Arc<RwLock<Values>> {
+        self.0.get_or_init(Default::default)
+    }
+}
+
+/// A summary of the program made once, the first time it is asked for,
+/// and kept: [`FloatStorage`] and [`TypeStorage`]. The analysis that
+/// fills the bodies later leaves it as it is.
+#[derive(Clone, Debug)]
+pub(crate) struct Summary<T>(OnceLock<T>);
+
+// Written out, not derived: a derived `Default` would ask `T: Default`.
+impl<T> Default for Summary<T> {
+    fn default() -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl<T> Summary<T> {
+    /// The summary, made by `make` where it is not made yet.
+    pub(crate) fn made_by(&self, make: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(make)
+    }
+}
+
 /// Summary of whether a type directly holds `f64`, or depends on generic
 /// parameters / indexed pack members that could supply one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -364,3 +392,172 @@ pub(crate) struct InstanceSites {
 /// several terms, so the last component keeps publication order for ties.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Index(pub(crate) Vec<(OwnerId, u32, usize)>);
+
+// Module tables of typing (GEN-3, GEN-7, FN-7): filled by `values`.
+
+/// A call of an operator, in the body of a generic declaration, that
+/// an applicable generic candidate or a stated membership authorises.
+/// Each instance selects its own with its types (`values::Typer::select_per_instance`;
+/// GEN-3, GEN-7: "Each instance then selects its own candidate").
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Selecting {
+    /// Where the call is written, matching the corresponding body expression.
+    pub(crate) at: Location,
+    /// Where it names its operator, or where its symbol stands: what a
+    /// report of it points at.
+    pub(crate) name: Location,
+    /// The operator called.
+    pub(crate) operator: OperatorRef,
+    /// The generic arguments of the public operator signature.
+    pub(crate) operator_generics: Vec<Argument>,
+    /// How the call is written.
+    pub(crate) form: Form,
+    /// Its arguments as written, each with its name where it is given
+    /// one, and the value the generic body reads it as.
+    pub(crate) arguments: Vec<Given>,
+    /// The output the call asks of a candidate in the generic body
+    /// (`values::candidates::Wanted::place`).
+    pub(crate) place: Option<Type>,
+    /// What the operator's own requirement admits for its result there
+    /// (`values::candidates::Wanted::among`).
+    pub(crate) among: Option<Vec<Type>>,
+    /// Whether `place` is the type the call writes for the operator's
+    /// result (`values::candidates::Wanted::explicit_result`).
+    pub(crate) explicit_result: bool,
+    /// True in composition, where a call selects among the temporal
+    /// candidates too (GEN-5).
+    pub(crate) graph: bool,
+    /// The lexical locals used to check a call inside a static anonymous
+    /// body. Other calls use the declaration's own body.
+    pub(crate) scope: Option<std::sync::Arc<[hir::Local]>>,
+    /// The result type used to check the body when a candidate admitted it.
+    pub(crate) result: Option<Type>,
+    /// A place that takes the selected candidate's result in its own form.
+    pub(crate) result_read: Option<InstanceResultRead>,
+    /// An ERR-3 test of this call or its immutable binding.
+    pub(crate) tag_test: Option<InstanceTagTest>,
+}
+
+/// An ERR-3 test of a provisional call's result, or of the immutable
+/// binding it initializes, that each instance checks again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct InstanceTagTest {
+    /// Whether the test asks for success.
+    pub(crate) success: bool,
+    /// Where the test is written.
+    pub(crate) at: Location,
+    /// The binding tested, where it is one.
+    pub(crate) local: Option<hir::LocalId>,
+    /// Whether the test keeps the result's type.
+    pub(crate) keeps_result_type: bool,
+}
+
+/// The source place of a provisional call, including its failure scope.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InstanceResultRead {
+    /// The nullable type and its destination, or a comparison with null.
+    pub(crate) expected: Option<(Type, String)>,
+    /// The configuration read that scopes its failure.
+    pub(crate) scope: hir::ConfigurationRead,
+}
+
+/// One argument of an operator's call, before a candidate is selected.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Given {
+    /// How it is written: in a position, or by a name. Which parameter
+    /// of a candidate that is, is the candidate's to say (GEN-6).
+    pub(crate) key: Key,
+    /// GEN-6: a synthetic tie witness has no written argument.
+    pub(crate) node: Option<SourceUse>,
+    /// True when it is read as the type of the parameter it is given
+    /// to: see `values::candidates::typed_by_place`.
+    pub(crate) by_place: bool,
+    /// FN-17: read this static argument against the candidate's template.
+    pub(crate) by_function: bool,
+    /// A matching membership can leave this input for other arguments
+    /// to resolve. It still has its original type for admission (GEN-3).
+    pub(crate) type_evidence: bool,
+    /// FN-17: an operator candidate can derive a different reflected input
+    /// type for the same bare function name.
+    pub(crate) dependent_callback: Option<Box<DependentCallback>>,
+    /// Its value, read with nothing expected of it.
+    pub(crate) value: Expr,
+    /// An explicitly typed packed input or a known public collection
+    /// pattern that constrains the reading of a contextual operand.
+    pub(crate) explicit: Option<Type>,
+    /// True when that reading has been taken back, the argument being
+    /// read again as the selected candidate's parameter: `value` is
+    /// then not what stands.
+    pub(crate) retried: bool,
+}
+
+/// Context from the enclosing operator for an independent bare callback trial.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DependentCallback {
+    /// GEN-5m: the types this trial's dependent arguments supply in written order.
+    pub(crate) inferred: Vec<Option<Type>>,
+    /// The public callback template, with the ordinary enclosing inputs resolved.
+    pub(crate) template: FunctionType,
+    /// Positions of the arguments captured by the public dependent pack.
+    pub(crate) supplied: Vec<usize>,
+    /// Callback parameters supplied by the enclosing operator (FN-8).
+    pub(crate) excluded: Vec<String>,
+    /// Known bindings of the public operator's generics (GEN-2).
+    pub(crate) substitutions: Vec<(Location, Argument)>,
+    /// Generic value arguments the public call takes from defaults (GEN-8).
+    pub(crate) defaulted: Vec<usize>,
+    /// Source settings for checking the complete public call after the trial.
+    pub(crate) call: Option<ReflectedCall>,
+}
+
+/// How a call writes an argument.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Key {
+    /// With no name: the place it stands in, from 0.
+    Position(usize),
+    /// An unnamed spread entry and the public slot it fills, if any.
+    ForwardedPosition(Option<usize>),
+    /// `name: value` in the parentheses.
+    Name(String),
+    /// A brace entry naming an ordinary parameter.
+    Brace(String),
+    /// A named compile-time option, from braces or parentheses.
+    Generic(String),
+    /// A brace entry naming a configuration parameter (FN-18).
+    Configuration(String),
+}
+
+/// The source settings needed to check the public signature after a candidate
+/// has independently determined a bare callback's type (GEN-4, GEN-17).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ReflectedCall {
+    /// The operator's name as the call writes it.
+    pub(crate) name: TokenSite,
+    /// The call's argument list.
+    pub(crate) list: SourceUse,
+    /// Generics known from the call before reading any candidate's callback.
+    pub(crate) found: Vec<Option<Argument>>,
+    /// Whether the call writes generic arguments.
+    pub(crate) said: bool,
+}
+
+/// An operand whose lifetime can outlast the typer that first read it.
+#[derive(Clone)]
+pub(crate) struct SourceUse {
+    /// The analysis this occurrence belongs to.
+    pub(crate) store: Arc<BodyStore>,
+    /// The owner of both indices in the use.
+    pub(crate) owner: OwnerId,
+    /// The term and its written occurrence, including grouping.
+    pub(crate) used: Use,
+}
+
+/// A graph that may need a continuation check after selection, from
+/// the declaration's FN-7 and CTRL-14 return flow.
+#[derive(Debug, Clone)]
+pub(crate) enum GraphReturnCheck {
+    /// A path reaches the end of the body.
+    Fallthrough,
+    /// The tail returns if all these switches cover their enums.
+    TailSwitches(Vec<Location>),
+}
