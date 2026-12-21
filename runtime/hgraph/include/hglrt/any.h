@@ -128,6 +128,8 @@ consteval bool trait_reach(const trait_node* start) {
 struct eq_tag {};
 struct hash_tag {};
 struct f64_tag {};
+struct name_tag {};
+struct text_tag {};
 
 template <class Tag, class T>
 struct trait_base;
@@ -188,12 +190,24 @@ template <class K>
 struct is_trait_compound<set<K>> : std::true_type {};
 template <class K, class V>
 struct is_trait_compound<dict<K, V>> : std::true_type {};
+template <class K>
+struct is_trait_compound<set_delta<K>> : std::true_type {};
+template <class K, class V, class D>
+struct is_trait_compound<dict_delta<K, V, D>> : std::true_type {};
 template <class V, class E>
 struct is_trait_compound<std::expected<V, E>> : std::true_type {};
 
 template <class T>
 struct trait_base<eq_tag, T> {
-    static constexpr bool value = is_trait_compound<T>::value || std::equality_comparable<T>;
+    static constexpr bool value = [] {
+        // TYPE-8: checking a compound's defaulted equality can instantiate
+        // an invalid comparison before the graph reaches its children.
+        if constexpr (is_trait_compound<T>::value) {
+            return true;
+        } else {
+            return std::equality_comparable<T>;
+        }
+    }();
 };
 
 template <class T>
@@ -223,10 +237,30 @@ struct trait_base<f64_tag, T> {
     static constexpr bool value = !is_trait_compound<T>::value && std::is_floating_point_v<T>;
 };
 
+template <class T>
+struct trait_base<name_tag, T>
+    : std::bool_constant<
+          is_trait_compound<T>::value || std::same_as<T, i64> || std::same_as<T, f64> ||
+          std::same_as<T, bool> || std::same_as<T, str> || std::same_as<T, bytes> ||
+          std::same_as<T, date> || std::same_as<T, time> || std::same_as<T, datetime> ||
+          std::same_as<T, duration> || std::same_as<T, civil_datetime> ||
+          std::same_as<T, zoned_datetime> || std::same_as<T, timezone> ||
+          std::same_as<T, zoned_time> || std::same_as<T, tenor> ||
+          std::same_as<T, type_value> || std::same_as<T, error> || std::same_as<T, any> ||
+          named_enum<T> || requires { type_named<T>::name; } || requires { T::hgl_name; }> {};
+
 template <class Tag, class T>
 constexpr std::span<const trait_node* const> trait_children_for() {
     if constexpr (is_tuple<T>::value) {
         return tuple_edges<Tag, T>::value;
+    } else if constexpr (std::same_as<Tag, name_tag>) {
+        // TYPE-3: applied_struct_name names the arguments of a nominal
+        // type. Its fields play no part in that name.
+        if constexpr (requires { typename type_named<T>::type_arguments; }) {
+            return tuple_edges<Tag, typename type_named<T>::type_arguments>::value;
+        } else {
+            return {};
+        }
     } else if constexpr (requires { typename abstract_fields<T>::types; }) {
         if constexpr (std::same_as<Tag, f64_tag>) {
             return tuple_edges<Tag, typename abstract_fields<T>::types>::value;
@@ -234,7 +268,12 @@ constexpr std::span<const trait_node* const> trait_children_for() {
             return {};
         }
     } else if constexpr (requires { fields<T>::members; }) {
-        return member_edges<Tag, std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+        if constexpr (std::same_as<Tag, text_tag> &&
+                      !requires(const T& value) { value_form<T>::text(value); }) {
+            return {};
+        } else {
+            return member_edges<Tag, std::remove_cvref_t<decltype(fields<T>::members)>>::value;
+        }
     } else {
         return {};
     }
@@ -264,7 +303,7 @@ struct trait_children_spec<Tag, recursive<T>> {
 template <class Tag, class T, class D>
 struct trait_children_spec<Tag, nullable_delta<T, D>> {
     static constexpr std::span<const trait_node* const> value() {
-        if constexpr (std::same_as<Tag, f64_tag>) {
+        if constexpr (std::same_as<Tag, f64_tag> || std::same_as<Tag, name_tag>) {
             return trait_edge_holder<Tag, T, D>::value;
         } else {
             return trait_edge_holder<Tag, D>::value;
@@ -289,7 +328,7 @@ struct trait_children_spec<Tag, std::array<T, N>> {
 template <class Tag, class L, class D>
 struct trait_children_spec<Tag, list_delta<L, D>> {
     static constexpr std::span<const trait_node* const> value() {
-        if constexpr (std::same_as<Tag, f64_tag>) {
+        if constexpr (std::same_as<Tag, f64_tag> || std::same_as<Tag, name_tag>) {
             return trait_edge_holder<Tag, L, D>::value;
         } else {
             return trait_edge_holder<Tag, D>::value;
@@ -308,6 +347,23 @@ template <class Tag, class K, class V>
 struct trait_children_spec<Tag, dict<K, V>> {
     static constexpr std::span<const trait_node* const> value() {
         return trait_edge_holder<Tag, K, V>::value;
+    }
+};
+
+// TYPE-1, TYPE-8, TYPE-16: equality and hashing use the stored keys and
+// changes. Stability and naming also need the declared dictionary value.
+// Both runtime walks visit added/updated and removed through fields in collections.h.
+template <class Tag, class K>
+struct trait_children_spec<Tag, set_delta<K>> : trait_children_spec<Tag, set<K>> {};
+
+template <class Tag, class K, class V, class D>
+struct trait_children_spec<Tag, dict_delta<K, V, D>> {
+    static constexpr std::span<const trait_node* const> value() {
+        if constexpr (std::same_as<Tag, f64_tag> || std::same_as<Tag, name_tag>) {
+            return trait_edge_holder<Tag, K, V, D>::value;
+        } else {
+            return trait_edge_holder<Tag, K, D>::value;
+        }
     }
 };
 
@@ -340,60 +396,31 @@ template <class T>
 struct can_hash
     : std::bool_constant<trait_reach<false>(&trait_node_holder<hash_tag, std::remove_cvref_t<T>>::value)> {};
 
-/// True when `hglrt::type_name<T>()` is defined so `hglrt::text_of` can run
-/// without tripping `type_name`'s `static_assert`. Non-bundled HGL structs
-/// (such as structs containing `any`) do not specialize `type_named`.
+// TYPE-8: set and dictionary equality use contains/find, including in
+// their deltas. Only keys need a hash. The graph still checks equality
+// of the keys and the stored values.
+template <class K>
+struct trait_base<eq_tag, set<K>> : can_hash<K> {};
+template <class K, class V>
+struct trait_base<eq_tag, dict<K, V>> : can_hash<K> {};
+template <class K>
+struct trait_base<eq_tag, set_delta<K>> : can_hash<K> {};
+template <class K, class V, class D>
+struct trait_base<eq_tag, dict_delta<K, V, D>> : can_hash<K> {};
+
+/// TYPE-3, TYPE-6: whether type_name can spell T and its type arguments.
 template <class T>
 struct has_hgl_name
-    : std::bool_constant<
-          std::same_as<T, i64> || std::same_as<T, f64> || std::same_as<T, bool> ||
-          std::same_as<T, str> || std::same_as<T, bytes> || std::same_as<T, date> ||
-          std::same_as<T, time> || std::same_as<T, datetime> || std::same_as<T, duration> ||
-          std::same_as<T, civil_datetime> || std::same_as<T, zoned_datetime> ||
-          std::same_as<T, timezone> || std::same_as<T, zoned_time> || std::same_as<T, tenor> ||
-          std::same_as<T, type_value> || std::same_as<T, error> || std::same_as<T, any> ||
-          named_enum<T> || requires { type_named<T>::name; } || requires { T::hgl_name; }> {};
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<name_tag, std::remove_cvref_t<T>>::value)> {};
 
-template <class... T>
-struct has_hgl_name<std::tuple<T...>> : std::bool_constant<(has_hgl_name<T>::value && ...)> {};
+// TYPE-8: text_of renders values, including fields of recursive structs.
+// Check names separately so a type used only in a name needs no field text.
+template <class T>
+struct trait_base<text_tag, T> : has_hgl_name<T> {};
 
 template <class T>
-struct has_hgl_name<std::optional<T>> : has_hgl_name<T> {};
-
-template <class T>
-struct has_hgl_name<recursive<T>> : has_hgl_name<T> {};
-
-template <class T, class D>
-struct has_hgl_name<nullable_delta<T, D>>
-    : std::bool_constant<has_hgl_name<T>::value && has_hgl_name<D>::value> {};
-
-template <class T>
-struct has_hgl_name<list<T>> : has_hgl_name<T> {};
-
-template <class T, std::size_t N>
-struct has_hgl_name<std::array<T, N>> : has_hgl_name<T> {};
-
-template <class L, class D>
-struct has_hgl_name<list_delta<L, D>>
-    : std::bool_constant<has_hgl_name<L>::value && has_hgl_name<D>::value> {};
-
-template <class K>
-struct has_hgl_name<set<K>> : has_hgl_name<K> {};
-
-template <class K, class V>
-struct has_hgl_name<dict<K, V>>
-    : std::bool_constant<has_hgl_name<K>::value && has_hgl_name<V>::value> {};
-
-template <class K>
-struct has_hgl_name<set_delta<K>> : has_hgl_name<K> {};
-
-template <class K, class V, class D>
-struct has_hgl_name<dict_delta<K, V, D>>
-    : std::bool_constant<has_hgl_name<K>::value && has_hgl_name<V>::value && has_hgl_name<D>::value> {};
-
-template <class V, class E>
-struct has_hgl_name<std::expected<V, E>>
-    : std::bool_constant<(std::is_void_v<V> || has_hgl_name<V>::value) && has_hgl_name<E>::value> {};
+struct can_text
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<text_tag, std::remove_cvref_t<T>>::value)> {};
 
 /// Normalizes C++ signed integer literal/width types (`int`, `long`,
 /// `long long`) to `hglrt::i64` and `std::vector<bool>` bit proxies to `bool`
@@ -558,7 +585,7 @@ class any final {
         }
 
         [[nodiscard]] std::string text() const override {
-            if constexpr (detail::has_hgl_name<T>::value) {
+            if constexpr (detail::can_text<T>::value) {
                 return ::hglrt::text_of(value_);
             } else {
                 return std::string{"a value of "} + typeid(T).name();

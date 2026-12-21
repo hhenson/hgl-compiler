@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -42,6 +43,20 @@ struct BoxedField {
     any value;
 
     friend bool operator==(const BoxedField&, const BoxedField&) = default;
+};
+
+struct Link {
+    hglrt::recursive<Link> next;
+    BoxedField payload;
+
+    friend bool operator==(const Link&, const Link&) = default;
+};
+
+template <class T>
+struct Label {
+    i64 id;
+
+    friend bool operator==(const Label&, const Label&) = default;
 };
 
 struct NoHash {
@@ -218,6 +233,14 @@ struct hglrt::fields<Wrap<T>> {
 };
 
 template <class T>
+struct hglrt::type_named<Wrap<T>> {
+    using type_arguments = std::tuple<T>;
+    static std::string name() { return "Wrap<" + hglrt::type_name<T>() + ">"; }
+    static constexpr std::array<std::string_view, 1> fields{"inner"};
+    static constexpr bool delta = false;
+};
+
+template <class T>
 struct std::hash<Wrap<T>> {
     std::size_t operator()(const Wrap<T>& value) const { return ::hglrt::hash_of(value.inner); }
 };
@@ -252,6 +275,20 @@ struct hglrt::fields<StableCyclicA> {
 template <>
 struct hglrt::fields<StableCyclicB> {
     static constexpr auto members = std::tuple{&StableCyclicB::a, &StableCyclicB::n};
+};
+
+template <>
+struct hglrt::type_named<StableCyclicA> {
+    static constexpr std::string_view name = "A";
+    static constexpr std::array<std::string_view, 1> fields{"b"};
+    static constexpr bool delta = false;
+};
+
+template <>
+struct hglrt::type_named<StableCyclicB> {
+    static constexpr std::string_view name = "B";
+    static constexpr std::array<std::string_view, 2> fields{"a", "n"};
+    static constexpr bool delta = false;
 };
 
 template <>
@@ -301,6 +338,31 @@ struct hglrt::fields<MaybePrice> {
 template <>
 struct hglrt::fields<BoxedField> {
     static constexpr auto members = std::tuple{&BoxedField::value};
+};
+
+template <>
+struct hglrt::fields<Link> {
+    static constexpr auto members = std::tuple{&Link::next, &Link::payload};
+};
+
+template <>
+struct hglrt::type_named<Link> {
+    static constexpr std::string_view name = "Link";
+    static constexpr std::array<std::string_view, 2> fields{"next", "payload"};
+    static constexpr bool delta = false;
+};
+
+template <class T>
+struct hglrt::fields<Label<T>> {
+    static constexpr auto members = std::tuple{&Label<T>::id};
+};
+
+template <class T>
+struct hglrt::type_named<Label<T>> {
+    using type_arguments = std::tuple<T>;
+    static std::string name() { return "Label<" + hglrt::type_name<T>() + ">"; }
+    static constexpr std::array<std::string_view, 1> fields{"id"};
+    static constexpr bool delta = false;
 };
 
 template <>
@@ -477,6 +539,25 @@ TEST_CASE("TYPE-1, TYPE-8: key_hash rejects unstable any keys and accepts stable
         }
     };
 
+    // TYPE-1, TYPE-8, TYPE-16: check both the declared types of empty
+    // deltas and changes stored inside them, including a nested box.
+    const f64 nan = std::numeric_limits<f64>::quiet_NaN();
+    check_unstable(any{hglrt::dict_delta<str, f64>{{{"x", nan}}, {}}});
+    check_unstable(any{hglrt::set_delta<f64>{{1.0}, {}}});
+    check_unstable(any{hglrt::set_delta<f64>{{}, {2.0}}});
+    check_unstable(any{hglrt::dict_delta<str, f64>{}});
+    check_unstable(any{hglrt::set_delta<f64>{}});
+    const hglrt::dict_delta<str, any> nested{{{"x", any{nan}}}, {}};
+    check_unstable(any{nested});
+    check_unstable(nested);
+    static_assert(hglrt::detail::type_holds_f64<hglrt::dict_delta<str, MaybePrice, i64>>::value);
+    static_assert(!hglrt::detail::can_hash<hglrt::set_delta<NoHash>>::value);
+    static_assert(!hglrt::detail::can_equal<hglrt::dict_delta<str, NoEqual>>::value);
+
+    members.insert(hglrt::dict_delta<str, any>{{{"x", any{1}}}, {}});
+    members.insert(hglrt::set_delta<i64>{{1}, {2}});
+    CHECK(members.size() == 9);
+
     check_unstable(any{1.0});
     check_unstable(any{hglrt::list<f64>{}});
     check_unstable(any{MaybePrice{std::nullopt}});
@@ -488,10 +569,48 @@ TEST_CASE("TYPE-1, TYPE-8: key_hash rejects unstable any keys and accepts stable
     check_unstable(Shape{BoxedShape{1, 1.0}});
 }
 
+TEST_CASE("TYPE-3, TYPE-6, TYPE-8: a generic name does not render its arguments' fields") {
+    static_assert(hglrt::detail::has_hgl_name<Link>::value);
+    static_assert(!hglrt::detail::can_text<Link>::value);
+    const any link = Link{std::nullopt, BoxedField{1}};
+    CHECK(link.text().starts_with("a value of "));
+    const any label = Label<Link>{7};
+    CHECK(label.text() == "Label<Link>(id: 7)");
+    const any nested = Label<hglrt::recursive<Link>>{7};
+    CHECK(nested.text() == "Label<Link?>(id: 7)");
+}
+
+TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through rendered fields") {
+    static_assert(!hglrt::detail::has_hgl_name<Wrap<BoxedField>>::value);
+    const any unnamed = Wrap<BoxedField>{BoxedField{1}};
+    CHECK(unnamed.text().starts_with("a value of "));
+    const any named = Wrap<i64>{1};
+    CHECK(named.text() == "Wrap<i64>(inner: 1)");
+
+    // TYPE-6: the name walk terminates even when all types in a cycle are named.
+    const any cycle = StableCyclicA{StableCyclicB{}};
+    CHECK(cycle.text() == "A(b: B(a: null, n: 0))");
+    const any nullable = Wrap<hglrt::recursive<StableCyclicA>>{std::nullopt};
+    CHECK(nullable.text() == "Wrap<A?>(inner: null)");
+}
+
 TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {
     const any no_hash = NoHash{1};
     CHECK_THROWS_AS(static_cast<void>(no_hash.hash()), hglrt::Failure);
     CHECK(no_hash == any{NoHash{1}});
+
+    // TYPE-8: boxing and cloning do not need a key lookup. Equality does.
+    const any set_change = hglrt::set_delta<NoHash>{};
+    const any dict_change = hglrt::dict_delta<NoHash, i64>{};
+    const any set_copy = set_change;
+    const any dict_copy = dict_change;
+    CHECK(set_change != dict_change);
+    CHECK_THROWS_AS(static_cast<void>(set_change == set_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change == dict_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(set_change.hash()), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change.hash()), hglrt::Failure);
+    const any mapped = hglrt::dict_delta<str, NoHash>{{{"x", NoHash{1}}}, {}};
+    CHECK(mapped == any{mapped});
 
     const any no_equal = NoEqual{1};
     CHECK(no_equal != any{1});

@@ -19,7 +19,7 @@ hgraph: partial
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
-- Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
+- Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads and set or dictionary deltas, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
 - Left: Ordinary types without a C++ representation are reported. Temporal
   `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
@@ -112,7 +112,8 @@ hgraph: partial
 - Writes a nullable recursive field that terminates in a null default: the
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
-  optional it stands for. A struct that holds itself has no delta or temporal
+  optional it stands for. Its name in a generic application is `T?`.
+  A struct that holds itself has no delta or temporal
   bundle of its own, which its uses report; it is still named
   (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
   which a result read as its nullable form, ERR-15, goes through).
@@ -181,6 +182,10 @@ hgraph: partial
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
   inside `any` (checked recursively across container and struct parts) fail
   only when the operation is requested instead of failing to compile.
+  Equality of sets, dictionaries and their deltas requires hashable keys.
+- Boxed struct text checks the values it renders across recursive fields
+  (TYPE-3, TYPE-6). A generic argument used only in the name needs its
+  type name alone. A missing name selects the existing fallback text.
 - `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.
 - `value_form<type_value>` supplies `Type`'s name, hash and text (TYPE-18) so
   boxed `Type` values work with `any::text()`.
