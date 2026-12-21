@@ -850,19 +850,21 @@ std::optional<std::string> difference(const Left& left, const Recording<atomic_t
 
 namespace detail {
 /// What each cell of a trace of a struct publishes (TST-9): a delta as it
-/// is, each field it changes followed by that field's own publisher, and a
+/// is, each field it changes followed by that field's own writer, and a
 /// struct written whole as "a T whole, which replaces what the input
 /// held": its delta with every field, each field as its own whole value
-/// records it from what that field held (`whole_part`; TST-16: "A T
-/// published whole is held as its delta too"). Which that is is the
-/// delta's property's to say: an atomic field, whose C++ value is its
-/// payload's, publishes whole, and its property holds the payload (TYPE-16:
-/// "`atomic<V>`: V"). A field whose property equals neither its held C++
-/// value nor `delta_t<member_t<I>>` (for example a `rolling_window<V, ...>`
-/// field, whose held C++ member is `list<V>` while its HGL delta is its
-/// arrival, TYPE-11, TYPE-16) keeps its property verbatim on delta cells
-/// without calling `Publisher<member_t<I>>`, and fails loudly on a whole
-/// cell because a held window has no single-arrival delta.
+/// records it from what that field held (TST-16: "A T published whole is
+/// held as its delta too"). Which that is is the delta's property's to
+/// say: an atomic field, whose C++ value is its payload's, publishes
+/// whole, and its property holds the payload (TYPE-16: "`atomic<V>`: V").
+/// Any other field keeps a `Writer` of its held C++ member and its
+/// property, which is the member's own `Publisher` where the property is
+/// `delta_t` of the member. A field that holds a window as its samples,
+/// at any depth, records the window's arrival (TYPE-11, TYPE-16): its
+/// writer keeps what each position or entry held across delta and whole
+/// cells, so that a whole `xs: []` after an arrival removes it (TIME-7),
+/// and a window itself given whole, which names no arrival, fails
+/// (`window_written_whole`).
 template <class T>
     requires requires { hgraph::native_bundle<T>::members; }
 class Publisher<T> {
@@ -878,15 +880,13 @@ class Publisher<T> {
     template <std::size_t I>
     static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
 
-    template <std::size_t I>
-    static constexpr bool tracks_part =
-        !whole_property<I> && std::is_same_v<property_t<I>, delta_t<member_t<I>>>;
-
+    // Each field that does not publish whole keeps its writer.
     template <class Indices>
     struct parts_for;
     template <std::size_t... I>
     struct parts_for<std::index_sequence<I...>> {
-        using type = std::tuple<std::conditional_t<tracks_part<I>, Publisher<member_t<I>>, std::monostate>...>;
+        using type =
+            std::tuple<std::conditional_t<whole_property<I>, std::monostate, Writer<member_t<I>, property_t<I>>>...>;
     };
 
   public:
@@ -896,10 +896,10 @@ class Publisher<T> {
             [&]<std::size_t... I>(std::index_sequence<I...>) {
                 (
                     [&] {
-                        if constexpr (tracks_part<I>) {
+                        if constexpr (!whole_property<I>) {
                             if (const auto& property = delta.*std::get<I>(hglrt::detail::delta_members_of<T>);
                                 property.has_value()) {
-                                changed_part(std::get<I>(parts_), *property);
+                                std::get<I>(parts_).changed(*property);
                             }
                         }
                     }(),
@@ -915,15 +915,9 @@ class Publisher<T> {
                     if constexpr (whole_property<I>) {
                         change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
                             value.*std::get<I>(hglrt::detail::members_of<T>);
-                    } else if constexpr (tracks_part<I>) {
-                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
-                            whole_part(std::get<I>(parts_), value.*std::get<I>(hglrt::detail::members_of<T>));
                     } else {
-                        // TYPE-11, TYPE-16: a window field (or a container
-                        // holding one) has a delta property that differs from
-                        // both its held C++ member and `delta_t<member_t<I>>`.
-                        fail_uncoded("a whole struct cell cannot supply a field whose delta differs from its "
-                                     "held form");
+                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
+                            std::get<I>(parts_).whole(value.*std::get<I>(hglrt::detail::members_of<T>));
                     }
                 }(),
                 ...);

@@ -1,0 +1,150 @@
+module demo.struct_window_trace
+
+# TST-5, TST-9, TST-16, TIME-7, TYPE-11, TYPE-16 (#2139): a struct written
+# whole in a trace keeps what each window field held from the cells before
+# it. A whole `xs: []` after an arrival removes the position, gives the new
+# size and changes the other fields.
+struct Beside {
+    xs: list<rolling_window<i64, 3, 1>>
+    tag: i64
+}
+
+fn echo(b: Beside) -> Beside {
+    when modified(b) { return delta_value(b) }
+}
+
+test count_windows_whole {
+    assert eval echo(b: [
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        Beside(xs: [], tag: 3),
+    ]) == [
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3),
+    ]
+    # A first whole `[]` changes no position.
+    assert eval echo(b: [Beside(xs: [], tag: 2)]) == [
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(), tag: 2),
+    ]
+}
+
+# A duration window list, timed. The sample leaving at 3us is an empty
+# change of the list (TYPE-11, CEVAL-4), and the position stays held.
+struct Timed {
+    xs: list<rolling_window<i64, 2us, 0s>>
+    tag: i64
+}
+
+fn echo_timed(b: Timed) -> Timed {
+    when modified(b) { return delta_value(b) }
+}
+
+test duration_windows_whole {
+    assert eval echo_timed(b: [
+        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        5us: Timed(xs: [], tag: 3),
+    ]) == [
+        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        3us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>()),
+        5us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(removed: [0], size_modified: 0), tag: 3),
+    ]
+}
+
+# A tuple field of windows. (A struct with a dictionary field of windows is
+# not written by the target yet, #1602; the runtime tests cover it.)
+struct Paired {
+    pair: tuple<list<rolling_window<i64, 3, 1>>, i64>
+}
+
+fn echo_paired(b: Paired) -> Paired {
+    when modified(b) { return delta_value(b) }
+}
+
+test tuple_windows_whole {
+    let arrived: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
+        (delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), null)
+    let emptied: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
+        (delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), 3)
+    assert eval echo_paired(b: [delta<Paired>(pair: arrived), Paired(pair: ([], 3))]) == [
+        delta<Paired>(pair: arrived),
+        delta<Paired>(pair: emptied),
+    ]
+}
+
+# A struct nested in a struct, a list and a tuple keeps its own state.
+struct Outer {
+    inner: Beside
+}
+
+fn echo_outer(b: Outer) -> Outer {
+    when modified(b) { return delta_value(b) }
+}
+
+fn echo_rows(r: list<Beside>) -> list<Beside> {
+    when modified(r) { return delta_value(r) }
+}
+
+fn echo_tupled(r: tuple<Beside, i64>) -> tuple<Beside, i64> {
+    when modified(r) { return delta_value(r) }
+}
+
+test nested_windows_whole {
+    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1)
+    let emptied = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3)
+    assert eval echo_outer(b: [delta<Outer>(inner: arrived), Outer(inner: Beside(xs: [], tag: 3))]) == [
+        delta<Outer>(inner: arrived),
+        delta<Outer>(inner: emptied),
+    ]
+    assert eval echo_rows(r: [
+        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
+        [Beside(xs: [], tag: 3)],
+    ]) == [
+        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
+        delta<list<Beside>>(updated: [0: emptied]),
+    ]
+    let first: delta<tuple<Beside, i64>> = (arrived, null)
+    let second: delta<tuple<Beside, i64>> = (emptied, 5)
+    assert eval echo_tupled(r: [first, (Beside(xs: [], tag: 3), 5)]) == [first, second]
+}
+
+# TST-16: an eval's publications given to a `const fn` hold the same deltas.
+const fn second(items: list<tuple<datetime, delta<Beside>>>) -> bool {
+    return items[1] == (
+        earliest_start + 1us,
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3),
+    )
+}
+
+test publications_after_whole {
+    let v = eval echo(b: [
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        Beside(xs: [], tag: 3),
+    ])
+    assert second(v)
+}
+
+# MAP-5, MAP-7: each mapped child is given its own struct replayed, a
+# whole row after an arrival included. (A dictionary of such structs is not
+# written by the target yet, #1602.)
+fn tagged(b: Beside) -> i64 {
+    when modified(b) { if all_valid(b) { return b.tag } }
+}
+
+fn mapped(r: list<Beside>) -> list<i64> => map(tagged, r)
+
+test mapped_after_whole {
+    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1)
+    assert eval mapped(r: [
+        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
+        [Beside(xs: [], tag: 3)],
+    ]) == [
+        delta<list<i64>>(updated: [0: 1], size_modified: 1),
+        delta<list<i64>>(updated: [0: 3]),
+    ]
+}
+
+# EXPR-5: a window's samples written whole name no arrival, so a struct
+# cell cannot give them.
+test window_samples_whole {
+    # expect-error(type, "type.mismatch")
+    assert eval echo(b: [Beside(xs: [[7]], tag: 1)]) == [Beside(xs: [], tag: 1)]
+}

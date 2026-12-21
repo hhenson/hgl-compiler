@@ -651,7 +651,7 @@ class Writer {
         if constexpr (same) {
             return publish_(cell);
         } else if constexpr (publishes_whole<T>) {
-            return D(cell);
+            return whole(cell);
         } else {
             if (cell.index() == 0) {
                 return std::get<0>(cell);
@@ -666,6 +666,23 @@ class Writer {
             return whole_part(publish_, value);
         } else if constexpr (std::is_constructible_v<D, const T&>) {
             return D(value);
+        } else if constexpr (hglrt::detail::is_recursive<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
+            // TYPE-6, TYPE-16: a nullable that holds itself, `recursive<P>`,
+            // records a null published, or its payload published whole,
+            // from nothing held, as `Publisher` of a nullable does. It is
+            // no window.
+            using Payload = typename T::value_type;
+            using PayloadDelta = typename D::delta_type;
+            if (!value.has_value()) {
+                return D{};
+            }
+            if constexpr (std::is_same_v<PayloadDelta, Payload>) {
+                return D{*value};
+            } else {
+                static_assert(std::is_same_v<PayloadDelta, delta_t<Payload>>,
+                              "TYPE-16: a recursive nullable's delta holds its payload's delta");
+                return D{whole_delta(*value, 0)};
+            }
         } else {
             static_cast<void>(value);
             window_written_whole();
