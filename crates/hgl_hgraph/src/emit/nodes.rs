@@ -136,6 +136,10 @@ pub(super) struct Context {
     /// True in a graph's `*_refs_` form that returns its result's value and
     /// designation as a pair (FN-16).
     pub(super) routes_return: bool,
+    /// The fixed-list inputs whose delta the node reads, each with a second
+    /// `REF` input on the same port that reports a change of list
+    /// (TIME-10, TYPE-16e.1, END-3).
+    pub(super) observed: Vec<usize>,
 }
 
 impl Context {
@@ -158,6 +162,7 @@ impl Context {
             owns_result: false,
             selection_branch: false,
             routes_return: false,
+            observed: Vec::new(),
         }
     }
 }
@@ -530,6 +535,16 @@ impl Emitter<'_> {
                 }
             }
         }
+        // TIME-10, TYPE-16e.1: a fixed list whose delta is read is observed
+        // for the list it designates, so a list taken whole reports no
+        // removal it never had. A reader variant keeps its own physical form.
+        let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
+            .into_iter()
+            .filter(|local| {
+                !readers.is_some_and(|(_, reads)| reads.iter().any(|read| read.parameter == *local))
+            })
+            .collect();
+        context.observed = observed.clone();
         let mut inputs = Vec::new();
         for (local, role) in context.roles.iter_mut().enumerate() {
             if is_input(&body.locals, Some(signature), local) {
@@ -692,6 +707,18 @@ impl Emitter<'_> {
                 "::hgraph::In<\"hgl.failure.input.{local}\", {schema}, ::hgraph::InputValidity::Unchecked> {view}"
             ));
             checks.push_str(&self.check_read_tick(form, &view, &indent));
+        }
+        for &local in &observed {
+            let parameter = &physical.parameters[local];
+            let Some(schema) = self.temporal_schema(&parameter.ty, parameter.at) else {
+                return;
+            };
+            // Passive and unchecked: it wakes no handler, and a quiet or
+            // invalid list does not hold the node back.
+            parameters.push(format!(
+                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> {}",
+                names::input_observer(local)
+            ));
         }
         let output = if let Some(forms) = &forms {
             Some(forms.output_parameter())
@@ -1147,7 +1174,13 @@ impl Emitter<'_> {
                 &registered,
             ));
         }
-        let watched: Vec<usize> = watched.iter().map(|&(local, _)| local).collect();
+        // The ports given again after the parameters: the failure watches,
+        // then the designation observers.
+        let watched: Vec<usize> = watched
+            .iter()
+            .map(|&(local, _)| local)
+            .chain(observed.iter().copied())
+            .collect();
         let Some((prototype, wiring)) =
             self.node_wiring(&physical, &placed, shown, body, forms.as_ref(), &watched)
         else {
@@ -1195,6 +1228,7 @@ impl Emitter<'_> {
             }
         }
         guarded.signature = context.signature.clone();
+        guarded.observed = context.observed.clone();
         // A bound input's reader has run where it was bound.
         guarded.input_reads = context
             .input_reads

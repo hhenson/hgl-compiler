@@ -558,6 +558,17 @@ impl Emitter<'_> {
                 )
             };
         }
+        // TIME-10, TYPE-16e.1: a fixed list's delta is read with the
+        // observer of the list it designates.
+        let view = if self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.observed.contains(&local))
+        {
+            format!("{view}, {}", super::names::input_observer(local))
+        } else {
+            view
+        };
         self.temporal_delta(&ty, &view, checked, at)
     }
 }

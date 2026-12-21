@@ -1235,6 +1235,15 @@ impl<'a> RefUseAnalysis<'a> {
                 summary.ref_params.insert(index);
             }
         }
+        // TIME-10, TYPE-16e.1: a node that reads the delta of a fixed list
+        // takes the list's designation as a reference input too.
+        if phase == Some(Phase::Node)
+            && let Some(body) = body
+        {
+            summary
+                .ref_params
+                .extend(crate::nodes::observed_inputs(signature, body));
+        }
         if signature.reference
             && let Some(body) = body
         {

@@ -6,8 +6,10 @@
 //! handler's guards, each designation and each line's guard with these
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
-use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
-use hgl_analyser::{Injectable, LocalKind, NamedKind, Signature, Type};
+use hgl_analyser::hir::{
+    Body, Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value, walk_statements,
+};
+use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::types::fixed_list_size;
@@ -214,6 +216,49 @@ fn parameter<'s>(
 pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
     parameter(locals, signature, local)
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
+}
+
+/// The inputs of the node of `signature`, whose body is `body`, whose
+/// delta it reads whole and which hold a fixed list of positions (TIME-10,
+/// TYPE-16e.1, END-3, END-10): each is given to the node a second time, as
+/// a `ref` input it is passive and unchecked on, so that the node knows in
+/// which cycle the list it reads was designated again. hgraph's list input
+/// holds no history of its designation, and a reader that takes another list
+/// whole samples it, where one that keeps its list holds what it had. Such a
+/// parameter counts as given to a reference input where a call's argument is
+/// routed (`references`). Parameter positions, in order.
+pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
+    let mut read: Vec<usize> = Vec::new();
+    walk_statements(&body.statements, &mut |expression| {
+        if let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &expression.kind
+        {
+            for &local in inputs {
+                if !read.contains(&local) {
+                    read.push(local);
+                }
+            }
+        }
+    });
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(local, parameter)| {
+            read.contains(local)
+                && !parameter.constant
+                && !parameter.reference
+                && matches!(
+                    &parameter.ty,
+                    Type::List { size: Some(size), .. }
+                        if matches!(fixed_list_size(Some(size)),
+                            Some(fixed) if matches!(fixed.value, ConstantValue::Int(count) if count > 0))
+                )
+        })
+        .map(|(local, _)| local)
+        .collect()
 }
 
 /// True when `local`, among a node's `locals`, is its `inject out`

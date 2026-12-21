@@ -15,7 +15,10 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// removal, a switch from a list that held the ask, a bid-only switch (by
 /// value and by `ref`), a stable list whose forwarding bid switches as the ask
 /// withdraws, a whole switch between lists that share a bid link and the new
-/// ask is invalid, and a shrink that moves the last row.
+/// ask is invalid, the review's two stable-and-shared cases (a list whose
+/// withdrawing position changes producer; a whole switch with a quiet shared
+/// bid), a shrink that moves the last row and one that keeps the first (each
+/// recorded and read by `delta_value`), and a list captured into a branch.
 const SOURCE: &str = r#"module probe.list_whole_selection
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
@@ -201,6 +204,66 @@ test a_whole_switch_sharing_the_bid_link_with_an_invalid_ask_recording {
     assert eval shared_bid_rec([false, true], [7, 8], [_], [9, 0])
         == [delta<list<i64, 2>>(updated: {0: 7}), delta<list<i64, 2>>(updated: {0: 8})]
 }
+
+fn pick_bid_list(go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
+    let q: list<i64, 2> = [x, pick_bid(go, a, offer_until_zero(ask))]
+    return report(q)
+}
+fn pick_bid_list_rec(go: bool, x: i64, a: i64, ask: i64) -> list<i64, 2> {
+    return [x, pick_bid(go, a, offer_until_zero(ask))]
+}
+test p2a_stable_list_withdrawing_position_changes_producer {
+    assert eval pick_bid_list([false, true], [7, 8], [6], [9, 0]) == [(false, false), (true, true)]
+}
+test p2a_recording {
+    assert eval pick_bid_list_rec([false, true], [7, 8], [6], [9, 0])
+        == [[7, 6], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
+}
+test p2b_whole_switch_with_quiet_shared_bid {
+    assert eval shared_bid([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, false)]
+}
+test p2b_recording {
+    assert eval shared_bid_rec([false, true], [8, _], [7], [9, 0])
+        == [delta<list<i64, 2>>(updated: {0: 8, 1: 7}), delta<list<i64, 2>>(updated: {0: 8})]
+}
+
+fn last_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[-1])
+fn first_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[0])
+
+test last_row_moves_reader {
+    assert eval last_row_report(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [(false, false), (true, false)]
+}
+test first_row_keeps_loss_reader {
+    assert eval first_row_report(rows: [
+        delta<list<list<i64, 2>>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 7}),
+        }, size_modified: 2),
+        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
+    ]) == [(false, false), (false, true)]
+}
+
+fn captured_switch(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> tuple<bool, bool> {
+    let q = pick(sel, a, b)
+    return if go { report(q) } else { (false, false) }
+}
+test captured_whole_switch_inside_a_branch {
+    assert eval captured_switch([true, _], [false, true], [[7, 9]],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+}
+fn captured_kept(go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
+    let q: list<i64, 2> = [x, pick_bid(go, a, offer_until_zero(ask))]
+    return if true { report(q) } else { (false, false) }
+}
+test captured_stable_list_keeps_the_loss {
+    assert eval captured_kept([false, true], [7, 8], [6], [9, 0]) == [(false, false), (true, true)]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -217,7 +280,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 29 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

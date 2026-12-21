@@ -967,6 +967,24 @@ struct RecordFixed {
     }
 };
 
+/// `RecordFixed` as the generated code writes a node that reads the delta of a
+/// fixed list: the same port is given again as a passive `REF`, which reports
+/// that the list was taken whole (TIME-10, TYPE-16e.1).
+struct RecordObservedFixed {
+    static constexpr auto name = "test::record_observed_fixed";
+
+    static void eval(hgraph::In<"values", Pair, hgraph::InputValidity::Unchecked> values,
+                     hgraph::Out<hgraph::TS<i64>> out,
+                     hgraph::In<"hgl.designation.input.0", hgraph::REF<Pair>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>
+                         observer) {
+        const std::optional<list_delta<std::array<i64, 2>>> delta =
+            hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values, observer)} : std::nullopt;
+        fixed_seen.push_back(delta);
+        out.set(delta.has_value() ? static_cast<i64>(delta->removed.size()) : i64{-1});
+    }
+};
+
 struct FixedBranch {
     static constexpr auto name = "test::fixed_branch";
 
@@ -1075,7 +1093,8 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
             const auto a = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, a_steps));
             const auto b = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, b_steps));
             const auto chosen = hgraph::wire<SelectPair>(wiring, replayed(wiring, go), a, b);
-            hgraph::wire<Sink<hgraph::TS<i64>>>(wiring, hgraph::wire<RecordFixed>(wiring, chosen.as<Pair>()));
+            hgraph::wire<Sink<hgraph::TS<i64>>>(
+                wiring, hgraph::wire<RecordObservedFixed>(wiring, chosen.as<Pair>(), chosen.as<Pair>()));
         });
         return fixed_seen;
     };

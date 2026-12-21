@@ -210,32 +210,16 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 namespace detail {
 
-/// TIME-10, TYPE-16e.1, END-3, END-10: whether the position `child` of a
-/// reader's fixed list followed another producer this cycle. A reader that
-/// takes another list whole (a `ref` result, a temporal `if`, a projection that
-/// moves) moves each position's link to the new list's, and hgraph reports
-/// that as a sampled rebind only where the new position holds a value. A
-/// position moved onto one that holds none (or lost its value as the list was
-/// taken) has nothing the reader held to remove, so its removal is the new
-/// list's, not the reader's. A position that kept its producer (a stable list
-/// whose bid alone switched, a shared bid link of two lists, a list that lost
-/// the ask the reader held) did not move, and its removal is the reader's.
-/// The decision is each position's own link's, so it holds whatever else
-/// switched with it. A position with no link of its own (a nested one) is
-/// not moved.
-template <class P>
-bool position_retargeted(const P& child) {
-    // A typed child (a struct's, a list's) holds the untyped view as its base.
-    const auto& position = [&]() -> decltype(auto) {
-        if constexpr (requires { child.base(); }) {
-            return child.base();
-        } else {
-            return child;
-        }
-    }();
-    const hgraph::detail::TSInputTargetLinkStorage* link =
-        hgraph::detail::target_link_storage(position.input_data_view());
-    return link != nullptr && link->structural_transition_time() == position.evaluation_time();
+/// Whether a valid position `child` of the form `C` has a delta to report in a
+/// list taken whole: a window's own arrival (TYPE-11), and any other form's
+/// value.
+template <class C, class P>
+bool position_has_delta(const P& child) {
+    if constexpr (requires { endpoint_read<C>::has_delta(child); }) {
+        return endpoint_read<C>::has_delta(child);
+    } else {
+        return true;
+    }
 }
 
 } // namespace detail
@@ -283,8 +267,31 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// report no removals.
     template <class E>
     static delta_type delta(const E& endpoint) {
+        return delta(endpoint, false);
+    }
+
+    /// The same delta where `taken` says the reader was given another list
+    /// whole this cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result,
+    /// a temporal `if` or a projection that moves, which a fixed list's
+    /// reader learns from the designation it also observes (`fn_delta_value`
+    /// below). The reader then holds nothing of the old list to lose: it
+    /// observes the new one from nothing, each position that holds a value
+    /// updated and none removed, and the removals of the list it was given
+    /// are that list's. A reader whose list stayed its own (`taken` false)
+    /// keeps every removal, as the producers publish them.
+    template <class E>
+    static delta_type delta(const E& endpoint, bool taken) {
         const auto& view = detail::viewed(endpoint);
         delta_type change;
+        if (taken) {
+            for (std::size_t index = 0; index < view.size(); ++index) {
+                const auto child = view[index];
+                if (fn_valid(child) && detail::position_has_delta<C>(child)) {
+                    change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
+                }
+            }
+            return change;
+        }
         for (const auto& [index, element] : view.modified_items()) {
             static_cast<void>(element);
             const auto child = view[index];
@@ -305,13 +312,6 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         for (const std::size_t index : view.removed_positions()) {
-            // TIME-10: a position moved to another producer this cycle was
-            // not held by this reader, whatever list it was moved with.
-            if constexpr (!Shape::growing && requires { view.base().delta_is_sampled_rebind(); }) {
-                if (detail::position_retargeted(view[index])) {
-                    continue;
-                }
-            }
             change.removed.insert(static_cast<i64>(index));
         }
         if constexpr (Shape::growing) {
@@ -322,6 +322,40 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         return change;
     }
 };
+
+namespace detail {
+
+/// A fixed list's endpoint.
+template <class E>
+concept fixed_list_endpoint = list_schema<schema_of<E>>::value && !list_schema<schema_of<E>>::growing;
+
+} // namespace detail
+
+/// `delta_value` of a fixed list whose reader also observes the list it is
+/// given, `designation` (TIME-10, TYPE-16e.1, END-3, END-10): a `REF` input
+/// on the same port, modified where the reader is bound to a list or given
+/// another one, and quiet where the same list is designated again. The
+/// plain form does not know which: the links of a list that moved and of one
+/// that kept its producers look alike (CTRL-2).
+template <class E, class D>
+    requires detail::fixed_list_endpoint<E>
+endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation,
+                                   std::source_location where = std::source_location::current()) {
+    if (!has_delta(endpoint)) {
+        unset_read("the delta of an endpoint that has none in the cycle is read", where);
+    }
+    return endpoint_read<schema_of<E>>::delta(endpoint, designation.modified());
+}
+
+/// The same where the place takes `result<delta<T>, error>` (ERR-14).
+template <class E, class D>
+    requires detail::fixed_list_endpoint<E>
+result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation) {
+    if (!has_delta(endpoint)) {
+        return detail::unset_result("the delta of an endpoint that has none in the cycle is read");
+    }
+    return endpoint_read<schema_of<E>>::delta(endpoint, designation.modified());
+}
 
 // ---- Publishing (TIME-7, TYPE-16) ------------------------------------------
 
