@@ -85,9 +85,10 @@ lexer: done
 
 - Zone name source form
 
-lowering: done
+lowering: partial
 
-- Says where building a graph can check a literal that can fail, so that its child graph is composed where it is selected (`hgl_lower::graphs`).
+- Says where building a graph can check a literal that can fail, so that its child graph is composed where it is selected (`hgl_lower::graphs`). An `if` or `switch` arm composing one is deferred (`fallible_ordinary_work_in_an_arm_defers_it`, #2070).
+- Left: a returning argument's continuing arm that composes one is still refused (`builds_fallible_literal` in `argument_arms`, #1863).
 
 hgraph: done
 
