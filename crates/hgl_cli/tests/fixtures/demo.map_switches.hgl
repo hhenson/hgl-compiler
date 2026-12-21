@@ -168,6 +168,44 @@ test nested_split_designation {
         [{"a": {7: 1}}, {"a": {7: 2}}, {"a": {7: 3}}, _]
 }
 
+# MAP-2, EXPR-7, FN-16: a tuple position can reach a ref reader through
+# a graph projection or a node that designates the position itself.
+fn choose_pairs(flag: bool, ref a: dict<str, tuple<i64, i64>>,
+    ref b: dict<str, tuple<i64, i64>>) -> ref dict<str, tuple<i64, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn projected(items: tuple<i64, i64>) -> i64 => designations(items[0])
+
+fn by_tuple(flag: bool, a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>) -> dict<str, i64> =>
+    map(projected, choose_pairs(flag, a, b))
+
+fn elem(items: tuple<i64, i64>, tick: i64) -> ref i64 {
+    when modified(tick) { return items[0] }
+}
+
+fn via_node(items: tuple<i64, i64>, tick: i64) -> i64 => designations(elem(items, tick))
+
+fn by_node(flag: bool, a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>, tick: i64) -> dict<str, i64> =>
+    map(via_node, choose_pairs(flag, a, b), tick)
+
+# TIME-10, END-10: switching equal tuples changes the selected endpoint.
+# A write to that endpoint while the same source stays selected is quiet.
+test tuple_projection {
+    assert eval by_tuple(flag: [false, true, true, false], a: [{"a": (10, 20)}],
+        b: [{"a": (10, 20)}, _, {"a": (11, 20)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test node_projection {
+    assert eval by_node(flag: [false, true, true, false], a: [{"a": (10, 20)}],
+        b: [{"a": (10, 20)}, _, {"a": (11, 20)}], tick: [0, 1, 2, 3]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
 # MAP-8, TIME-10, END-10: a missing input has no designation. An explicit
 # key keeps the child's state through the interval without an entry.
 fn fixed_refs(items: dict<i64, i64>) -> dict<i64, i64> =>

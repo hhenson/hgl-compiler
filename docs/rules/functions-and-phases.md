@@ -302,7 +302,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
-- Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a dictionary lookup, or through another keyed split. A projection in the same callback preserves this demand (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
+- Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Left: the forms the `hgraph` entry lists.
 
@@ -314,13 +314,17 @@ hgraph: partial
   tuple position path. Nodes with a scheduler or an alarm can make these designations.
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
+- A keyed map preserves the selected split entry's designation for a `ref` reader
+  of the entry, a nested dictionary entry or a tuple position. The tuple position
+  can be projected in a graph or returned by reference from a node (MAP-2, EXPR-7,
+  END-10, #2061). Dictionary entries of list or structural struct type remain
+  unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
   a value route, keeping captured `var` bindings mutable, updating reference routes on
   rebinding, propagating them through aliases and calls returning an input unchanged, and passing both
   ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
   `ref` parameter (#2051).
-- Preserves split entry designations across keyed map boundaries (MAP-2, END-10, #2061).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
   `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry

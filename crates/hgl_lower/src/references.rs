@@ -151,39 +151,6 @@ pub fn preserved_inputs(
     plan
 }
 
-/// MAP-2, FN-16, TIME-10: split dictionary slots whose callback reads the
-/// entry's designation, including through a forwarding graph. Track the
-/// child inputs separately from the enclosing graph's locals.
-pub fn map_split_references(
-    program: &Program,
-    instances: &Instances,
-    body: &Body,
-    map: &wire::KeyedMap,
-) -> BTreeSet<usize> {
-    if map.positional {
-        return BTreeSet::new();
-    }
-    let mut demand = DemandGraph::for_body(body);
-    let inputs: Vec<_> = map
-        .inputs
-        .iter()
-        .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
-        .collect();
-    let scope = demand.fresh_scope();
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    analysis.split_entries = true;
-    analysis.collect_steps(&map.child.steps, scope, &body.locals, &inputs, &mut demand);
-    let refs = DemandGraph::solve_from(
-        &DemandGraph::incoming(&demand.ref_edges),
-        DemandNode::Reader,
-    );
-    inputs
-        .into_iter()
-        .enumerate()
-        .filter_map(|(slot, node)| node.filter(|n| refs.contains(n)).map(|_| slot))
-        .collect()
-}
-
 /// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
 #[derive(Default)]
 pub struct CallReferences {
@@ -225,6 +192,39 @@ pub fn call_references(
         split_params: summary.split_ref_params,
         unchanged,
     }
+}
+
+/// MAP-2, FN-16, TIME-10: split dictionary slots whose callback reads the
+/// entry's designation, including through a forwarding graph. Track the
+/// child inputs separately from the enclosing graph's locals.
+pub fn map_split_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+) -> BTreeSet<usize> {
+    if map.positional {
+        return BTreeSet::new();
+    }
+    let mut demand = DemandGraph::for_body(body);
+    let inputs: Vec<_> = map
+        .inputs
+        .iter()
+        .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
+        .collect();
+    let scope = demand.fresh_scope();
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    analysis.split_entries = true;
+    analysis.collect_steps(&map.child.steps, scope, &body.locals, &inputs, &mut demand);
+    let refs = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.ref_edges),
+        DemandNode::Reader,
+    );
+    inputs
+        .into_iter()
+        .enumerate()
+        .filter_map(|(slot, node)| node.filter(|n| refs.contains(n)).map(|_| slot))
+        .collect()
 }
 
 /// Runtime parameter indices of a node whose `ref` result designates a
@@ -680,6 +680,19 @@ impl<'a> RefUseAnalysis<'a> {
                 || summary.split_ref_params.contains(&param))
     }
 
+    /// MAP-2, EXPR-7, TIME-10: a reference reader of a structural child
+    /// needs the original split parent. An atomic value has no child
+    /// endpoint (TYPE-9), and a value-only read has no reference target.
+    fn split_parent_reference(
+        &self,
+        parent: &Type,
+        target: Option<DemandNode>,
+    ) -> Option<DemandNode> {
+        target.filter(|_| {
+            self.split_entries && crate::types::read_with_children(self.program, parent)
+        })
+    }
+
     /// MAP-2, FN-16: a nested map needs the original dictionary if a
     /// reference reader observes which entry its split selects. Recover
     /// the callback parameter for each written pack argument (MAP-9).
@@ -938,9 +951,9 @@ impl<'a> RefUseAnalysis<'a> {
                         }
                     } else {
                         summary.projected_params.insert(local);
-                        // FN-16: a node designating a dictionary entry also
-                        // needs the original dictionary inside a map child.
-                        if self.split_entries && how == Designated::Key {
+                        // MAP-2, FN-16: every child designation follows
+                        // the original split input, including a tuple path.
+                        if self.split_entries {
                             summary.ref_params.insert(local);
                         }
                     }
@@ -1229,12 +1242,7 @@ impl<'a> RefUseAnalysis<'a> {
                     && let Some(node) = self.operand_node(op, scope, locals, inputs, demand)
                 {
                     demand.seed_proj(node);
-                    // MAP-2, EXPR-7: a reference to a selected entry
-                    // depends on the designation of its dictionary.
-                    if self.split_entries
-                        && matches!(parent, Type::Dict { .. })
-                        && let Some(dst) = target
-                    {
+                    if let Some(dst) = self.split_parent_reference(parent, target) {
                         demand.ref_edge(node, dst);
                     }
                 }
@@ -1671,22 +1679,12 @@ impl<'a> RefUseAnalysis<'a> {
                 demand.seed_proj(val);
                 self.collect_hir_expr(inner, None, Some(val), locals, result_type, false, demand);
             }
-            ExprKind::Field { base, .. } | ExprKind::DeferredMember { base, .. } => {
+            ExprKind::Field { base, .. }
+            | ExprKind::DeferredMember { base, .. }
+            | ExprKind::Index { base, .. } => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
-                self.collect_hir_expr(base, None, Some(proj), locals, result_type, false, demand);
-            }
-            ExprKind::Index { base, index } => {
-                let proj = demand.fresh_node();
-                demand.seed_proj(proj);
-                // MAP-2, EXPR-7, TIME-10: propagate a downstream reader's
-                // demand through a dictionary lookup, including aliases
-                // and returned entries. A value-only lookup stays a read.
-                let reference = if self.split_entries && matches!(base.ty, Type::Dict { .. }) {
-                    ref_target
-                } else {
-                    None
-                };
+                let reference = self.split_parent_reference(&base.ty, ref_target);
                 self.collect_hir_expr(
                     base,
                     reference,
@@ -1696,7 +1694,9 @@ impl<'a> RefUseAnalysis<'a> {
                     false,
                     demand,
                 );
-                self.collect_hir_expr(index, None, None, locals, result_type, false, demand);
+                if let ExprKind::Index { index, .. } = &expr.kind {
+                    self.collect_hir_expr(index, None, None, locals, result_type, false, demand);
+                }
             }
             ExprKind::StaticCallable(callee) => {
                 if let Callee::Anonymous(function) = callee.as_ref()
