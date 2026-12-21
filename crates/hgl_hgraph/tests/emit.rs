@@ -7300,52 +7300,63 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
     );
 }
 
-/// UNIT-14, RUN-6, #1950: the bounds of an application's run read the
-/// `run_config` its store binds, by the name the store gives it, here
-/// another than the run's own since a comprehension in the injection
-/// binds `run_config` first.
+/// UNIT-14, RUN-1, RUN-6 (#1950, #2069): the entry argument and bounds
+/// read the same configuration even when a comprehension binds
+/// `run_config` first and the store disambiguates the injection.
 #[test]
-fn an_applications_bounds_read_the_run_config_its_store_binds() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "application m\n",
-                "fn ticks() -> i64 {\n",
-                "    yield 1s: 1\n",
-                "}\n",
-                "inject run_config{length: [for run_config in 3..<5: run_config * 1s][0]}\n",
-                "eval ticks()\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let application = &emitted.output.applications[0];
-    assert!(application.blocked.is_none(), "{:?}", application.blocked);
-    let unit = emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .expect("the application's module unit");
-    let text = &unit.text;
-    let declared = text
-        .lines()
-        .find_map(|line| {
-            let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
-            rest.split_once(' ').map(|(name, _)| name.to_string())
-        })
-        .expect("the store's run_config");
-    let bounds = text
-        .lines()
-        .find(|line| line.contains("bounds_ ="))
-        .expect("the run's bounds");
-    for field in ["start", "end", "length"] {
-        assert!(
-            bounds.contains(&format!(".{field} = {declared}.{field}()")),
-            "{bounds}\n{text}"
+fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
+    // EXPR-2: the first case is wired inline. The second is
+    // held before wiring because the block runs a statement.
+    for (argument, read) in [
+        (
+            "run_config.length",
+            "ticks_hgl(wiring_, (run_config_hgl).length())",
+        ),
+        (
+            "{ let length = run_config.length\n length }",
+            "length_hgl = (run_config_hgl).length();",
+        ),
+    ] {
+        let source = format!(
+            "application m\n\
+             fn ticks(const len: duration?) -> i64 {{ yield 1s: 1 }}\n\
+             inject run_config{{length: [for run_config in 3..<5: run_config * 1s][0]}}\n\
+             eval ticks(len: {argument})\n"
         );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let application = &emitted.output.applications[0];
+        assert!(application.blocked.is_none(), "{:?}", application.blocked);
+        let unit = emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .expect("the application's module unit");
+        let text = &unit.text;
+        let declared = text
+            .lines()
+            .find_map(|line| {
+                let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
+                rest.split_once(' ').map(|(name, _)| name.to_string())
+            })
+            .expect("the store's run_config");
+        let (before, _) = text.split_once(read).unwrap_or_else(|| panic!("{text}"));
+        assert_ne!(declared, "run_config_hgl");
+        assert!(
+            before.contains(&format!("const auto& run_config_hgl = {declared};")),
+            "{text}"
+        );
+        let bounds = text
+            .lines()
+            .find(|line| line.contains("bounds_ ="))
+            .expect("the run's bounds");
+        for field in ["start", "end", "length"] {
+            assert!(
+                bounds.contains(&format!(".{field} = {declared}.{field}()")),
+                "{bounds}\n{text}"
+            );
+        }
     }
 }
 

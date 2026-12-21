@@ -146,6 +146,18 @@ impl Emitter<'_> {
             statements: vec![Stmt::Expr(run.call.clone())],
         };
         let mut scope = Scope::cold(program, &entry_arguments);
+        // UNIT-14, RUN-1, RUN-6: a comprehension in the store can give
+        // the injection a different C++ name (UNIT-10, UNIT-12). Bind
+        // the run's name to that same object before either held or
+        // inline entry arguments read it.
+        let inherited = plan.bounds.inherited.map(|local| scope.local(local));
+        if let (Some(entry), Some(store)) = (&inherited, &configured)
+            && entry != store
+        {
+            text.push_str(&format!(
+                "{INDENT}[[maybe_unused]] const auto& {entry} = {store};\n"
+            ));
+        }
         // Each held after what it needs run before it, each of those lines
         // given the HGL file and line of what it holds
         // (`Emitter::line_directive`, `stamped`).
@@ -207,15 +219,7 @@ impl Emitter<'_> {
         // RUN-6, CRUN-2: the bounds of the configuration supplied, every
         // field of the application's `run_config` (`lifecycle`).
         let bounds = if plan.bounds.configured() {
-            // The plan names the run statement's own `run_config` local;
-            // its C++ binding is the store's, named where the store's
-            // statements bind it (a comprehension there may bind the name
-            // first, and the store's name is then another).
-            let inherited = plan
-                .bounds
-                .inherited
-                .map(|local| configured.clone().unwrap_or_else(|| scope.local(local)));
-            self.run_bounds(&mut scope, &plan.bounds, inherited, plan.at)
+            self.run_bounds(&mut scope, &plan.bounds, configured.or(inherited), plan.at)
         } else {
             format!("{testing}::Bounds{{}}")
         };
@@ -232,7 +236,7 @@ impl Emitter<'_> {
         // file and line of the call (`stamped`).
         let directive = self.line_directive(run.call.at);
         let mut entry = String::new();
-        let mut called = Scope::cold(program, &entry_arguments);
+        let mut called = Scope::child(program, &scope);
         let mut context = Context::new(
             Kind::Entry,
             entry_arguments.locals.len(),
