@@ -375,25 +375,28 @@ fn losses(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> set<i64> {
 
 fn removed_keys(xs: dict<i64, i64>) -> set<i64> => losses(map(timed, xs))
 
-fn simultaneous(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> tuple<i64, i64> {
+fn simultaneous(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> tuple<bool, i64, i64> {
     when modified(d) {
         let stale: result<i64, error> = removed_value(d[1])
         if is_ok(stale) || !valid(d[2]) { return }
         let gone: result<i64, error> = removed_value(d[2])
         let arrival: result<i64, error> = delta_value(d[2])
-        if is_ok(gone) && is_ok(arrival) { return (gone.value, arrival.value) }
+        if is_ok(gone) && is_ok(arrival) { return (valid(d[1]), gone.value, arrival.value) }
     }
 }
 
-fn sibling(xs: dict<i64, i64>) -> tuple<i64, i64> => simultaneous(map(timed, xs))
+fn sibling(xs: dict<i64, i64>) -> tuple<bool, i64, i64> => simultaneous(map(timed, xs))
 
 test clear_preserves_sibling_expiry_and_arrival {
     assert eval sibling(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
-        [_, _, _, (12, 32), (22, 42), _, _, _]
+        [_, _, _, (false, 12, 32), (false, 22, 42), _, _, _]
     assert eval removed_keys(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
         [_, _, _, [1], _, _, _, _]
 }
 
 test clear_and_key_exit_both_reach_the_parent {
     assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30}, {1: 0, 3: 31}]) == [_, [1, 2], _, _, _]
+    # END-4, END-5. Keys 1 and 3 clear, 2 departs and 4 stays valid.
+    assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30, 4: 40}, {1: 0, 3: 0, 4: 41}]) ==
+        [_, [1, 2, 3], _, _, _]
 }
