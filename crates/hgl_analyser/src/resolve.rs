@@ -564,7 +564,7 @@ impl Law {
     }
 }
 
-/// [`predicate`] of the term `term` itself: a `Recovered` gap is none.
+/// [`crate::laws::predicate`] of the term `term` itself: a `Recovered` gap is none.
 pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, String)> {
     let origin = body.origin(body.term_site(term));
     let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
