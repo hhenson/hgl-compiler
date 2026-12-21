@@ -1237,6 +1237,25 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     }
 }
 
+/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
+/// leaves out a field with a fallible default is written as a child built
+/// when selected, and no test is blocked.
+#[test]
+fn an_omitted_fallible_field_default_in_a_temporal_arm_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.omitted_fallible_field_default.hgl",
+            include_str!("fixtures/audit.omitted_fallible_field_default.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 2);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
 /// CTRL-5, CTRL-6, CTRL-14, CTRL-15 (#1502): a covering enum `switch`
 /// with no `default` ends a loop's continuation and a selected pass.
 #[test]

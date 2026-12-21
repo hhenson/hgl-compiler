@@ -1,0 +1,34 @@
+module audit.omitted_fallible_field_default
+enum Mode { on, off }
+const fn nine() -> i64 => 9
+struct BadZone { zone: timezone = @[Nowhere/Atlantis] }
+struct BadSet { keys: set<any> = {1.5,} }
+struct BadEnum { mode: Mode = Mode(nine()) }
+fn zoned(value: i64, const at: BadZone) -> i64 { when { return value } }
+fn held(value: i64, const at: BadSet) -> i64 { when { return value } }
+fn moded(value: i64, const at: BadEnum) -> i64 { when { return value } }
+
+# CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): each arm leaves out a field whose
+# default may fail, so it is built only when selected.
+fn bad_zone(open: bool, n: i64) -> i64 {
+    if open { return zoned(n, BadZone()) }
+    return 0
+}
+fn bad_set(open: bool, n: i64) -> i64 {
+    if open { return held(n, BadSet()) }
+    return 0
+}
+fn bad_enum(open: bool, n: i64) -> i64 {
+    if open { return moded(n, BadEnum()) }
+    return 0
+}
+
+test unselected_arms_build {
+    assert eval bad_zone(open: [false], n: [1]) == [0]
+    assert eval bad_set(open: [false], n: [1]) == [0]
+    assert eval bad_enum(open: [false], n: [1]) == [0]
+}
+
+test selected_arm_raises {
+    assert raises("enum.no_member") { eval bad_enum(open: [false, true], n: [1]) }
+}

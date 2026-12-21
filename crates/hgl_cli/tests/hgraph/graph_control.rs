@@ -132,6 +132,36 @@ fn wiring_switch_in_a_temporal_arm_runs_on_selection() {
     );
 }
 
+/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): an unselected temporal arm whose
+/// construction leaves out a field with a fallible default (a zone not in
+/// the catalogue, a `set<any>`, an enum from no member's number) does not
+/// fail the parent's construction; the selected arm raises `enum.no_member`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn omitted_fallible_field_defaults_run_on_selection() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("omitted-fallible-field-default");
+    let file = write(
+        &root,
+        "audit.omitted_fallible_field_default.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// TIME-9, FN-14, FN-17, UNIT-10, UNIT-12 (#1506): injected timers after
 /// same-name state-initializer locals (including alarm with designation
 /// followers) and anonymous helpers whose imported capture shares a spelling
