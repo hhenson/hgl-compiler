@@ -161,12 +161,12 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
     (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.delta_struct_removed",
-        "TYPE-16i: check removed fields in struct deltas",
+        "TYPE-16i, END-11: check removed fields in struct deltas and accept invalidate(out.b) (#2024)",
     ),
     (
         "hgl_spec/spec/language/types-and-values.md",
         "examples.delta_tuple_removed",
-        "TYPE-16i: check updated and removed positions in tuple deltas",
+        "TYPE-16i, END-11: check updated and removed tuple positions and accept invalidate(out[1]) (#2024)",
     ),
     (
         "hgl_spec/explanations/services-and-adaptors.md",

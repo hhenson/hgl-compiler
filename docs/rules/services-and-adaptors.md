@@ -382,7 +382,8 @@ lowering: planned
 
 hgraph: planned
 
-- Delivers a `publish`'s dictionary in the cycle or across a feedback one cycle later; a `rolling_window` in it crosses the feedback as a window of the same type, given what the client's held one cycle after its entry joins (or a window at depth joins or becomes valid), and its arrivals after that (item 7).
+- Delivers a `publish`'s dictionary in the same cycle or through feedback one smallest step later.
+- Across feedback, a window sampled on join (SVC-52) delivers its held values without a delta or removal, even on a coincident arrival. Each ordinary arrival crosses as a delta one smallest step later, including the first in a nested window of a continuing entry (item 7). [hgl_core#636](https://github.com/hhenson/hgl_core/issues/636) tracks Core alignment.
 
 ## SVC-54
 

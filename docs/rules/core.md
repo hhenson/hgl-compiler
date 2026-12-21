@@ -645,9 +645,9 @@ hgraph: partial
 
 ## END-11
 
-analyser: unscheduled
+analyser: planned
 
-- Added with the Core pin raised for OPS-13; not yet assessed against this stage.
+- Accept `invalidate` on a writable child endpoint of `out`. The analyser currently rejects `invalidate(out.b)` and `invalidate(out[1])` with `phase/endpoint.argument` ([#2024](https://github.com/hhenson/hgl-compiler/issues/2024)).
 
 ## ASG-1
 
@@ -1849,7 +1849,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Resolves a client removal in the timeout cycle in favour of the timeout.
+- Pinned Core gives a due timeout priority over client removal. SVC-7 gives cancellation priority. [hgl_core#631](https://github.com/hhenson/hgl_core/issues/631) tracks retiring CSVC-28.
 
 ## CSVC-29
 
@@ -1897,7 +1897,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Cancels outstanding non-due requests in the cycle their client is removed.
+- Pinned Core excludes requests due to time out from cancellation on client removal. SVC-7 and SVC-9 cancel every outstanding request in that cycle ([hgl_core#631](https://github.com/hhenson/hgl_core/issues/631)).
 
 ## CSVC-38
 
