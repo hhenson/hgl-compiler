@@ -143,6 +143,7 @@ hgraph: partial
 
 analyser: partial
 
+- Left: diagnose definite writes to invalidated places as `out.write_after_invalidate` (END-4).
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -152,6 +153,7 @@ analyser: partial
 
 hgraph: partial
 
+- Left: enforce `value.write_after_invalidate` at the write and compute one net change for every output shape (END-4, END-5).
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
@@ -233,6 +235,7 @@ hgraph: partial
 
 analyser: partial
 
+- Left: reject `modified`, `delta_value` and `removed_value` of the node's own output or a child with `out.tick_read`, respecting the FN-16 and lifecycle diagnostics (END-3).
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
 - Native endpoint packs borrow each matched temporal input without reading its payload, including entries forwarded in a hook. A literal, local value or computed payload given to a borrowed slot reports `endpoint.argument`.
 - An `endpoint<T>` parameter of a native value function is given an input by its name, a child of one, or `out`, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`

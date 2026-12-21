@@ -13,6 +13,42 @@ use common::{check, module};
 /// No findings.
 const NONE: [&str; 0] = [];
 
+/// UNIT-11, CSVC-4, CSVC-6, CSVC-7, CSVC-23. Ordinary value code sees
+/// the service types and both native conversions without an adaptor.
+#[test]
+fn service_types_and_id_conversions_are_in_the_prelude() {
+    let checked = module(concat!(
+        "const fn online(status: channel_status) -> bool => status == .connected\n",
+        "const fn original(reply: response<str, i64>) -> str => reply.request\n",
+        "const fn answer(reply: response<str, i64>) -> result<i64, error> => reply.outcome\n",
+        "const fn labels(client: requestor_id, sent: request_id) -> tuple<str, str> =>\n",
+        "    (convert<str>(client), convert<str>(sent))\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.prelude_names("m"), NONE);
+}
+
+/// CSVC-6, CSVC-23. An ID has neither arithmetic nor order, and
+/// converting one kind of ID to the other is forbidden.
+#[test]
+fn service_ids_have_distinct_types_and_limited_operations() {
+    let checked = module(concat!(
+        "const fn sum(a: request_id, b: request_id) -> request_id => a + b\n",
+        "const fn before(a: requestor_id, b: requestor_id) -> bool => a < b\n",
+        "const fn cast(a: request_id) -> requestor_id => convert<requestor_id>(a)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:63 operator/operator.no_candidate OPS-1",
+            "m.hgl:3:64 operator/operator.no_candidate OPS-2",
+            "m.hgl:4:49 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 #[test]
 fn each_construct_is_reported_once_as_not_supported_yet() {
     // The chapter's `examples.services.wire`, with an interface
