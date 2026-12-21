@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 
 namespace {
 
@@ -289,6 +290,44 @@ TEST_CASE("a window dictionary records arrivals independently of held samples (T
     CHECK(hglrt::testing::publications(recorded) == entries);
     CHECK(hglrt::testing::replay_items(recorded, start) == entries);
     CHECK(hglrt::testing::same(recorded, Timed<Windows, Change>{{{0us, arrival}, {3us, Change{}}}}));
+}
+
+TEST_CASE("a list or a tuple of windows keeps each arrival through its trace (TST-5, TST-16, TYPE-11)") {
+    // A window holds its samples as a list, and its delta is the arrival:
+    // the held type's own delta would be a change of a list.
+    using Row = std::array<Values, 2>;
+    using RowChange = hglrt::list_delta<Row, i64>;
+    static_assert(!std::is_same_v<RowChange, hglrt::delta_t<Row>>);
+    const RowChange first{.updated = {{0, 7}}};
+    const RowChange second{.updated = {{0, 8}}};
+    const Recorded<RowChange> entries{{start, first}, {start + 1us, second}};
+    const Recording<Row, RowChange> recorded{start, entries};
+    const Dense<Row, RowChange> dense{first, second};
+    const Timed<Row, RowChange> timed{{{0us, first}, {1us, second}}};
+    CHECK(hglrt::testing::same(recorded, dense));
+    CHECK(hglrt::testing::same(recorded, timed));
+    CHECK_FALSE(hglrt::testing::same(recorded, Dense<Row, RowChange>{first}));
+    // Replayed, and given to a `const fn`, each cell is the arrival written.
+    CHECK(hglrt::testing::replay_items(dense, start) == entries);
+    CHECK(hglrt::testing::replay_items(timed, start) == entries);
+    CHECK(hglrt::testing::publications(dense) == entries);
+    CHECK(hglrt::testing::publications(timed) == entries);
+    using Grown = list<Values>;
+    using GrownChange = hglrt::list_delta<Grown, i64>;
+    const GrownChange grown{.updated = {{0, 7}}, .size_modified = 1};
+    CHECK(hglrt::testing::replay_items(Dense<Grown, GrownChange>{grown}, start) ==
+          Recorded<GrownChange>{{start, grown}});
+    // A tuple's window position is its arrival, null where none arrived.
+    using Paired = std::tuple<Values, i64>;
+    using PairedChange = std::tuple<Maybe, Maybe>;
+    static_assert(!std::is_same_v<PairedChange, hglrt::delta_t<Paired>>);
+    const Timed<Paired, PairedChange> pairs{{{0us, PairedChange{7, 1}}, {2us, PairedChange{8, std::nullopt}}}};
+    CHECK(hglrt::testing::replay_items(pairs, start) ==
+          Recorded<PairedChange>{{start, PairedChange{7, 1}}, {start + 2us, PairedChange{8, std::nullopt}}});
+    // A whole cell holding a window replays no arrival: the analyser
+    // refuses one, so the generated code that gives one is at fault.
+    CHECK_THROWS_AS((void)hglrt::testing::replay_items(Dense<Paired, PairedChange>{Whole<Paired>{{{7}, 1}}}, start),
+                    std::logic_error);
 }
 
 TEST_CASE("what a `const fn` is given for a trace written out (TST-16)") {

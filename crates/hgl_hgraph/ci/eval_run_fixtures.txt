@@ -103,7 +103,7 @@ crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	28	compiler	baseline 2026-
 crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	1	compiler	CONF-4 wording case from hgl_core#511 ruling, comment 59448
 crates/hgl_hgraph/tests/fixtures/demo.var_places.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.window_sources.hgl	1	compiler	TIME-7 a source of a struct window yields each arrival, #1944
-crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	7	compiler	Hgraph recording and store lookup of dictionary deltas with window arrivals #2034; runtime Publisher<T> replay of struct inputs with window and list fields #2041
+crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	10	compiler	Hgraph recording and store lookup of dictionary deltas with window arrivals #2034; runtime Publisher<T> replay of struct inputs with window and list fields #2041; list, fixed list and tuple window arrivals in recordings, written traces and replay #2072
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06

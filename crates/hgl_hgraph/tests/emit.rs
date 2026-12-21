@@ -1746,6 +1746,78 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
     ));
 }
 
+/// TST-5, TST-16, TYPE-11, TYPE-16, CEVAL-4: a list, a fixed list and a
+/// tuple of windows name the arrival delta core's `record` stores in
+/// their eval, their written traces and each written cell (#2072).
+#[test]
+fn list_and_tuple_traces_keep_the_window_arrival_delta() {
+    let emitted = emit_with(
+        &[(
+            "demo.window_trace.hgl",
+            include_str!("fixtures/demo.window_trace.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    let samples = "::hglrt::list<::hgraph::Int>";
+    let fixed = format!("::std::array<{samples}, 2>");
+    let grown = format!("::hglrt::list<{samples}>");
+    let paired = format!("::std::tuple<{samples}, ::hgraph::Int>");
+    let pair_change =
+        "::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>";
+    for (held, change) in [
+        (
+            fixed.clone(),
+            format!("::hglrt::list_delta<{fixed}, ::hgraph::Int>"),
+        ),
+        (
+            grown.clone(),
+            format!("::hglrt::list_delta<{grown}, ::hgraph::Int>"),
+        ),
+        (paired.clone(), pair_change.to_string()),
+    ] {
+        let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
+        assert!(
+            contains(&format!("put_GlobalState_str_V<{items}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::evaluate<{held}, {change}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::Dense<{held}, {change}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::Cell<{held}, {change}>")),
+            "{held}"
+        );
+    }
+    let paired_change = format!("{paired}, {pair_change}");
+    assert!(contains(&format!("testing::Timed<{paired_change}>")));
+    assert!(contains(
+        "counted_first_hgl(::hglrt::testing::publications(fixed_hgl))"
+    ));
+    assert!(contains(
+        "paired_first_hgl(::hglrt::testing::publications(tupled_hgl))"
+    ));
+    // TST-9, CEVAL-2: a written trace replays its arrivals to the input.
+    assert!(contains(&format!(
+        "testing::replay_items(::hglrt::testing::Dense<{fixed}, ::hglrt::list_delta<{fixed}, ::hgraph::Int>>"
+    )));
+    assert!(contains(&format!(
+        "testing::replay_items(::hglrt::testing::Timed<{paired_change}>"
+    )));
+}
+
 /// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
 /// parameter has a default binds the default where the window is not
 /// valid, is given as the `list<V>` its read gives where it is all

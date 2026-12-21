@@ -157,6 +157,12 @@ namespace detail {
 /// fault of the generated code, and no HGL failure.
 [[noreturn]] void nothing_held();
 
+/// Fails the replay of a cell written whole of a value that holds a
+/// window, whose delta records an arrival (TYPE-11): the analyser refuses
+/// one, so one here is an internal fault of the generated code, and no HGL
+/// failure.
+[[noreturn]] void window_written_whole();
+
 /// The key `key` of a timed trace read against a run that started at
 /// `start`, where there is one: a duration from the start.
 TraceKey relative_key(const TraceKey& key, const std::optional<datetime>& start);
@@ -252,14 +258,17 @@ struct trace_of;
 template <class C>
 struct trace_of<std::vector<std::optional<C>>> {
     using type = typename value_of_cell<C>::type;
+    using delta = typename value_of_cell<C>::delta;
 };
 template <class T, class D>
 struct trace_of<Timed<T, D>> {
     using type = T;
+    using delta = D;
 };
 template <class T, class D>
 struct trace_of<Recording<T, D>> {
     using type = T;
+    using delta = D;
 };
 
 /// What names a trace in a failure.
@@ -614,6 +623,32 @@ delta_t<T> whole_delta(const T& value, std::size_t size) {
         return publish(Cell<T>{Whole<T>{value}});
     }
 }
+
+/// What each cell of a trace written out of a T, whose HGL delta is D,
+/// publishes, in order (TST-9, TST-16). Where D is `delta_t<T>`, the
+/// `Publisher` of T says. Otherwise T holds a window as the list of its
+/// samples, and D records the window's arrival (TYPE-11, TYPE-16): no
+/// whole value of T can be written there, and each cell, a delta, is
+/// published as it is.
+template <class T, class D>
+class Writing {
+  public:
+    D operator()(const Cell<T, D>& cell) {
+        if constexpr (std::is_same_v<D, delta_t<T>>) {
+            return publish_(cell);
+        } else if constexpr (publishes_whole<T>) {
+            return D(cell);
+        } else {
+            if (cell.index() != 0) {
+                window_written_whole();
+            }
+            return std::get<0>(cell);
+        }
+    }
+
+  private:
+    Publisher<T> publish_{};
+};
 } // namespace detail
 
 /// The items core's `replay` is given for the dense trace `trace` of a run
@@ -625,11 +660,12 @@ delta_t<T> whole_delta(const T& value, std::size_t size) {
 /// input that holds none: the delta then names no change, and core's
 /// `replay` is given no more than the delta.)
 template <class C>
-Recorded<delta_t<typename detail::value_of_cell<C>::type>>
+Recorded<typename detail::value_of_cell<C>::delta>
 replay_items(const std::vector<std::optional<C>>& trace, datetime start) {
     using T = typename detail::value_of_cell<C>::type;
-    Recorded<delta_t<T>> items;
-    detail::Publisher<T> publish;
+    using D = typename detail::value_of_cell<C>::delta;
+    Recorded<D> items;
+    detail::Writing<T, D> publish;
     for (const auto& seen : detail::relative(trace, start)) {
         items.emplace_back(add__datetime_duration(start, std::get<duration>(seen.key)),
                            publish(*seen.written));
@@ -640,10 +676,10 @@ replay_items(const std::vector<std::optional<C>>& trace, datetime start) {
 /// The items `replay` is given for the timed trace `trace` (CEVAL-2, TST-7):
 /// each entry at its instant, a duration key from the start. Its keys
 /// strictly increase, and none is before the start.
-template <class T>
-Recorded<delta_t<T>> replay_items(const Timed<T>& trace, datetime start) {
-    Recorded<delta_t<T>> items;
-    detail::Publisher<T> publish;
+template <class T, class D>
+Recorded<D> replay_items(const Timed<T, D>& trace, datetime start) {
+    Recorded<D> items;
+    detail::Writing<T, D> publish;
     for (const auto& seen : detail::relative(trace, start)) {
         const duration after = std::get<duration>(seen.key);
         if (after < duration::zero()) {
@@ -676,10 +712,11 @@ Recorded<D> publications(const Recording<T, D>& trace) {
 }
 
 template <class Trace>
-Recorded<delta_t<typename detail::trace_of<Trace>::type>> publications(const Trace& trace) {
+Recorded<typename detail::trace_of<Trace>::delta> publications(const Trace& trace) {
     using T = typename detail::trace_of<Trace>::type;
-    Recorded<delta_t<T>> items;
-    detail::Publisher<T> publish;
+    using D = typename detail::trace_of<Trace>::delta;
+    Recorded<D> items;
+    detail::Writing<T, D> publish;
     for (const auto& seen : detail::relative(trace, std::nullopt)) {
         const datetime at = std::holds_alternative<duration>(seen.key)
                                 ? add__datetime_duration(earliest_start(), std::get<duration>(seen.key))

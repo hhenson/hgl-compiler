@@ -136,3 +136,94 @@ test struct_list_and_window_input {
         delta<Both>(price: 3),
     ]) == ["early", "early", "early", "([10], [1, 2, 3])"]
 }
+
+# TST-5, TST-16, TYPE-11, TYPE-16, CEVAL-4: a list or a tuple of windows
+# records each window's arrival, not a list's change, and its trace is read
+# from the store and written out with that delta (#2072).
+fn row(x: i64) -> list<rolling_window<i64, 2us, 0s>, 2> {
+    when { return delta<list<rolling_window<i64, 2us, 0s>, 2>>(updated: [0: x]) }
+}
+
+fn pair(x: i64) -> tuple<rolling_window<i64, 2us, 0s>, i64> {
+    when { return (x, x) }
+}
+
+test window_positions_stored {
+    let empty = eval row(x: [])
+    assert empty == empty
+    let seen = eval row(x: [7])
+    assert seen == seen
+    let both = eval pair(x: [7])
+    assert both == both
+}
+
+fn counted(x: i64) -> list<rolling_window<i64, 3, 1>, 2> {
+    when { return delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: x]) }
+}
+
+fn grown(x: i64) -> list<rolling_window<i64, 3, 1>> {
+    when { return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: x], size_modified: 1) }
+}
+
+fn paired(x: i64) -> tuple<rolling_window<i64, 3, 1>, i64> {
+    when { return (x, x) }
+}
+
+const fn counted_first(items: list<tuple<datetime, delta<list<rolling_window<i64, 3, 1>, 2>>>>) -> bool {
+    return items[0] == (earliest_start, delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]))
+}
+
+const fn paired_first(items: list<tuple<datetime, delta<tuple<rolling_window<i64, 3, 1>, i64>>>>) -> bool {
+    let arrived: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (7, 7)
+    return items[0] == (earliest_start, arrived)
+}
+
+test window_positions_written {
+    let fixed = eval counted(x: [7, 8])
+    assert counted_first(fixed)
+    assert fixed == [
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 8]),
+    ]
+    assert eval grown(x: [7]) == [
+        delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1),
+    ]
+    let first: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (7, 7)
+    let second: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (8, 8)
+    let tupled = eval paired(x: [7, 8])
+    assert paired_first(tupled)
+    assert tupled == [first, second]
+    assert eval paired(x: [0s: 7, 2us: 8]) == [0s: first, 2us: second]
+}
+
+# TST-9, CEVAL-2: a written trace of a list or a tuple of windows replays
+# each cell's arrival to the input.
+fn front(r: list<rolling_window<i64, 3, 1>, 2>) -> str {
+    when modified(r) {
+        if all_valid(r[0]) {
+            let held: list<i64> = r[0]
+            return convert<str>(held)
+        }
+        return "early"
+    }
+}
+
+fn head(r: tuple<rolling_window<i64, 3, 1>, i64>) -> str {
+    when modified(r) {
+        if all_valid(r[0]) {
+            let held: list<i64> = r[0]
+            return convert<str>(held)
+        }
+        return "early"
+    }
+}
+
+test window_positions_replayed {
+    assert eval front(r: [
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 7]),
+        delta<list<rolling_window<i64, 3, 1>, 2>>(updated: [0: 8]),
+    ]) == ["[7]", "[7, 8]"]
+    let first: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (7, 1)
+    let second: delta<tuple<rolling_window<i64, 3, 1>, i64>> = (8, null)
+    assert eval head(r: [0s: first, 2us: second]) == [0s: "[7]", 2us: "[7, 8]"]
+}
