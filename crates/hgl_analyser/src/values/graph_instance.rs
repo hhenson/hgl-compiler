@@ -1,6 +1,7 @@
 //! A graph was checked under its generic requirements (GEN-7). Check
 //! the destinations that depended on a category or type not then known.
 
+pub(crate) use crate::program_tables::GraphReturnCheck;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -940,16 +941,6 @@ impl GraphDestinations {
             }
         }
     }
-}
-
-/// A graph that may need a continuation check after selection, from
-/// the declaration's FN-7 and CTRL-14 return flow.
-#[derive(Debug, Clone)]
-pub(crate) enum GraphReturnCheck {
-    /// A path reaches the end of the body.
-    Fallthrough,
-    /// The tail returns if all these switches cover their enums.
-    TailSwitches(Vec<Location>),
 }
 
 impl GraphReturnCheck {

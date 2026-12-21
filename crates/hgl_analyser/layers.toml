@@ -20,7 +20,7 @@ functions_over_150 = 91
 functions_over_400 = 8
 largest_cycle = 86
 modes_writers = 14
-program_writers = 26
+program_writers = 23
 results_writers = 13
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
@@ -45,6 +45,7 @@ results_writers = 13
 "hir" = 3
 "program" = 3
 "program_tables" = 3
+"type_facts" = 3
 "selections" = 3
 "instance_set" = 3
 "canonical" = 3
@@ -158,14 +159,11 @@ results_writers = 13
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
-[exceptions."canonical"]
-"constant" = 1
-
 [exceptions."const_inputs"]
 "store_keys" = 3
 
 [exceptions."constant"]
-"declared" = 3
+"declared" = 1
 "read" = 8
 "values/type_queries" = 2
 
@@ -173,16 +171,8 @@ results_writers = 13
 "instance" = 1
 "values/type_queries" = 3
 
-[exceptions."hir"]
-"constant" = 4
-"declared" = 2
-
 [exceptions."instance_set"]
-"const_inputs" = 1
-"constant" = 1
-"instance" = 8
-"values/forwarded_packs" = 1
-"values/reports" = 1
+"instance" = 1
 
 [exceptions."key_types"]
 "values/dependent_packs" = 8
@@ -193,16 +183,6 @@ results_writers = 13
 
 [exceptions."layout_queries"]
 "values/type_queries" = 1
-
-[exceptions."lib"]
-"program" = 1
-
-[exceptions."program"]
-"declared" = 2
-"layout_queries" = 1
-"values/candidates" = 2
-"values/graph_instance" = 1
-"values/part_equalities" = 5
 
 [exceptions."read"]
 "values/type_queries" = 2
@@ -219,13 +199,8 @@ results_writers = 13
 [exceptions."type_values"]
 "values/requirements" = 1
 
-[exceptions."types"]
-"constant" = 1
-"type_values" = 5
-
 [exceptions."values"]
 "const_inputs" = 1
-"instance" = 4
 "store_keys" = 2
 
 [exceptions."values/anonymous"]
@@ -275,7 +250,7 @@ results_writers = 13
 "values/candidate_contracts" = 1
 "values/forwarded_packs" = 1
 "values/function_arguments" = 11
-"values/operators" = 20
+"values/operators" = 16
 "values/part_equalities" = 1
 "values/readings" = 2
 "values/results" = 2
@@ -351,7 +326,7 @@ results_writers = 13
 
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 9
-"instance" = 5
+"instance" = 2
 "store_keys" = 2
 "values" = 3
 "values/expressions" = 3
@@ -399,7 +374,7 @@ results_writers = 13
 "values/expressions" = 1
 
 [exceptions."values/operator_defaults"]
-"instance" = 5
+"instance" = 4
 
 [exceptions."values/operators"]
 "instance" = 2
@@ -420,7 +395,6 @@ results_writers = 13
 
 [exceptions."values/read_results"]
 "values" = 2
-"values/candidates" = 7
 "values/reports" = 4
 
 [exceptions."values/readings"]
@@ -430,15 +404,14 @@ results_writers = 13
 "values/expressions" = 4
 
 [exceptions."values/requirements"]
-"const_inputs" = 11
+"const_inputs" = 10
 "formatting" = 1
-"instance" = 10
+"instance" = 2
 "obligations" = 1
 "store_keys" = 2
 "values" = 4
 "values/calls" = 1
 "values/endpoints" = 2
-"values/forwarded_packs" = 3
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
@@ -456,7 +429,6 @@ results_writers = 13
 [exceptions."values/tables"]
 "instance" = 2
 "values" = 2
-"values/candidates" = 1
 "values/dependent_packs" = 3
 
 [exceptions."values/type_queries"]
@@ -465,7 +437,6 @@ results_writers = 13
 [exceptions."values/typer"]
 "values/anonymous" = 3
 "values/calls" = 2
-"values/candidates" = 1
 "values/children" = 2
 "values/constants" = 1
 "values/dependent_packs" = 2

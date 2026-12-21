@@ -298,9 +298,7 @@ impl Program {
     /// True when `ty` is `f64` or an ordinary value type that holds `f64` at
     /// any depth (TYPE-1).
     pub(crate) fn holds_unstable_float(&self, ty: &Type) -> Result<bool, TypeStorageLimit> {
-        let storage = self
-            .float_key_storage
-            .get_or_init(|| FloatStorage::new(self));
+        let storage = self.float_key_storage.made_by(|| FloatStorage::new(self));
         storage.holds(self, ty)
     }
 }

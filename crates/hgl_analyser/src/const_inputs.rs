@@ -18,8 +18,9 @@ use crate::hir::{
     Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackInput, Stmt,
     UnaryOperator, Value, ValueCategory,
 };
+pub use crate::instance_set::ConstInput;
 use crate::program_tables::{
-    ChangingSlots, Demand, Demands, InstanceSlot, SelectedDemand, StoreInputContext, StoreRoute,
+    ChangingSlots, Demand, Demands, InstanceSlot, SelectedDemand, StoreRoute,
 };
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Phase, Program, Role, Scalar,
@@ -31,43 +32,9 @@ type Slot = (Declaration, usize);
 /// Const-slot dependency edges in a declaration or type-instance call graph.
 type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
 
-/// Restores the outer store proof even when instance checking stops early.
-pub(crate) struct StoreInputScope<'a> {
-    contexts: &'a RefCell<Vec<StoreInputContext>>,
-    depth: usize,
-}
-
-impl Drop for StoreInputScope<'_> {
-    fn drop(&mut self) {
-        self.contexts.borrow_mut().truncate(self.depth);
-    }
-}
-
 /// A slot followed into an instance: its key, the index of the slot whose
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
-
-/// A known ordinary const input that participates in the instance identity.
-#[derive(Clone, Debug)]
-pub struct ConstInput {
-    /// The parameter's position in its declaration, including configuration.
-    pub slot: usize,
-    /// The normalized value, independent of the caller's spelling or location.
-    pub(crate) value: Expr,
-    /// The identity of the value for both analyser and lowering keys.
-    pub key: String,
-    /// This call's store route proves this input fixed, independently of
-    /// other calls of the same declaration.
-    pub(crate) store_fixed: bool,
-}
-
-/// Two inputs are one where their slot and value are (GEN-13: "each value
-/// one constant"); where each was written does not tell them apart.
-impl PartialEq for ConstInput {
-    fn eq(&self, other: &Self) -> bool {
-        self.slot == other.slot && self.key == other.key && self.store_fixed == other.store_fixed
-    }
-}
 
 /// The values analysis can use, and whether reading another hit its budget.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,46 +91,6 @@ pub(crate) fn known_store_key_in(
 }
 
 impl Program {
-    /// Keep store-only input provenance local to this making call's check.
-    pub(crate) fn store_input_scope(
-        &self,
-        (module, declaration): Declaration,
-        inputs: &[ConstInput],
-    ) -> StoreInputScope<'_> {
-        let mut context = StoreInputContext::default();
-        if let Some(Detail::Callable(signature)) = self.modules[module].details.get(declaration) {
-            context
-                .fixed
-                .extend(
-                    inputs
-                        .iter()
-                        .filter(|input| input.store_fixed)
-                        .filter_map(|input| {
-                            signature
-                                .parameters
-                                .get(input.slot)
-                                .map(|parameter| parameter.at)
-                        }),
-                );
-            if !context.fixed.is_empty() {
-                context.parameters.extend(
-                    signature
-                        .parameters
-                        .iter()
-                        .filter(|p| p.constant)
-                        .map(|p| p.at),
-                );
-            }
-        }
-        let mut contexts = self.store_input_contexts.borrow_mut();
-        let depth = contexts.len();
-        contexts.push(context);
-        StoreInputScope {
-            contexts: &self.store_input_contexts,
-            depth,
-        }
-    }
-
     /// Every parameter this reified expression reads is fixed on this route.
     fn proven_store_input(&self, value: &Expr) -> bool {
         let contexts = self.store_input_contexts.borrow();

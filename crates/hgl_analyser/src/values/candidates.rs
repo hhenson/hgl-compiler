@@ -3,6 +3,9 @@
 //! (GEN-2, GEN-5, GEN-6). Part of the typing pass ([`super`]): a symbol
 //! and a call of an operator by its name both select here.
 
+use crate::program_tables::InstanceTagTest;
+pub(crate) use crate::program_tables::Selecting;
+pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
 use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -4081,49 +4084,6 @@ pub(super) enum AtInstance<'a> {
     Untold,
 }
 
-/// A call of an operator, in the body of a generic declaration, that
-/// an applicable generic candidate or a stated membership authorises.
-/// Each instance selects its own with its types ([`Typer::select_per_instance`];
-/// GEN-3, GEN-7: "Each instance then selects its own candidate").
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Selecting {
-    /// Where the call is written, matching the corresponding body expression.
-    pub(crate) at: Location,
-    /// Where it names its operator, or where its symbol stands: what a
-    /// report of it points at.
-    pub(crate) name: Location,
-    /// The operator called.
-    pub(crate) operator: OperatorRef,
-    /// The generic arguments of the public operator signature.
-    operator_generics: Vec<Argument>,
-    /// How the call is written.
-    pub(crate) form: Form,
-    /// Its arguments as written, each with its name where it is given
-    /// one, and the value the generic body reads it as.
-    arguments: Vec<Given>,
-    /// The output the call asks of a candidate in the generic body
-    /// ([`Wanted::place`]).
-    pub(crate) place: Option<Type>,
-    /// What the operator's own requirement admits for its result there
-    /// ([`Wanted::among`]).
-    pub(crate) among: Option<Vec<Type>>,
-    /// Whether `place` is the type the call writes for the operator's
-    /// result ([`Wanted::explicit_result`]).
-    pub(crate) explicit_result: bool,
-    /// True in composition, where a call selects among the temporal
-    /// candidates too (GEN-5).
-    pub(crate) graph: bool,
-    /// The lexical locals used to check a call inside a static anonymous
-    /// body. Other calls use the declaration's own body.
-    pub(crate) scope: Option<std::sync::Arc<[hir::Local]>>,
-    /// The result type used to check the body when a candidate admitted it.
-    pub(super) result: Option<Type>,
-    /// A place that takes the selected candidate's result in its own form.
-    pub(super) result_read: Option<InstanceResultRead>,
-    /// An ERR-3 test of this call or its immutable binding.
-    tag_test: Option<InstanceTagTest>,
-}
-
 impl Selecting {
     /// Its arguments, as the call gives them.
     pub(super) fn given(&self) -> &[Given] {
@@ -4137,14 +4097,6 @@ impl Selecting {
             .find(|given| given.key.public_parameter(signature) == Some(slot))
             .map(|given| &given.value)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct InstanceTagTest {
-    success: bool,
-    at: Location,
-    local: Option<hir::LocalId>,
-    keeps_result_type: bool,
 }
 
 /// ERR-3 checks the selected result without choosing its candidate.
@@ -4235,14 +4187,6 @@ fn selected_call_at(value: &Expr) -> Option<Location> {
         }
     )
     .then_some(value.at)
-}
-
-/// The source place of a provisional call, including its failure scope.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct InstanceResultRead {
-    /// The nullable type and its destination, or a comparison with null.
-    expected: Option<(Type, String)>,
-    scope: hir::ConfigurationRead,
 }
 
 /// `signature`, a generic declaration's, as one instance of it reads its
@@ -4622,55 +4566,6 @@ struct Found {
     fits: HashMap<(usize, String), bool>,
 }
 
-/// One argument of an operator's call, before a candidate is selected.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Given {
-    /// How it is written: in a position, or by a name. Which parameter
-    /// of a candidate that is, is the candidate's to say (GEN-6).
-    pub(super) key: Key,
-    /// GEN-6: a synthetic tie witness has no written argument.
-    pub(super) node: Option<SourceUse>,
-    /// True when it is read as the type of the parameter it is given
-    /// to: see [`typed_by_place`].
-    pub(super) by_place: bool,
-    /// FN-17: read this static argument against the candidate's template.
-    pub(super) by_function: bool,
-    /// A matching membership can leave this input for other arguments
-    /// to resolve. It still has its original type for admission (GEN-3).
-    pub(super) type_evidence: bool,
-    /// FN-17: an operator candidate can derive a different reflected input
-    /// type for the same bare function name.
-    pub(super) dependent_callback: Option<Box<DependentCallback>>,
-    /// Its value, read with nothing expected of it.
-    pub(super) value: Expr,
-    /// An explicitly typed packed input or a known public collection
-    /// pattern that constrains the reading of a contextual operand.
-    pub(super) explicit: Option<Type>,
-    /// True when that reading has been taken back, the argument being
-    /// read again as the selected candidate's parameter: `value` is
-    /// then not what stands.
-    pub(super) retried: bool,
-}
-
-/// Context from the enclosing operator for an independent bare callback trial.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct DependentCallback {
-    /// GEN-5m: the types this trial's dependent arguments supply in written order.
-    pub(super) inferred: Vec<Option<Type>>,
-    /// The public callback template, with the ordinary enclosing inputs resolved.
-    pub(super) template: FunctionType,
-    /// Positions of the arguments captured by the public dependent pack.
-    pub(super) supplied: Vec<usize>,
-    /// Callback parameters supplied by the enclosing operator (FN-8).
-    pub(super) excluded: Vec<String>,
-    /// Known bindings of the public operator's generics (GEN-2).
-    pub(super) substitutions: Vec<(Location, Argument)>,
-    /// Generic value arguments the public call takes from defaults (GEN-8).
-    pub(super) defaulted: Vec<usize>,
-    /// Source settings for checking the complete public call after the trial.
-    pub(super) call: Option<ReflectedCall>,
-}
-
 impl Given {
     /// Only actual calls can be committed, replayed or read as symbols.
     /// A GEN-6 witness stops at candidate admission.
@@ -4739,23 +4634,6 @@ impl Given {
             retried: false,
         }
     }
-}
-
-/// How a call writes an argument.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Key {
-    /// With no name: the place it stands in, from 0.
-    Position(usize),
-    /// An unnamed spread entry and the public slot it fills, if any.
-    ForwardedPosition(Option<usize>),
-    /// `name: value` in the parentheses.
-    Name(String),
-    /// A brace entry naming an ordinary parameter.
-    Brace(String),
-    /// A named compile-time option, from braces or parentheses.
-    Generic(String),
-    /// A brace entry naming a configuration parameter (FN-18).
-    Configuration(String),
 }
 
 impl Key {
