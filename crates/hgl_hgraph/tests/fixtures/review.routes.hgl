@@ -134,3 +134,60 @@ test reference_only_temporary_keeps_designation {
     assert eval read_tapped_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
 }
+
+# EXPR-3, CTRL-14, TIME-10, END-10. A later assignment cannot change
+# the designation observed through an earlier binding of the same variable.
+fn read_before_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        z = p
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn project_before_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        let left = read_ord(probe, z.left)
+        z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(presence_pair(probe, z), left)
+    }
+}
+
+fn rebind_twice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = raw
+        z = choose_pair(flag, p, z)
+        let seen = presence_pair(probe, z)
+        z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn maybe_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool, const replace: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = choose_pair(flag, p, raw)
+        if replace { z = choose_pair(flag, p, raw) }
+        let seen = presence_pair(probe, z)
+        z = p
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+test reads_follow_each_binding {
+    assert eval read_before_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval project_before_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval rebind_twice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: false) == [_,0,3,0,0,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: true) == [_,0,3,0,0,3]
+}

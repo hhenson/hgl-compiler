@@ -528,7 +528,7 @@ pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
-fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block { statements, value } => match value {
             Some(tail) => expression_always_returns(program, tail),

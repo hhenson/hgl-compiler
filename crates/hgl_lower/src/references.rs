@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::hir::{AnonymousFunction, Argument, Body, Callee, Expr, ExprKind, Local, Stmt};
 use hgl_analyser::{DeclarationKind, Detail, Phase, Program, Role, Signature, Type};
+use hgl_diagnostics::Location;
 
 use crate::each::{Each, Over};
 use crate::instances::{Instance, Instances};
@@ -50,25 +51,48 @@ pub enum Demand {
     Projected,
 }
 
+impl Demand {
+    // EXPR-7: an input needed for projection must retain its structural port.
+    fn from_uses(reference: bool, projected: bool) -> Self {
+        match (reference, projected) {
+            (_, true) => Self::Projected,
+            (true, false) => Self::Reference,
+            (false, false) => Self::Ordinary,
+        }
+    }
+}
+
 /// Combined uses of branch locals or call arguments. Wiring-time arms
 /// share the enclosing branch's local IDs (CTRL-1, CTRL-4, CTRL-13, CTRL-14).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RouteDemands {
     references: BTreeSet<usize>,
     projected: BTreeSet<usize>,
+    /// The destination of a whole assignment can differ from the initial binding.
+    writes: HashMap<(usize, Location), Demand>,
 }
 
 impl RouteDemands {
+    /// Demand on the binding established by this wire (EXPR-3, CTRL-14).
+    /// Declarations supply the initial binding. Each whole assignment has
+    /// its own readers, even if its producer is another call on the same local.
+    pub fn for_wire(&self, wire: &wire::Wire) -> Demand {
+        let Some(Output::Var(local)) = wire.gives else {
+            return Demand::Ordinary;
+        };
+        if let Some(at) = wire.assignment {
+            return self.writes.get(&(local, at)).copied().unwrap_or_default();
+        }
+        self.get(local)
+    }
+
     /// A projection needs its structural parent even if a sink also uses the
     /// connection. A separate designation can still feed that sink (EXPR-7).
     pub fn get(&self, index: usize) -> Demand {
-        if self.projected.contains(&index) {
-            Demand::Projected
-        } else if self.references.contains(&index) {
-            Demand::Reference
-        } else {
-            Demand::Ordinary
-        }
+        Demand::from_uses(
+            self.references.contains(&index),
+            self.projected.contains(&index),
+        )
     }
 }
 
@@ -99,16 +123,13 @@ pub fn preserved_inputs(
     let mut analysis = RefUseAnalysis::new(program, instances);
     let mut plan = SwitchReferences::default();
     for branch in &selection.branches {
-        let (refs, projected) = analysis.analyse_branch(locals, branch);
+        let uses = analysis.analyse_branch(locals, branch);
         for &local in &selection.captures.inputs {
-            if refs.contains(&local) && can_wrap_ref(&locals[local].ty) {
+            if uses.references.contains(&local) && can_wrap_ref(&locals[local].ty) {
                 plan.preserved.insert(local);
             }
         }
-        plan.branches.push(RouteDemands {
-            references: refs,
-            projected,
-        });
+        plan.branches.push(uses);
     }
     // A projection and a reference use can occur in different branches.
     for branch in &plan.branches {
@@ -154,6 +175,7 @@ pub fn call_references(
         arguments: RouteDemands {
             references: summary.ref_params,
             projected: summary.projected_params,
+            ..RouteDemands::default()
         },
         split_params: summary.split_ref_params,
         unchanged,
@@ -211,7 +233,7 @@ fn is_nullable_widening(from: &Type, to: &Type) -> bool {
 /// and optional `return` positions to locals and temporaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum DemandNode {
-    /// A body local index.
+    /// The incoming or declared binding, before any assignment.
     Local(usize),
     /// A lowered temporary scoped by `(scope_id, temp_id)` so sibling
     /// branches and nested selections cannot collide on `Temp(0)`.
@@ -220,11 +242,18 @@ enum DemandNode {
     Return,
 }
 
+/// Only rebound locals need entries. Other reads see the initial binding.
+type Bindings = HashMap<usize, DemandNode>;
+
 /// Backward demand graph carrying reference demand, projection demand, and
 /// return-forwarding edges in a single pass.
 #[derive(Default)]
 struct DemandGraph {
     next_scope: usize,
+    /// EXPR-3: the write reaching the next read of each variable.
+    bindings: Bindings,
+    /// A write site stays the same when a HIR statement becomes a wire.
+    writes: HashMap<(usize, Location), DemandNode>,
     /// Nodes directly demanded by a reference input.
     ref_seeds: BTreeSet<DemandNode>,
     /// Nodes directly demanded by a child projection.
@@ -275,26 +304,96 @@ impl DemandGraph {
         self.value_edge(src, dst);
     }
 
-    /// Propagate reference demand backward and return demanded locals.
-    fn solve_ref(&self) -> BTreeSet<usize> {
-        Self::solve_from(&self.ref_edges, self.ref_seeds.iter().copied())
-            .into_iter()
-            .filter_map(|node| match node {
-                DemandNode::Local(local) => Some(local),
-                _ => None,
-            })
-            .collect()
+    fn read(&self, local: usize) -> DemandNode {
+        self.bindings
+            .get(&local)
+            .copied()
+            .unwrap_or(DemandNode::Local(local))
     }
 
-    /// Propagate projection demand backward and return projected locals.
-    fn solve_proj(&self) -> BTreeSet<usize> {
-        Self::solve_from(&self.value_edges, self.proj_seeds.iter().copied())
-            .into_iter()
-            .filter_map(|node| match node {
-                DemandNode::Local(local) => Some(local),
-                _ => None,
+    /// Allocate the target before visiting the RHS, but install it only
+    /// afterwards so that x = f(x) reads the previous x (EXPR-3).
+    fn write(&mut self, local: usize, at: Location) -> DemandNode {
+        if let Some(node) = self.writes.get(&(local, at)) {
+            return *node;
+        }
+        let node = self.fresh_node();
+        self.writes.insert((local, at), node);
+        node
+    }
+
+    /// CTRL-4, CTRL-14: a later read can see any continuing arm's last
+    /// binding. An arm without a write contributes its incoming binding.
+    fn join(&mut self, paths: &[Bindings]) {
+        let locals: BTreeSet<_> = paths.iter().flat_map(|path| path.keys().copied()).collect();
+        self.bindings.clear();
+        for local in locals {
+            let sources: BTreeSet<_> = paths
+                .iter()
+                .map(|path| {
+                    path.get(&local)
+                        .copied()
+                        .unwrap_or(DemandNode::Local(local))
+                })
+                .collect();
+            let merged = if sources.len() == 1 {
+                *sources.first().expect("one reaching write")
+            } else {
+                let node = self.fresh_node();
+                for source in sources {
+                    self.both_edge(source, node);
+                }
+                node
+            };
+            self.bindings.insert(local, merged);
+        }
+    }
+
+    /// CTRL-15: a loop can read the entry binding or the previous pass's
+    /// last write. Closing the cycle lets the demand solver visit both.
+    fn loop_body(&mut self, locals: &[Local], visit: impl FnOnce(&mut Self)) {
+        let mut headers = Vec::new();
+        for (local, declared) in locals.iter().enumerate() {
+            if declared.kind == hgl_analyser::LocalKind::Var {
+                let header = self.fresh_node();
+                self.both_edge(self.read(local), header);
+                self.bindings.insert(local, header);
+                headers.push((local, header));
+            }
+        }
+        visit(self);
+        for (local, header) in headers {
+            self.both_edge(self.read(local), header);
+            self.bindings.insert(local, header);
+        }
+    }
+
+    /// Solve for all reads together, retaining the identity of each write.
+    fn solve_uses(&self) -> RouteDemands {
+        let refs = Self::solve_from(&self.ref_edges, self.ref_seeds.iter().copied());
+        let projected = Self::solve_from(&self.value_edges, self.proj_seeds.iter().copied());
+        let locals = |nodes: &BTreeSet<DemandNode>| {
+            nodes
+                .iter()
+                .filter_map(|node| match *node {
+                    DemandNode::Local(local) => Some(local),
+                    _ => None,
+                })
+                .collect()
+        };
+        let writes = self
+            .writes
+            .iter()
+            .map(|(&site, node)| {
+                let demand = Demand::from_uses(refs.contains(node), projected.contains(node));
+                (site, demand)
             })
-            .collect()
+            .collect();
+        RouteDemands {
+            references: locals(&refs),
+            projected: locals(&projected),
+            writes,
+        }
     }
 
     /// Propagate return demand backward along non-widening reference edges
@@ -440,18 +539,14 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
-    fn analyse_branch(
-        &mut self,
-        locals: &[Local],
-        branch: &Branch,
-    ) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    fn analyse_branch(&mut self, locals: &[Local], branch: &Branch) -> RouteDemands {
         let mut demand = DemandGraph::default();
         let scope = demand.fresh_scope();
         self.collect_steps(&branch.body.steps, scope, locals, &[], &mut demand);
         for source in branch.sources.iter().flatten() {
             self.collect_hir_expr(source, None, None, locals, None, false, &mut demand);
         }
-        (demand.solve_ref(), demand.solve_proj())
+        demand.solve_uses()
     }
 
     fn lowered_callee_summary(&mut self, call: &Call) -> CalleeRefSummary {
@@ -623,8 +718,7 @@ impl<'a> RefUseAnalysis<'a> {
                     true,
                     &mut demand,
                 );
-                let ref_locals = demand.solve_ref();
-                let proj_locals = demand.solve_proj();
+                let uses = demand.solve_uses();
                 let returned_ref_locals = demand.solve_return_ref();
                 let returned_val_locals = demand.solve_return_value();
                 for (index, param) in signature.parameters.iter().enumerate() {
@@ -632,7 +726,7 @@ impl<'a> RefUseAnalysis<'a> {
                         continue;
                     }
                     if can_wrap_ref(&param.ty) {
-                        if ref_locals.contains(&index) {
+                        if uses.references.contains(&index) {
                             summary.ref_params.insert(index);
                         }
                         if returned_ref_locals.contains(&index) {
@@ -642,7 +736,7 @@ impl<'a> RefUseAnalysis<'a> {
                             summary.returned_value_params.insert(index);
                         }
                     }
-                    if proj_locals.contains(&index) {
+                    if uses.projected.contains(&index) {
                         summary.projected_params.insert(index);
                     }
                 }
@@ -696,9 +790,16 @@ impl<'a> RefUseAnalysis<'a> {
                     let targets: Vec<Option<DemandNode>> = selection
                         .gives
                         .iter()
-                        .map(|output| output_target(output, scope))
+                        .map(|output| match output {
+                            // Variable outputs are joined after the alternatives.
+                            Output::Var(_) => None,
+                            _ => output_target(output, scope),
+                        })
                         .collect();
+                    let entry = demand.bindings.clone();
+                    let mut paths = Vec::new();
                     for branch in &selection.branches {
+                        demand.bindings.clone_from(&entry);
                         let branch_scope = demand.fresh_scope();
                         self.collect_steps(
                             &branch.body.steps,
@@ -714,7 +815,11 @@ impl<'a> RefUseAnalysis<'a> {
                                 );
                             }
                         }
+                        if !matches!(branch.key, crate::selection::Key::Unmatched) {
+                            paths.push(std::mem::take(&mut demand.bindings));
+                        }
                     }
+                    demand.join(&paths);
                 }
                 Step::Each(each) => self.collect_each(each, scope, locals, inputs, demand),
                 Step::KeyedMap(map) => {
@@ -782,7 +887,9 @@ impl<'a> RefUseAnalysis<'a> {
             Over::Children { list: Err(_), .. } | Over::Range { .. } => {}
         }
         let pass_scope = demand.fresh_scope();
-        self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+        demand.loop_body(locals, |demand| {
+            self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+        });
     }
 
     fn collect_wire(
@@ -798,14 +905,19 @@ impl<'a> RefUseAnalysis<'a> {
                 .temp_nullable
                 .insert((scope, name.0), is_nullable_type(ty));
         }
-        let target = wire
-            .gives
-            .as_ref()
-            .and_then(|out| output_target(out, scope));
+        let write = match (&wire.gives, wire.assignment) {
+            (Some(Output::Var(local)), Some(at)) => Some((*local, demand.write(*local, at))),
+            _ => None,
+        };
+        let target = write.map(|(_, node)| node).or_else(|| {
+            wire.gives
+                .as_ref()
+                .and_then(|out| output_target(out, scope))
+        });
         match &wire.what {
             Wired::Call { call, .. } => {
                 let summary = self.lowered_callee_summary(call);
-                for input in &call.inputs {
+                for (_, input) in call.evaluation_order() {
                     let Ok(op) = &input.from else {
                         continue;
                     };
@@ -869,7 +981,7 @@ impl<'a> RefUseAnalysis<'a> {
                 self.collect_steps(&capture.child.steps, child_scope, locals, &mapped, demand);
             }
             Wired::Lifted { lifted, .. } => {
-                for input in &lifted.call.inputs {
+                for (_, input) in lifted.call.evaluation_order() {
                     if let Ok(op) = &input.from {
                         self.operand_node(op, scope, locals, inputs, demand);
                     }
@@ -904,6 +1016,9 @@ impl<'a> RefUseAnalysis<'a> {
             | Wired::View { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
+        if let Some((local, node)) = write {
+            demand.bindings.insert(local, node);
+        }
     }
 
     fn operand_node(
@@ -915,7 +1030,7 @@ impl<'a> RefUseAnalysis<'a> {
         demand: &mut DemandGraph,
     ) -> Option<DemandNode> {
         match operand {
-            Operand::Local { local, .. } => Some(DemandNode::Local(*local)),
+            Operand::Local { local, .. } => Some(demand.read(*local)),
             Operand::Temp { name, .. } => Some(DemandNode::Temp(scope, name.0)),
             Operand::Input { index, .. } => inputs.get(*index).copied().flatten(),
             Operand::Hir { value, .. } => {
@@ -959,74 +1074,41 @@ impl<'a> RefUseAnalysis<'a> {
             Stmt::Declare {
                 local,
                 value: Some(value),
-            } => {
+            }
+            | Stmt::Assign { local, value, .. } => {
+                let target = match stmt {
+                    Stmt::Assign { at, .. } => demand.write(*local, *at),
+                    _ => DemandNode::Local(*local),
+                };
                 let widens = value.widened
                     || locals
                         .get(*local)
                         .is_some_and(|declared| is_nullable_widening(&value.ty, &declared.ty));
-                if widens {
-                    // TYPE-14: widening in a binding stops reference demand and
-                    // requests the plain value route.
+                let (reference, projection) = if widens {
+                    // TYPE-14: widening needs the plain value at its source.
                     let val = demand.fresh_node();
                     demand.seed_proj(val);
-                    self.collect_hir_expr(
-                        value,
-                        None,
-                        Some(val),
-                        locals,
-                        result_type,
-                        track_return,
-                        demand,
-                    );
+                    (None, Some(val))
                 } else {
-                    let target = Some(DemandNode::Local(*local));
-                    self.collect_hir_expr(
-                        value,
-                        target,
-                        target,
-                        locals,
-                        result_type,
-                        track_return,
-                        demand,
-                    );
+                    (Some(target), Some(target))
+                };
+                self.collect_hir_expr(
+                    value,
+                    reference,
+                    projection,
+                    locals,
+                    result_type,
+                    track_return,
+                    demand,
+                );
+                // EXPR-3, CTRL-14: this binding reaches only subsequent reads.
+                if matches!(stmt, Stmt::Assign { .. }) {
+                    demand.bindings.insert(*local, target);
+                } else {
+                    demand.bindings.remove(local);
                 }
             }
-            Stmt::Assign {
-                local,
-                operator: None,
-                value,
-                ..
-            } => {
-                let widens = value.widened
-                    || locals
-                        .get(*local)
-                        .is_some_and(|declared| is_nullable_widening(&value.ty, &declared.ty));
-                if widens {
-                    let val = demand.fresh_node();
-                    demand.seed_proj(val);
-                    self.collect_hir_expr(
-                        value,
-                        None,
-                        Some(val),
-                        locals,
-                        result_type,
-                        track_return,
-                        demand,
-                    );
-                } else {
-                    let target = Some(DemandNode::Local(*local));
-                    self.collect_hir_expr(
-                        value,
-                        target,
-                        target,
-                        locals,
-                        result_type,
-                        track_return,
-                        demand,
-                    );
-                }
-            }
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+            Stmt::Expr(value) => {
                 self.collect_hir_expr(value, None, None, locals, result_type, track_return, demand);
             }
             Stmt::Return {
@@ -1075,23 +1157,27 @@ impl<'a> RefUseAnalysis<'a> {
                     false,
                     demand,
                 );
-                self.collect_hir_stmts(body, locals, result_type, track_return, demand);
+                demand.loop_body(locals, |demand| {
+                    self.collect_hir_stmts(body, locals, result_type, track_return, demand);
+                });
             }
             Stmt::While {
                 condition, body, ..
             } => {
-                if let Some(condition) = condition {
-                    self.collect_hir_expr(
-                        condition,
-                        None,
-                        None,
-                        locals,
-                        result_type,
-                        false,
-                        demand,
-                    );
-                }
-                self.collect_hir_stmts(body, locals, result_type, track_return, demand);
+                demand.loop_body(locals, |demand| {
+                    if let Some(condition) = condition {
+                        self.collect_hir_expr(
+                            condition,
+                            None,
+                            None,
+                            locals,
+                            result_type,
+                            false,
+                            demand,
+                        );
+                    }
+                    self.collect_hir_stmts(body, locals, result_type, track_return, demand);
+                });
             }
             Stmt::Switch {
                 selector,
@@ -1100,7 +1186,10 @@ impl<'a> RefUseAnalysis<'a> {
                 ..
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
+                let entry = demand.bindings.clone();
+                let mut paths = Vec::new();
                 for case in cases {
+                    demand.bindings.clone_from(&entry);
                     self.collect_hir_expr(
                         &case.label,
                         None,
@@ -1111,10 +1200,20 @@ impl<'a> RefUseAnalysis<'a> {
                         demand,
                     );
                     self.collect_hir_stmts(&case.body, locals, result_type, track_return, demand);
+                    if !crate::graphs::always_returns(self.program, &case.body) {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
                 }
+                demand.bindings = entry;
                 if let Some(default) = default {
                     self.collect_hir_stmts(default, locals, result_type, track_return, demand);
+                    if !crate::graphs::always_returns(self.program, default) {
+                        paths.push(std::mem::take(&mut demand.bindings));
+                    }
+                } else if !crate::graphs::switch_cases_cover(self.program, &selector.ty, cases) {
+                    paths.push(std::mem::take(&mut demand.bindings));
                 }
+                demand.join(&paths);
             }
             Stmt::AssignPlace { place, value, .. } => {
                 self.collect_hir_expr(place, None, None, locals, result_type, false, demand);
@@ -1178,7 +1277,7 @@ impl<'a> RefUseAnalysis<'a> {
         };
         match &expr.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                let node = DemandNode::Local(*local);
+                let node = demand.read(*local);
                 if let Some(dst) = ref_target {
                     demand.ref_edge(node, dst);
                 }
@@ -1207,26 +1306,27 @@ impl<'a> RefUseAnalysis<'a> {
                 ..
             } => {
                 self.collect_hir_expr(condition, None, None, locals, result_type, false, demand);
-                self.collect_hir_expr(
-                    then,
-                    ref_target,
-                    value_target,
-                    locals,
-                    result_type,
-                    track_return,
-                    demand,
-                );
-                if let Some(otherwise) = otherwise {
-                    self.collect_hir_expr(
-                        otherwise,
-                        ref_target,
-                        value_target,
-                        locals,
-                        result_type,
-                        track_return,
-                        demand,
-                    );
+                let entry = demand.bindings.clone();
+                let mut paths = Vec::new();
+                for arm in [Some(then.as_ref()), otherwise.as_deref()] {
+                    demand.bindings.clone_from(&entry);
+                    if let Some(arm) = arm {
+                        self.collect_hir_expr(
+                            arm,
+                            ref_target,
+                            value_target,
+                            locals,
+                            result_type,
+                            track_return,
+                            demand,
+                        );
+                        if crate::graphs::expression_always_returns(self.program, arm) {
+                            continue;
+                        }
+                    }
+                    paths.push(std::mem::take(&mut demand.bindings));
                 }
+                demand.join(&paths);
             }
             ExprKind::Widen(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
@@ -1256,10 +1356,10 @@ impl<'a> RefUseAnalysis<'a> {
                         if summary.ref_params.contains(&param)
                             && !summary.projected_params.contains(&param)
                         {
-                            demand.seed_ref(DemandNode::Local(local));
+                            demand.seed_ref(demand.read(local));
                         }
                         if summary.projected_params.contains(&param) {
-                            demand.seed_proj(DemandNode::Local(local));
+                            demand.seed_proj(demand.read(local));
                         }
                     }
                 }
@@ -1329,7 +1429,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let base = function.template.parameters.len();
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
-                        let node = DemandNode::Local(local);
+                        let node = demand.read(local);
                         if summary.ref_params.contains(&param)
                             && !summary.projected_params.contains(&param)
                         {

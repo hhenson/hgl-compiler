@@ -268,8 +268,9 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "fn rebind_var_in_non_projecting_arm(open: bool, raw: Pair, other: Pair, probe: i64) -> bool {\n",
         "    var p = raw\n",
         "    if open {\n",
+        "        let before = presence_pair(probe, p)\n",
         "        p = other\n",
-        "        return presence_pair(probe, p)\n",
+        "        return before && presence_pair(probe, p)\n",
         "    } else {\n",
         "        return read_ord(probe, p.left)\n",
         "    }\n",
@@ -279,8 +280,9 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    var p = raw\n",
         "    if open {\n",
         "        let tick = p.left\n",
+        "        let before = presence_pair(tick, p)\n",
         "        p = pick_pair(sel, raw)\n",
-        "        presence_pair(tick, p)\n",
+        "        before && presence_pair(tick, p)\n",
         "    }\n",
         "}\n",
         "\n",
@@ -721,9 +723,9 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let rebind_non_proj_body =
         namespace_body(&cpp, "namespace n_::rebind_var_in_non_projecting_arm_hgl\n");
     assert!(
-        rebind_non_proj_body.contains("[[maybe_unused]] ::hgraph::Port<")
-            && rebind_non_proj_body.contains("p_hgl = ref_")
-            && !rebind_non_proj_body.contains("const ::hgraph::Port<"),
+        rebind_non_proj_body.lines().any(|line| {
+            line.contains("[[maybe_unused]] ::hgraph::Port<") && line.contains("p_hgl = ref_")
+        }) && rebind_non_proj_body.contains("p_hgl = other_hgl;"),
         "expected mutable p_hgl binding:\n{rebind_non_proj_body}"
     );
     // CTRL-14, TIME-10: rebinding a dual-routed `var` updates its ref route.
@@ -1015,4 +1017,47 @@ fn reference_only_choice_through_sink_keeps_designation() {
             "{body}"
         );
     }
+}
+
+// EXPR-3, CTRL-14, TIME-10, END-10: a projection before or after a whole
+// assignment cannot change the designation read from a different binding.
+#[test]
+fn reference_demand_follows_the_reaching_write() {
+    for name in ["read_before_rebind", "project_before_rebind"] {
+        let body = route_body(name);
+        assert!(
+            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), ref_"),
+            "{body}"
+        );
+    }
+}
+
+// EXPR-3, EXPR-7, CTRL-14: the RHS reads the old z. Two assignments
+// of the same local can require different routes through the same call.
+#[test]
+fn consecutive_writes_have_independent_routes() {
+    let body = route_body("rebind_twice");
+    let choices: Vec<_> = body
+        .lines()
+        .filter(|line| line.contains("::choose_pair_hgl("))
+        .collect();
+    assert_eq!(choices.len(), 2, "{body}");
+    assert!(choices[0].contains("flag_hgl.value(), ref_"), "{body}");
+    assert!(
+        choices[1].contains("flag_hgl.value(), p_hgl, raw_hgl"),
+        "{body}"
+    );
+}
+
+// EXPR-3, CTRL-4, CTRL-14: if one arm omits the assignment, both the
+// incoming choice and the replacement reach the later reference reader.
+#[test]
+fn conditional_write_keeps_both_reaching_bindings() {
+    let body = route_body("maybe_rebind");
+    assert_eq!(
+        body.matches("choose_pair_hgl(wiring_, flag_hgl.value(), ref_")
+            .count(),
+        2,
+        "{body}"
+    );
 }

@@ -339,10 +339,7 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
-        let demand = match wire.gives {
-            Some(Output::Var(local)) => scope.demands.get(local),
-            _ => Demand::Ordinary,
-        };
+        let demand = scope.demands.for_wire(&wire);
         let Ports {
             value: port,
             reference,

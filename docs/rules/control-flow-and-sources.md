@@ -20,6 +20,10 @@ lowering: partial
   may return, even through a sink that reads the reference (EXPR-7, TYPE-9).
   A nested return in a call argument rules out treating the result as an
   unchanged input (CTRL-5, EXPR-2).
+- Each whole assignment has its own readers. Its right-hand side reads the
+  previous binding. A read after a choice can see the last binding from each
+  continuing arm, including the incoming binding if an arm leaves it alone
+  (EXPR-3, CTRL-4, CTRL-14, TIME-10, END-10).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
