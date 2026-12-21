@@ -4487,7 +4487,7 @@ fn unread_null_inputs_fail_on_the_sdk() {
 /// Lifting and capture on the SDK (`demo.lifting`): lifted calls binding
 /// defaults, a sink, an eval of a value function, captures of a node, a
 /// graph and a lifted call, a write that stands before a failure, a `?` in
-/// a `when` and an error's context.
+/// a `when`, an error's context and tag tests of result connections.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn lifting_code_runs_on_the_sdk() {
@@ -4509,7 +4509,7 @@ fn lifting_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
