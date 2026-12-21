@@ -107,6 +107,15 @@ instrument raises its failure; inside a function returning
 `result<i64, error>`, raising returns that failure as `checked`'s own
 ([ERR-5][errors], [ERR-15][errors]).
 
+The desk can keep a refusal with the order that prompted it. The test
+`a_refusal_is_a_value` builds a [CSVC-7][services] response directly
+and reads both fields to explain the refusal.
+
+```hgl
+let reply = response<Order, i64>(request: odd, outcome: checked(odd))
+assert describe(reply.request, reply.outcome) == "a2: refused: quantity must be whole lots"
+```
+
 In a graph ([FN-2][functions]), each `Order` arrives whole as
 `atomic<Order>` ([TYPE-9][types]), and `checked(order)` is lifted onto that
 connection ([FN-6][functions]). The call itself does not choose what
@@ -381,3 +390,4 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md

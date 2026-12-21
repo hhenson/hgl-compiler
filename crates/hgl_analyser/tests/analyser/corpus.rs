@@ -144,9 +144,29 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
     ),
     (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.write_after_invalidate",
+        "TIME-7, END-4: reject definite writes after invalidation",
+    ),
+    (
+        "hgl_spec/spec/language/temporal-model.md",
+        "examples.own_tick",
+        "TIME-9, FN-16: reject output tick reads and give lifecycle diagnostics precedence",
+    ),
+    (
         "hgl_spec/spec/language/tests-and-eval.md",
         "examples.signal_trace",
         "TST-5: a `signal` input takes a trace of `true` and `_` (#1286)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.delta_struct_removed",
+        "TYPE-16i: check removed fields in struct deltas",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.delta_tuple_removed",
+        "TYPE-16i: check updated and removed positions in tuple deltas",
     ),
     (
         "hgl_spec/explanations/services-and-adaptors.md",

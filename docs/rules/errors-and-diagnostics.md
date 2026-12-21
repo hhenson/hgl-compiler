@@ -249,10 +249,8 @@ hgraph: partial
   the window read gives, oldest first, no child of the endpoint (TYPE-11, ERR-14, #899).
 - Left: Window shape and remaining delta limits are under TYPE-11, END-3 and
   END-9. List children and nested dictionary entries have the EXPR-7 limits.
-  Where a reader is given a window by what it holds (a branch's start, the
-  join of a `publish`'s entry, a feedback's first delivery), a `delta_value`
-  read gives a value arriving with what is held at the last two and otherwise
-  finds no delta (`value.unset_read` or null); #2012 owns the two new places.
+  The same no-delta reads on a sampled `publish` entry or feedback
+  delivery await #2012 and hgl_core#636 (TYPE-11).
 
 ## ERR-15
 

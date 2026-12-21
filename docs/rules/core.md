@@ -227,15 +227,17 @@ analyser: done
 
 ## OPS-4
 
-analyser: done
+analyser: partial
 
 - Resolves declared conversions in value functions, node hooks and graph composition. A list of concrete structs converts to a list of their abstract parent (OPS-6).
 - Selects the enum candidates for a written enum destination or an enum operand. Other pairings are rejected at the operator.
+- Resolves both service ID conversions to `str` (CSVC-23). Nonempty tuple delta text awaits TYPE-16.
 
-hgraph: done
+hgraph: partial
 
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
+- Left: service ID conversions (#1999) and nonempty tuple delta text (FMT-5).
 
 ## OPS-5
 
@@ -523,6 +525,7 @@ analyser: partial
 - A child's `delta_value` needs the child's admission (TIME-1)
 - A direct input's delta read needs its validity admission (TIME-1, TIME-4), as a child's does. This reads no whole collection payload, so it does not require every child to be valid.
 - An admitted result or nullable form needs no static proof of a tick; it handles a cycle with no delta (ERR-14, ERR-15).
+- Left: reject reads of the result's tick (TIME-9) and check struct and tuple removals (TYPE-16i).
 
 hgraph: partial
 
@@ -535,19 +538,19 @@ hgraph: partial
 
 ## END-4
 
-analyser: done
+analyser: partial
 
 - `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
+- Left: reject definite writes after invalidation (TIME-7).
 
 hgraph: partial
 
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
-- Withdrawing a window discards its history. A same-cycle write starts
-  fresh and supplies an arrival without an eviction (END-3, END-9, #2035).
+- Withdrawing a window discards its history (END-3, END-9, #2035).
 - Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
-- Left: unsupported output shapes follow TYPE-9.
+- Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
 
 ## END-5
 
@@ -558,7 +561,7 @@ analyser: partial
 hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
-- Left: unsupported temporal shapes follow TYPE-9.
+- Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 ## END-6
 
@@ -566,10 +569,11 @@ analyser: done
 
 - `last_modified` on an input or the node's output has type `datetime?`
 
-hgraph: done
+hgraph: partial
 
 - Reads the last valid publication timestamp of a supported endpoint. Null payload
   publications retain a timestamp, invalidated endpoints do not.
+- Left: preserve the pre-evaluation timestamp of `out` across writes.
 
 ## END-7
 
@@ -1683,9 +1687,9 @@ hgraph: planned
 
 ## CSVC-4
 
-analyser: planned
+analyser: partial
 
-- Exposes `channel_status` as a connection to the adaptor calling the channel.
+- Binds the `channel_status` enum. The calling adaptor's status connection awaits #1996.
 
 hgraph: planned
 
@@ -1695,13 +1699,13 @@ hgraph: planned
 
 hgraph: planned
 
-- Delivers a feedback publication one smallest step later and schedules that cycle. For a `rolling_window` (item 6), at its first delivery the far window is given all that the near one held, each value as having arrived one smallest step later, modified with no delta for a held value (a value arriving at the near window in the cycle before is its delta alone).
+- Delivers a feedback publication one smallest step later and schedules that cycle. For a window, hgl_core#636 tracks the difference between item 6 and TYPE-11 on coincident arrivals.
 
 ## CSVC-6
 
-analyser: planned
+analyser: done
 
-- Provides core native types `requestor_id` and `request_id`.
+- Binds the distinct native types `requestor_id` and `request_id`. Adaptor members are tracked under SVC-9.
 
 hgraph: planned
 
@@ -1709,9 +1713,9 @@ hgraph: planned
 
 ## CSVC-7
 
-analyser: planned
+analyser: done
 
-- Provides core struct `response<Req, Resp>`.
+- Binds `response<Req, Resp>` with fields `request: Req` and `outcome: result<Resp, error>`. Request calls are tracked under SVC-7.
 
 hgraph: planned
 
@@ -1809,9 +1813,9 @@ hgraph: planned
 
 ## CSVC-23
 
-analyser: planned
+analyser: done
 
-- Rejects ordering or arithmetic on `requestor_id` and `request_id` while allowing `convert<str>`.
+- Resolves `convert<str>` for both IDs. Neither has ordering, arithmetic or conversion to the other.
 
 hgraph: planned
 
@@ -1929,7 +1933,7 @@ hgraph: planned
 
 hgraph: planned
 
-- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments (a `rolling_window` entry ticks with no delta on exit alone or join without arrival, the dictionary modified with no entry in its delta).
+- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments. Window sampling on join awaits hgl_core#636 (TYPE-11).
 
 ## CSVC-45
 

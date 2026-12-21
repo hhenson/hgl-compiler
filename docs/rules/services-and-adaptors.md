@@ -67,6 +67,10 @@ analyser: planned
 
 - Types a `request` call as `response<Req, Resp>`.
 
+hgraph: planned
+
+- Client removal cancels outstanding requests for the whole cycle (SVC-9). A reply takes priority over a timeout for a request still outstanding.
+
 ## SVC-8
 
 hgraph: planned
