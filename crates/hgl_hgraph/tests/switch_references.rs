@@ -1422,3 +1422,24 @@ fn only_a_selection_over_a_connection_makes_a_new_endpoint() {
         "{seen}"
     );
 }
+
+// CTRL-1, CTRL-5, EXPR-7: a bypassed wiring-time arm leaves the other
+// path's return forwarding, and a paired form takes both routes of a call
+// it returns, even where the callee reads its inputs only by reference.
+#[test]
+fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
+    let cpp = capture_routes();
+    let refs_of = |name: &str| {
+        let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+        body[body.find("struct impl_refs_").unwrap()..].to_owned()
+    };
+    let bypassed = refs_of("choose_bypassed");
+    assert!(bypassed.contains("return {a_hgl, ref_"), "{bypassed}");
+    let relayed = refs_of("choose_relayed");
+    assert!(
+        relayed.contains(
+            "w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_"
+        ) && relayed.contains(".first, routes_"),
+        "{relayed}"
+    );
+}

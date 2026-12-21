@@ -952,7 +952,7 @@ fn capture_routes_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 74 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 80 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

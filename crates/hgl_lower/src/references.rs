@@ -477,6 +477,9 @@ enum DemandNode {
 struct Bindings {
     writes: HashMap<usize, DemandNode>,
     stopped: bool,
+    /// CTRL-5: on this path a selection over a connection may have
+    /// returned, so the rest of the body is among its branches.
+    selected: bool,
 }
 
 impl Bindings {
@@ -519,9 +522,6 @@ struct DemandGraph<'body> {
     /// selection over a connection returns a new endpoint, and a call
     /// returns what its `*_refs_` form forwards.
     forwarding: bool,
-    /// CTRL-5: a selection over a connection may have returned, so the rest
-    /// of the body is one of its branches.
-    selected_return: bool,
 }
 
 impl<'body> DemandGraph<'body> {
@@ -616,7 +616,7 @@ impl<'body> DemandGraph<'body> {
     /// follows is among its branches where it may return, and each variable
     /// it assigns is bound to its output, a new endpoint.
     fn selected(&mut self, returns: bool, assigned: impl IntoIterator<Item = usize>) {
-        self.selected_return |= returns;
+        self.bindings.selected |= returns;
         for local in assigned {
             let output = self.fresh_node();
             self.bindings.writes.insert(local, output);
@@ -634,7 +634,12 @@ impl<'body> DemandGraph<'body> {
             .iter()
             .flat_map(|path| path.writes.keys().copied())
             .collect();
-        let mut result = Bindings::default();
+        // CTRL-1, CTRL-5: a continuing path that bypasses the selection
+        // still returns its own connections.
+        let mut result = Bindings {
+            selected: paths.iter().all(|path| path.selected),
+            ..Bindings::default()
+        };
         for local in locals {
             let sources: BTreeSet<_> = paths.iter().map(|path| path.read(local)).collect();
             let merged = if sources.len() == 1 {
@@ -1494,7 +1499,7 @@ impl<'a> RefUseAnalysis<'a> {
             }
             // CTRL-5: what follows a selection over a connection that may
             // return is among its branches.
-            let track_return = track_return && !demand.selected_return;
+            let track_return = track_return && !demand.bindings.selected;
             self.collect_hir_stmt(stmt, locals, result_type, track_return, demand);
         }
     }

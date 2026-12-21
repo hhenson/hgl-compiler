@@ -605,3 +605,47 @@ fn s_seen(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
 test forward_seen_start { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
 test forward_seen_late { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
 test forward_seen_switch { assert eval s_seen([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# CTRL-1, CTRL-5, EXPR-7: a return under a selection over a connection in a
+# bypassed wiring-time arm leaves the other path's return forwarding, and a
+# call a paired form returns keeps both routes (#2105).
+fn choose_bypassed(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if !yes {
+        if probe == 1 { return b }
+    }
+    return a
+}
+fn chosen_bypassed(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_bypassed(probe, yes, p, q))
+fn choose_presence(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _first = pair_presence(probe, a)
+    let _second = pair_presence(probe, b)
+    return if yes { a } else { b }
+}
+fn choose_relayed(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    return choose_presence(probe, yes, a, b)
+}
+fn chosen_relayed(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_relayed(probe, yes, p, q))
+
+fn c_bypassed(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_bypassed, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_bypassed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_bypassed(probe, x, raw, true) } else { 0 }
+}
+test forward_bypassed_start { assert eval c_bypassed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_bypassed_late { assert eval c_bypassed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_bypassed_switch { assert eval s_bypassed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_relayed(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_relayed, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_relayed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_relayed(probe, x, raw, true) } else { 0 }
+}
+test forward_relayed_start { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_relayed_late { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_relayed_switch { assert eval s_relayed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }

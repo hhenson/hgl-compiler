@@ -499,7 +499,18 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
-        let demand = scope.demands.for_wire(&wire);
+        // EXPR-7, FN-16: a form returning both routes needs the value and the
+        // designation of what it returns, so a call it returns keeps both.
+        let demand = if matches!(wire.gives, Some(Output::Returned(_)))
+            && self
+                .temporal
+                .as_ref()
+                .is_some_and(|context| context.routes_return)
+        {
+            Demand::Projected
+        } else {
+            scope.demands.for_wire(&wire)
+        };
         let Ports {
             value: port,
             reference,
