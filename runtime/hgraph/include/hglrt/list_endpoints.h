@@ -222,6 +222,19 @@ bool position_has_delta(const P& child) {
     }
 }
 
+/// The delta of a valid position `child` of the form `C` in a list taken
+/// whole: a list position is taken whole as well, as the row it holds is the
+/// one the reader was given (TIME-10), whichever of its own positions
+/// published; any other form's delta is its plain one.
+template <class C, class P>
+auto delta_taken(const P& child) {
+    if constexpr (requires { endpoint_read<C>::delta(child, true); }) {
+        return endpoint_read<C>::delta(child, true);
+    } else {
+        return endpoint_read<C>::delta(child);
+    }
+}
+
 } // namespace detail
 
 /// A temporal list. `valid` is hgraph's own, as TIME-9 has it: "`valid` of a
@@ -276,8 +289,8 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// reader learns from the designation it also observes (`fn_delta_value`
     /// below). The reader then holds nothing of the old list to lose: it
     /// observes the new one from nothing, each position that holds a value
-    /// updated and none removed, and the removals of the list it was given
-    /// are that list's. A reader whose list stayed its own (`taken` false)
+    /// updated, a row of a list of lists as a whole, and none removed, and the
+    /// removals of the list it was given are that list's. A reader whose list stayed its own (`taken` false)
     /// keeps every removal, as the producers publish them.
     template <class E>
     static delta_type delta(const E& endpoint, bool taken) {
@@ -287,7 +300,12 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto child = view[index];
                 if (fn_valid(child) && detail::position_has_delta<C>(child)) {
-                    change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
+                    change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child));
+                }
+            }
+            if constexpr (Shape::growing) {
+                if (const std::size_t size = view.size(); size != 0) {
+                    change.size_modified = static_cast<i64>(size);
                 }
             }
             return change;

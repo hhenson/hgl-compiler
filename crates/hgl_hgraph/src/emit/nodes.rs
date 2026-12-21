@@ -1174,16 +1174,15 @@ impl Emitter<'_> {
                 &registered,
             ));
         }
-        // The ports given again after the parameters: the failure watches,
-        // then the designation observers.
-        let watched: Vec<usize> = watched
-            .iter()
-            .map(|&(local, _)| local)
-            .chain(observed.iter().copied())
-            .collect();
-        let Some((prototype, wiring)) =
-            self.node_wiring(&physical, &placed, shown, body, forms.as_ref(), &watched)
-        else {
+        let watched: Vec<usize> = watched.iter().map(|&(local, _)| local).collect();
+        let Some((prototype, wiring)) = self.node_wiring(
+            &physical,
+            &placed,
+            shown,
+            body,
+            forms.as_ref(),
+            (&watched, &observed),
+        ) else {
             return;
         };
         whole.push_str(&wiring);
@@ -1480,7 +1479,7 @@ impl Emitter<'_> {
         wired: &str,
         body: &Body,
     ) -> Option<(String, String)> {
-        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), &[])
+        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), (&[], &[]))
     }
 
     /// Write the ordinary wiring function and the available result
@@ -1492,7 +1491,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         forms: Option<&ResultForms>,
-        watched: &[usize],
+        extra: (&[usize], &[usize]),
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
         let wired = format!("::hgraph::wire<{qualified}>");
@@ -1502,7 +1501,7 @@ impl Emitter<'_> {
             shown,
             body,
             (&wired, forms.map(|forms| (forms, ResultForm::Whole))),
-            watched,
+            extra,
         )?;
         if let Some(forms) = forms {
             for (form, ty) in [
@@ -1524,7 +1523,7 @@ impl Emitter<'_> {
                     shown,
                     body,
                     (&wired, Some((forms, form))),
-                    watched,
+                    extra,
                 )?;
                 declarations.push_str(&declaration);
                 definitions.push_str(&definition);
@@ -1542,7 +1541,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         (wired, form): (&str, Option<(&ResultForms, ResultForm)>),
-        watched: &[usize],
+        (watched, observed): (&[usize], &[usize]),
     ) -> Option<(String, String)> {
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
@@ -1619,6 +1618,23 @@ impl Emitter<'_> {
             if !split_params.is_empty() {
                 split_wired_arguments.push((None, port.clone()));
                 split_given.push(port);
+            }
+        }
+        // TIME-10, TYPE-16e.1: each list whose delta the node reads is given
+        // again to its observer, from the original `REF` port where the
+        // wrapper takes one.
+        for &local in observed {
+            let port = local_names.local(&body.locals, local);
+            wired_arguments.push((None, port.clone()));
+            given.push(port.clone());
+            if !split_params.is_empty() {
+                let split_port = if split_params.contains(&local) {
+                    names::temporary("ref", local)
+                } else {
+                    port
+                };
+                split_wired_arguments.push((None, split_port.clone()));
+                split_given.push(split_port);
             }
         }
         if let Some((_, form)) = form {

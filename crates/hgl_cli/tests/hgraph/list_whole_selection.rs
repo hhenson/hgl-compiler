@@ -18,7 +18,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// ask is invalid, the review's two stable-and-shared cases (a list whose
 /// withdrawing position changes producer; a whole switch with a quiet shared
 /// bid), a shrink that moves the last row and one that keeps the first (each
-/// recorded and read by `delta_value`), and a list captured into a branch.
+/// recorded and read by `delta_value`), a list captured into a branch by a
+/// temporal `if` (stable, and whole-switched under a node whose `ref` result
+/// follows a child), and a whole switch onto a shared row of a list of lists.
 const SOURCE: &str = r#"module probe.list_whole_selection
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
@@ -257,12 +259,68 @@ test captured_whole_switch_inside_a_branch {
     assert eval captured_switch([true, _], [false, true], [[7, 9]],
         [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
 }
-fn captured_kept(go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
+fn captured_kept(open: bool, go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
     let q: list<i64, 2> = [x, pick_bid(go, a, offer_until_zero(ask))]
-    return if true { report(q) } else { (false, false) }
+    return if open { report(q) } else { (false, false) }
 }
 test captured_stable_list_keeps_the_loss {
-    assert eval captured_kept([false, true], [7, 8], [6], [9, 0]) == [(false, false), (true, true)]
+    assert eval captured_kept([true, _], [false, true], [7, 8], [6], [9, 0]) == [(false, false), (true, true)]
+}
+
+fn pick_child(q: list<i64, 2>) -> ref i64 {
+    when modified(q) {
+        let gone: set<i64> = {1,}
+        if delta_value(q).removed == gone { return q[1] }
+        return q[0]
+    }
+}
+fn captured_child(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    let q = pick(sel, a, b)
+    return if go { pick_child(q) } else { 0 }
+}
+test captured_child_designation_survives_a_whole_switch {
+    assert eval captured_child([true, _], [false, true], [[7, 9]],
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [7, 8]
+}
+
+fn pick_rows(go: bool, ref a: list<list<i64, 2>, 2>, ref b: list<list<i64, 2>, 2>) -> ref list<list<i64, 2>, 2> {
+    when modified(go) {
+        if go { return b }
+        return a
+    }
+}
+fn row_report(q: list<list<i64, 2>, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let change = delta_value(q)
+        let row: dict<i64, i64> = {0: 8, 1: 9}
+        let none: set<i64> = []
+        return (change.updated[0].updated == row, change.removed == none)
+    }
+}
+fn shared_row(go: bool, row: list<i64, 2>, a: list<i64, 2>, b: list<i64, 2>) -> tuple<bool, bool> {
+    let left: list<list<i64, 2>, 2> = [row, a]
+    let right: list<list<i64, 2>, 2> = [row, b]
+    return row_report(pick_rows(go, left, right))
+}
+fn shared_row_rec(go: bool, row: list<i64, 2>, a: list<i64, 2>, b: list<i64, 2>) -> list<list<i64, 2>, 2> {
+    let left: list<list<i64, 2>, 2> = [row, a]
+    let right: list<list<i64, 2>, 2> = [row, b]
+    return pick_rows(go, left, right)
+}
+test a_whole_switch_samples_a_shared_nested_row {
+    assert eval shared_row([false, true], [[8, 9], _], [[1, 2]], [[3, 4]]) == [(true, true), (true, true)]
+}
+test a_whole_switch_samples_a_shared_nested_row_recording {
+    assert eval shared_row_rec([false, true], [[8, 9], _], [[1, 2]], [[3, 4]]) == [
+        delta<list<list<i64, 2>, 2>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 1, 1: 2}),
+        }),
+        delta<list<list<i64, 2>, 2>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
+            1: delta<list<i64, 2>>(updated: {0: 3, 1: 4}),
+        }),
+    ]
 }
 "#;
 
@@ -280,7 +338,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 29 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

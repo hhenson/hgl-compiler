@@ -358,6 +358,8 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
             whole.insert(index);
         }
     }
+    // TIME-10, TYPE-16e.1: a list whose delta is read is observed whole.
+    whole.extend(crate::nodes::observed_inputs(signature, body));
     for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
         if local < signature.parameters.len() {
             if how == Designated::Whole {

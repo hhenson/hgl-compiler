@@ -297,14 +297,18 @@ hgraph: partial
   on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
-  removed, as a first read, read by `delta_value` or recorded (TIME-10, TYPE-16e.1, END-3, #2169). Where it
-  does not, the list is the reader's own and every removal is kept: a stable list whose forwarding bid
-  switches as the ask withdraws, a list assembled from separate connections whose bid alone switches, and a
-  whole switch onto a held bid that is shared. An argument that reaches such a node is routed as a `REF` across
-  a switch or branch boundary, as a `ref` parameter's is (`references`). hgraph's per-position sampled flags
-  and links cannot tell these apart. A nonempty fixed list with no valid position is invalid and silent
-  (TIME-9), and a zero-length one has no position to remove. Left: a growing list is decided by hgraph's own
-  report at the list, and a read through a reader variant (`result` or `T?` inputs) keeps the plain delta.
+  removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,
+  END-3, #2169). That includes a whole switch onto a held bid or row that is shared with the old list, whose
+  link stays bound and publishes nothing. Where it does not tick, the list is the reader's own and every
+  removal is kept: a stable list whose forwarding bid switches as the ask withdraws, and a list assembled from
+  separate connections whose bid alone switches. An argument that reaches such a node is routed as a `REF`
+  across a switch or branch boundary, as a `ref` parameter's is (`references`); a node whose `ref` result
+  follows a child of that list takes the `REF` for its observer and the value route for the child. hgraph's
+  per-position sampled flags and links cannot tell these apart. A nonempty fixed list with no valid position
+  is invalid and silent (TIME-9), and a zero-length one has no position to remove. Left: a struct, tuple or
+  dictionary position of a fixed list taken whole reports its plain delta; a growing list is decided by
+  hgraph's own report at the list; and a read through a reader variant (`result` or `T?` inputs) keeps the
+  plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the
   selected entry's designation. The map's membership reader leaves the selected
   set's sample visible to ordinary readers (MAP-2, MAP-5, END-10, #2061).
