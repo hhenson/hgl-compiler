@@ -1746,6 +1746,83 @@ fn a_dictionary_trace_keeps_the_window_arrival_delta() {
     ));
 }
 
+/// TST-5, TST-16, TYPE-11, TYPE-16, CEVAL-4: a list, a fixed list and a
+/// tuple of windows name the arrival delta core's `record` stores in
+/// their eval, their written traces and each written cell (#2072).
+#[test]
+fn list_and_tuple_traces_keep_the_window_arrival_delta() {
+    let emitted = emit_with(
+        &[(
+            "demo.window_trace.hgl",
+            include_str!("fixtures/demo.window_trace.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    let samples = "::hglrt::list<::hgraph::Int>";
+    let fixed = format!("::std::array<{samples}, 2>");
+    let grown = format!("::hglrt::list<{samples}>");
+    let paired = format!("::std::tuple<{samples}, ::hgraph::Int>");
+    let pair_change =
+        "::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>";
+    for (held, change) in [
+        (
+            fixed.clone(),
+            format!("::hglrt::list_delta<{fixed}, ::hgraph::Int>"),
+        ),
+        (
+            grown.clone(),
+            format!("::hglrt::list_delta<{grown}, ::hgraph::Int>"),
+        ),
+        (paired.clone(), pair_change.to_string()),
+    ] {
+        let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
+        assert!(
+            contains(&format!("put_GlobalState_str_V<{items}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::evaluate<{held}, {change}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::Dense<{held}, {change}>")),
+            "{held}"
+        );
+        assert!(
+            contains(&format!("testing::Cell<{held}, {change}>")),
+            "{held}"
+        );
+    }
+    let paired_change = format!("{paired}, {pair_change}");
+    assert!(contains(&format!("testing::Timed<{paired_change}>")));
+    assert!(contains(
+        "counted_first_hgl(::hglrt::testing::publications(fixed_hgl))"
+    ));
+    assert!(contains(
+        "paired_first_hgl(::hglrt::testing::publications(tupled_hgl))"
+    ));
+    // TST-9, CEVAL-2: a written trace replays its arrivals to the input.
+    assert!(contains(&format!(
+        "testing::replay_items(::hglrt::testing::Dense<{fixed}, ::hglrt::list_delta<{fixed}, ::hgraph::Int>>"
+    )));
+    assert!(contains(&format!(
+        "testing::replay_items(::hglrt::testing::Timed<{paired_change}>"
+    )));
+    // TST-9, TIME-7: an empty list of windows written whole is a cell of
+    // the same delta.
+    assert!(contains(&format!(
+        "testing::Cell<{grown}, ::hglrt::list_delta<{grown}, ::hgraph::Int>>{{::hglrt::testing::Whole<{grown}>{{"
+    )));
+}
+
 /// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
 /// parameter has a default binds the default where the window is not
 /// valid, is given as the `list<V>` its read gives where it is all
@@ -2884,7 +2961,8 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
 /// of a node, a graph and a lifted call with their `.value` and `.error`
 /// (ERR-7), a write that stands before a failure (ERR-8), a `?` in a
 /// `when` (ERR-5), an error's context and its direct properties on a
-/// connection (ERR-4, FN-6).
+/// connection (ERR-4, FN-6), and a tag test of a result connection
+/// (ERR-3, FN-6).
 /// Everything is written, and each test can be run, against the runtime
 /// library `hgl` carries.
 #[test]
@@ -2921,6 +2999,32 @@ fn lifting_code_is_written() {
     assert!(unit.contains(
         "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
     ));
+    // ERR-3, FN-6: `is_ok` and `is_err` of a result connection are a
+    // read node of their own, whose eval tests the whole result's tag.
+    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).has_value());"));
+    assert!(unit.contains("out_.set((!(::hglrt::checked_value(input_)).has_value()));"));
+}
+
+/// ERR-3: a tag test of a connection grants no payload fact, so an
+/// unguarded `.value` of that connection is still rejected in a graph.
+#[test]
+fn a_tag_test_of_a_connection_proves_no_payload() {
+    let (sources, _, diagnostics) = read_program(
+        [(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn guarded(value: result<i64, error>) -> i64 {\n",
+                "    if is_ok(value) { value.value } else { 0 }\n",
+                "}\n",
+            ),
+        )]
+        .into_iter()
+        .chain(hgl_analyser::CORE_FILES),
+    );
+    let rendered = render::to_string(&sources, &diagnostics);
+    assert!(rendered.contains("result.required_variant"), "{rendered}");
 }
 
 /// A capture whose configuration holds an `f64` is written (ERR-7): every
@@ -7300,52 +7404,63 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
     );
 }
 
-/// UNIT-14, RUN-6, #1950: the bounds of an application's run read the
-/// `run_config` its store binds, by the name the store gives it, here
-/// another than the run's own since a comprehension in the injection
-/// binds `run_config` first.
+/// UNIT-14, RUN-1, RUN-6 (#1950, #2069): the entry argument and bounds
+/// read the same configuration even when a comprehension binds
+/// `run_config` first and the store disambiguates the injection.
 #[test]
-fn an_applications_bounds_read_the_run_config_its_store_binds() {
-    let emitted = emit_with(
-        &[(
-            "m.hgl",
-            concat!(
-                "application m\n",
-                "fn ticks() -> i64 {\n",
-                "    yield 1s: 1\n",
-                "}\n",
-                "inject run_config{length: [for run_config in 3..<5: run_config * 1s][0]}\n",
-                "eval ticks()\n",
-            ),
-        )],
-        &hgl_hgraph::runtime::provides,
-    );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let application = &emitted.output.applications[0];
-    assert!(application.blocked.is_none(), "{:?}", application.blocked);
-    let unit = emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .expect("the application's module unit");
-    let text = &unit.text;
-    let declared = text
-        .lines()
-        .find_map(|line| {
-            let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
-            rest.split_once(' ').map(|(name, _)| name.to_string())
-        })
-        .expect("the store's run_config");
-    let bounds = text
-        .lines()
-        .find(|line| line.contains("bounds_ ="))
-        .expect("the run's bounds");
-    for field in ["start", "end", "length"] {
-        assert!(
-            bounds.contains(&format!(".{field} = {declared}.{field}()")),
-            "{bounds}\n{text}"
+fn an_applications_arguments_and_bounds_read_the_run_config_its_store_binds() {
+    // EXPR-2: the first case is wired inline. The second is
+    // held before wiring because the block runs a statement.
+    for (argument, read) in [
+        (
+            "run_config.length",
+            "ticks_hgl(wiring_, (run_config_hgl).length())",
+        ),
+        (
+            "{ let length = run_config.length\n length }",
+            "length_hgl = (run_config_hgl).length();",
+        ),
+    ] {
+        let source = format!(
+            "application m\n\
+             fn ticks(const len: duration?) -> i64 {{ yield 1s: 1 }}\n\
+             inject run_config{{length: [for run_config in 3..<5: run_config * 1s][0]}}\n\
+             eval ticks(len: {argument})\n"
         );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        let application = &emitted.output.applications[0];
+        assert!(application.blocked.is_none(), "{:?}", application.blocked);
+        let unit = emitted
+            .output
+            .files
+            .iter()
+            .find(|file| file.path == "modules/mod-m.cpp")
+            .expect("the application's module unit");
+        let text = &unit.text;
+        let declared = text
+            .lines()
+            .find_map(|line| {
+                let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
+                rest.split_once(' ').map(|(name, _)| name.to_string())
+            })
+            .expect("the store's run_config");
+        let (before, _) = text.split_once(read).unwrap_or_else(|| panic!("{text}"));
+        assert_ne!(declared, "run_config_hgl");
+        assert!(
+            before.contains(&format!("const auto& run_config_hgl = {declared};")),
+            "{text}"
+        );
+        let bounds = text
+            .lines()
+            .find(|line| line.contains("bounds_ ="))
+            .expect("the run's bounds");
+        for field in ["start", "end", "length"] {
+            assert!(
+                bounds.contains(&format!(".{field} = {declared}.{field}()")),
+                "{bounds}\n{text}"
+            );
+        }
     }
 }
 

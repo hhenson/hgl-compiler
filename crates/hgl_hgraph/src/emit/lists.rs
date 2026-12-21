@@ -603,16 +603,18 @@ impl Family for Lists {
         let Some(written) = emitter.written_type(ty, value.at) else {
             return Some("0".to_string());
         };
+        // TST-5, TYPE-11: the cell's delta is the trace's (`trace_types`).
+        let types = emitter.held_and_delta(ty, written.clone(), value.at)?;
         let cell = emitter.expression(scope, value);
         let library = super::names::testing("");
         let library = library.trim_end_matches("::");
         if !publication.is_delta() {
             Some(format!(
-                "{library}::Cell<{written}>{{{library}::Whole<{written}>{{{cell}}}}}"
+                "{library}::Cell<{types}>{{{library}::Whole<{written}>{{{cell}}}}}"
             ))
         } else {
             Some(format!(
-                "{library}::Cell<{written}>{{::std::in_place_index<0>, {cell}}}"
+                "{library}::Cell<{types}>{{::std::in_place_index<0>, {cell}}}"
             ))
         }
     }
