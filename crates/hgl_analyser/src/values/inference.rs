@@ -19,7 +19,7 @@ use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, may_supply, open_callback_inputs,
-    open_pack, pack_places, reopen, without_partial_packs,
+    open_pack, partial_packs, reopen, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
@@ -2098,8 +2098,7 @@ impl<'a> Typer<'a> {
         for index in undecided {
             found[index] = None;
         }
-        let places = pack_places(&type_packs);
-        let pack_types = PackTypes::new(generics, &places);
+        let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.
         let unresolved = Argument::Type(Type::Unknown);
         let map: Vec<_> = generics
@@ -2398,16 +2397,9 @@ impl<'a> Typer<'a> {
                 {
                     missing_pack_context.push(parameter);
                 }
-                if let Some(facts) = facts
-                    && !whole(&argument.value.ty)
-                    && self.results.diagnostics.len() == reported
-                {
-                    self.retain_read(super::Read::Contextual, node.at(), node.view());
-                    contextual.push(hir::ContextualArgument {
-                        position,
-                        at: node.at(),
-                        facts,
-                    });
+                if self.results.diagnostics.len() == reported {
+                    let read = (position, &argument.value);
+                    contextual.extend(self.keep_contextual(node, (pattern, generics), read, facts));
                 }
                 argument
             })
@@ -2631,6 +2623,32 @@ pub(super) fn infer_complete(
         if slot.is_none() && !matches!(&binding, Some(Argument::Type(ty)) if !whole(ty)) {
             *slot = binding;
         }
+    }
+}
+
+impl Typer<'_> {
+    /// EXPR-9, GEN-2b: keeps the argument `node`, read as `value`, for its
+    /// graph instance to read again, where `facts` says that it waits for its
+    /// place and it still lacks a type or can never decide a pack.
+    fn keep_contextual(
+        &mut self,
+        node: &SourceUse,
+        (pattern, generics): (&Type, &[GenericParameter]),
+        (position, value): (usize, &Expr),
+        facts: Option<Vec<hir::ArgumentFact>>,
+    ) -> Option<hir::ContextualArgument> {
+        let facts = facts?;
+        let partial = partial_packs(node, pattern, generics);
+        if whole(&value.ty) && partial.is_empty() {
+            return None;
+        }
+        self.retain_read(super::Read::Contextual, node.at(), node.view());
+        Some(hir::ContextualArgument {
+            position,
+            at: node.at(),
+            facts,
+            partial,
+        })
     }
 }
 

@@ -1468,8 +1468,8 @@ fn written_entries(node: &SourceUse) -> Vec<SourceUse> {
 
 /// GEN-2b, item 4: true where `node`, given to a place of type `pattern`,
 /// leaves a type of the pack at `at` unknown whatever the graph settles, so
-/// that it can never decide that pack. A pack named in two parts of the
-/// pattern may take from one what the other lacks, and is not judged here.
+/// that it can never decide that pack. Where two parts of the pattern name
+/// it, neither takes from the other what it lacks: each has to lack a type.
 fn never_supplies(
     node: &SourceUse,
     pattern: &Type,
@@ -1494,19 +1494,19 @@ fn never_supplies(
             Type::List { element, .. } | Type::Set(element),
             Some(Aggregate::Sequence | Aggregate::Braces),
         ) => !entries.is_empty() && entries.iter().all(|entry| supplies_nothing(entry, element)),
-        // EXPR-9: the entries of a dictionary are pairs, and one side of
-        // them names the pack.
+        // EXPR-9: the entries of a dictionary are pairs, and each side that
+        // names the pack stands alone.
         (Type::Dict { key, value }, Some(_)) => {
             let sides = [&**key, &**value];
             let mut naming = (0..2).filter(|side| mentions(sides[*side], &[at]));
-            let (Some(side), None) = (naming.next(), naming.next()) else {
-                return false;
-            };
             !entries.is_empty()
-                && entries.iter().all(|entry| {
-                    written_entries(entry)
-                        .get(side)
-                        .is_some_and(|part| supplies_nothing(part, sides[side]))
+                && mentions(pattern, &[at])
+                && naming.all(|side| {
+                    entries.iter().all(|entry| {
+                        written_entries(entry)
+                            .get(side)
+                            .is_some_and(|part| supplies_nothing(part, sides[side]))
+                    })
                 })
         }
         // ERR-2: the form written gives the types of one side alone.
@@ -1519,18 +1519,30 @@ fn never_supplies(
                 })
         }
         (Type::Tuple(types), Some(Aggregate::Product)) => {
-            let mut naming = types
+            let spread = types
                 .iter()
-                .enumerate()
-                .filter(|(_, ty)| mentions(ty, &[at]));
-            let (Some((index, ty)), None) = (naming.next(), naming.next()) else {
+                .position(|ty| expanded_pack(ty, generics).is_some());
+            let given = match spread {
+                Some(index) => expansion(types, index, entries.len(), generics),
+                None => (types.len() == entries.len()).then_some(0..0),
+            };
+            let Some(given) = given else {
                 return false;
             };
-            if expanded_pack(ty, generics).is_none() {
-                return types.len() == entries.len() && supplies_nothing(&entries[index], ty);
-            }
-            expansion(types, index, entries.len(), generics)
-                .is_some_and(|given| entries[given].iter().any(lacks_type))
+            mentions(pattern, &[at])
+                && types
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, ty)| mentions(ty, &[at]))
+                    .all(|(index, ty)| match spread {
+                        Some(spread) if index == spread => {
+                            entries[given.clone()].iter().any(lacks_type)
+                        }
+                        Some(spread) if index > spread => {
+                            supplies_nothing(&entries[given.end + index - spread - 1], ty)
+                        }
+                        _ => supplies_nothing(&entries[index], ty),
+                    })
         }
         _ => false,
     }
@@ -1546,6 +1558,97 @@ pub(super) fn may_supply(
 ) -> bool {
     mentions(pattern, &[generic.at])
         && !(is_pack(generic) && never_supplies(node, pattern, generics, generic.at))
+}
+
+/// GEN-2b, item 4: the packs `pattern` names that `node` never decides.
+pub(super) fn partial_packs(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+) -> Vec<usize> {
+    let never = |generic: &GenericParameter| {
+        is_pack(generic)
+            && mentions(pattern, &[generic.at])
+            && never_supplies(node, pattern, generics, generic.at)
+    };
+    (0..generics.len())
+        .filter(|&index| never(&generics[index]))
+        .collect()
+}
+
+/// GEN-2b, item 4: `actual`, read against `pattern`, without what it says of
+/// the `packs` it does not decide. A part another argument gave a type would
+/// otherwise make its tuple look whole. The other parts are kept.
+pub(super) fn without_packs(
+    pattern: &Type,
+    actual: Type,
+    generics: &[GenericParameter],
+    packs: &[usize],
+) -> Type {
+    if packs.is_empty() {
+        return actual;
+    }
+    let within = |pattern: &Type, actual: Type| without_packs(pattern, actual, generics, packs);
+    let boxed = |pattern: &Type, actual: Box<Type>| Box::new(within(pattern, *actual));
+    match (pattern, actual) {
+        (Type::Nullable(inner), Type::Nullable(actual)) => Type::Nullable(boxed(inner, actual)),
+        (Type::Nullable(inner), actual) => within(inner, actual),
+        (Type::Set(inner), Type::Set(actual)) => Type::Set(boxed(inner, actual)),
+        (Type::List { element, .. }, Type::List { element: own, size }) => Type::List {
+            element: boxed(element, own),
+            size,
+        },
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: own_key,
+                value: own_value,
+            },
+        ) => Type::Dict {
+            key: boxed(key, own_key),
+            value: boxed(value, own_value),
+        },
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: own_value,
+                error: own_error,
+            },
+        ) => Type::Result {
+            value: boxed(value, own_value),
+            error: boxed(error, own_error),
+        },
+        (Type::Tuple(types), Type::Tuple(own)) => {
+            let count = own.len();
+            let spread = types
+                .iter()
+                .position(|ty| expanded_pack(ty, generics).is_some());
+            let taken = match spread {
+                Some(index) => expansion(types, index, count, generics),
+                None => (types.len() == count).then_some(count..count),
+            };
+            let Some(taken) = taken else {
+                return Type::Unknown;
+            };
+            let part = |(position, own): (usize, Type)| {
+                if taken.contains(&position) {
+                    let pack = spread.and_then(|index| expanded_pack(&types[index], generics));
+                    return match pack {
+                        Some(pack) if packs.contains(&pack) => Type::Unknown,
+                        _ => own,
+                    };
+                }
+                let index = if position < taken.start {
+                    position
+                } else {
+                    types.len() - (count - position)
+                };
+                within(&types[index], own)
+            };
+            Type::Tuple(own.into_iter().enumerate().map(part).collect())
+        }
+        (_, actual) => actual,
+    }
 }
 
 /// GEN-10: the entries, of `count`, that the expansion at `index` of a
@@ -1645,6 +1748,19 @@ fn uncaptured_packs(
                 .evidence
                 .iter()
                 .any(|(pattern, actual)| names(pattern, at) && !whole(actual))
+                // ERR-2: an `ok` or an `err` is not read before its place
+                // is known, so it leaves no evidence but how it is written.
+                || given.assigned.iter().any(|entry| {
+                    entry.slot.is_some_and(|slot| {
+                        entry.value.ungrouped().view().tagged_payload().is_some()
+                            && never_supplies(
+                                &entry.value,
+                                given.patterns[slot],
+                                given.generics,
+                                at,
+                            )
+                    })
+                })
         })
         .filter(|&(index, at)| {
             given.assigned.iter().filter_map(|entry| entry.slot).all(|slot| {
@@ -1830,6 +1946,24 @@ impl Typer<'_> {
             (ExprKind::Sequence(entries), Type::List { element, size }) if matches!(&value.ty, Type::List { size: own, .. } if own == size) => {
                 for entry in entries {
                     fit(entry, element);
+                }
+            }
+            (ExprKind::Sequence(entries), Type::Set(element))
+                if matches!(&value.ty, Type::Set(_)) =>
+            {
+                for entry in entries {
+                    fit(entry, element);
+                }
+            }
+            (ExprKind::Pairs(entries), Type::Dict { key, value: item })
+                if matches!(&value.ty, Type::Dict { .. }) =>
+            {
+                for (own_key, own_item) in entries {
+                    if places_null(own_item, item) {
+                        return None;
+                    }
+                    fit(own_key, key);
+                    fit(own_item, item);
                 }
             }
             // CTRL-10, EXPR-5: the place of a block is its last value's.
@@ -2102,14 +2236,20 @@ impl Typer<'_> {
                 value: Some(tail), ..
             } => part(tail),
             ExprKind::Tuple(entries) => Type::Tuple(entries.iter().map(part).collect()),
-            ExprKind::Construct { arguments, .. } => self
-                .infer_fields_with(value.ty.clone(), arguments, |field| {
-                    Some(if offers_input(field) {
-                        part(field)
-                    } else {
-                        Type::Unknown
-                    })
-                })
+            ExprKind::Construct {
+                arguments, pending, ..
+            } => self
+                .infer_fields_with(
+                    value.ty.clone(),
+                    (arguments, &pending.contextual),
+                    |field| {
+                        Some(if offers_input(field) {
+                            part(field)
+                        } else {
+                            Type::Unknown
+                        })
+                    },
+                )
                 .unwrap_or_else(|| value.ty.clone()),
             ExprKind::Sequence(entries) => {
                 let element = Box::new(self.contextual_element(entries.iter()));
@@ -2176,15 +2316,17 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
             return;
         }
         waiting = match &part.kind {
-            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Block { .. } => {
-                aggregates && contextual_type_is_pending(typer, part)
-            }
+            ExprKind::Tuple(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Block { .. } => aggregates && contextual_type_is_pending(typer, part),
             ExprKind::Construct {
                 arguments,
                 infer_types: true,
+                pending,
                 ..
             } => typer
-                .infer_settled_fields(part.ty.clone(), arguments)
+                .infer_settled_fields(part.ty.clone(), (arguments, &pending.contextual))
                 .is_some_and(|ty| fill_type(&mut part.ty.clone(), ty)),
             // CTRL-10: an `if` takes its type from its branches, and a
             // branch with no type of its own gives it none.
@@ -2203,7 +2345,6 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
             ExprKind::Literal(Value::Null)
             | ExprKind::Unread
             | ExprKind::StaticCallable(_)
-            | ExprKind::Pairs(_)
             | ExprKind::Construct { .. }
             | ExprKind::Tagged { .. } => false,
             _ => true,
@@ -2231,19 +2372,6 @@ pub(super) fn offers_input(value: &Expr) -> bool {
         ExprKind::Tagged { payload, .. } => offers_input(payload),
         _ => true,
     }
-}
-
-/// GEN-2, GEN-12: what each pack gives a sibling argument as its place. A
-/// type with a part still to settle gives none, as an ordinary parameter
-/// does: a value read against `list<_>` would keep it for its own type.
-pub(super) fn pack_places(packs: &[TypePackArgument]) -> Vec<TypePackArgument> {
-    let mut places = packs.to_vec();
-    for ty in places.iter_mut().flat_map(|pack| &mut pack.types) {
-        if !whole(ty) {
-            *ty = Type::Unknown;
-        }
-    }
-    places
 }
 
 /// True when a branch of `value` is a written `null` (CTRL-10, CTRL-13).

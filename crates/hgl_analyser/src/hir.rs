@@ -1437,6 +1437,10 @@ pub struct ContextualArgument {
     pub at: Location,
     /// The local proofs in scope at this read (ERR-3, ERR-12, TIME-4).
     pub facts: Vec<ArgumentFact>,
+    /// The callee's type packs, by parameter, that it leaves a type of
+    /// unknown whatever the graph settles, so that it decides none of them
+    /// even where another argument gave that part a type (GEN-2b.4).
+    pub partial: Vec<usize>,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be

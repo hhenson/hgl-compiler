@@ -755,6 +755,10 @@ fn partial_pack_reports_where_it_is_declared() {
     let set = "const fn f<...Ps>(a: set<tuple<...Ps>>) -> bool => true";
     let dict = "const fn f<...Ps>(a: dict<i64, tuple<...Ps>>) -> bool => true";
     let keys = "const fn f<...Ps>(a: dict<tuple<...Ps>, i64>) -> bool => true";
+    let sides = "const fn f<...Ps>(a: dict<tuple<...Ps>, tuple<...Ps>>) -> bool => true";
+    let fields = "struct S<...Ps> { a: dict<tuple<...Ps>, tuple<...Ps>> }";
+    let sided = constructed("a: {(chosen, null): (chosen, null)}");
+    let parts = "const fn f<...Ps>(a: tuple<tuple<...Ps>, i64, tuple<...Ps>>) -> bool => true";
     let list_and_tuple =
         "const fn f<...Ps>(a: list<tuple<...Ps>>, b: tuple<...Ps>) -> bool => true";
     let item = "struct Item<A> { first: A\n note: str? }\nconst fn f<...Ps>(a: tuple<...Ps>) -> bool => true";
@@ -795,6 +799,15 @@ fn partial_pack_reports_where_it_is_declared() {
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
         (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
+        (sides, "f({(chosen, null): (chosen, null)})", &[NULL, NULL]),
+        (fields, &sided, &[NULL, NULL]),
+        (sides, "f({(chosen, null): (chosen, 1)})", &[]),
+        (
+            parts,
+            "f(((chosen, null), 1, (chosen, [])))",
+            &[NULL, EMPTY],
+        ),
+        (parts, "f(((chosen, null), 1, (chosen, 1)))", &[]),
     ] {
         let checked = uninstantiated(declaration, call);
         let found: Vec<_> = checked
@@ -850,25 +863,112 @@ fn partial_pack_reads_a_field_as_an_argument() {
     check_both_codes(TWO_FIELDS, &[("1", &constructed(kept), &[])]);
 }
 
-/// GEN-2, GEN-12, EXPR-5: a tuple beside one with a part still to settle
-/// keeps its own types until the pack has them, and is then held to it.
+/// GEN-2, GEN-12, EXPR-5, EXPR-9: a tuple with a part still to settle gives
+/// a later one the places it knows, and once settled the later one is held to
+/// it, a set and a dictionary as a list is.
 #[test]
-fn a_waiting_part_gives_later_arguments_no_place() {
-    for (first, second) in [
-        ("[chosen]", "chosen"),
-        ("(1, chosen)", "chosen"),
-        ("{1: chosen}", "chosen"),
-        ("[chosen]", "(chosen, 1)"),
+fn a_waiting_part_is_a_place_for_later_arguments() {
+    let declared = "const fn id<V>(value: V) -> V => value\n";
+    for (first, second, codes) in [
+        ("[chosen]", "chosen", &[MISMATCH][..]),
+        ("(1, chosen)", "chosen", &[MISMATCH]),
+        ("{1: chosen}", "chosen", &[MISMATCH]),
+        ("[chosen]", "(chosen, 1)", &[MISMATCH]),
+        ("{1: chosen}", "null", &[MISMATCH]),
+        ("{chosen: 1}", "null", &[MISMATCH]),
+        ("{chosen,}", "null", &[MISMATCH]),
+        ("({chosen,}, 1)", "null", &[MISMATCH]),
+        ("{chosen,}", "{1: chosen}", &[MISMATCH]),
+        ("{1: chosen}", "[1: chosen]", &[]),
+        ("{1: chosen}", "[1: 1]", &[]),
+        ("{chosen,}", "[chosen]", &[]),
+        ("{chosen,}", "[1]", &[]),
+        ("{1: chosen}", "[]", &[]),
+        ("(chosen, 1.5)", "(1, id(1))", &[]),
+        ("{1: (chosen, 1.5)}", "{1: (1, id(1))}", &[]),
     ] {
-        let call = format!("f((1, {first}), (chosen, {second}))");
-        let fields = format!("a: (1, {first}), b: (chosen, {second})");
-        check_both_codes(TWO_TUPLES, &[("1", &call, &[MISMATCH])]);
-        check_both_codes(TWO_FIELDS, &[("1", &constructed(&fields), &[MISMATCH])]);
-        let call = format!("f((1, {first}), (chosen, {first}))");
-        check_both_codes(TWO_TUPLES, &[("1", &call, &[])]);
+        let call = format!("f((1, {first}), (1, {second}))");
+        let fields = constructed(&format!("a: (1, {first}), b: (1, {second})"));
+        check_both_codes(&format!("{declared}{TWO_TUPLES}"), &[("1", &call, codes)]);
+        check_both_codes(&format!("{declared}{TWO_FIELDS}"), &[("1", &fields, codes)]);
     }
-    let types = ["i64", "list<i64>"];
-    check_pack_types(TWO_TUPLES, "1", "f((1, [chosen]), (chosen, []))", &types);
+    for (entry, ty) in [
+        ("[chosen]", "list<i64>"),
+        ("{chosen,}", "set<i64>"),
+        ("{1: chosen}", "dict<i64, i64>"),
+        ("{ {chosen: 1} }", "dict<i64, i64>"),
+    ] {
+        check_pack_types(ONE_TUPLE, "1", &format!("f((1, {entry}))"), &["i64", ty]);
+    }
+}
+
+/// GEN-2b (item 4), EXPR-9: a part that a later tuple gave a type does not
+/// make a partial tuple whole, and the entries of a set or a dictionary are
+/// fitted to the pack one by one, as those of a list are.
+#[test]
+fn a_partial_tuple_decides_nothing_once_the_graph_settles() {
+    for (chosen, first, second, codes) in [
+        ("1.5", "(1, [])", "(chosen, [1])", &[][..]),
+        ("1.5", "(1, [])", "({ chosen }, [1])", &[]),
+        ("1.5", "(1, .buy)", "(chosen, Side.buy)", &[]),
+        ("1", "([1: 1], [])", "(if true { {1: chosen} }, {1,})", &[]),
+        ("1.5", "(\"x\", [])", "(chosen, [1])", &[MISMATCH]),
+        ("1.5", "({1: chosen}, 1)", "({1: 1}, 1)", &[]),
+        ("1.5", "({1: [chosen]}, 1)", "([1: [1]], 1)", &[]),
+        ("({1: 1.5}, 1)", "chosen", "({1: 1}, 1)", &[]),
+        ("({1: 1}, 1)", "chosen", "({1: if true { 1 }}, 1)", &[]),
+        (
+            "({1: 1}, 1)",
+            "chosen",
+            "({1: if true { null } else { 1 }}, 1)",
+            &[MISMATCH],
+        ),
+    ] {
+        let function = format!("enum Side {{ buy, sell }}\n{TWO_TUPLES}");
+        let call = format!("f({first}, {second})");
+        let fields = constructed(&format!("a: {first}, b: {second}"));
+        check_both_codes(&function, &[(chosen, &call, codes)]);
+        check_both_codes(TWO_FIELDS, &[(chosen, &fields, codes)]);
+    }
+}
+
+/// GEN-3: so a collection that settles late is held to the `requires`.
+#[test]
+fn a_settled_collection_is_held_to_the_requirement() {
+    let required = "const fn f<...Ps>(a: tuple<...Ps>) -> bool requires each T in types(Ps) { T == str } => true";
+    for entry in [
+        "{1: chosen}",
+        "{chosen,}",
+        "[{chosen,}]",
+        "if true { {1: chosen} }",
+    ] {
+        let call = format!("f((1, {entry}))");
+        check_both_codes(required, &[("1", &call, &["constraint/requires.unmet"])]);
+    }
+}
+
+/// GEN-2b (item 4), ERR-2, TYPE-14: a payload of `ok` or `err` that lacks a
+/// type decides no pack, and says so where nothing else does.
+#[test]
+fn partial_pack_reports_the_payload_of_a_result() {
+    let success = "struct S<...Ps> { a: result<tuple<...Ps>, error> }";
+    let failure = "struct S<...Ps> { a: result<i64, tuple<...Ps>> }";
+    let beside = "struct S<...Ps> { a: result<tuple<...Ps>, error>\n b: tuple<...Ps> }";
+    for (declaration, fields, codes) in [
+        (success, "a: ok((1, null))", &[NULL][..]),
+        (success, "a: ok((chosen, null))", &[NULL]),
+        (success, "a: ok((1, []))", &[EMPTY]),
+        (success, "a: ok((chosen, 1))", &[]),
+        (failure, "a: err((1, null))", &[NULL]),
+        (beside, "a: ok((1, [])), b: (1, [2])", &[]),
+        (beside, "a: ok((1, null)), b: (1, 2)", &[MISMATCH]),
+    ] {
+        check_both_codes(declaration, &[("1", &constructed(fields), codes)]);
+    }
+    check_both_codes(
+        "const fn f<...Ps>(a: result<tuple<...Ps>, error>) -> bool => true",
+        &[("1", "f(ok((1, null)))", &[NULL])],
+    );
 }
 
 /// GEN-2b (item 4), GEN-10c: the first tuple that will be whole decides

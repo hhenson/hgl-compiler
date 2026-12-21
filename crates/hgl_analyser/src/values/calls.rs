@@ -31,7 +31,7 @@ use super::lifting::{fill_type, join_categories, preferred_call_role};
 use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
-use super::shared_packs::{is_pack, offers_input, waiting_for_input};
+use super::shared_packs::{is_pack, offers_input, waiting_for_input, without_packs};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -2487,7 +2487,8 @@ impl<'a> Typer<'a> {
             .map(|(position, argument)| {
                 let replay = contextual
                     .binary_search_by_key(&position, |source| source.position)
-                    .is_ok();
+                    .ok()
+                    .map(|index| &contextual[index]);
                 Some((argument.parameter?, &argument.value, replay))
             })
             .collect::<Option<Vec<_>>>()
@@ -3061,7 +3062,7 @@ impl<'a> Typer<'a> {
     fn settle_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<(usize, &Expr, bool)>,
+        supplied: Vec<Supplied<'_>>,
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
@@ -3167,18 +3168,20 @@ impl<'a> Typer<'a> {
     fn infer_settled_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<(usize, &Expr, bool)>,
+        supplied: Vec<Supplied<'_>>,
         listed: bool,
         found: &mut [Option<Argument>],
     ) -> bool {
         let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
         let mut evidence = Vec::new();
         let mut inputs = Vec::new();
+        let mut partial: Vec<&[usize]> = Vec::new();
         for (slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
-            if replay {
+            if let Some(source) = replay {
+                let from = inputs.len();
                 if waiting_for_input(self, value) {
                     return false;
                 }
@@ -3189,14 +3192,16 @@ impl<'a> Typer<'a> {
                     value,
                     &mut inputs,
                 );
+                partial.extend(inputs[from..].iter().map(|_| source.partial.as_slice()));
             } else {
                 if self.category(value) == ValueCategory::Unsettled || !whole(&value.ty) {
                     return false;
                 }
                 inputs.push((parameter.ty.clone(), value));
+                partial.push(&[]);
             }
         }
-        for (pattern, value) in inputs {
+        for ((pattern, value), partial) in inputs.into_iter().zip(partial) {
             let widenable = bare_parameter(&pattern, &signature.generics).filter(|&index| {
                 inferred_here[index]
                     && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
@@ -3217,6 +3222,7 @@ impl<'a> Typer<'a> {
             } else {
                 self.contextual_input_type(value)
             };
+            let actual = without_packs(&pattern, actual, &signature.generics, partial);
             let actual = self.inference_input(&pattern, &actual, &signature.generics, found, None);
             // GEN-2: a later abstract parent can widen a bare
             // parameter inferred from an earlier argument.
@@ -3562,6 +3568,10 @@ fn ready_values(
         })
         .collect()
 }
+
+/// An argument whose type has settled: its parameter, its value, and how it
+/// was kept where it is to be read again.
+type Supplied<'a> = (usize, &'a Expr, Option<&'a hir::ContextualArgument>);
 
 /// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
 /// of its original place even after its children settle. Follow the

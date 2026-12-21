@@ -1058,7 +1058,7 @@ pub(super) fn record_with(
                     if let Some(ty) =
                         settled_type(program, locals, &capture_types, value, typer.as_deref_mut())
                     {
-                        settling |= fill_type(&mut value.ty, ty);
+                        settling |= settle_type(value, ty);
                     }
                     return;
                 }
@@ -1280,6 +1280,25 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
     }
 }
 
+/// Gives `value` the type its settled parts have. One read where only a
+/// part of its place was known (GEN-2), as beside a tuple whose `list<_>`
+/// had yet to settle, can be of another type: it then has its own, which
+/// the settled place judges (EXPR-5).
+fn settle_type(value: &mut Expr, inferred: Type) -> bool {
+    if whole(&value.ty) {
+        return false;
+    }
+    let own = whole(&inferred).then(|| inferred.clone());
+    let changed = fill_type(&mut value.ty, inferred);
+    if let Some(own) = own
+        && !whole(&value.ty)
+    {
+        value.ty = own;
+        return true;
+    }
+    changed
+}
+
 /// True when a contextual operand's children have more type information
 /// than its stored type. Settlement visits the outer call before these
 /// children, so its replay must wait for the next type update.
@@ -1290,7 +1309,7 @@ pub(super) fn contextual_type_is_pending(typer: &Typer<'_>, value: &Expr) -> boo
     let Some(inferred) = contextual_type(value, Some(typer)) else {
         return false;
     };
-    fill_type(&mut value.ty.clone(), inferred)
+    whole(&inferred) || fill_type(&mut value.ty.clone(), inferred)
 }
 
 fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
@@ -1302,28 +1321,77 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
         ExprKind::Tuple(entries) => {
             Type::Tuple(entries.iter().map(|entry| entry.ty.clone()).collect())
         }
-        ExprKind::Sequence(entries) => {
-            let Type::List { element, size } = &value.ty else {
+        ExprKind::Sequence(entries) => match &value.ty {
+            Type::List { element, size } => Type::List {
+                element: Box::new(contextual_part(&mut entries.iter(), element, typer)?),
+                size: size.clone(),
+            },
+            Type::Set(element) => Type::Set(Box::new(contextual_part(
+                &mut entries.iter(),
+                element,
+                typer,
+            )?)),
+            _ => return None,
+        },
+        // EXPR-9: the keys and the values of a dictionary settle apart.
+        ExprKind::Pairs(entries) => {
+            let Type::Dict { key, value } = &value.ty else {
                 return None;
             };
-            let typed: Vec<&Type> = entries
-                .iter()
-                .filter(|entry| {
-                    let tail = block_tail(entry);
-                    !matches!(tail.kind, ExprKind::Literal(Value::Null))
-                        && !typer.is_some_and(|typer| contextual_member(typer, tail).is_some())
-                })
-                .map(|entry| &entry.ty)
-                .collect();
-            let inferred = settled_element(&typed, matches!(**element, Type::Nullable(_)))?;
-            Type::List {
-                element: Box::new(inferred),
-                size: size.clone(),
+            let keys = contextual_part(&mut entries.iter().map(|(key, _)| key), key, typer);
+            let values = contextual_part(&mut entries.iter().map(|(_, value)| value), value, typer);
+            if keys.is_none() && values.is_none() {
+                return None;
+            }
+            Type::Dict {
+                key: Box::new(keys.unwrap_or(Type::Unknown)),
+                value: Box::new(values.unwrap_or(Type::Unknown)),
             }
         }
         _ => return None,
     };
     Some(inferred)
+}
+
+/// EXPR-9: the type the `entries` of a collection give a part of it, which
+/// is `known` so far. A `null` and an unread `.member` take it instead.
+fn contextual_part(
+    entries: &mut dyn Iterator<Item = &Expr>,
+    known: &Type,
+    typer: Option<&Typer<'_>>,
+) -> Option<Type> {
+    let typed: Vec<&Type> = entries
+        .filter(|entry| {
+            let tail = block_tail(entry);
+            !matches!(tail.kind, ExprKind::Literal(Value::Null))
+                && !typer.is_some_and(|typer| contextual_member(typer, tail).is_some())
+        })
+        .map(|entry| &entry.ty)
+        .collect();
+    settled_element(&typed, matches!(known, Type::Nullable(_)))
+}
+
+/// Gives each `null` and unread `.member` among `entries` the `element` type
+/// the others settled (EXPR-9, TYPE-7, TYPE-14).
+fn resolve_entries(
+    entries: &mut dyn Iterator<Item = &mut Expr>,
+    element: &Type,
+    mut typer: Option<&mut Typer<'_>>,
+) {
+    for entry in entries {
+        let tail = block_tail(entry);
+        if matches!(tail.kind, ExprKind::Literal(Value::Null))
+            && matches!(element, Type::Nullable(_))
+        {
+            // EXPR-9 and TYPE-14: a null takes the list's
+            // inferred nullable element type through its blocks.
+            resolve_contextual_tail(entry, (ExprKind::Literal(Value::Null), element.clone()));
+        } else if let Some(typer) = typer.as_deref_mut()
+            && let Some(node) = contextual_member(typer, tail)
+        {
+            resolve_contextual_tail(entry, typer.implied_member(node.view(), Some(element)));
+        }
+    }
 }
 
 /// EXPR-9: join a collection's informative entries only when all
@@ -1415,32 +1483,23 @@ fn settled_type(
             category(program, locals, condition),
             category(program, locals, then),
         ),
-        ExprKind::Sequence(_) => {
+        ExprKind::Sequence(_) | ExprKind::Pairs(_) => {
             let mut typer = typer;
             let inferred = contextual_type(value, typer.as_deref())?;
-            if let (Type::List { element, .. }, ExprKind::Sequence(entries)) =
-                (&inferred, &mut value.kind)
-            {
-                for entry in entries {
-                    let tail = block_tail(entry);
-                    if matches!(tail.kind, ExprKind::Literal(Value::Null))
-                        && matches!(**element, Type::Nullable(_))
-                    {
-                        // EXPR-9 and TYPE-14: a null takes the list's
-                        // inferred nullable element type through its blocks.
-                        resolve_contextual_tail(
-                            entry,
-                            (ExprKind::Literal(Value::Null), (**element).clone()),
-                        );
-                    } else if let Some(typer) = typer.as_deref_mut()
-                        && let Some(node) = contextual_member(typer, tail)
-                    {
-                        resolve_contextual_tail(
-                            entry,
-                            typer.implied_member(node.view(), Some(element)),
-                        );
+            match (&inferred, &mut value.kind) {
+                (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+                    resolve_entries(&mut entries.iter_mut(), element, typer);
+                }
+                (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+                    let (keys, values): (Vec<_>, Vec<_>) =
+                        entries.iter_mut().map(|(key, value)| (key, value)).unzip();
+                    for (part, ty) in [(keys, key), (values, value)] {
+                        if **ty != Type::Unknown {
+                            resolve_entries(&mut part.into_iter(), ty, typer.as_deref_mut());
+                        }
                     }
                 }
+                _ => {}
             }
             inferred
         }
@@ -1487,8 +1546,9 @@ fn settled_type(
         ExprKind::Construct {
             arguments,
             infer_types: true,
+            pending,
             ..
-        } => typer?.infer_settled_fields(value.ty.clone(), arguments)?,
+        } => typer?.infer_settled_fields(value.ty.clone(), (arguments, &pending.contextual))?,
         // EXPR-7: the member's position was checked where it was read.
         // Recover its type using the settled base, keeping TYPE-9's
         // atomic normalization and TYPE-16's delta properties.
