@@ -1,0 +1,105 @@
+module demo.window_invalidation
+
+# END-4, END-9, TYPE-11. A composite owns its windows, including when
+# the writer is a map child whose output is a link to a slot.
+struct Box {
+    w: rolling_window<i64, 3, 1>
+}
+
+fn step_box(x: i64) -> Box {
+    inject out
+    when modified(x) {
+        if x == 0 { invalidate(out) } else { return delta<Box>(w: x) }
+    }
+}
+
+fn read_box(b: Box) -> list<i64> {
+    when valid(b.w) { return b.w }
+}
+
+fn standalone(x: i64) -> list<i64> => read_box(step_box(x))
+fn positional(x: list<i64>) -> list<i64> => read_box(map(step_box, x)[0])
+
+fn step_count(x: i64) -> tuple<i64, rolling_window<i64, 3, 1>> {
+    inject out
+    when modified(x) {
+        if x == 0 { invalidate(out) } else { return (x, x) }
+    }
+}
+
+fn read_count(p: tuple<i64, rolling_window<i64, 3, 1>>) -> list<i64> {
+    when valid(p[1]) { return p[1] }
+}
+
+fn keyed(x: dict<i64, i64>) -> list<i64> => read_count(map(step_count, x)[1])
+
+test struct_forgets_count_history {
+    assert eval standalone(x: [10, 0, 20]) == [[10], _, [20]]
+    assert eval standalone(x: [1, 2, 3, 0, 0, 4, 5]) == [[1], [1, 2], [1, 2, 3], _, _, [4], [4, 5]]
+}
+
+test positional_child_starts_fresh {
+    assert eval positional(x: [[10], [0], [20]]) == [[10], _, [20]]
+}
+
+# MAP-10 withdrawal and republication are proposed. Exercise the current
+# keyed path to check that it cannot restore a discarded child history.
+test keyed_child_starts_fresh {
+    assert eval keyed(x: [{1: 10}, {1: 0}, {1: 20}, {1: 30}]) == [[10], _, [20], [20, 30]]
+}
+
+# END-4, END-9, TYPE-11. The first alarm would fire at 3us. Only the
+# new sample expires, at 5us, leaving a valid but empty window.
+fn step_pair(x: i64) -> tuple<i64, rolling_window<i64, 2us, 0us>> {
+    inject out
+    when modified(x) {
+        if x == 0 { invalidate(out) } else { return (x, x) }
+    }
+}
+
+fn read_pair(p: tuple<i64, rolling_window<i64, 2us, 0us>>) -> list<i64> {
+    when modified(p) {
+        if all_valid(p[1]) { return p[1] }
+        return []
+    }
+}
+
+fn timed(x: i64) -> list<i64> => read_pair(step_pair(x))
+fn timed_position(x: list<i64>) -> list<i64> => read_pair(map(step_pair, x)[0])
+fn timed_key(x: dict<i64, i64>) -> list<i64> => read_pair(map(step_pair, x)[1])
+
+test tuple_forgets_old_expiry {
+    assert eval timed(x: [10, 0]) == [[10], _, _, _]
+    assert eval timed(x: [10, 0, 20]) == [[10], _, [20], _, _, []]
+}
+
+test positional_child_forgets_old_expiry {
+    assert eval timed_position(x: [[10], [0]]) == [[10], _, _, _]
+    assert eval timed_position(x: [[10], [0], [20]]) == [[10], _, [20], _, _, []]
+}
+
+test keyed_child_forgets_old_expiry {
+    assert eval timed_key(x: [{1: 10}, {1: 0}]) == [[10], _, _, _]
+    assert eval timed_key(x: [{1: 10}, {1: 0}, {1: 20}]) == [[10], _, [20], _, _, []]
+}
+
+# END-4, END-9, TYPE-11, TYPE-16c. Withdrawing a list position clears
+# its descendants alone. Withdrawing the whole fixed list clears both.
+fn rows(x: i64) -> list<Box, 2> {
+    inject out
+    when modified(x) {
+        if x == 0 { invalidate(out) }
+        if x < 0 { return delta<list<Box, 2>>(removed: [0]) }
+        if x > 0 {
+            return delta<list<Box, 2>>(updated: {0: delta<Box>(w: x), 1: delta<Box>(w: -x)})
+        }
+    }
+}
+
+fn first(x: i64) -> list<i64> => read_box(rows(x)[0])
+fn second(x: i64) -> list<i64> => read_box(rows(x)[1])
+
+test fixed_list_and_its_positions_forget_history {
+    assert eval first(x: [10, -1, 20, 0, 30]) == [[10], _, [20], _, [30]]
+    assert eval second(x: [10, -1, 20, 0, 30]) == [[-10], _, [-10, -20], _, [-30]]
+}

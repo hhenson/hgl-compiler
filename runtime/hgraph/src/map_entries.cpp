@@ -3,42 +3,10 @@
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
-#include <hgraph/types/time_series/ts_data/ops.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 namespace hglrt::keyed_detail {
 namespace {
-
-// CTRL-2, END-4, END-9. Invalidation and sampling can leave retained
-// windows inside a gap. Drop their history before any duration expiry.
-void clear_withdrawn_windows(const hgraph::TSOutputView& target) {
-    const auto* schema = target.schema();
-    if (!schema->contains_window()) {
-        return;
-    }
-    if (schema->kind == hgraph::TSTypeKind::TSW) {
-        // TYPE-16c, MAP-10. A map writer can be a link to its parent's
-        // slot. Even clear_impl on that link publishes a modification,
-        // reviving an empty window or cancelling an enclosing row removal.
-        // Only the owner's storage operation is silent.
-        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
-        if (owner.bound() && !owner.forwarding() && !owner.valid() && !owner.as_window().empty()) {
-            const auto& data = owner.data_view();
-            const auto& ops = static_cast<const hgraph::TSWDataOps&>(data.ops());
-            ops.clear_impl(ops.context, data.mutable_data(), owner.evaluation_time());
-        }
-    } else if (schema->kind == hgraph::TSTypeKind::TSD) {
-        const auto dict = target.as_dict();
-        for (const auto& child : dict.values()) {
-            clear_withdrawn_windows(child);
-        }
-    } else {
-        const auto size = target.data_view().indexed_child_count();
-        for (std::size_t i = 0; i < size; ++i) {
-            clear_withdrawn_windows(target.indexed_child_at(i));
-        }
-    }
-}
 
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
@@ -130,7 +98,7 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         .sample_all = true,
         .membership = true,
     });
-    clear_withdrawn_windows(target);
+    detail::clear_windows(target, detail::WindowReset::Withdrawn);
     // MAP-10, TIME-7: an empty dictionary is itself a publication.
     if (schema->kind == hgraph::TSTypeKind::TSD && !target.valid()) {
         target.as_dict().begin_mutation(now).touch();
@@ -142,7 +110,7 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         if (target.valid()) {
             static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
         }
-        clear_withdrawn_windows(target);
+        detail::clear_windows(target, detail::WindowReset::Withdrawn);
     } else if (!target.schema()->contains_window()) {
         hgraph::forward_delta(target, source);
     } else if (!target.valid() || source.delta_is_sampled_rebind()) {

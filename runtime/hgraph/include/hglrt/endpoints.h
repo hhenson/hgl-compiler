@@ -518,6 +518,17 @@ std::optional<datetime> fn_last_modified(const E& endpoint) {
     return endpoint.last_modified_time();
 }
 
+namespace detail {
+
+/// END-4, END-9: invalidate an entire output, or clean up only the gaps
+/// left by sampling a collection whose other windows are still live.
+enum class WindowReset { All, Withdrawn };
+
+/// Discard retained samples without publishing a change to the parent.
+void clear_windows(const hgraph::TSOutputView& target, WindowReset reset);
+
+} // namespace detail
+
 /// `invalidate<T>(input: endpoint<T>)` (END-4): clears the validity,
 /// modification, payload and delta of the node's own result, `out`, or of a
 /// child of it. "Within a producer evaluation the last action determines
@@ -527,6 +538,12 @@ std::optional<datetime> fn_last_modified(const E& endpoint) {
 template <class E>
     requires requires(const E& endpoint) { endpoint.begin_mutation(endpoint.evaluation_time()); }
 void fn_invalidate(const E& endpoint) {
+    if constexpr (std::is_base_of_v<hgraph::TSBOutputView, E> ||
+                  std::is_base_of_v<hgraph::TSLOutputView, E>) {
+        // END-4, TYPE-11: expiry observers must see empty windows when
+        // the SDK invalidates the children and notifies their subscribers.
+        detail::clear_windows(endpoint.base(), detail::WindowReset::All);
+    }
     static_cast<void>(endpoint.begin_mutation(endpoint.evaluation_time()).invalidate());
 }
 
