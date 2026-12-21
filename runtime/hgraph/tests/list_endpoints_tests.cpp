@@ -883,4 +883,171 @@ TEST_CASE("a whole cell publishes each part as its change from what it held (TST
           list_delta<list<i64>>{.removed = {0, 1}, .size_modified = 0});
 }
 
+// ---- Sampled rebind on branch entry (CTRL-2, TYPE-16, END-3) ---------------
+
+/// `fn choose_list(open: i64, values: list<i64>) -> ref list<i64>`: designates
+/// `values` when `open` is nonzero so the reader samples held state.
+template <class S>
+struct ChooseList {
+    static constexpr auto name = "test::choose_list";
+
+    static void eval(hgraph::In<"open", hgraph::TS<i64>> open,
+                     hgraph::In<"values", S, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>
+                         values,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        if (open.value() != 0) {
+            out.set(values.base().reference());
+        } else {
+            out.set(hgraph::TimeSeriesReference::empty());
+        }
+    }
+};
+
+/// 0 publishes `[10, 20]`, 1 updates position 1 to 21, 2 writes a sparse
+/// length-4 list, 3 clears position 1 without shrinking, 4 shrinks to `[10]`,
+/// and 5 publishes `[]` whole.
+struct SampledSource {
+    static constexpr auto name = "test::sampled_source";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Growing> out_) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out_, list<i64>{10, 20});
+            break;
+        case 1:
+            hglrt::publish(out_, list_delta<list<i64>>{.updated = {{1, 21}}});
+            break;
+        case 2:
+            hglrt::publish(out_, list_delta<list<i64>>{.updated = {{1, 8}}, .size_modified = 4});
+            break;
+        case 3:
+            hglrt::publish(out_, list_delta<list<i64>>{.removed = {1}});
+            break;
+        case 4:
+            hglrt::publish(out_, list<i64>{10});
+            break;
+        default:
+            hglrt::publish(out_, list<i64>{});
+            break;
+        }
+    }
+};
+
+/// 0 publishes `[10, 20]`, 1 removes position 1, and 2 updates `[10, 21]`.
+struct SampledFixedSource {
+    static constexpr auto name = "test::sampled_fixed_source";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Pair> out_) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out_, std::array<i64, 2>{10, 20});
+            break;
+        case 1:
+            hglrt::publish(out_, list_delta<std::array<i64, 2>>{.removed = {1}});
+            break;
+        default:
+            hglrt::publish(out_, std::array<i64, 2>{10, 21});
+            break;
+        }
+    }
+};
+
+std::vector<std::optional<list_delta<std::array<i64, 2>>>> fixed_seen;
+
+struct RecordFixed {
+    static constexpr auto name = "test::record_fixed";
+
+    static void eval(hgraph::In<"values", Pair, hgraph::InputValidity::Unchecked> values,
+                     hgraph::Out<hgraph::TS<i64>> out) {
+        const std::optional<list_delta<std::array<i64, 2>>> delta =
+            hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)} : std::nullopt;
+        fixed_seen.push_back(delta);
+        out.set(delta.has_value() ? static_cast<i64>(delta->removed.size()) : i64{-1});
+    }
+};
+
+struct FixedBranch {
+    static constexpr auto name = "test::fixed_branch";
+
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<Pair> values) {
+        return hgraph::wire<RecordFixed>(wiring, values);
+    }
+};
+
+struct EmptyFixedBranch {
+    static constexpr auto name = "test::empty_fixed_branch";
+
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<Pair>) {
+        return hglrt::never<hgraph::TS<i64>>(wiring);
+    }
+};
+
+TEST_CASE("a sampled growing list carries held size and drops prior removals (CTRL-2, TYPE-16, END-3)") {
+    using D = list_delta<list<i64>>;
+    const auto run_case = [](const Dense<i64>& open, const Dense<i64>& steps) {
+        list_seen.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto values = hgraph::wire<SampledSource>(wiring, replayed(wiring, steps));
+            const auto chosen = hgraph::wire<ChooseList<Growing>>(wiring, replayed(wiring, open), values);
+            hgraph::wire<ReadingsSeen>(wiring, chosen.as<Growing>());
+        });
+        return list_seen;
+    };
+
+    // Held size after a non-resizing update, then null on the next same-length update.
+    CHECK(run_case(Dense<i64>{0, std::nullopt, 1, std::nullopt}, Dense<i64>{0, 1, std::nullopt, 1}) ==
+          std::vector<ListSeen>{
+              {start + 2us, true, true, D{.updated = {{0, 10}, {1, 21}}, .size_modified = 2}},
+              {start + 3us, true, true, D{.updated = {{1, 21}}}},
+          });
+    // Sparse list retains trailing vacancies on entry and re-entry.
+    CHECK(run_case(Dense<i64>{0, 1, 0, 1}, Dense<i64>{2, std::nullopt, std::nullopt, std::nullopt}) ==
+          std::vector<ListSeen>{
+              {start + 1us, true, false, D{.updated = {{1, 8}}, .size_modified = 4}},
+              {start + 2us, false, false, std::nullopt},
+              {start + 3us, true, false, D{.updated = {{1, 8}}, .size_modified = 4}},
+          });
+    // Empty sample leaves size_modified null, while a later shrink to zero reports 0.
+    CHECK(run_case(Dense<i64>{0, 1, std::nullopt, std::nullopt}, Dense<i64>{0, 5, 4, 5}) ==
+          std::vector<ListSeen>{
+              {start + 1us, true, true, D{}},
+              {start + 2us, true, true, D{.updated = {{0, 10}}, .size_modified = 1}},
+              {start + 3us, true, true, D{.removed = {0}, .size_modified = 0}},
+          });
+    // Coincident removal is omitted on entry and reported once joined.
+    CHECK(run_case(Dense<i64>{0, 1, std::nullopt}, Dense<i64>{0, 3, 4}) ==
+          std::vector<ListSeen>{
+              {start + 1us, true, false, D{.updated = {{0, 10}}, .size_modified = 2}},
+              {start + 2us, true, true, D{.updated = {{0, 10}}, .removed = {1}, .size_modified = 1}},
+          });
+}
+
+TEST_CASE("a sampled fixed list omits prior removals until a later loss (CTRL-2, TYPE-16, END-3)") {
+    using D = list_delta<std::array<i64, 2>>;
+    fixed_seen.clear();
+    // `compiled::switch_` matches branch entry (CTRL-2).
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto values =
+            hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 1}));
+        const auto open = replayed(wiring, Dense<i64>{0, 1, std::nullopt, std::nullopt});
+        std::vector<hgraph::SwitchBranchGraph> branches;
+        branches.push_back(
+            hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<FixedBranch>(wiring)});
+        branches.push_back(hgraph::SwitchBranchGraph{hgraph::Value{i64{0}},
+                                                     hgraph::compile_subgraph<EmptyFixedBranch>(wiring)});
+        const std::array<hgraph::WiringPortRef, 1> inputs{values.erased()};
+        const auto out =
+            hgraph::Port<void>{wiring, hgraph::compiled::switch_(wiring, open.erased(), inputs,
+                                                                 std::move(branches))}
+                .as<hgraph::TS<i64>>();
+        hgraph::wire<Sink<hgraph::TS<i64>>>(wiring, out);
+    });
+    CHECK(fixed_seen == std::vector<std::optional<D>>{
+                            D{.updated = {{0, 10}}},
+                            D{.updated = {{0, 10}, {1, 21}}},
+                            D{.removed = {1}},
+                        });
+}
+
 } // namespace
