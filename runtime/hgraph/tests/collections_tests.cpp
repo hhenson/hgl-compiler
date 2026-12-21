@@ -384,8 +384,9 @@ TEST_CASE("a window member delta names the held list instead of slicing the arri
 TEST_CASE("a nullable-element window member delta keeps its outer list "
           "(TST-4, TYPE-11, TYPE-16)") {
     // hgl-compiler#2099: `rolling_window<W?, ...>` holds `list<W?>` while its
-    // delta is `nullable_delta<W, W>`, named `delta<W?>`; the held list's
-    // name must not be sliced out of that.
+    // delta is `nullable_delta<W, W>`, named `delta<i64?>` for a scalar W and
+    // `delta<atomic<list<i64>?>>` for an atomic arrival; the held list's name
+    // must not be sliced out of that.
     using Items = hglrt::list<i64>;
     using NullI64 = hglrt::nullable_delta<i64, i64>;
     using NullItems = hglrt::nullable_delta<Items, Items>;
@@ -403,7 +404,7 @@ TEST_CASE("a nullable-element window member delta keeps its outer list "
           "delta<list<list<list<i64>?>>>");
     // The value text names it the same way.
     CHECK(hglrt::text_of(hglrt::dict_delta<i64, WindowI64, NullI64>{.updated = {{1, NullI64{7}}}}) ==
-          "delta<dict<i64, list<i64?>>>(updated: [1: delta<i64?>(7)], removed: [])");
+          "delta<dict<i64, list<i64?>>>(updated: [1: delta<i64?>(value: 7)], removed: [])");
     // Controls: the non-nullable window and an ordinary list element.
     CHECK(hglrt::type_name<hglrt::dict_delta<i64, Items, i64>>() == "delta<dict<i64, list<i64>>>");
     CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Items>>>() == "delta<list<list<i64>>>");
@@ -710,6 +711,17 @@ TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
     CHECK_FALSE(hglrt::result_or_null(
                     hglrt::result<Link>{std::unexpected<hglrt::error>{hglrt::make_error("a")}})
                     .has_value());
+}
+
+TEST_CASE("a window of a recursive nullable keeps its outer list (TST-4, TYPE-6, TYPE-11)") {
+    // hgl-compiler#2099: the emitter holds a self-holding struct's nullable
+    // as `recursive<Link>`, so its window is `list<recursive<Link>>`.
+    using Window = hglrt::list<hglrt::recursive<Link>>;
+    using Arrival = hglrt::nullable_delta<Link, Link>;
+    CHECK(hglrt::type_name<hglrt::dict_delta<i64, Window, Arrival>>() ==
+          "delta<dict<i64, list<Link?>>>");
+    CHECK(hglrt::type_name<hglrt::list_delta<hglrt::list<Window>, Arrival>>() ==
+          "delta<list<list<Link?>>>");
 }
 
 TEST_CASE("a user function named hash_of does not shadow hglrt::hash_of via ADL") {

@@ -612,13 +612,17 @@ std::string type_name() {
 
 namespace detail {
 
-/// Whether `V` is `list<std::optional<W>>` and `D` is `nullable_delta<W, W>`:
-/// a rolling window of nullable elements and its arriving delta (TYPE-11).
+/// Whether `V` is `list<std::optional<W>>`, or `list<recursive<W>>` where `W`
+/// holds itself (TYPE-6), and `D` is `nullable_delta<W, W>`: a rolling window
+/// of nullable elements and its arriving delta (TYPE-11).
 template <class V, class D>
 struct is_nullable_window : std::false_type {};
 
 template <class W>
 struct is_nullable_window<list<std::optional<W>>, nullable_delta<W, W>> : std::true_type {};
+
+template <class W>
+struct is_nullable_window<list<recursive<W>>, nullable_delta<W, W>> : std::true_type {};
 
 /// The HGL name of a list's element or a dictionary's value of C++ type `V`
 /// whose delta is `D` (TYPE-16). The C++ type of an `atomic<V>` is the `V`
@@ -653,7 +657,8 @@ std::string member_name() {
         return type_name<V>();
     } else if constexpr (is_nullable_window<V, D>::value) {
         // A nullable-element rolling window holds `list<W?>` with arriving
-        // delta `nullable_delta<W, W>`, whose own name `delta<W?>` is not the
+        // delta `nullable_delta<W, W>`, whose own name (`delta<i64?>`, or
+        // `delta<atomic<list<i64>?>>` for an atomic arrival) is not the
         // window's (TYPE-11, TST-4).
         return type_name<V>();
     } else {
