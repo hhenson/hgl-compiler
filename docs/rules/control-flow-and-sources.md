@@ -254,6 +254,7 @@ analyser: done
 - In value functions and hooks: a block's value, the Boolean condition, required result
   and nullable reads (ERR-12, ERR-15), and the type of a consumed `if`. A block with no
   value rejects in a value position.
+- A consumed `if` of an `any` with no `else` or a null branch is an `any?` (TYPE-8, TYPE-14, #2073).
 
 lowering: partial
 
