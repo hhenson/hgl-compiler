@@ -1431,6 +1431,53 @@ fn a_block_keeps_the_places_beside_a_constructor() {
     }
 }
 
+/// EXPR-9, CTRL-10: entries of two types reject in a block whose other parts
+/// keep their places, and where another pack is spread beside the open one.
+#[test]
+fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
+    let boxed = "struct Box<V> { val: V }";
+    let pattern = "tuple<Box<i64>, i64?, list<tuple<...Ps>>>";
+    let function = format!("{boxed}\nconst fn f<...Ps>(a: {pattern}) -> bool => true");
+    let structure = format!("{boxed}\nstruct S<...Ps> {{ a: {pattern} }}");
+    for (list, codes) in [
+        ("[(chosen, 1.5), (chosen, 1)]", &[MISMATCH][..]),
+        ("[(chosen, 1), (chosen, 1.5)]", &[MISMATCH]),
+        ("[(chosen, 1.5), (chosen, 1.5)]", &[]),
+    ] {
+        let block = format!("{{ let q = 1\n (Box(val: q), null, {list}) }}");
+        let built = constructed(&format!("a: {block}"));
+        for (declaration, call) in [(&function, format!("f({block})")), (&structure, built)] {
+            assert_eq!(late_codes(declaration, "1", &call), codes, "{call}");
+        }
+    }
+    let spread = "const fn f<...As, ...Ps>(left: tuple<...As>, a: list<tuple<...As, ...Ps>>) -> bool => true";
+    let written =
+        "const fn f<...Ps>(left: tuple<bool>, a: list<tuple<bool, ...Ps>>) -> bool => true";
+    for (list, codes) in [
+        ("[(true, chosen, 1.5), (true, chosen, 1)]", &[MISMATCH][..]),
+        ("[(true, chosen, 1.5), (true, chosen, [])]", &[MISMATCH]),
+        ("[(true, chosen, 1.5), (false, chosen, 1.5)]", &[]),
+    ] {
+        let call = format!("f((true,), {list})");
+        for declaration in [spread, written] {
+            assert_eq!(
+                late_codes(declaration, "1", &call),
+                codes,
+                "{declaration}\n{call}"
+            );
+        }
+    }
+    for (entry, code) in [("[]", EMPTY), ("null", NULL)] {
+        let call = format!("f((true,), [(true, chosen, {entry})])");
+        check_both_codes(spread, &[("1", &call, &[code])]);
+        // GEN-10d: a field of two spread packs says on its own what it lacks.
+        let structure =
+            "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+        let built = constructed(&format!("left: (true,), a: [(true, chosen, {entry})]"));
+        assert_eq!(late_codes(structure, "1", &built), [code], "{built}");
+    }
+}
+
 /// CTRL-10, TYPE-14, GEN-2b: the branches of an `if` that is not whole decide
 /// the pack beside a part written for its own place.
 #[test]

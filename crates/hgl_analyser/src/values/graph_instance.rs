@@ -24,7 +24,7 @@ use super::lifting::{
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
-use super::shared_packs::{is_pack, waiting_for_input};
+use super::shared_packs::{is_pack, spreads_two_packs, waiting_for_input};
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
 };
@@ -859,6 +859,13 @@ impl GraphDestinations {
                     (&structure.generics, &open),
                     (from, false),
                 );
+                // GEN-10d: where one tuple spreads two packs, no position is
+                // known, and the field says what it lacks on its own.
+                if typer.results.diagnostics.len() == from
+                    && spreads_two_packs(&member.ty, &structure.generics)
+                {
+                    typer.read_alone(&node, from);
+                }
             }
         }
     }

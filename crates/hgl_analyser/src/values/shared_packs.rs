@@ -1423,9 +1423,10 @@ pub(super) fn is_pack(generic: &GenericParameter) -> bool {
 struct OwnParts {
     /// Constructors of a struct whose place names an open pack.
     structs: Vec<Location>,
-    /// Entries of an open pack, and the entries of a list that give one
-    /// another type than the first does.
+    /// Entries of an open pack.
     entries: Vec<Location>,
+    /// Entries of a list that give a pack another type than the first does.
+    conflicts: Vec<Location>,
 }
 
 /// Whether `report` is about something written inside a location.
@@ -1433,6 +1434,58 @@ fn within(report: &Diagnostic) -> impl Fn(&Location) -> bool {
     let at = report.primary;
     move |part| {
         part.file == at.file && part.span.start <= at.span.start && at.span.end <= part.span.end
+    }
+}
+
+/// GEN-10d: whether a tuple in `pattern` spreads two packs.
+pub(super) fn spreads_two_packs(pattern: &Type, generics: &[GenericParameter]) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Tuple(types) => {
+                let spread = types
+                    .iter()
+                    .filter(|ty| expanded_pack(ty, generics).is_some());
+                spread.count() > 1
+            }
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the
+/// types of written out, so that the positions of the others can be found.
+pub(super) fn bind_packs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    bound: &dyn Fn(usize) -> Option<Vec<Type>>,
+) -> Type {
+    let bind = |ty: &Type| Box::new(bind_packs(ty, generics, bound));
+    match pattern {
+        Type::Tuple(types) => Type::Tuple(
+            types
+                .iter()
+                .flat_map(|ty| match expanded_pack(ty, generics).and_then(bound) {
+                    Some(types) => types,
+                    None => vec![bind_packs(ty, generics, bound)],
+                })
+                .collect(),
+        ),
+        Type::List { element, size } => Type::List {
+            element: bind(element),
+            size: size.clone(),
+        },
+        Type::Set(element) => Type::Set(bind(element)),
+        Type::Nullable(inner) => Type::Nullable(bind(inner)),
+        Type::Dict { key, value } => Type::Dict {
+            key: bind(key),
+            value: bind(value),
+        },
+        Type::Result { value, error } => Type::Result {
+            value: bind(value),
+            error: bind(error),
+        },
+        _ => pattern.clone(),
     }
 }
 
@@ -2388,7 +2441,7 @@ impl Typer<'_> {
 
     /// Reads `node` with nothing expected of it for its reports alone, where
     /// no report since `from` is about a part of it already (ERR-9).
-    fn read_alone(&mut self, node: &SourceUse, from: usize) {
+    pub(super) fn read_alone(&mut self, node: &SourceUse, from: usize) {
         self.report_alone(node, from, |_| true);
     }
 
@@ -2403,7 +2456,8 @@ impl Typer<'_> {
     ) {
         let own = self.own_parts_of(node, place, given);
         self.report_alone(node, from, |report| {
-            is_two_types(report) && (own.structs.iter().chain(&own.entries)).any(within(report))
+            let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
+            is_two_types(report) && parts.clone().any(within(report))
         });
     }
 
@@ -2422,8 +2476,10 @@ impl Typer<'_> {
             .filter(|pack| mentions(place, &[**pack]))
             .all(|pack| decided.contains(pack));
         let own = self.own_parts_of(node, place, given);
+        // EXPR-9: entries of two types reject, whatever the pack is.
         self.report_alone(node, from, |report| {
             own.structs.iter().any(within(report))
+                || is_two_types(report) && own.conflicts.iter().any(within(report))
                 || !decided && own.entries.iter().any(within(report))
         });
     }
@@ -2489,7 +2545,7 @@ impl Typer<'_> {
             (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
                 let mut typed = entries.iter().filter(|entry| !gives_null(entry));
                 if let Some(first) = typed.next() {
-                    own.entries.extend(
+                    own.conflicts.extend(
                         typed
                             .filter(|entry| self.two_types(element, (&first.ty, &entry.ty), given))
                             .map(|entry| entry.at),

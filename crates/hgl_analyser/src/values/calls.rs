@@ -31,7 +31,9 @@ use super::lifting::{fill_type, join_categories, preferred_call_role, settle_typ
 use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
-use super::shared_packs::{contextual_inputs, is_pack, waiting_for_part, without_packs};
+use super::shared_packs::{
+    bind_packs, contextual_inputs, is_pack, waiting_for_part, without_packs,
+};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -2692,11 +2694,12 @@ impl<'a> Typer<'a> {
                     listed,
                 };
                 let given = (signature.generics.as_slice(), deciding[position].as_slice());
-                let place = (&parameter.ty, &slot);
+                let pattern = bind_settled_packs(&parameter.ty, given, &packs);
+                let place = (&pattern, &slot);
                 let own = (source, &node);
                 if type_pack(parameter, &signature.generics).is_some() {
                     self.replay_argument(argument, own, &slot, Takes::Parameters);
-                } else if self.report_own_fields(own, &parameter.ty, given) {
+                } else if self.report_own_fields(own, &pattern, given) {
                     argument.value.kind = ExprKind::Unread;
                     argument.value.ty = slot.ty;
                 } else if !self.report_own_constructor(argument, own, place, given) {
@@ -3230,10 +3233,17 @@ impl<'a> Typer<'a> {
             let Some(node) = self.contextual_source(source.at) else {
                 continue;
             };
+            // GEN-10: a pack that the call decided has its width.
+            let bound = |index: usize| {
+                let pack = packs.iter().find(|pack| pack.parameter == index)?;
+                (found[index].is_some() && pack.forwarded_from.is_none())
+                    .then(|| pack.types.clone())
+            };
             let place = if type_pack(parameter, generics).is_some() {
                 Type::Unknown
             } else {
-                pack_types.project_known(&parameter.ty, &known, &[]).0
+                let pattern = bind_packs(&parameter.ty, generics, &bound);
+                pack_types.project_known(&pattern, &known, &[]).0
             };
             let from = self.results.diagnostics.len();
             let previous = self.replay_facts(source);
@@ -3800,6 +3810,21 @@ fn undecided_parameters(
         .filter(|(index, (_, found))| found.is_none() || provisional(*index))
         .map(|(_, (generic, _))| generic.at)
         .collect()
+}
+
+/// GEN-10: `pattern` with each pack written out that another argument than
+/// the one `deciding` has settled, so that its width is known.
+fn bind_settled_packs(
+    pattern: &Type,
+    (generics, deciding): (&[GenericParameter], &[Location]),
+    packs: &[hir::TypePackArgument],
+) -> Type {
+    let bound = |index: usize| {
+        let pack = packs.iter().find(|pack| pack.parameter == index)?;
+        let settled = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
+        (settled && !deciding.contains(&generics[index].at)).then(|| pack.types.clone())
+    };
+    bind_packs(pattern, generics, &bound)
 }
 
 /// GEN-2: which arguments decide one of the `undecided` parameters of the
