@@ -605,6 +605,23 @@ TEST_CASE("TYPE-8, ERR-2: boxed result text needs no name for a void success") {
     CHECK(failure.text() == R"(err(error(message: "broken")))");
 }
 
+TEST_CASE("TYPE-8, ERR-2: boxed tuples and collections render results without naming them") {
+    using result = std::expected<void, hglrt::error>;
+    using pair = std::tuple<i64, result>;
+    static_assert(!hglrt::detail::has_hgl_name<pair>::value);
+    static_assert(!hglrt::detail::can_text<std::tuple<i64, BoxedField>>::value);
+    const any tuple = pair{1, result{}};
+    CHECK(tuple.text() == "(1, ok())");
+
+    // TYPE-10, TYPE-14: the same child check applies through a nullable.
+    const any list = hglrt::list<std::optional<result>>{result{}, std::nullopt};
+    CHECK(list.text() == "[ok(), null]");
+    static_assert(hglrt::detail::can_text<std::array<result, 1>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::recursive<result>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::set<result>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::dict<i64, result>>::value);
+}
+
 TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argument names") {
     using void_result = std::expected<void, hglrt::error>;
     static_assert(!hglrt::detail::has_hgl_name<void_result>::value);

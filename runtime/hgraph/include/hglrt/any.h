@@ -420,10 +420,14 @@ struct has_hgl_name
 template <class T>
 struct trait_base<text_tag, T> : has_hgl_name<T> {};
 
-// ERR-2, TYPE-8: ok(...) and err(...) print only the tag and payload.
-// The child edges check payload text even when the result has no type name.
-template <class V, class E>
-struct trait_base<text_tag, std::expected<V, E>> : std::true_type {};
+// TYPE-8, ERR-2: these renderers print their children without spelling
+// the enclosing type. The child edges still check each value's text.
+// Structs and deltas print their names and keep the check above.
+template <class T>
+    requires(is_optional<T>::value || is_recursive<T>::value || is_tuple<T>::value ||
+             is_list<T>::value || is_fixed_list<T>::value || is_hgl_set<T>::value ||
+             is_hgl_dict<T>::value || is_expected<T>::value)
+struct trait_base<text_tag, T> : std::true_type {};
 
 template <class T>
 struct can_text
