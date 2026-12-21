@@ -221,13 +221,13 @@ struct impl_
             {
                 return;
             }
-            if (designates_ == 0 && designated_01_.modified())
+            if (designates_ == 0 && ::hglrt::ticked(designated_01_))
             {
-                out_.set(::hglrt::designation(designated_01_));
+                ::hglrt::follow_designation(designated_01_, out_);
             }
-            if (designates_ == 1 && designated_02_.modified())
+            if (designates_ == 1 && ::hglrt::ticked(designated_02_))
             {
-                out_.set(::hglrt::designation(designated_02_));
+                ::hglrt::follow_designation(designated_02_, out_);
             }
         });
         if (!(flag_hgl.modified() || flag_hgl.invalidated()))
@@ -240,12 +240,12 @@ struct impl_
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 1, 0.0, 0.0))
             {
                 designates_ = 0;
-                out_.set(::hglrt::designation(designated_01_));
+                ::hglrt::follow_designation(designated_01_, out_);
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 2, 0.0, 0.0))
             {
                 designates_ = 1;
-                out_.set(::hglrt::designation(designated_02_));
+                ::hglrt::follow_designation(designated_02_, out_);
                 return;
             }
             if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(flag_hgl), 0, 0.0, 0.0))
@@ -337,13 +337,13 @@ struct impl_
             {
                 return;
             }
-            if (designates_ == 0 && designated_01_0_.modified())
+            if (designates_ == 0 && ::hglrt::ticked(designated_01_0_))
             {
-                out_.set(::hglrt::designation(designated_01_0_));
+                ::hglrt::follow_designation(designated_01_0_, out_);
             }
-            if (designates_ == 1 && designated_01_1_.modified())
+            if (designates_ == 1 && ::hglrt::ticked(designated_01_1_))
             {
-                out_.set(::hglrt::designation(designated_01_1_));
+                ::hglrt::follow_designation(designated_01_1_, out_);
             }
         });
         if (!(idx_hgl.modified() || idx_hgl.invalidated()))

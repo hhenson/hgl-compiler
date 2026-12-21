@@ -14,7 +14,7 @@
 //! | `ref low: i64`, a `ref` parameter | hgraph's `REF` input of the parameter's temporal form, `::hgraph::In<"low", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>>`: active where a handler subscribes to it, which wakes the node where it is given a designation, and valid where a reference is present (TIME-10); required only by a header that asks `valid` of it (`admission`), so that one holding no reference, returned, gives the result the empty reference; its wiring function takes a connection of T |
 //! | `-> ref i64`, a `ref` result | hgraph's `REF` output, `::hgraph::Out<::hgraph::REF<...>>`; the wiring function gives it as a connection of T, `.as<::hgraph::TS<...>>()`, to which an ordinary reader is bound as hgraph binds a reader of a `REF` |
 //! | `return low` of a whole `ref` parameter | `out_.set(::hglrt::designation(low));`: what it designates as the `return` runs, which the result keeps until the node writes it again |
-//! | `return price` of an input that is no `ref` parameter | the input is given to the node again, as a `REF` input it is active on (`designated_00_`); the node keeps which it designates in its state (`designates_`), publishes what that `REF` holds, and, where it ticks while the result designates it, publishes it again and runs no handler for that wake |
+//! | `return price` of an input that is no `ref` parameter | the input is given to the node again as an active `REF` input (`designated_00_`). The node keeps its choice in state (`designates_`) and mirrors the reference's binding and invalidation (`::hglrt::follow_designation`) without running a handler for that wake |
 //! | `return items[idx]` of a position of a fixed list of an ordinary input | each position given to the node again, `::hglrt::element_port(items, 0)`, as a `REF` input it follows as it follows an input (`designated_01_0_`); the index checked (`::hglrt::designated_position`), and the position it names published (`::hglrt::designation_of`) |
 //! | `return book[key]` of an ordinary dictionary input | a structural view of the input and the selected key in node state (`::hglrt::designate_key`); membership and binding changes refresh the designation (FN-16) |
 //! | `return pair.left` of a field of a struct input, or `return pair[1]` of a position of a tuple input | the designated field port, `::hglrt::field_port<0>(pair)`, given as a `REF` input the node follows (`designated_01_f0_`) |
@@ -488,9 +488,11 @@ impl Emitter<'_> {
                      {inner}{INDENT}::{lib}::refresh_element_designation({view}, {STATE}.modify().{view}, {OUT});\n{inner}}}\n"
                 ));
             } else {
+                // END-4, FN-16: a withdrawal wakes the follower but
+                // modified() is false. Keep the path for the next binding.
                 text.push_str(&format!(
-                    "{inner}if ({DESIGNATES} == {place} && {view}.modified())\n{inner}{{\n\
-                     {inner}{INDENT}{OUT}.set(::{lib}::designation({view}));\n{inner}}}\n"
+                    "{inner}if ({DESIGNATES} == {place} && ::{lib}::ticked({view}))\n{inner}{{\n\
+                     {inner}{INDENT}::{lib}::follow_designation({view}, {OUT});\n{inner}}}\n"
                 ));
             }
         }
@@ -638,8 +640,8 @@ impl Emitter<'_> {
         let indent = INDENT.repeat(depth);
         let following = followed(signature, body);
         let namespace = runtime::NAMESPACE;
-        let published =
-            |view: &str| format!("{indent}{OUT}.set(::{namespace}::designation({view}));\n");
+        let follow =
+            |view: &str| format!("{indent}::{namespace}::follow_designation({view}, {OUT});\n");
         match designated(&body.locals, Some(signature), value) {
             Some((local, Designated::Whole)) => {
                 if is_reference(&body.locals, Some(signature), local) {
@@ -651,7 +653,10 @@ impl Emitter<'_> {
                     if !following.is_empty() {
                         text.push_str(&format!("{indent}{DESIGNATES} = -1;\n"));
                     }
-                    text.push_str(&published(&scope.local(local)));
+                    let view = scope.local(local);
+                    text.push_str(&format!(
+                        "{indent}{OUT}.set(::{namespace}::designation({view}));\n"
+                    ));
                     return Some(text);
                 }
                 // FN-16: "Returning an ordinary input ... designates the
@@ -667,7 +672,7 @@ impl Emitter<'_> {
                 };
                 Some(format!(
                     "{indent}{DESIGNATES} = {place};\n{}",
-                    published(&whole.follower())
+                    follow(&whole.follower())
                 ))
             }
             // FN-16: "Returning ... a child path such as `items[idx]`
@@ -763,7 +768,7 @@ impl Emitter<'_> {
                 };
                 Some(format!(
                     "{indent}{DESIGNATES} = {place};\n{}",
-                    published(&field.follower())
+                    follow(&field.follower())
                 ))
             }
             None => {

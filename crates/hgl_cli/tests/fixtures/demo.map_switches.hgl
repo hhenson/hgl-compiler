@@ -346,6 +346,50 @@ test missing_tuple_under_outer_join {
         [{"a": false}, {"a": true}, {"a": false}, {"a": true}]
 }
 
+# FN-16, MAP-8: the node chooses its path just once. When the entry
+# disappears its result must release the old leaf and keep the path.
+fn returned_leaf(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> i64 =>
+    read_entry(deep_elem(items, tick))
+
+fn fixed_returned(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map{keys: {"a",}}(returned_leaf, choose_nested_pairs(flag, a, b), tick)
+
+fn fixed_returned_count(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map{keys: {"a",}}(deep_via_node, choose_nested_pairs(flag, a, b), tick)
+
+fn outer_returned(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: dict<str, i64>) -> dict<str, i64> =>
+    map{join: .outer}(returned_leaf, choose_nested_pairs(flag, a, b), tick)
+
+fn returned_present(items: tuple<tuple<i64, i64>, i64>, tick: i64, pulse: i64) -> bool =>
+    present(deep_elem(items, tick), pulse)
+
+fn fixed_returned_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64, pulse: i64) -> dict<str, bool> =>
+    map{keys: {"a",}}(returned_present, choose_nested_pairs(flag, a, b), tick, pulse)
+
+# END-4, END-10, TIME-10: the write at 2 us stays quiet. At 3 us the
+# returning entry supplies its held value with no new tick to deep_elem.
+test returned_tuple_leaf_under_explicit_keys {
+    assert eval fixed_returned(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [0]) ==
+        [{"a": 20}, _, _, {"a": 21}]
+    assert eval fixed_returned_presence(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [0], pulse: [0, 1, 2, 3]) ==
+        [{"a": true}, {"a": false}, {"a": false}, {"a": true}]
+    assert eval fixed_returned_count(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}], b: [{:}], tick: [0]) ==
+        [{"a": 1}, _, _, {"a": 2}]
+}
+
+test returned_tuple_leaf_under_outer_join {
+    assert eval outer_returned(flag: [false, true, _, false],
+        a: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}], b: [{:}], tick: [{"a": 0}]) ==
+        [{"a": 20}, _, _, {"a": 21}]
+}
+
 # MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
 fn first_live(left: i64, right: i64) -> i64 {
     state count: i64 = 0

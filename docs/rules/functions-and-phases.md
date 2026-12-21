@@ -317,9 +317,10 @@ hgraph: partial
 - A keyed map preserves the selected split entry's designation for a `ref` reader
   of the entry, a nested dictionary entry or a path of tuple positions. A graph
   projection or a node returning the position by reference follows the selected
-  tuple at each step, including `items[0][1]`. If the key remains live without
-  that split entry, a `ref` reader of the tuple position sees no designation
-  until the entry appears (MAP-2, MAP-8, EXPR-7, END-10, #2061).
+  tuple at each step, including `items[0][1]`. If the key remains live but the
+  entry disappears, the node withdraws its result and keeps the chosen path.
+  A returning entry rebinds the result without another handler invocation
+  (MAP-2, MAP-8, EXPR-7, END-4, END-10, #2061).
   Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs

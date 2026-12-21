@@ -13,6 +13,7 @@
 #pragma once
 
 #include <hglrt/checked.h>
+#include <hglrt/endpoints.h>
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
@@ -39,6 +40,18 @@ template <class In>
     } ::hgraph::TimeSeriesReference
 designation(const In& input) {
     return input.valid() ? input.value() : ::hgraph::TimeSeriesReference::empty();
+}
+
+/// FN-16, END-4, END-10: mirror a followed reference, including its
+/// withdrawal. The node retains the selected path so that its next
+/// binding reaches readers even if no handler runs (MAP-8, TIME-10).
+template <class In, class Out>
+void follow_designation(const In& input, const Out& out) {
+    if (input.valid()) {
+        out.set(input.value());
+    } else if (out.valid()) {
+        fn_invalidate(out);
+    }
 }
 
 /// `index`, the position of a fixed list of `size` elements that a `ref`
