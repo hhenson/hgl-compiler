@@ -49,8 +49,9 @@ test duration_windows_whole {
     ]
 }
 
-# A tuple field of windows. (A struct with a dictionary field of windows is
-# not written by the target yet, #1602; the runtime tests cover it.)
+# A tuple field of windows. (The target does not write a struct whose
+# field is a dictionary of windows yet, a TYPE-9 bundle limit; the runtime
+# tests cover one.)
 struct Paired {
     pair: tuple<list<rolling_window<i64, 3, 1>>, i64>
 }
@@ -122,14 +123,23 @@ test publications_after_whole {
     assert second(v)
 }
 
-# MAP-5, MAP-7: each mapped child is given its own struct replayed, a
-# whole row after an arrival included. (A dictionary of such structs is not
-# written by the target yet, #1602.)
-fn tagged(b: Beside) -> i64 {
-    when modified(b) { if all_valid(b) { return b.tag } }
+# MAP-6, MAP-7: each mapped position's child is given its own struct
+# replayed, a whole row after an arrival included. The child reads its
+# window list's change, so a stale `[7]` would fail. (A dictionary of such
+# structs, `dict<K, Beside>`, is not written by the target yet, #1602.)
+fn shape(b: Beside) -> str {
+    when modified(b) {
+        if all_valid(b) {
+            if modified(b.xs) {
+                let d = delta_value(b.xs)
+                return convert<str>((d.removed, d.size_modified, b.tag))
+            }
+            return convert<str>(b.tag)
+        }
+    }
 }
 
-fn mapped(r: list<Beside>) -> list<i64> => map(tagged, r)
+fn mapped(r: list<Beside>) -> list<str> => map(shape, r)
 
 test mapped_after_whole {
     let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1)
@@ -137,8 +147,8 @@ test mapped_after_whole {
         delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
         [Beside(xs: [], tag: 3)],
     ]) == [
-        delta<list<i64>>(updated: [0: 1], size_modified: 1),
-        delta<list<i64>>(updated: [0: 3]),
+        delta<list<str>>(updated: [0: "({,}, 1, 1)"], size_modified: 1),
+        delta<list<str>>(updated: [0: "({0,}, 0, 3)"]),
     ]
 }
 

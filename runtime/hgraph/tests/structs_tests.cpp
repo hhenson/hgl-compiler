@@ -6,6 +6,7 @@
 // `hgraph::native_bundle` of it.
 #include "core_nodes.h"
 
+#include <hglrt/any.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
@@ -256,6 +257,19 @@ struct WindowPair {
 };
 } // namespace d_
 
+/// `struct AnyWindow { samples: rolling_window<any, 3> }`: a window of
+/// `any`, whose arrival, an `any`, could box the held samples.
+struct AnyWindow {
+    hglrt::list<hglrt::any> samples;
+};
+
+namespace d_ {
+/// `delta<AnyWindow>`.
+struct AnyWindow {
+    std::optional<hglrt::any> samples{};
+};
+} // namespace d_
+
 /// `struct Chain { value: i64, tail: Chain? }` (TYPE-6): a struct that holds
 /// itself through a nullable field, its payload a `recursive`.
 struct Chain {
@@ -304,6 +318,24 @@ struct hgraph::native_bundle<t::WindowPair> {
     using schema = NominalBundle<"test.structs", "WindowPair", false, BundleParents<>, BundleArguments<>,
                                  Field<"pair", hglrt::tuple_value<hglrt::list_value<hglrt::list_value<Int, 3>>, Int>>>;
     static constexpr auto members = ::hglrt::fields<t::WindowPair>::members;
+};
+template <>
+struct hglrt::delta_of<t::AnyWindow> {
+    using type = t::d_::AnyWindow;
+};
+template <>
+struct hglrt::fields<t::AnyWindow> {
+    static constexpr auto members = std::tuple{&t::AnyWindow::samples};
+};
+template <>
+struct hglrt::fields<t::d_::AnyWindow> {
+    static constexpr auto members = std::tuple{&t::d_::AnyWindow::samples};
+};
+// Only what the trace's writer reads: the emitter declines a window of
+// `any` (TYPE-11), so no bundle schema is written for one.
+template <>
+struct hgraph::native_bundle<t::AnyWindow> {
+    static constexpr auto members = ::hglrt::fields<t::AnyWindow>::members;
 };
 template <>
 struct hglrt::fields<t::Chain> {
@@ -1498,6 +1530,14 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
     CHECK(hglrt::testing::replay_items(Dense<ByKey>{Cell<ByKey>{first_key}, Cell<ByKey>{Whole<ByKey>{by_key}}},
                                        start) == Recorded<ByKeyDelta>{{start, first_key}, {start + 1us, emptied_key}});
 
+    // A window of `any` given whole, empty or not, names no arrival
+    // either, though an `any` could box its samples (TYPE-11).
+    using AnyCell = Cell<t::AnyWindow>;
+    for (const auto& samples : {hglrt::list<hglrt::any>{}, hglrt::list<hglrt::any>{hglrt::any{i64{7}}}}) {
+        const Dense<t::AnyWindow> whole_any{AnyCell{Whole<t::AnyWindow>{t::AnyWindow{samples}}}};
+        CHECK_THROWS_AS((void)hglrt::testing::replay_items(whole_any, start), std::logic_error);
+        CHECK_THROWS_AS((void)hglrt::testing::publications(whole_any), std::logic_error);
+    }
     // A whole struct whose window list holds samples has no arrival.
     CHECK_THROWS_AS((void)hglrt::testing::replay_items(
                         Dense<t::WindowRows>{Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{{1}}, 3}}}},

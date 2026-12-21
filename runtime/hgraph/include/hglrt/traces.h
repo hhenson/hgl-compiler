@@ -664,6 +664,11 @@ class Writer {
     D whole(const T& value) {
         if constexpr (same) {
             return whole_part(publish_, value);
+        } else if constexpr (held_window) {
+            // TYPE-11: a window held as the list of its samples names no
+            // arrival, even where D, an `any`, could box the list.
+            static_cast<void>(value);
+            window_written_whole();
         } else if constexpr (std::is_constructible_v<D, const T&>) {
             return D(value);
         } else if constexpr (hglrt::detail::is_recursive<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
@@ -700,6 +705,11 @@ class Writer {
 
   private:
     static constexpr bool same = std::is_same_v<D, delta_t<T>>;
+    // A growing list whose delta is no list's change is a window's
+    // samples (TYPE-11): its delta is one arrival. A list of windows is
+    // the specialization below, whose delta is a `list_delta`.
+    static constexpr bool held_window =
+        !same && hglrt::detail::is_list<T>::value && !hglrt::detail::is_list_delta<D>::value;
     // What T's `Publisher` keeps, where it gives D; nothing otherwise.
     std::conditional_t<same, Publisher<T>, std::monostate> publish_{};
 };
