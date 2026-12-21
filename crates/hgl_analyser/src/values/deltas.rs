@@ -39,12 +39,6 @@ impl Program {
                 Type::delta(ty.clone())
             }
         };
-        // TYPE-16: delta properties (`delta<V>?`) stay nullable even when `V`
-        // is `any`, whereas `fit::nullable` leaves `any` unwrapped.
-        let property_nullable = |ty: Type| match ty {
-            Type::Unknown | Type::Nullable(_) => ty,
-            other => Type::Nullable(Box::new(other)),
-        };
         match of {
             Type::Set(_) => Some(vec![
                 ("added".to_string(), of.clone()),
@@ -83,7 +77,7 @@ impl Program {
             ]),
             Type::Nullable(payload) => Some(vec![(
                 "value".to_string(),
-                property_nullable(property_delta(payload)),
+                nullable(property_delta(payload)),
             )]),
             // TYPE-16: "`atomic<W?>`, W an ordinary value type: a type of
             // its own, an optional, with the property `value`, a `W?`: the
@@ -119,7 +113,7 @@ impl Program {
                             let delta = if ty == Type::Unknown {
                                 ty
                             } else {
-                                property_nullable(Type::delta(ty))
+                                nullable(Type::delta(ty))
                             };
                             (member.name.clone(), delta)
                         })

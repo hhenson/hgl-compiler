@@ -576,12 +576,12 @@ fn reads_delta(value: &Expr) -> bool {
 }
 
 /// `T?` for a `T`; a type that is nullable already, or not known, as it
-/// is.
+/// is. `any` holds no null of its own, so its nullable is `any?` (TYPE-8,
+/// TYPE-14).
 pub(super) fn nullable(ty: Type) -> Type {
-    if open(&ty) || matches!(ty, Type::Nullable(_)) {
-        ty
-    } else {
-        Type::Nullable(Box::new(ty))
+    match ty {
+        Type::Unknown | Type::Nullable(_) => ty,
+        other => Type::Nullable(Box::new(other)),
     }
 }
 

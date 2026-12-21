@@ -410,7 +410,8 @@ analyser: partial
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - A conditional combines a null branch with an ordinary result to give `T?`,
-  including when the binding leaves its type unwritten (CTRL-10).
+  including when the binding leaves its type unwritten (CTRL-10). An `any` gives
+  `any?` (#2073).
 
 lowering: partial
 

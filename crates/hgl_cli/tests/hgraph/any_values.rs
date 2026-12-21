@@ -42,6 +42,11 @@ const SOURCE: &str = concat!(
     "}\n",
     "const fn any_is_null(p: any) -> bool => p == null\n",
     "const fn as_opt(p: any) -> any? => p\n",
+    "const fn when_set(c: bool, p: any) -> any? => if c { p }\n",
+    "const fn unless_set(c: bool, p: any) -> any? {\n",
+    "    let x = if c { null } else { p }\n",
+    "    return x\n",
+    "}\n",
     "const fn rebind() -> bool {\n",
     "    var x: any = 1\n",
     "    let first = x == 1\n",
@@ -132,6 +137,13 @@ const SOURCE: &str = concat!(
     "    assert as_opt(1) != null\n",
     "}\n",
     "\n",
+    "test issue_2073_programs {\n",
+    "    assert when_set(true, 1) != null\n",
+    "    assert when_set(false, 1) == null\n",
+    "    assert unless_set(false, 1) != null\n",
+    "    assert unless_set(true, 1) == null\n",
+    "}\n",
+    "\n",
     "test exact_type_and_equality {\n",
     "    assert eq_any(1, 1) == true\n",
     "    assert eq_any(1, 1.0) == false\n",
@@ -193,7 +205,7 @@ fn any_and_nullable_any_run_in_value_code_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 5 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
