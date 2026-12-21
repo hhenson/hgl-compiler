@@ -22,11 +22,11 @@ mod cache;
 mod choose;
 mod git;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
+use std::path::{Path, PathBuf};
 
 use hgl_manifest::{
     LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree, check_in_step,
@@ -440,53 +440,47 @@ impl Options {
     }
 }
 
-/// Resolve a directory address relative to the project once, before running git.
-/// Strip a verbatim Windows prefix (`\\?\`, which `find_manifest`'s `canonicalize`
-/// returns), because Git for Windows rejects verbatim paths (hgl-compiler#2039).
+/// LIB-7, LIB-10, LIB-12: resolve a directory for git without changing the
+/// address recorded in the manifest and lock.
 fn locate(directory: &Path, address: &str) -> String {
-    if is_remote(address) {
-        address.to_owned()
-    } else {
-        plain_path(&directory.join(address)).display().to_string()
+    // Strip a verbatim drive even if repeated slashes look like a URL.
+    let address = plain_path(address);
+    if is_remote(&address) {
+        return address.into_owned();
     }
+    // On a verbatim base, Path::join folds `..` even across junctions and
+    // drops `.` and trailing separators.
+    let directory = directory.to_string_lossy();
+    let directory = plain_path(&directory);
+    Path::new(directory.as_ref())
+        .join(address.as_ref())
+        .display()
+        .to_string()
 }
 
-/// Convert only a verbatim Windows disk or UNC prefix (`\\?\C:` or
-/// `\\?\UNC\server\share`) to its ordinary spelling, preserving the rest of the
-/// joined path as written so git sees `./`, trailing `/`, and `..` unchanged.
-fn plain_path(path: &Path) -> PathBuf {
-    let mut parts = path.components();
-    let Some(Component::Prefix(prefix)) = parts.next() else {
-        return path.to_path_buf();
-    };
-    let Some(mut plain) = plain_prefix(prefix) else {
-        return path.to_path_buf();
-    };
-    // Slice the raw text rather than `parts.as_path()`, which trims a trailing separator.
-    if let (Some(text), Some(raw_prefix)) = (path.to_str(), prefix.as_os_str().to_str())
-        && let Some(rest) = text.strip_prefix(raw_prefix)
+/// Git for Windows rejects verbatim paths (#2039). Change only the disk
+/// or UNC prefix so git sees the exact spelling of the remaining path.
+/// `Cow` borrows the original text unless we need to build a new prefix or root.
+fn plain_path(path: &str) -> Cow<'_, str> {
+    if cfg!(windows)
+        && let Some(rest) = path.strip_prefix(r"\\?\")
     {
-        plain.push(rest);
-    } else {
-        plain.push(parts.as_path());
-    }
-    PathBuf::from(plain)
-}
-
-/// The ordinary spelling of a verbatim Windows disk or UNC prefix, or `None`
-/// when `prefix` is already ordinary or has no ordinary form.
-fn plain_prefix(prefix: PrefixComponent<'_>) -> Option<OsString> {
-    match prefix.kind() {
-        Prefix::VerbatimDisk(disk) => Some(OsString::from(format!("{}:", char::from(disk)))),
-        Prefix::VerbatimUNC(server, share) => {
-            let mut unc = OsString::from(r"\\");
-            unc.push(server);
-            unc.push(r"\");
-            unc.push(share);
-            Some(unc)
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return Cow::Owned(format!(r"\\{unc}"));
         }
-        _ => None,
+        // Rust can classify `\\?\C:/...` as a generic verbatim prefix.
+        // A bare verbatim drive is rooted, whereas ordinary `C:` is relative.
+        match rest.as_bytes() {
+            [drive, b':'] if drive.is_ascii_alphabetic() => {
+                return Cow::Owned(format!(r"{rest}\"));
+            }
+            [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
+                return Cow::Borrowed(rest);
+            }
+            _ => {}
+        }
     }
+    Cow::Borrowed(path)
 }
 
 /// What one fetch keeps while [`resolve`] asks for each library's tree.
@@ -722,7 +716,7 @@ fn short(commit: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_remote, locate};
+    use super::{is_remote, locate, plain_path};
     use std::path::Path;
 
     #[test]
@@ -744,6 +738,7 @@ mod tests {
         assert_eq!(is_remote("C:\\libs\\pricing"), !cfg!(windows));
     }
 
+    /// LIB-7, LIB-12: only directory addresses are resolved against the project.
     #[test]
     fn locate_keeps_remotes_and_resolves_local_paths() {
         let dir = Path::new(if cfg!(windows) {
@@ -760,7 +755,7 @@ mod tests {
             "git@example.com:team/pricing"
         );
         // Compare strings, not `Path`: `Path` equality ignores `.` and trailing `/`.
-        for address in ["./pricing", "rates/"] {
+        for address in ["./pricing", "rates/", "junction/../rates/", r"rates\.\"] {
             assert_eq!(
                 locate(dir, address),
                 dir.join(address).display().to_string(),
@@ -769,27 +764,83 @@ mod tests {
         }
     }
 
-    /// hgl-compiler#2039: `find_manifest` canonicalizes to a verbatim `\\?\`
-    /// path on Windows, which Git for Windows rejects.
+    /// LIB-7, LIB-10, LIB-12: keep the root and the literal suffix of a git
+    /// address. On other platforms these backslashes are ordinary characters.
+    #[test]
+    fn plain_path_changes_only_verbatim_windows_drives_and_shares() {
+        for (path, windows) in [
+            (r"\\?\C:", r"C:\"),
+            (r"\\?\C:\", r"C:\"),
+            (r"\\?\C:/", "C:/"),
+            (r"\\?\d:/libs/./rates/", "d:/libs/./rates/"),
+            (r"\\?\C:\libs\.\rates\", r"C:\libs\.\rates\"),
+            (
+                r"\\?\UNC\server\share\..\rates/",
+                r"\\server\share\..\rates/",
+            ),
+            (r"\\?\Volume{abc}\rates", r"\\?\Volume{abc}\rates"),
+            (r"\\?\C:rates", r"\\?\C:rates"),
+            ("C:", "C:"),
+            ("C:rates", "C:rates"),
+            (r"C:\libs\..\rates\", r"C:\libs\..\rates\"),
+            (r"\\server\share\rates", r"\\server\share\rates"),
+        ] {
+            let expected = if cfg!(windows) { windows } else { path };
+            assert_eq!(plain_path(path), expected, "{path}");
+        }
+    }
+
+    /// LIB-7, LIB-12: find_manifest gives us a canonical verbatim directory.
+    /// Joining there directly would fold the address before git sees it.
     #[cfg(windows)]
     #[test]
-    fn locate_strips_verbatim_windows_prefixes() {
+    fn locate_strips_verbatim_windows_prefixes_before_joining() {
+        for (directory, ordinary) in [
+            (r"\\?\C:\work\project", r"C:\work\project"),
+            (r"\\?\UNC\server\share\project", r"\\server\share\project"),
+            (r"\\?\C:", r"C:\"),
+            (r"\\?\C:/work/project", "C:/work/project"),
+        ] {
+            for address in [
+                "origin",
+                "./rates",
+                "../rates",
+                "link/../rates/",
+                r".\rates\",
+            ] {
+                assert_eq!(
+                    locate(Path::new(directory), address),
+                    Path::new(ordinary).join(address).to_str().unwrap(),
+                    "{directory} and {address}"
+                );
+            }
+        }
         let project = Path::new(r"\\?\C:\work\project");
-        assert_eq!(locate(project, "origin"), r"C:\work\project\origin");
-        assert_eq!(locate(project, "./rates"), r"C:\work\project\rates");
-        assert_eq!(locate(project, "../rates"), r"C:\work\rates");
-        assert_eq!(locate(project, r"\\?\C:\libs\rates"), r"C:\libs\rates");
+        assert_eq!(locate(project, r"\\?\D:"), r"D:\");
+        assert_eq!(locate(project, r"\\?\D://libs//rates/"), "D://libs//rates/");
+        assert_eq!(
+            locate(project, r"\\?\UNC\host\share\.\rates/"),
+            r"\\host\share\.\rates/"
+        );
+        assert_eq!(locate(project, r"\\?\D:/libs/./rates/"), "D:/libs/./rates/");
         assert_eq!(
             locate(project, r"\\?\C:\libs\.\rates\"),
             r"C:\libs\.\rates\"
         );
         assert_eq!(
-            locate(Path::new(r"\\?\UNC\server\share\project"), "../rates"),
-            r"\\server\share\rates"
-        );
-        assert_eq!(
             locate(project, "git@example.com:team/pricing"),
             "git@example.com:team/pricing"
+        );
+    }
+
+    /// LIB-7: Windows-looking relative names are literal on other platforms.
+    #[cfg(not(windows))]
+    #[test]
+    fn locate_preserves_backslashes_on_other_platforms() {
+        let project = Path::new(r"/work/\\?\C:\project");
+        assert_eq!(
+            locate(project, r"\\?\D:/libs/../rates/"),
+            r"/work/\\?\C:\project/\\?\D:/libs/../rates/"
         );
     }
 }

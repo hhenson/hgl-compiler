@@ -4,6 +4,7 @@
 //! one found from the current directory, and gives, on failure, git's own
 //! last line. Nothing here knows the cache or the lock.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -74,9 +75,10 @@ fn last_line(stderr: &str) -> Option<&str> {
     stderr.lines().map(str::trim).rfind(|line| !line.is_empty())
 }
 
-/// The path `path` as text, for git's command line.
-fn text(path: &Path) -> Result<&str, String> {
+/// LIB-10, LIB-12: give git ordinary paths for cache and temporary directories.
+fn text(path: &Path) -> Result<Cow<'_, str>, String> {
     path.to_str()
+        .map(crate::plain_path)
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))
 }
 
@@ -94,7 +96,7 @@ pub(crate) fn init(git_dir: &Path, commit: &str) -> Result<(), String> {
             "--bare",
             &format!("--object-format={format}"),
             "--",
-            text(git_dir)?,
+            &text(git_dir)?,
         ],
     )?;
     Ok(())
@@ -186,7 +188,7 @@ pub(crate) fn fetch_tree(
     let git_dir = text(git_dir)?;
     let tree = text(tree)?;
     let in_repository = |arguments: &[&str]| {
-        let mut all = vec!["--git-dir", git_dir, "--work-tree", tree];
+        let mut all = vec!["--git-dir", &git_dir, "--work-tree", &tree];
         all.extend_from_slice(arguments);
         run(directory, &all)
     };
@@ -238,7 +240,32 @@ pub(crate) fn fetch_object(git_dir: &Path, address: &str, want: Want) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{last_line, release_tags};
+    use super::{last_line, release_tags, text};
+    use std::path::Path;
+
+    /// LIB-10, LIB-12: git receives the cache and work tree as command arguments.
+    #[test]
+    fn git_paths_keep_their_spelling_except_for_windows_verbatim_prefixes() {
+        for (path, windows) in [
+            (r"\\?\C:\cache\.fetch-\git", r"C:\cache\.fetch-\git"),
+            (r"\\?\UNC\server\share\tmp\tree", r"\\server\share\tmp\tree"),
+            (r"\\?\D:/tmp/./probe/", "D:/tmp/./probe/"),
+            ("cache/./tree/", "cache/./tree/"),
+        ] {
+            let expected = if cfg!(windows) { windows } else { path };
+            assert_eq!(text(Path::new(path)).unwrap(), expected);
+        }
+    }
+
+    /// LIB-12: converting command arguments still rejects invalid UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn git_paths_must_be_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert!(text(Path::new(OsStr::from_bytes(b"cache/\xff"))).is_err());
+    }
 
     /// LIB-8: the release order is numeric. A branch or a prefixed tag is no release.
     #[test]
