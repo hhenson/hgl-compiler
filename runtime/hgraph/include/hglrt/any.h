@@ -370,7 +370,9 @@ struct trait_children_spec<Tag, dict_delta<K, V, D>> {
 template <class Tag, class V, class E>
 struct trait_children_spec<Tag, std::expected<V, E>> {
     static constexpr std::span<const trait_node* const> value() {
-        if constexpr (std::is_void_v<V>) {
+        // ERR-2, TYPE-3, TYPE-8: a void success stores no value, but
+        // spelling result<V, E> still requires names for both arguments.
+        if constexpr (std::is_void_v<V> && !std::same_as<Tag, name_tag>) {
             return trait_edge_holder<Tag, E>::value;
         } else {
             return trait_edge_holder<Tag, V, E>::value;
