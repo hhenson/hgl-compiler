@@ -95,6 +95,11 @@ hgraph: partial
   supported packed inputs.
 - Missing native replay or recording support is reported under CEVAL-1. The
   test with the unsupported input is omitted (TST-14).
+- A dictionary, a list, a fixed list or a tuple that holds a window names its
+  HGL delta, the window's arrival, in its eval, written traces and cells. A
+  written delta replays as it is; an empty one written whole, `[]`, `{:}` or
+  `([], 3)`, replays as what removes each position or key it held (TST-9,
+  TIME-7, TYPE-11, TYPE-16, #2072).
 - Left: a trace of a dictionary of atomic structs, recorded, written out or
   replayed, and an application's output of one (CRUN-8), is reported,
   `a trace of ...` (TYPE-16, #1429).
@@ -241,6 +246,8 @@ hgraph: partial
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
   A dictionary of windows passes the arrival for each updated key and an empty
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
+  A list, a fixed list and a tuple of windows pass each position's arrival
+  (#2072).
 - Left: A trace whose form has no value representation, or an unsupported trace read in
   ordinary code, is reported (TYPE-16, TST-9).
 
