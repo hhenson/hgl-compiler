@@ -114,6 +114,46 @@ test enclosing_projection_reaches_temporary {
         q: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4], flag: false) == [_,false,true,true]
 }
 
+# CTRL-2, CTRL-15, EXPR-17, TIME-10, FN-16: the tap observes a designation
+# while its caller iterates the structural list that the choice returns.
+fn record_list_presence(probe: i64, ref items: list<i64, 2>) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_list", valid(items)) }
+}
+
+fn choose_list(const flag: bool, probe: i64, a: list<i64, 2>, b: list<i64, 2>) -> list<i64, 2> {
+    if flag {
+        record_list_presence(probe, a)
+        return a
+    }
+    record_list_presence(probe, b)
+    return b
+}
+
+fn project_for(open: bool, items: list<i64, 2>, other: list<i64, 2>, probe: i64, const flag: bool) -> i64 {
+    if open {
+        var digits = probe - probe
+        for item in choose_list(flag, probe, items, other) {
+            digits = digits * 10 + item
+        }
+        digits
+    }
+}
+
+fn project_comprehension(open: bool, items: list<i64, 2>, other: list<i64, 2>, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let bumped = [for item in choose_list(flag, probe, items, other): item + 1]
+        bumped[0] * 10 + bumped[1]
+    }
+}
+
+test iteration_projects_structural_list {
+    assert eval project_for(open: [false,true,_,_], items: [[1,2],_,[3,4],_],
+        other: [[5,6],_,_,_], probe: [1,2,3,_], flag: true) == [_,12,34,_]
+    assert eval project_comprehension(open: [false,true,_,_], items: [[1,2],_,_,_],
+        other: [[5,6],_,[7,8],_], probe: [1,2,3,_], flag: false) == [_,67,89,_]
+}
+
 fn read_tapped_choice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
     let p = pick_pair(sel, raw)
     if open {
