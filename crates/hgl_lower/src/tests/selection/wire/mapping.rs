@@ -31,6 +31,36 @@ fn apply(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     );
 }
 
+/// MAP-2, EXPR-7, FN-16: only a designation reader needs the original
+/// split dictionary through an alias and a returned entry.
+#[test]
+fn split_reference_follows_a_returned_dictionary_entry() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn selected(items: dict<i64, i64>) -> i64 => items[7]
+fn observe(ref x: i64, y: i64) -> i64 {
+    when modified(x) && valid(y) { return y }
+}
+fn callback(left: dict<i64, i64>, right: dict<i64, i64>) -> i64 {
+    let entry = selected(left)
+    return observe(entry, selected(right))
+}
+fn apply(a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(callback, a, b)
+"#,
+    )]);
+    let at = At::new(&program, "apply", 0);
+    let run = steps(&program, "apply");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert_eq!(
+        crate::references::map_split_references(&program, &at.instances, at.body, map),
+        [0].into()
+    );
+}
+
 fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     assert_eq!(child.captures.inputs, inputs);
     assert_eq!(child.captures.configured, configured);

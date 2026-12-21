@@ -302,7 +302,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
-- Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, or through another keyed split. A projection in the same callback preserves this demand (`hgl_lower::references`, MAP-2, #2061).
+- Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a dictionary lookup, or through another keyed split. A projection in the same callback preserves this demand (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Left: the forms the `hgraph` entry lists.
 

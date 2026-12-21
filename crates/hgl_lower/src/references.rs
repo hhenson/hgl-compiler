@@ -938,6 +938,11 @@ impl<'a> RefUseAnalysis<'a> {
                         }
                     } else {
                         summary.projected_params.insert(local);
+                        // FN-16: a node designating a dictionary entry also
+                        // needs the original dictionary inside a map child.
+                        if self.split_entries && how == Designated::Key {
+                            summary.ref_params.insert(local);
+                        }
                     }
                 }
             }
@@ -1219,11 +1224,19 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
-            Wired::Child { of, by, .. } => {
+            Wired::Child { parent, of, by } => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, scope, locals, inputs, demand)
                 {
                     demand.seed_proj(node);
+                    // MAP-2, EXPR-7: a reference to a selected entry
+                    // depends on the designation of its dictionary.
+                    if self.split_entries
+                        && matches!(parent, Type::Dict { .. })
+                        && let Some(dst) = target
+                    {
+                        demand.ref_edge(node, dst);
+                    }
                 }
                 if let wire::Selector::At(index) = by.as_ref() {
                     self.collect_hir_expr(index, None, None, locals, None, false, demand);
@@ -1666,7 +1679,23 @@ impl<'a> RefUseAnalysis<'a> {
             ExprKind::Index { base, index } => {
                 let proj = demand.fresh_node();
                 demand.seed_proj(proj);
-                self.collect_hir_expr(base, None, Some(proj), locals, result_type, false, demand);
+                // MAP-2, EXPR-7, TIME-10: propagate a downstream reader's
+                // demand through a dictionary lookup, including aliases
+                // and returned entries. A value-only lookup stays a read.
+                let reference = if self.split_entries && matches!(base.ty, Type::Dict { .. }) {
+                    ref_target
+                } else {
+                    None
+                };
+                self.collect_hir_expr(
+                    base,
+                    reference,
+                    Some(proj),
+                    locals,
+                    result_type,
+                    false,
+                    demand,
+                );
                 self.collect_hir_expr(index, None, None, locals, result_type, false, demand);
             }
             ExprKind::StaticCallable(callee) => {

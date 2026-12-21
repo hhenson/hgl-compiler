@@ -136,19 +136,36 @@ fn mixed(items: dict<i64, i64>) -> i64 => count_ref(items) * 100 + read_entry(it
 fn by_mixed(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
     map(mixed, choose_books(flag, a, b))
 
+fn projected_only(items: dict<i64, i64>) -> i64 => designations(items[7])
+
+fn by_projection(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(projected_only, choose_books(flag, a, b))
+
 fn inner(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
 
 fn by_nested(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> =>
     map(inner, choose_books(flag, a, b))
 
+# TIME-10: the late write to b keeps the two replays distinct while
+# both hold equal entries at each switch. The old source stays quiet.
 test projected_and_forwarded_split {
-    assert eval by_mixed(flag: [false, true, false], a: [{"a": {7: 10}}], b: [{"a": {7: 10}}]) ==
-        [{"a": 110}, {"a": 210}, {"a": 310}]
+    assert eval by_mixed(flag: [false, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, _, {"a": {7: 11}}]) ==
+        [{"a": 110}, {"a": 210}, {"a": 310}, _]
+}
+
+# MAP-2, EXPR-7, FN-16, END-10: only the selected child has a ref reader.
+# A switch changes its designation. A value write at the same key does not.
+test projected_split_designation {
+    assert eval by_projection(flag: [false, true, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, {"a": {7: 11}}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
 }
 
 test nested_split_designation {
-    assert eval by_nested(flag: [false, true, false], a: [{"a": {7: 10}}], b: [{"a": {7: 10}}]) ==
-        [{"a": {7: 1}}, {"a": {7: 2}}, {"a": {7: 3}}]
+    assert eval by_nested(flag: [false, true, false], a: [{"a": {7: 10}}],
+        b: [{"a": {7: 10}}, _, _, {"a": {7: 11}}]) ==
+        [{"a": {7: 1}}, {"a": {7: 2}}, {"a": {7: 3}}, _]
 }
 
 # MAP-8, TIME-10, END-10: a missing input has no designation. An explicit

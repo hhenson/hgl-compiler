@@ -1084,7 +1084,7 @@ analyser: done
 lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
-- Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and callbacks that also project the entry (FN-16).
+- Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry (EXPR-7, FN-16).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
