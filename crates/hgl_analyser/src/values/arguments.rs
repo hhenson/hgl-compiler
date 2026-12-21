@@ -240,6 +240,7 @@ impl<'a> Typer<'a> {
             .collect();
         // With the arguments given, each field's type is known and the
         // values are read against it.
+        let mut pending = hir::PendingFields::default();
         let (arguments, arguments_of_type) = match given {
             Some(given) => (self.bind(name, list, &slots, Takes::Fields), given),
             None if !inferring => (self.bind(name, list, &slots, Takes::Fields), Vec::new()),
@@ -270,8 +271,16 @@ impl<'a> Typer<'a> {
                     mut found,
                     defaulted,
                     type_packs,
+                    contextual,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
+                if read.generics.iter().any(is_pack) {
+                    pending.contextual = contextual;
+                    pending.width = self.modes.graph
+                        && !type_packs
+                            .iter()
+                            .any(|pack| pack.bounds_judged || pack.types.iter().all(whole));
+                }
                 // GEN-13: a default the construction takes is of its
                 // parameter's type as the construction resolves it: the
                 // `2` of `struct Hold<T, const fallback: T = 2>` is no
@@ -360,6 +369,7 @@ impl<'a> Typer<'a> {
             declaration,
             arguments,
             infer_types: inferring,
+            pending,
         };
         (kind, ty)
     }
@@ -389,21 +399,14 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, GEN-10c: the bounds of the pack of `generics` judge the width a
-    /// graph settled in `arguments`, unless the type `declared` for the
-    /// construction had the pack whole, and so was judged there.
+    /// graph settled in `arguments`.
     pub(super) fn check_settled_pack(
         &mut self,
         at: Location,
         generics: &[GenericParameter],
-        declared: &Type,
         arguments: &[Argument],
     ) {
-        let decided = matches!(declared, Type::Named { arguments, .. }
-        if pack_arguments(generics, arguments).is_some_and(|types| {
-            types.iter().all(|ty| !matches!(ty, Argument::Type(ty) if !whole(ty)))
-        }));
-        if !decided
-            && let Some(types) = pack_arguments(generics, arguments)
+        if let Some(types) = pack_arguments(generics, arguments)
             && let Some(pack) = generics.iter().find(|generic| is_pack(generic))
             && let GenericKind::Pack { minimum, maximum } = pack.kind
         {

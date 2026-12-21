@@ -312,6 +312,7 @@ impl Typer<'_> {
                 declaration,
                 arguments,
                 infer_types,
+                ..
             } => {
                 if crate::constant::type_has_instance_query(&value.ty) {
                     return Some(value.ty.clone());

@@ -2390,7 +2390,11 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
+    /// A construction settles the fields it kept.
     pub(super) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
+        if matches!(call.kind, ExprKind::Construct { .. }) {
+            return self.settle_fields(call);
+        }
         let ExprKind::Call {
             callee:
                 Callee::Function {
@@ -2772,6 +2776,84 @@ impl<'a> Typer<'a> {
             false,
             super::call_checks::CheckedArguments::Settled,
         );
+        true
+    }
+
+    /// GEN-2b, TYPE-5: reads each field kept with a construction again, in
+    /// written order (EXPR-2), once the type pack they share is settled. The
+    /// other fields are fitted where the graph's destinations are.
+    fn settle_fields(&mut self, value: &mut Expr) -> bool {
+        let Expr {
+            kind:
+                ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    pending,
+                    ..
+                },
+            ty,
+            at,
+            ..
+        } = value
+        else {
+            return false;
+        };
+        let Detail::Struct(structure) = &self.env.program.modules[*module].details[*declaration]
+        else {
+            return false;
+        };
+        let (
+            Some(types),
+            Type::Named {
+                arguments: applied, ..
+            },
+        ) = (self.env.program.field_types(ty), &*ty)
+        else {
+            return false;
+        };
+        if arguments
+            .iter()
+            .any(|argument| waiting_for_input(self, &argument.value))
+            || !self.may_reread()
+        {
+            return false;
+        }
+        let Some(sources) = pending
+            .contextual
+            .iter()
+            .map(|source| Some((source, self.contextual_source(source.at)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if std::mem::take(&mut pending.width) {
+            self.check_settled_pack(*at, &structure.generics, applied);
+        }
+        self.index_instance_locals();
+        for (source, node) in sources {
+            let argument = &mut arguments[source.position];
+            let Some(index) = argument.parameter else {
+                continue;
+            };
+            let slot = Slot {
+                name: &structure.members[index].name,
+                configuration: false,
+                ty: types[index].clone(),
+                required: false,
+                pack: None,
+                pack_bounds: (0, None),
+                written_out: None,
+                type_pack: None,
+                listed: false,
+            };
+            let previous = self.replay_facts(source);
+            argument.value = self
+                .argument(Some(index), &node, Some((&slot, false)), Takes::Fields)
+                .value;
+            self.flow.present = previous;
+        }
+        pending.contextual.clear();
         true
     }
 
@@ -3170,7 +3252,7 @@ impl<'a> Typer<'a> {
         pack: &mut hir::TypePackArgument,
     ) -> bool {
         let generic = &signature.generics[pack.parameter];
-        if !self.check_tuple_pack(at, generic, pack) {
+        if !std::mem::take(&mut pack.bounds_judged) && !self.check_tuple_pack(at, generic, pack) {
             return false;
         }
         for (slot, parameter) in signature.parameters.iter().enumerate() {

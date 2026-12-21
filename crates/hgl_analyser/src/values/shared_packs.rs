@@ -20,8 +20,8 @@ use super::candidates::{Given, Place};
 use super::dependent_packs::{PackTypes, reflected_bounds};
 use super::fit::{not_null, nullable, whole};
 use super::inference::{
-    expanded_pack, has_tuple_equation, infer_complete, revisit_tuple_inputs,
-    tuple_pack_cardinality, type_pack,
+    expanded_pack, has_tuple_equation, infer, infer_complete, revisit_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
 use super::lifting::{contextual_type_is_pending, fill_type};
 use super::operands::{has_ordered_block, takes_its_type};
@@ -1352,6 +1352,8 @@ pub(super) enum PackConflict {
 
 /// A call's arguments and the places they are given to.
 pub(super) struct PartialGiven<'a> {
+    /// Where the callee is named, for a report on the call as one.
+    pub(super) at: Location,
     /// The generic parameters of the callee.
     pub(super) generics: &'a [GenericParameter],
     /// Each place, and the type it is declared with.
@@ -1372,21 +1374,26 @@ pub(super) struct PartialGiven<'a> {
 }
 
 impl PartialGiven<'_> {
-    /// GEN-2b, item 4: true where the first tuple given to the pack at `at`
-    /// lacks no type but what the graph has yet to settle.
-    fn first_tuple_supplies(&self, at: Location) -> bool {
-        let slot = self
-            .evidence
-            .iter()
-            .zip(self.evidence_slots)
-            .find(|((pattern, _), _)| mentions(pattern, &[at]))
-            .map(|(_, slot)| *slot);
-        slot.is_some_and(|slot| {
+    /// GEN-2, GEN-2b (item 4): what the first tuple that will be whole, once
+    /// its graph values settle, says of the pack at `index`: the types it has
+    /// now, nothing where even its width is to come. `None` for no such tuple.
+    fn deciding_tuple(&self, index: usize) -> Option<Option<TypePackArgument>> {
+        let at = self.generics[index].at;
+        let supplies = |slot: usize| {
             self.assigned
                 .iter()
                 .filter(|entry| entry.slot == Some(slot))
                 .all(|entry| !never_supplies(&entry.value, self.patterns[slot], self.generics, at))
-        })
+        };
+        let ((pattern, actual), _) = self
+            .evidence
+            .iter()
+            .zip(self.evidence_slots)
+            .find(|((pattern, _), slot)| mentions(pattern, &[at]) && supplies(**slot))?;
+        let mut found = vec![None; self.generics.len()];
+        infer(pattern, actual, self.generics, &mut found);
+        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
+        Some(captured.into_iter().find(|pack| pack.parameter == index))
     }
 }
 
@@ -1483,8 +1490,33 @@ fn never_supplies(
     let entries = written_entries(&node);
     match (pattern, node.view().aggregate()) {
         (Type::Nullable(inner), _) => node.view().null() || supplies_nothing(&node, inner),
-        (Type::List { element, .. } | Type::Set(element), Some(Aggregate::Sequence)) => {
-            !entries.is_empty() && entries.iter().all(|entry| supplies_nothing(entry, element))
+        (
+            Type::List { element, .. } | Type::Set(element),
+            Some(Aggregate::Sequence | Aggregate::Braces),
+        ) => !entries.is_empty() && entries.iter().all(|entry| supplies_nothing(entry, element)),
+        // EXPR-9: the entries of a dictionary are pairs, and one side of
+        // them names the pack.
+        (Type::Dict { key, value }, Some(_)) => {
+            let sides = [&**key, &**value];
+            let mut naming = (0..2).filter(|side| mentions(sides[*side], &[at]));
+            let (Some(side), None) = (naming.next(), naming.next()) else {
+                return false;
+            };
+            !entries.is_empty()
+                && entries.iter().all(|entry| {
+                    written_entries(entry)
+                        .get(side)
+                        .is_some_and(|part| supplies_nothing(part, sides[side]))
+                })
+        }
+        // ERR-2: the form written gives the types of one side alone.
+        (Type::Result { value, error }, _) => {
+            node.view()
+                .tagged_payload()
+                .is_some_and(|(success, payload)| {
+                    let side = if success { value } else { error };
+                    mentions(side, &[at]) && supplies_nothing(&payload.retain(), side)
+                })
         }
         (Type::Tuple(types), Some(Aggregate::Product)) => {
             let mut naming = types
@@ -1703,16 +1735,18 @@ impl Typer<'_> {
 
     /// GEN-2b, GEN-10, FN-8: gives each partial pack the types of the values
     /// that share it, where those are whole, and tells which packs are left
-    /// with a type that nothing will give.
+    /// with a type that nothing will give. The second answer is of those whose
+    /// width is still to come, which are then `late` and without an entry.
     pub(super) fn settle_partial_packs(
         &mut self,
         given: &PartialGiven<'_>,
-        packs: &mut [TypePackArgument],
-        late: &HashSet<Location>,
+        packs: &mut Vec<TypePackArgument>,
+        late: &mut HashSet<Location>,
         pending: &mut HashSet<Location>,
-    ) -> Vec<Location> {
+    ) -> (Vec<Location>, Vec<usize>) {
         let mut open = Vec::new();
-        for pack in packs {
+        let mut undecided = Vec::new();
+        for pack in packs.iter_mut() {
             let at = given.generics[pack.parameter].at;
             if pack.types.iter().all(whole)
                 || pack.reflected.is_some()
@@ -1734,16 +1768,27 @@ impl Typer<'_> {
                     }
                 }
             }
-            // GEN-2b, item 4: what a tuple that is not whole says is no
-            // place for another argument. Only its width is kept. One that
-            // is whole once its graph values settle decides the pack, and
-            // the types it has now are those of the pack (GEN-2, GEN-7).
-            if !(pending.contains(&at) && given.first_tuple_supplies(at)) {
-                pack.types.fill(Type::Unknown);
+            // GEN-2, GEN-7: a tuple that is whole once its graph values
+            // settle decides the pack, its width included, and the types it
+            // has now are those of the pack.
+            match given.deciding_tuple(pack.parameter) {
+                Some(Some(binding)) if pending.contains(&at) => {
+                    *pack = binding;
+                    pack.bounds_judged = true;
+                    self.check_tuple_pack(given.at, &given.generics[pack.parameter], pack);
+                }
+                Some(None) if pending.contains(&at) => {
+                    late.insert(at);
+                    undecided.push(pack.parameter);
+                }
+                // GEN-2b, item 4: what a tuple that is not whole says is no
+                // place for another argument. Only its width is kept.
+                _ => pack.types.fill(Type::Unknown),
             }
         }
+        packs.retain(|pack| !undecided.contains(&pack.parameter));
         open.extend(uncaptured_packs(given, (late, pending)));
-        open
+        (open, undecided)
     }
 
     /// GEN-2b, EXPR-8, EXPR-9: fits a settled value to a type found only
@@ -1765,6 +1810,9 @@ impl Typer<'_> {
 
     fn fit_entries(&mut self, value: &Expr, expected: &Type) -> Option<Expr> {
         let mut value = value.clone();
+        // CTRL-13, EXPR-9: a written `null` is a value of a `T?` alone.
+        let places_null =
+            |entry: &Expr, ty: &Type| !matches!(ty, Type::Nullable(_)) && gives_null(entry);
         let mut fit = |entry: &mut Expr, ty: &Type| {
             *entry = self.fit_parts(entry.clone(), ty, "this entry");
         };
@@ -1773,6 +1821,9 @@ impl Typer<'_> {
         match (&mut value.kind, shape) {
             (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() == types.len() => {
                 for (entry, ty) in entries.iter_mut().zip(types) {
+                    if places_null(entry, ty) {
+                        return None;
+                    }
                     fit(entry, ty);
                 }
             }
@@ -2179,5 +2230,26 @@ pub(super) fn offers_input(value: &Expr) -> bool {
         }
         ExprKind::Tagged { payload, .. } => offers_input(payload),
         _ => true,
+    }
+}
+
+/// GEN-2, GEN-12: what each pack gives a sibling argument as its place. A
+/// type with a part still to settle gives none, as an ordinary parameter
+/// does: a value read against `list<_>` would keep it for its own type.
+pub(super) fn pack_places(packs: &[TypePackArgument]) -> Vec<TypePackArgument> {
+    let mut places = packs.to_vec();
+    for ty in places.iter_mut().flat_map(|pack| &mut pack.types) {
+        if !whole(ty) {
+            *ty = Type::Unknown;
+        }
+    }
+    places
+}
+
+/// True when a branch of `value` is a written `null` (CTRL-10, CTRL-13).
+fn gives_null(value: &Expr) -> bool {
+    match value.kind.branch_values() {
+        Some(values) => values.into_iter().any(gives_null),
+        None => matches!(value.kind, ExprKind::Literal(Value::Null)),
     }
 }

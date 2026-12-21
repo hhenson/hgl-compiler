@@ -284,13 +284,7 @@ fn check_pack_types(declaration: &str, chosen: &str, call: &str, expected: &[&st
     let late = late_pack_call(declaration, chosen, call);
     assert_eq!(late.summary(), NONE, "{call}\n{}", late.report);
     let instance = instance_called_by(&late, body(&late, "run_it"));
-    let types = pack_types(&instance);
-    assert_eq!(types.len(), 1, "{call}: {types:?}");
-    assert_eq!(types[0].len(), expected.len(), "{call}: {types:?}");
-    assert!(
-        types[0].iter().all(|ty| !ty.contains('_')),
-        "{call}: {types:?}"
-    );
+    assert_eq!(pack_types(&instance), [expected], "{call}");
 }
 
 const ONE_TUPLE: &str = "const fn f<...Ps>(a: tuple<...Ps>) -> bool => true";
@@ -758,6 +752,9 @@ fn partial_pack_reports_where_it_is_declared() {
     };
     let nested = "const fn f<...Ps>(a: tuple<tuple<...Ps>, tuple<...Ps>?>) -> bool => true";
     let list = "const fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true";
+    let set = "const fn f<...Ps>(a: set<tuple<...Ps>>) -> bool => true";
+    let dict = "const fn f<...Ps>(a: dict<i64, tuple<...Ps>>) -> bool => true";
+    let keys = "const fn f<...Ps>(a: dict<tuple<...Ps>, i64>) -> bool => true";
     let list_and_tuple =
         "const fn f<...Ps>(a: list<tuple<...Ps>>, b: tuple<...Ps>) -> bool => true";
     let item = "struct Item<A> { first: A\n note: str? }\nconst fn f<...Ps>(a: tuple<...Ps>) -> bool => true";
@@ -785,7 +782,19 @@ fn partial_pack_reports_where_it_is_declared() {
         ),
         (list, "f([(chosen, 1)])", &[]),
         (list, "f([(chosen, null), (chosen, 1)])", &[]),
-        (list_and_tuple, "f([(chosen, null)], (chosen, 1))", &[]),
+        (
+            list_and_tuple,
+            "f([(chosen, null)], (chosen, 1))",
+            &[MISMATCH],
+        ),
+        (set, "f({(chosen, null),})", &[NULL]),
+        (set, "f([(chosen, [])])", &[EMPTY]),
+        (set, "f({(chosen, 1),})", &[]),
+        (dict, "f({1: (chosen, null)})", &[NULL]),
+        (dict, "f([1: (chosen, null)])", &[NULL]),
+        (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
+        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
+        (keys, "f({(chosen, null): 1})", &[NULL]),
     ] {
         let checked = uninstantiated(declaration, call);
         let found: Vec<_> = checked
@@ -794,6 +803,92 @@ fn partial_pack_reports_where_it_is_declared() {
             .map(|finding| &finding.code)
             .collect();
         assert_eq!(found, codes, "{call}\n{}", checked.report);
+    }
+}
+
+/// GEN-2b, GEN-3, EXPR-9: a field of a partial tuple is read against the
+/// types a later field gives the pack, as an argument of a function is.
+#[test]
+fn partial_pack_reads_a_field_as_an_argument() {
+    let function = &format!("enum Side {{ buy, sell }}\n{TWO_TUPLES}");
+    let some_if = |value: &str| format!("if true {{ {value} }}");
+    let left_if = |value: &str| format!("if true {{ {value} }} else {{ return true }}");
+    for (first, second, code) in [
+        // CTRL-13, EXPR-9: an aggregate has no place in a scalar.
+        ("[null]", "1", MISMATCH),
+        // TYPE-7: the decided type names the member's enum.
+        ("{1: .bad}", "{1: Side.buy}", "name/member.unknown"),
+        // ERR-2: so does it say what an `ok` or an `err` is.
+        ("ok(1)", "1", "type/result.context_type"),
+        ("err(1)", "1", "type/result.context_type"),
+        // EXPR-9: brackets and braces that do not write the decided type.
+        ("[1: .buy]", "{(1, Side.buy),}", MISMATCH),
+        ("{.buy,}", "[Side.buy]", EMPTY),
+        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
+    ] {
+        for first in [first.to_owned(), some_if(first), left_if(first)] {
+            let fields = format!("a: (chosen, {first}), b: (chosen, {second})");
+            let call = format!("f((chosen, {first}), (chosen, {second}))");
+            check_both_codes(TWO_FIELDS, &[("1", &constructed(&fields), &[code])]);
+            check_both_codes(function, &[("1", &call, &[code])]);
+        }
+    }
+    for (first, second) in [
+        ("[1: .buy]", "{1: Side.buy}"),
+        ("{1: .buy}", "{1: Side.buy}"),
+        ("[.buy]", "{Side.buy,}"),
+        ("null", "if true { 1 }"),
+    ] {
+        for first in [first.to_owned(), left_if(first)] {
+            let fields = format!("a: (chosen, {first}), b: (chosen, {second})");
+            let call = format!("f((chosen, {first}), (chosen, {second}))");
+            check_both_codes(TWO_FIELDS, &[("1", &constructed(&fields), &[])]);
+            check_both_codes(function, &[("1", &call, &[])]);
+        }
+    }
+    let kept = "a: (chosen, if true { [1: .buy] }), b: (chosen, {1: Side.buy})";
+    check_both_codes(TWO_FIELDS, &[("1", &constructed(kept), &[])]);
+}
+
+/// GEN-2, GEN-12, EXPR-5: a tuple beside one with a part still to settle
+/// keeps its own types until the pack has them, and is then held to it.
+#[test]
+fn a_waiting_part_gives_later_arguments_no_place() {
+    for (first, second) in [
+        ("[chosen]", "chosen"),
+        ("(1, chosen)", "chosen"),
+        ("{1: chosen}", "chosen"),
+        ("[chosen]", "(chosen, 1)"),
+    ] {
+        let call = format!("f((1, {first}), (chosen, {second}))");
+        let fields = format!("a: (1, {first}), b: (chosen, {second})");
+        check_both_codes(TWO_TUPLES, &[("1", &call, &[MISMATCH])]);
+        check_both_codes(TWO_FIELDS, &[("1", &constructed(&fields), &[MISMATCH])]);
+        let call = format!("f((1, {first}), (chosen, {first}))");
+        check_both_codes(TWO_TUPLES, &[("1", &call, &[])]);
+    }
+    let types = ["i64", "list<i64>"];
+    check_pack_types(TWO_TUPLES, "1", "f((1, [chosen]), (chosen, []))", &types);
+}
+
+/// GEN-2b (item 4), GEN-10c: the first tuple that will be whole decides
+/// the width, so a wider partial one is the tuple that does not fit.
+#[test]
+fn partial_pack_takes_its_width_from_the_whole_tuple() {
+    const CARDINALITY: &str = "type/pack.cardinality";
+    let function = format!("enum Side {{ buy, sell }}\n{TWO_TUPLES}");
+    let call = "f((chosen, .buy, 1), (chosen, Side.buy))";
+    let fields = constructed("a: (chosen, .buy, 1), b: (chosen, Side.buy)");
+    let bounded = |declaration: &str| declaration.replacen("...Ps>", "...Ps{3}>", 1);
+    for (declaration, call, codes) in [
+        (function.clone(), call, &[MISMATCH][..]),
+        (bounded(&function), call, &[CARDINALITY, MISMATCH]),
+        (TWO_FIELDS.to_owned(), &fields, &[MISMATCH]),
+        (bounded(TWO_FIELDS), &fields, &[CARDINALITY, MISMATCH]),
+    ] {
+        check_both_codes(&declaration, &[("1", call, codes)]);
+        let late = late_pack_call(&declaration, "1", call);
+        assert!(!late.report.contains("`b`"), "{}", late.report);
     }
 }
 
@@ -820,6 +915,29 @@ fn a_late_pack_fits_each_entry_of_a_written_tuple() {
     let read = format!("const fn maybe() -> i64? => 1\n{TWO_TUPLES}");
     check_pack_types(&read, "1", "f((1, chosen), (maybe(), 1))", &["i64", "i64"]);
     check_pack_types(TWO_TUPLES, "(1.5, 2)", "f(chosen, (1, 2))", &["f64", "i64"]);
+}
+
+/// CTRL-13, EXPR-9: so is a branch that is a written `null`, which only a
+/// `T?` holds; a value that may be absent is lifted as in a direct call.
+#[test]
+fn a_late_pack_holds_a_null_branch_to_its_place() {
+    let maybe = "const fn maybe() -> i64? => 1\n";
+    for (chosen, entry, codes) in [
+        ("(1, 1)", "if true { null } else { 1 }", &[MISMATCH][..]),
+        ("(1, 1)", "{ if true { null } else { 1 } }", &[MISMATCH]),
+        (
+            "(1, (1, 1))",
+            "(if true { null } else { 1 }, 1)",
+            &[MISMATCH],
+        ),
+        ("(1, 1)", "if true { maybe() } else { 1 }", &[]),
+        ("(1, maybe())", "if true { null } else { 1 }", &[]),
+    ] {
+        let call = format!("f(chosen, (1, {entry}))");
+        let fields = constructed(&format!("a: chosen, b: (1, {entry})"));
+        check_both_codes(&format!("{maybe}{TWO_TUPLES}"), &[(chosen, &call, codes)]);
+        check_both_codes(&format!("{maybe}{TWO_FIELDS}"), &[(chosen, &fields, codes)]);
+    }
 }
 
 /// GEN-2, GEN-7, EXPR-5: a tuple that only waits for a graph value decides

@@ -946,6 +946,7 @@ impl<'a> Reader<'a> {
                     declaration: *declaration,
                     arguments: fields,
                     infer_types: false,
+                    pending: crate::hir::PendingFields::default(),
                 }
             }
             ExprKind::Field { base, member } => {

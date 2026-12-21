@@ -529,7 +529,7 @@ pub(super) fn report_instance_checks(
 /// True when an expression gives a value where it stands. A block gives
 /// the one it ends in (CTRL-10), and none when it ends in a `return` or
 /// any other statement; an `if` gives one where a branch does.
-pub(super) fn gives_a_value(value: &Expr) -> bool {
+fn gives_a_value(value: &Expr) -> bool {
     match value.kind.branch_values() {
         Some(values) => values.into_iter().any(gives_a_value),
         None => true,
@@ -849,6 +849,11 @@ pub(crate) fn record(program: &Program, body: &mut Body, composition: bool) {
     record_with(program, body, composition, None, None);
 }
 
+/// True for a construction with fields still to read again (GEN-2b).
+fn pending_fields(kind: &ExprKind) -> bool {
+    matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
+}
+
 /// Settle a concrete graph with source branch and field inference available.
 pub(super) fn record_with(
     program: &Program,
@@ -959,7 +964,10 @@ pub(super) fn record_with(
                     return;
                 }
                 NodeMut::Expression(value)
-                    if composition && pending_function_inference(&value.kind) =>
+                    if composition
+                        && (pending_function_inference(&value.kind)
+                            // TYPE-5: so for the fields kept with a type pack.
+                            || whole(&value.ty) && pending_fields(&value.kind)) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
                         // Inference and admission use the concrete locals

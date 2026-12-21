@@ -19,7 +19,7 @@ use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, may_supply, open_callback_inputs,
-    open_pack, reopen, without_partial_packs,
+    open_pack, pack_places, reopen, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
@@ -2077,8 +2077,9 @@ impl<'a> Typer<'a> {
                 .collect()
         };
         // Where the call's sources disagree, that is the report (ERR-9).
-        let open_packs = if self.results.diagnostics.len() == before_packs {
+        let (open_packs, undecided) = if self.results.diagnostics.len() == before_packs {
             let given = PartialGiven {
+                at: Location::new(self.env.file, name.span),
                 generics,
                 slots,
                 patterns,
@@ -2090,11 +2091,15 @@ impl<'a> Typer<'a> {
                 evidence_slots: &tuple_slots,
                 found: &found,
             };
-            self.settle_partial_packs(&given, &mut type_packs, &late, &mut pending)
+            self.settle_partial_packs(&given, &mut type_packs, &mut late, &mut pending)
         } else {
-            Vec::new()
+            Default::default()
         };
-        let pack_types = PackTypes::new(generics, &type_packs);
+        for index in undecided {
+            found[index] = None;
+        }
+        let places = pack_places(&type_packs);
+        let pack_types = PackTypes::new(generics, &places);
         // Each argument now takes its place with the resolved parameters.
         let unresolved = Argument::Type(Type::Unknown);
         let map: Vec<_> = generics
@@ -2319,7 +2324,14 @@ impl<'a> Typer<'a> {
                     && !depends_on_instance
                     && unfound_type;
                 let reported = self.results.diagnostics.len();
-                let facts = depends_on_instance.then(|| self.argument_facts());
+                // GEN-2b, item 4: a field of a pack still to settle is read
+                // again with it, or reports what it lacks where nothing
+                // decides the pack.
+                let depends_on_pack = takes == Takes::Fields
+                    && generic_body
+                    && pending.iter().any(|at| mentions(pattern, &[*at]))
+                    && contains_contextual_leaf(program, node);
+                let facts = (depends_on_instance || depends_on_pack).then(|| self.argument_facts());
                 let mut argument = match values[position].take() {
                     Some(value) if assigned.forwarded.is_some() => hir::Argument {
                         parameter: Some(index),
@@ -2396,15 +2408,6 @@ impl<'a> Typer<'a> {
                         at: node.at(),
                         facts,
                     });
-                } else if takes == Takes::Fields
-                    && generic_body
-                    && !whole(&argument.value.ty)
-                    && pending.iter().any(|at| mentions(pattern, &[*at]))
-                    && contains_contextual_leaf(program, node)
-                {
-                    // GEN-2b, item 4: where no field decides the pack, the
-                    // instance reports what this one lacks.
-                    self.retain_read(super::Read::Contextual, argument.value.at, node.view());
                 }
                 argument
             })
