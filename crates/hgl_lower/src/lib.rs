@@ -33,6 +33,8 @@
 //! * [`wire`]: ordered steps for graph connections and calls (FN-3, EXPR-2);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
+//! * [`references`]: which captured inputs of a runtime selection may flow
+//!   to a reference input or whole-parameter follower (CTRL-2, TIME-10, FN-16);
 //! * [`optimise`]: body optimisations, starting with in-place string
 //!   append (TYPE-1, EXPR-3);
 //! * [`pieces`]: what a piece of a program reaches, and which tests and
@@ -62,6 +64,7 @@ mod packs;
 pub mod pieces;
 pub mod print;
 pub mod reasons;
+pub mod references;
 pub mod runs;
 pub mod selection;
 pub mod types;

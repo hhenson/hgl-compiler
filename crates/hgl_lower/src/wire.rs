@@ -106,6 +106,9 @@ pub struct Wire {
     pub sequenced: bool,
     /// EXPR-15, CTRL-14: a declaration introduces storage, an assignment reuses it.
     pub declares: Option<Declaration>,
+    /// EXPR-3, CTRL-14: the whole assignment that this producer completes.
+    /// Its location survives lowering even when the producer has its own.
+    pub(crate) assignment: Option<Location>,
     /// FN-7: a call standing alone can give a result that is ignored.
     pub discarded: bool,
 }
@@ -421,6 +424,13 @@ fn lower_statement(
         Stmt::Inject { at, .. } => return Err(Unwritten::new(*at, &reasons::WIRE_INJECT)),
         _ => return Ok(None),
     };
+    let assignment = match stmt {
+        // UNIT-12: a hoisted switch declaration is initialized by a
+        // synthetic assignment at the declaration site. It still defines
+        // the initial binding, which the analysis saw before hoisting.
+        Stmt::Assign { at, local, .. } if *at != site.locals[*local].at => Some(*at),
+        _ => None,
+    };
     // Give the last producer its destination directly. A bare local or
     // a selection with other outputs needs an alias for this use.
     if let Operand::Temp { name } = source
@@ -428,6 +438,7 @@ fn lower_statement(
     {
         wire.gives = gives;
         wire.declares = declares;
+        wire.assignment = assignment;
         wire.discarded = discarded;
     } else {
         builder.steps.push(Step::Wire(Wire {
@@ -436,6 +447,7 @@ fn lower_statement(
             gives,
             sequenced: false,
             declares,
+            assignment,
             discarded,
         }));
     }
@@ -486,6 +498,7 @@ impl<'a, 'p> Builder<'a, 'p> {
             }),
             sequenced,
             declares: None,
+            assignment: None,
             discarded: false,
         }));
         Operand::Temp { name }

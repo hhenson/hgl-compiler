@@ -24,7 +24,7 @@ mod types;
 /// CRLF. LEX-15 counts a CRLF as one line break, so line numbers hold, but the
 /// goldens keep byte offsets into those files and each CRLF would shift every
 /// later offset by a byte (#2044).
-fn program(files: &[(&str, &str)]) -> Program {
+pub(super) fn program(files: &[(&str, &str)]) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -74,7 +74,8 @@ fn declaration(module: &Module, name: &str) -> usize {
         .unwrap_or_else(|| panic!("fixture declaration {name}"))
 }
 
-fn body<'p>(program: &'p Program, path: &str, name: &str) -> &'p Body {
+/// Return the body of a named fixture function.
+pub(super) fn body<'p>(program: &'p Program, path: &str, name: &str) -> &'p Body {
     let module = program.module(path).expect("fixture module");
     module.bodies[declaration(module, name)]
         .as_ref()

@@ -412,6 +412,7 @@ impl Builder<'_, '_> {
                 gives: Some(returned.clone()),
                 sequenced: false,
                 declares: None,
+                assignment: None,
                 discarded: false,
             })];
         }

@@ -57,11 +57,12 @@ use hgl_lower::graphs::{
     always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
 };
 use hgl_lower::reasons as lowering;
+use hgl_lower::references::{Demand, RouteDemands};
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};
 
 use super::Emitter;
 use super::forms::Family;
-use super::graphs::WIRING;
+use super::graphs::{Ports, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Role};
 use super::statements::Scope;
@@ -226,6 +227,34 @@ impl Emitter<'_> {
             } => self.composed_if(scope, value, condition, then, otherwise.as_deref()),
             ExprKind::Block { .. } => self.missing_reason(value.at, &lowering::WIRE_BLOCK),
             _ => unreachable!("lowering retains only ordinary choices and blocks"),
+        }
+    }
+
+    /// Like [`Self::composed_value`], also carrying a paired reference-route
+    /// expression when either branch of a wiring-time `if` selects a
+    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10).
+    /// Each arm inherits the demand on the result, including projections.
+    pub(super) fn composed_value_with_ref(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        demand: Demand,
+    ) -> Ports {
+        match &value.kind {
+            ExprKind::If {
+                condition,
+                then,
+                otherwise,
+                ..
+            } if !scope.ref_ports.is_empty() => self.composed_if_with_ref(
+                scope,
+                value,
+                condition,
+                then,
+                otherwise.as_deref(),
+                demand,
+            ),
+            _ => Ports::single(self.composed_value(scope, value)),
         }
     }
 
@@ -701,6 +730,175 @@ impl Emitter<'_> {
         text
     }
 
+    /// Emits a wiring-time `if` that keeps both value and reference routes in
+    /// a `std::pair` held once whenever either arm carries a reference route
+    /// (CTRL-1, CTRL-13, FN-16, TIME-10). Falls back to a single `Port<S>`
+    /// lambda when neither arm produces a separate reference route.
+    fn composed_if_with_ref(
+        &mut self,
+        scope: &mut Scope,
+        value: &Expr,
+        condition: &Expr,
+        then: &Expr,
+        otherwise: Option<&Expr>,
+        demand: Demand,
+    ) -> Ports {
+        let (then_statements, then_value) = parts(then);
+        let other = otherwise.map(parts);
+        let returns = may_return(then_statements)
+            || returning(then_value)
+            || other.is_some_and(|(statements, value)| may_return(statements) || returning(value));
+        if returns {
+            return Ports::single(self.composed_if(scope, value, condition, then, otherwise));
+        }
+        let Some(schema) = self.temporal_schema(&value.ty, value.at) else {
+            return Ports::single("0".into());
+        };
+        let tested = self.expression(scope, condition);
+        let result = self
+            .temporal
+            .as_mut()
+            .map(|context| context.result.replace(value.ty.clone()));
+        let render_arm = |emitter: &mut Self,
+                          (statements, given): (&[Stmt], Option<&Expr>)|
+         -> (String, Option<Ports>) {
+            // This lambda stays inline inside the enclosing C++ function, so
+            // it can read the enclosing `ref_ports` without mutating `scope`.
+            let mut branch_scope =
+                Scope::with_names(emitter.program, scope.body, scope.local_names.clone());
+            branch_scope.ref_ports = scope.ref_ports.clone();
+            // CTRL-1, CTRL-13: the enclosing branch already followed both
+            // routes through this arm's tail to every consumer of the choice.
+            branch_scope.demands.clone_from(&scope.demands);
+            branch_scope.conditional = scope.conditional;
+            let mut body = String::new();
+            emitter.statements(&mut branch_scope, statements, 2, &mut body);
+            let tail = if let Some(given) = given {
+                let run = emitter.at_site(&branch_scope, |site| {
+                    hgl_lower::wire::connection(site, given, &value.ty)
+                });
+                let pair = match run {
+                    Ok(run) => {
+                        let mut printer = super::graphs::Printer::run(
+                            emitter,
+                            &mut branch_scope,
+                            run.steps,
+                            super::graphs::HeldInputs::default(),
+                        );
+                        printer
+                            .operand_with_demand(emitter, &mut branch_scope, &run.result, demand)
+                            .unwrap_or_else(|| Ports::single("0".into()))
+                    }
+                    Err(error) => Ports::single(emitter.unwritten_wire(&error)),
+                };
+                for line in std::mem::take(&mut branch_scope.before) {
+                    for part in line.lines() {
+                        body.push_str(&format!("{INDENT}{INDENT}{part}\n"));
+                    }
+                }
+                Some(pair)
+            } else {
+                None
+            };
+            (body, tail)
+        };
+        let mut bindings = AlternativeBindings::default();
+        let mut then_arm = (String::new(), None);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| then_arm = render_arm(emitter, (then_statements, then_value)),
+        );
+        let mut else_arm = (String::new(), None);
+        bindings.arm(
+            self,
+            || true,
+            |emitter| else_arm = render_arm(emitter, other.unwrap_or((&[], None))),
+        );
+        bindings.finish(self, false);
+        if let (Some(context), Some(result)) = (self.temporal.as_mut(), result) {
+            context.result = result;
+        }
+        let saw_ref = then_arm
+            .1
+            .as_ref()
+            .is_some_and(|ports| ports.reference.is_some())
+            || else_arm
+                .1
+                .as_ref()
+                .is_some_and(|ports| ports.reference.is_some());
+        if saw_ref {
+            let mut format_arm = |(mut body, tail): (String, Option<Ports>),
+                                  stmts: &[Stmt]|
+             -> String {
+                match tail {
+                    Some(Ports {
+                        value: val,
+                        reference: Some(r),
+                    }) => {
+                        body.push_str(&format!("{INDENT}{INDENT}return {{{val}, {r}}};\n"));
+                    }
+                    Some(Ports {
+                        value: val,
+                        reference: None,
+                    }) => {
+                        let held = names::temporary("selected", self.temporary());
+                        body.push_str(&format!(
+                            "{INDENT}{INDENT}const auto {held} = {val};\n\
+                                 {INDENT}{INDENT}return {{{held}, {held}}};\n"
+                        ));
+                    }
+                    None if !always_returns(self.program, stmts) => {
+                        let never = names::temporary("never", self.temporary());
+                        body.push_str(&format!(
+                                "{INDENT}{INDENT}const auto {never} = ::{}::never<{schema}>({WIRING});\n\
+                                 {INDENT}{INDENT}return {{{never}, {never}}};\n",
+                                runtime::NAMESPACE
+                            ));
+                    }
+                    None => {}
+                }
+                body
+            };
+            let then_body = format_arm(then_arm, then_statements);
+            let else_stmts = other.map_or(&[][..], |(s, _)| s);
+            let else_body = format_arm(else_arm, else_stmts);
+            let pair_ty =
+                format!("::std::pair<::hgraph::Port<{schema}>, ::hgraph::Port<{schema}>>");
+            let lambda = format!(
+                "[&]() -> {pair_ty} {{\n{INDENT}if ({tested})\n{INDENT}{{\n{then_body}{INDENT}}}\n{INDENT}else\n{INDENT}{{\n{else_body}{INDENT}}}\n}}()"
+            );
+            let held = super::graphs::Printer::hold(self, scope, "choice", "auto", lambda);
+            Ports {
+                value: format!("{held}.first"),
+                reference: Some(format!("{held}.second")),
+            }
+        } else {
+            let format_arm =
+                |(mut body, tail): (String, Option<Ports>), stmts: &[Stmt]| -> String {
+                    match tail {
+                        Some(Ports { value: val, .. }) => {
+                            body.push_str(&format!("{INDENT}{INDENT}return {val};\n"))
+                        }
+                        None if !always_returns(self.program, stmts) => {
+                            body.push_str(&format!(
+                                "{INDENT}{INDENT}return ::{}::never<{schema}>({WIRING});\n",
+                                runtime::NAMESPACE
+                            ));
+                        }
+                        None => {}
+                    }
+                    body
+                };
+            let then_body = format_arm(then_arm, then_statements);
+            let else_stmts = other.map_or(&[][..], |(s, _)| s);
+            let else_body = format_arm(else_arm, else_stmts);
+            Ports::single(format!(
+                "[&]() -> ::hgraph::Port<{schema}> {{\n{INDENT}if ({tested})\n{INDENT}{{\n{then_body}{INDENT}}}\n{INDENT}else\n{INDENT}{{\n{else_body}{INDENT}}}\n}}()"
+            ))
+        }
+    }
+
     /// Prints `selection` as hgraph's `switch_` over its key, with a child
     /// graph for each branch, each giving a connection of its result, or
     /// nothing (CTRL-3). The struct that wires it is written into the
@@ -784,6 +982,16 @@ impl Emitter<'_> {
             "{}:{what} on line {line}",
             program.modules[self.module].path
         ));
+        // CTRL-2, TIME-10, FN-16: preserve `REF<S>` on captured inputs that
+        // may flow to a `REF` input inside a branch or forwarding graph, and
+        // append a separate reference slot when the same input is also projected.
+        let switch_refs = self.preserved_switch_references(scope.body, &selection);
+        let dual_ports: Vec<(usize, String, String)> = inputs
+            .iter()
+            .zip(&ports)
+            .filter(|(local, _)| switch_refs.needs_dual_route(**local))
+            .map(|(local, (_, schema))| (*local, names::temporary("ref", *local), schema.clone()))
+            .collect();
         // The branches, each a child graph.
         let mut compiled = Vec::new();
         let mut fallback = None;
@@ -796,8 +1004,28 @@ impl Emitter<'_> {
             if takes_key {
                 parameters.push(format!("::hgraph::Port<{key_schema}> key_"));
             }
-            for (port, schema) in &ports {
-                parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
+            let demand = &switch_refs.branches[position];
+            let mut ref_bindings = Vec::new();
+            let mut branch_ref_ports = std::collections::BTreeMap::new();
+            for (&local, (port, schema)) in inputs.iter().zip(&ports) {
+                if switch_refs.needs_dual_route(local) && demand.get(local) != Demand::Projected {
+                    let value_param = names::temporary("value", local);
+                    let ref_port = names::temporary("ref", local);
+                    parameters.push(format!(
+                        "[[maybe_unused]] ::hgraph::Port<{schema}> {value_param}"
+                    ));
+                    ref_bindings.push((local, port.clone(), ref_port, schema.clone()));
+                } else {
+                    parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
+                    if switch_refs.needs_dual_route(local) {
+                        branch_ref_ports.insert(local, names::temporary("ref", local));
+                    }
+                }
+            }
+            for (_, ref_port, schema) in &dual_ports {
+                parameters.push(format!(
+                    "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
+                ));
             }
             for (local, scalar, written) in &scalars {
                 // FN-1: as hgraph holds a configuration (`configuration`).
@@ -821,8 +1049,17 @@ impl Emitter<'_> {
             } else {
                 &returns
             };
-            let body =
-                self.branch_body(scope, &mut branch, &key_type, output.as_deref(), &schemas)?;
+            let body = self.branch_body(
+                scope,
+                &mut branch,
+                &key_type,
+                output.as_deref(),
+                &schemas,
+                &ref_bindings,
+                &branch_ref_ports,
+                demand,
+                inputs,
+            )?;
             let comment = match &branch.key {
                 Key::Condition(value) => {
                     format!("The branch selected while the condition is `{value}`.")
@@ -888,6 +1125,11 @@ impl Emitter<'_> {
         for (port, schema) in &ports {
             parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {port}"));
         }
+        for (_, ref_port, schema) in &dual_ports {
+            parameters.push(format!(
+                "[[maybe_unused]] ::hgraph::Port<{schema}> {ref_port}"
+            ));
+        }
         for (local, scalar, written) in &scalars {
             let taken = super::values::parameter_type(program, &locals[*local].ty, false, written);
             parameters.push(format!("[[maybe_unused]] {taken} {scalar}"));
@@ -897,10 +1139,20 @@ impl Emitter<'_> {
         for graph in &compiled {
             wiring.push_str(&format!("{deeper}branches_.push_back({graph});\n"));
         }
-        let erased: Vec<String> = ports
+        let mut erased: Vec<String> = inputs
             .iter()
-            .map(|(port, _)| format!("{port}.erased()"))
+            .zip(&ports)
+            .map(|(local, (port, schema))| {
+                if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
+                    format!("{port}.as<::hgraph::REF<{schema}>>().erased()")
+                } else {
+                    format!("{port}.erased()")
+                }
+            })
             .collect();
+        for (_, ref_port, schema) in &dual_ports {
+            erased.push(format!("{ref_port}.as<::hgraph::REF<{schema}>>().erased()"));
+        }
         wiring.push_str(&format!(
             "{deeper}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
             erased.len(),
@@ -939,7 +1191,28 @@ impl Emitter<'_> {
             key_port
         };
         let mut given = vec![WIRING.to_string(), key_arg];
-        given.extend(ports.iter().map(|(port, _)| port.clone()));
+        for (local, (port, _)) in inputs.iter().zip(&ports) {
+            if switch_refs.preserved.contains(local) && !switch_refs.projected.contains(local) {
+                given.push(
+                    scope
+                        .ref_ports
+                        .get(local)
+                        .cloned()
+                        .unwrap_or_else(|| port.clone()),
+                );
+            } else {
+                given.push(port.clone());
+            }
+        }
+        for (local, _, _) in &dual_ports {
+            given.push(
+                scope
+                    .ref_ports
+                    .get(local)
+                    .cloned()
+                    .unwrap_or_else(|| scope.local(*local)),
+            );
+        }
         for &local in configured {
             let read = Expr {
                 kind: ExprKind::Local(local),
@@ -963,7 +1236,14 @@ impl Emitter<'_> {
         Some(match selection.gives.as_slice() {
             [] | [Output::Value { .. }] => call,
             [Output::Returned(_)] => format!("return {call}"),
-            [Output::Var(var)] => format!("{} = {call}", scope.local(*var)),
+            [Output::Var(var)] => {
+                let name = scope.local(*var);
+                if let Some(ref_var) = scope.ref_ports.get(var) {
+                    format!("[&] {{ {name} = {call}; {ref_var} = {name}; }}()")
+                } else {
+                    format!("{name} = {call}")
+                }
+            }
             outputs => {
                 // EXPR-2: keep the call and its rebindings at the expression
                 // site. A nested selection can itself be a call argument.
@@ -975,6 +1255,9 @@ impl Emitter<'_> {
                         Output::Var(var) => {
                             let name = scope.local(*var);
                             bindings.push_str(&format!("{name} = {field}; "));
+                            if let Some(ref_var) = scope.ref_ports.get(var) {
+                                bindings.push_str(&format!("{ref_var} = {name}; "));
+                            }
                         }
                         Output::Value { .. } => value = format!("return {field}; "),
                         Output::Returned(_) => {
@@ -992,6 +1275,7 @@ impl Emitter<'_> {
     /// connection of its result or nothing. `key` is the selector's C++
     /// type and the result's schema. `None` where something is not written
     /// yet, which is reported.
+    #[allow(clippy::too_many_arguments)]
     fn branch_body(
         &mut self,
         scope: &mut Scope,
@@ -999,6 +1283,10 @@ impl Emitter<'_> {
         key_type: &str,
         output: Option<&str>,
         schemas: &[String],
+        ref_bindings: &[(usize, String, String, String)],
+        branch_ref_ports: &std::collections::BTreeMap<usize, String>,
+        demand: &RouteDemands,
+        inputs: &[usize],
     ) -> Option<String> {
         let indent = INDENT.repeat(3);
         let locals = &scope.body.locals;
@@ -1015,6 +1303,19 @@ impl Emitter<'_> {
             });
         }
         let mut text = String::new();
+        for &(local, ref port, ref ref_port, ref schema) in ref_bindings {
+            // Branches that do not project a dual-routed input bind its name
+            // directly to the reference route; keep `var` bindings mutable
+            // (CTRL-2, CTRL-14, TIME-10, FN-16).
+            let qualifier = if locals[local].kind == LocalKind::Var {
+                ""
+            } else {
+                "const "
+            };
+            text.push_str(&format!(
+                "{indent}[[maybe_unused]] {qualifier}::hgraph::Port<{schema}> {port} = {ref_port};\n"
+            ));
+        }
         let mut bound: Vec<usize> = branch
             .body
             .captures
@@ -1064,6 +1365,40 @@ impl Emitter<'_> {
         context.owns_result = branch.body.built.on_activation();
         context.selection_branch = true;
         let mut branch_scope = Scope::child(self.program, scope);
+        for (&local, ref_port) in branch_ref_ports {
+            branch_scope.ref_ports.insert(local, ref_port.clone());
+        }
+        // Keep a mutable ref-route mirror for any connection `var` declared or
+        // captured inside a projecting branch so reassignments from dual-routed
+        // locals preserve their reference route (CTRL-14, TIME-10, FN-16).
+        if !branch_ref_ports.is_empty() {
+            for &var in &branch.declares {
+                if locals[var].kind == LocalKind::Var
+                    && self.role(var) == Role::Connection
+                    && let Some(schema) = self.temporal_schema(&locals[var].ty, locals[var].at)
+                {
+                    let ref_alias = names::temporary("ref_alias", self.temporary());
+                    text.push_str(&format!(
+                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
+                    ));
+                    branch_scope.ref_ports.insert(var, ref_alias);
+                }
+            }
+            for &local in inputs {
+                if locals[local].kind == LocalKind::Var
+                    && !branch_ref_ports.contains_key(&local)
+                    && !branch.declares.contains(&local)
+                    && let Some(schema) = self.temporal_schema(&locals[local].ty, locals[local].at)
+                {
+                    let port = scope.local(local);
+                    let ref_alias = names::temporary("ref_alias", self.temporary());
+                    text.push_str(&format!(
+                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias} = {port};\n"
+                    ));
+                    branch_scope.ref_ports.insert(local, ref_alias);
+                }
+            }
+        }
         let before = std::mem::replace(&mut self.control.bound, bound);
         self.in_context(&mut context, |emitter| {
             // A lone result uses the usual graph return, including its source
@@ -1073,6 +1408,11 @@ impl Emitter<'_> {
                     at: value.at,
                     value: Some(value.clone()),
                 }));
+            }
+            // CTRL-4, CTRL-14: use the same demand as the captures, including
+            // every output even when a multi-output tail stays in sources.
+            if !branch_ref_ports.is_empty() {
+                branch_scope.demands.clone_from(demand);
             }
             emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
             if let Some(schema) = output {
