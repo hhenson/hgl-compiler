@@ -849,55 +849,44 @@ fn the_runtime_takes_only_the_sdk_of_the_locked_commit() {
     version_links(&false_like);
     let targets = private_file(&false_like, "lib/cmake/hgraph/hgraphTargets.cmake");
     let original = std::fs::read_to_string(&targets).unwrap();
-    let mapped_to = |configuration: &str, libraries: &[(&str, std::path::PathBuf)]| {
-        let mut config = original.clone();
-        for (target, location) in libraries {
-            config.push_str(&format!(
+    for configuration in ["OFF", "FALSE", "NO", "N", "IGNORE", "NOTFOUND", "0"] {
+        let name = format!("false-like-{configuration}");
+        let mapping = |target: &str, location: &std::path::Path| {
+            format!(
                 "set_target_properties(hgraph::{target} PROPERTIES\n\
                  \x20   MAP_IMPORTED_CONFIG_NOCONFIG {configuration}\n\
                  \x20   IMPORTED_LOCATION_{configuration} \"{}\")\n",
                 location.display()
+            )
+        };
+
+        // Leave the foreign configuration unlisted. Only following the
+        // NOCONFIG mapping can expose its library to the SDK check.
+        let foreign = false_like.join(format!("old/lib/libhgraph_runtime{suffix}"));
+        std::fs::write(&targets, original.clone() + &mapping("runtime", &foreign)).unwrap();
+        refused(&name, &false_like, &[]);
+
+        // With a Release export on macOS, CMake needs the mapped configuration
+        // listed to generate the link (#1806). Give its links distinct names
+        // so falling back to Release cannot pass the target-file probe.
+        let mut config = original.clone();
+        let mut expected = String::new();
+        for target in ["runtime", "wiring"] {
+            let link = false_like.join(format!("lib/libhgraph_{target}_{configuration}{suffix}"));
+            std::os::unix::fs::symlink(format!("libhgraph_{target}{suffix}"), &link).unwrap();
+            config.push_str(&format!(
+                "set_property(TARGET hgraph::{target} APPEND PROPERTY IMPORTED_CONFIGURATIONS {configuration})\n"
             ));
+            config.push_str(&mapping(target, &link));
+            expected.push_str(&format!("{}\n", link.display()));
         }
         std::fs::write(&targets, config).unwrap();
-    };
-    for configuration in ["OFF", "FALSE", "NO", "N", "IGNORE", "NOTFOUND", "0"] {
-        let name = format!("false-like-{configuration}");
-        mapped_to(
-            configuration,
-            &[(
-                "runtime",
-                false_like.join(format!("old/lib/libhgraph_runtime{suffix}")),
-            )],
-        );
-        refused(&name, &false_like, &[]);
-        mapped_to(
-            configuration,
-            &[
-                (
-                    "runtime",
-                    false_like.join(format!("lib/libhgraph_runtime{suffix}")),
-                ),
-                (
-                    "wiring",
-                    false_like.join(format!("lib/libhgraph_wiring{suffix}")),
-                ),
-            ],
-        );
         let output = configure(&name, &false_like, &deps, &[]);
         assert!(output.status.success(), "{name}: {}", text(&output.stderr));
         assert_eq!(cached_build_type(&name), "", "{name}");
         assert_eq!(
             std::fs::read_to_string(root.join(format!("build-{name}/hgraph-linked-.txt"))).unwrap(),
-            format!(
-                "{}\n{}\n",
-                false_like
-                    .join(format!("lib/libhgraph_runtime{suffix}"))
-                    .display(),
-                false_like
-                    .join(format!("lib/libhgraph_wiring{suffix}"))
-                    .display()
-            ),
+            expected,
             "{name}"
         );
     }
