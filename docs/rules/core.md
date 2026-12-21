@@ -635,6 +635,8 @@ hgraph: partial
 - A reader observes the designated input, fixed-list or growing-list child, tuple or struct
   field, or dictionary entry, of an input that is a `ref` parameter or not, through the
   reference port, including changes caused by rebinding or removing the target.
+- A keyed map's `ref` reader observes a change of the selected entry's designation.
+  Writing a value to the same entry leaves that reader quiet (MAP-2, #2061).
 - A timer can wake a node that designates an ordinary input. A follower-only wake refreshes
   the result without running the node's handlers.
 - Left: Unsupported reference destinations follow FN-16.
@@ -1088,12 +1090,15 @@ analyser: done
 lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
+- Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and a reader of just a projected dictionary entry or tuple position (EXPR-7, FN-16).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
+- Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
+- A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
@@ -1120,6 +1125,7 @@ lowering: partial
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
 ## MAP-6
@@ -1139,6 +1145,7 @@ hgraph: partial
 hgraph: partial
 
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
+- Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 
@@ -1146,7 +1153,7 @@ hgraph: partial
 
 hgraph: partial
 
-- A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry.
+- A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
 - Left: missing entries under joins of growing lists (#370).
 
 ## MAP-9

@@ -303,6 +303,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
+- Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
 - Left: the forms the `hgraph` entry lists.
@@ -315,6 +316,14 @@ hgraph: partial
   tuple position path. Nodes with a scheduler or an alarm can make these designations.
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
+- A keyed map preserves the selected split entry's designation for a `ref` reader
+  of the entry, a nested dictionary entry or a path of tuple positions such as
+  `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer
+  join, a missing split leaves the tuple position invalid. A node that already
+  returned that position by reference withdraws its result while the entry is
+  absent. It follows the same path when the entry returns, without another
+  handler invocation (MAP-8, END-4, TIME-10).
+  Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
   a value route, keeping captured `var` bindings mutable, updating reference routes on

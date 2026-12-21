@@ -497,6 +497,31 @@ test a_returning_price_starts_a_new_session {
 }
 ```
 
+When the backup feed takes over, AAPL keeps its session and MSFT starts
+one ([MAP-7][core-mapping]). The switch samples the backup's price even
+when both feeds quote the same price. Selecting the backup again leaves
+the book quiet ([TIME-10][temporal]).
+
+```hgl
+fn choose_prices(use_backup: bool, ref primary: dict<str, f64>, ref backup: dict<str, f64>) -> ref dict<str, f64> {
+    when modified(use_backup) {
+        if use_backup { return backup }
+        return primary
+    }
+}
+
+fn feed_sessions(use_backup: bool, primary: dict<str, f64>, backup: dict<str, f64>) -> dict<str, i64> =>
+    quote_sessions(choose_prices(use_backup, primary, backup))
+
+test a_feed_switch_keeps_an_uninterrupted_session {
+    assert eval feed_sessions(
+        use_backup: [false, true, true, false],
+        primary: [["AAPL": 10.0]],
+        backup: [["MSFT": 25.0, "AAPL": 10.0]],
+    ) == [["AAPL": 1], ["AAPL": 1, "MSFT": 2], _, ["AAPL": 1]]
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -517,8 +542,9 @@ passed   executable  examples.positions::a_flat_position_has_no_exposure
 passed   executable  examples.positions::a_snapshot_arrives_whole
 passed   executable  examples.positions::a_snapshot_projects_to_reporting_rows
 passed   executable  examples.positions::a_returning_price_starts_a_new_session
+passed   executable  examples.positions::a_feed_switch_keeps_an_uninterrupted_session
 rejection cases: 0 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+executable cases: 15 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
