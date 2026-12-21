@@ -1084,7 +1084,7 @@ analyser: done
 lowering: partial
 
 - Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
-- Tracks which split dictionary arguments feed reference readers through the callback (FN-16).
+- Tracks which split dictionary arguments feed reference readers through the callback, including nested keyed maps and callbacks that also project the entry (FN-16).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1147,7 +1147,7 @@ hgraph: partial
 
 hgraph: partial
 
-- A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry.
+- A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry. A `ref` reader also sees an invalid input until the entry appears (FN-16, END-10, #2061).
 - Left: missing entries under joins of growing lists (#370).
 
 ## MAP-9

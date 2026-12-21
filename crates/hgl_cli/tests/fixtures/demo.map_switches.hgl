@@ -109,6 +109,67 @@ test changes_of_split_designation {
         [{1: 1}, {1: 2}, _, _, {1: 3}, _]
 }
 
+# MAP-2, FN-16, END-10: projecting a split dictionary does not erase its
+# designation for a second reader. A nested split also needs that source.
+fn choose_books(flag: bool, ref a: dict<str, dict<i64, i64>>,
+    ref b: dict<str, dict<i64, i64>>) -> ref dict<str, dict<i64, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn count_ref(ref items: dict<i64, i64>) -> i64 {
+    state count: i64 = 0
+    when modified(items) {
+        count += 1
+        return count
+    }
+}
+
+fn read_entry(value: i64) -> i64 {
+    when { return value }
+}
+
+fn mixed(items: dict<i64, i64>) -> i64 => count_ref(items) * 100 + read_entry(items[7])
+
+fn by_mixed(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, i64> =>
+    map(mixed, choose_books(flag, a, b))
+
+fn inner(items: dict<i64, i64>) -> dict<i64, i64> => map(designations, items)
+
+fn by_nested(flag: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> =>
+    map(inner, choose_books(flag, a, b))
+
+test projected_and_forwarded_split {
+    assert eval by_mixed(flag: [false, true, false], a: [{"a": {7: 10}}], b: [{"a": {7: 10}}]) ==
+        [{"a": 110}, {"a": 210}, {"a": 310}]
+}
+
+test nested_split_designation {
+    assert eval by_nested(flag: [false, true, false], a: [{"a": {7: 10}}], b: [{"a": {7: 10}}]) ==
+        [{"a": {7: 1}}, {"a": {7: 2}}, {"a": {7: 3}}]
+}
+
+# MAP-8, TIME-10, END-10: a missing input has no designation. An explicit
+# key keeps the child's state through the interval without an entry.
+fn fixed_refs(items: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {1, 2}}(designations, items)
+
+fn present(ref data: i64, pulse: i64) -> bool {
+    when modified(pulse) && valid([]) { return valid(data) }
+}
+
+fn check_presence(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> dict<i64, bool> =>
+    map{keys: {1,}}(present, pick(flag, a, b), pulse)
+
+test missing_split_has_no_designation {
+    assert eval fixed_refs(items: [{2: 20}, _, {1: 10, 2: 20}, {2: 20}, {1: 11, 2: 20}]) ==
+        [{2: 1}, _, delta<dict<i64, i64>>(updated: {1: 1}), _, delta<dict<i64, i64>>(updated: {1: 2})]
+    assert eval check_presence(flag: [false, true, false], a: [{1: 10}], b: [{2: 20}], pulse: [0, 1, 2]) ==
+        [{1: true}, {1: false}, {1: true}]
+}
+
 # MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
 fn first_live(left: i64, right: i64) -> i64 {
     state count: i64 = 0

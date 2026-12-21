@@ -23,6 +23,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 
+use crate::calls::{KeyedMapInput, keyed_map_call};
 use crate::each::{Each, Over};
 use crate::instances::{Instance, Instances};
 use crate::nodes::{Designated, designations, is_reference};
@@ -169,13 +170,9 @@ pub fn map_split_references(
         .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
         .collect();
     let scope = demand.fresh_scope();
-    RefUseAnalysis::new(program, instances).collect_steps(
-        &map.child.steps,
-        scope,
-        &body.locals,
-        &inputs,
-        &mut demand,
-    );
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    analysis.split_entries = true;
+    analysis.collect_steps(&map.child.steps, scope, &body.locals, &inputs, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
         DemandNode::Reader,
@@ -648,6 +645,9 @@ enum CalleeKey {
 struct RefUseAnalysis<'a> {
     program: &'a Program,
     instances: &'a Instances,
+    // MAP-2: a split can restore its original endpoint inside the child.
+    // A projection of that endpoint does not preclude a reference reader.
+    split_entries: bool,
     memo: HashMap<CalleeKey, CalleeRefSummary>,
     stable: BTreeSet<CalleeKey>,
     active: BTreeSet<CalleeKey>,
@@ -661,6 +661,7 @@ impl<'a> RefUseAnalysis<'a> {
         Self {
             program,
             instances,
+            split_entries: false,
             memo: HashMap::new(),
             stable: BTreeSet::new(),
             active: BTreeSet::new(),
@@ -668,6 +669,48 @@ impl<'a> RefUseAnalysis<'a> {
             cycle_read: false,
             changed: false,
         }
+    }
+
+    /// FN-16: projections need a value route at a switch boundary. In a
+    /// map child the restored designation also supplies that value.
+    fn needs_reference(&self, summary: &CalleeRefSummary, param: usize) -> bool {
+        summary.ref_params.contains(&param)
+            && (self.split_entries
+                || !summary.projected_params.contains(&param)
+                || summary.split_ref_params.contains(&param))
+    }
+
+    /// MAP-2, FN-16: a nested map needs the original dictionary if a
+    /// reference reader observes which entry its split selects. Recover
+    /// the callback parameter for each written pack argument (MAP-9).
+    fn nested_split_references(&mut self, expr: &Expr) -> BTreeSet<usize> {
+        let Some(Ok(map)) = keyed_map_call(self.program, expr) else {
+            return BTreeSet::new();
+        };
+        let ExprKind::Call {
+            callee,
+            arguments,
+            lifted: false,
+            ..
+        } = &map.callback.kind
+        else {
+            return BTreeSet::new();
+        };
+        if map.positional {
+            return BTreeSet::new();
+        }
+        let (summary, instance, _) = self.hir_callee_summary(callee, arguments);
+        map.inputs
+            .iter()
+            .zip(arguments)
+            .filter_map(|(source, arg)| {
+                let KeyedMapInput::Split(index) = source else {
+                    return None;
+                };
+                let param = instance.map_or_else(|| arg.parameter, |item| item.parameter(arg))?;
+                summary.ref_params.contains(&param).then_some(*index)
+            })
+            .collect()
     }
 
     fn analyse_branch(&mut self, body: &Body, branch: &Branch) -> RouteDemands {
@@ -958,13 +1001,14 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 Step::Each(each) => self.collect_each(each, scope, locals, inputs, demand),
                 Step::KeyedMap(map) => {
-                    // Only whole/captured inputs forward the parent endpoint;
-                    // split inputs bind an element of the collection.
+                    // A nested split needs its parent's original collection
+                    // to preserve the selected element's designation.
                     let mapped: Vec<Option<DemandNode>> = map
                         .inputs
                         .iter()
                         .map(|input| match &input.source {
-                            MapSource::Whole(parent) => {
+                            MapSource::Split(_) if !self.split_entries || map.positional => None,
+                            MapSource::Whole(parent) | MapSource::Split(parent) => {
                                 parent.binding.from.as_ref().ok().and_then(|op| {
                                     self.operand_node(op, scope, locals, inputs, demand)
                                 })
@@ -973,7 +1017,6 @@ impl<'a> RefUseAnalysis<'a> {
                                 self.operand_node(op, scope, locals, inputs, demand)
                             }
                             MapSource::Key
-                            | MapSource::Split(_)
                             | MapSource::Configured(_)
                             | MapSource::Captured(Err(_)) => None,
                         })
@@ -1115,10 +1158,7 @@ impl<'a> RefUseAnalysis<'a> {
                     };
                     let node = self.operand_node(op, scope, locals, inputs, demand);
                     if let Some(node) = node {
-                        let need_ref = summary.ref_params.contains(&input.parameter)
-                            && (!summary.projected_params.contains(&input.parameter)
-                                || summary.split_ref_params.contains(&input.parameter));
-                        if need_ref {
+                        if self.needs_reference(&summary, input.parameter) {
                             demand.seed_ref(node);
                         }
                         if summary.projected_params.contains(&input.parameter) {
@@ -1638,7 +1678,7 @@ impl<'a> RefUseAnalysis<'a> {
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
                         if summary.ref_params.contains(&param)
-                            && !summary.projected_params.contains(&param)
+                            && (self.split_entries || !summary.projected_params.contains(&param))
                         {
                             demand.seed_ref(demand.read(local));
                         }
@@ -1662,17 +1702,19 @@ impl<'a> RefUseAnalysis<'a> {
                         |item| item.parameter(arg),
                     )
                 };
-                for arg in arguments {
+                let nested = if self.split_entries {
+                    self.nested_split_references(expr)
+                } else {
+                    BTreeSet::new()
+                };
+                for (index, arg) in arguments.iter().enumerate() {
                     let (mut arg_ref, mut arg_val) = (None, None);
                     if let Some(param) = arg_param(arg) {
                         let widens = arg.value.widened
                             || signature
                                 .and_then(|sig| sig.parameters.get(param))
                                 .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
-                        let need_ref = !widens
-                            && summary.ref_params.contains(&param)
-                            && (!summary.projected_params.contains(&param)
-                                || summary.split_ref_params.contains(&param));
+                        let need_ref = !widens && self.needs_reference(&summary, param);
                         let need_proj = widens || summary.projected_params.contains(&param);
                         let need_ret_ref = !widens && summary.returned_ref_params.contains(&param);
                         let need_ret_val = summary.returned_value_params.contains(&param);
@@ -1699,6 +1741,9 @@ impl<'a> RefUseAnalysis<'a> {
                             arg_val = Some(node);
                         }
                     }
+                    if nested.contains(&index) {
+                        arg_ref = Some(DemandNode::Reader);
+                    }
                     self.collect_hir_expr(
                         &arg.value,
                         arg_ref,
@@ -1715,7 +1760,7 @@ impl<'a> RefUseAnalysis<'a> {
                         let param = base + offset;
                         let node = demand.read(local);
                         if summary.ref_params.contains(&param)
-                            && !summary.projected_params.contains(&param)
+                            && (self.split_entries || !summary.projected_params.contains(&param))
                         {
                             demand.seed_ref(node);
                         }

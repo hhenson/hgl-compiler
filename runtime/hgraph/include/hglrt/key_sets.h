@@ -41,7 +41,15 @@ struct SplitReference {
     static void eval(hgraph::In<"entry", hgraph::TS<hgraph::TimeSeriesReference>,
                                 hgraph::InputValidity::Unchecked> entry,
                      hgraph::Out<hgraph::REF<V>> out) {
-        const auto reference = entry.valid() ? entry.value() : hgraph::TimeSeriesReference::empty();
+        // MAP-8: an absent split is invalid even if another input keeps
+        // this child alive. Publishing an empty REF would tick modified().
+        if (!entry.valid()) {
+            if (out.valid()) {
+                static_cast<void>(out.begin_mutation(out.evaluation_time()).invalidate());
+            }
+            return;
+        }
+        const auto reference = entry.value();
         if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == reference)) {
             out.set(reference);
         }
