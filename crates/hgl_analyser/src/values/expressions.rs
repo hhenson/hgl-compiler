@@ -1638,8 +1638,14 @@ impl<'a> Typer<'a> {
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
-        // types of this list and of every place that infers from it.
-        let pending = self.modes.graph && !misplaced && known.iter().any(|ty| !whole(ty));
+        // types of this list and of every place that infers from it. One
+        // that waits for nothing, `(1, [])`, changes no type. Pairs wait
+        // for the place that reads them as a dictionary.
+        let pending = self.modes.graph
+            && !misplaced
+            && read.iter().flatten().any(|entry| {
+                !whole(&entry.ty) && (pairs || super::shared_packs::waiting_for_input(self, entry))
+            });
         // EXPR-9: "Entries of two types reject, and so do entries that
         // give no type: `[]`, `[null]`." Where what the place expects
         // is not known, neither is the sequence, and nothing is

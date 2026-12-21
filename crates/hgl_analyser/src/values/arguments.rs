@@ -16,7 +16,7 @@ use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whol
 use super::inference::{
     Inferred, Places, has_tuple_equation, infer_complete, mentions, placed, revisit_tuple_inputs,
 };
-use super::shared_packs::{is_pack, waiting_for_input, without_packs};
+use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
@@ -530,26 +530,40 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let source = contextual.iter().find(|source| source.position == position);
-            let ty = match source.and_then(|source| source.offers.as_ref()) {
-                Some(ty) if whole(ty) => ty.clone(),
-                // Its parts can still say what the whole does not.
-                Some(_) => self.contextual_input_type(&field.value),
-                None => input(&field.value)?,
-            };
-            if ty == Type::Unknown {
-                continue;
-            }
             let field_pattern = (!self.composes(&field.value) && is_atomic_field(pattern))
                 .then(|| field_value_type(pattern));
             let pattern = field_pattern.as_ref().unwrap_or(pattern);
+            let mut inputs = Vec::new();
+            match source.and_then(|source| source.offers.as_ref()) {
+                Some(ty) if whole(ty) => inputs.push((pattern.clone(), ty.clone())),
+                // Its parts can still say what the whole does not.
+                Some(_) => {
+                    let mut parts = Vec::new();
+                    let program = self.env.program;
+                    contextual_inputs(program, generics, pattern, &field.value, &mut parts);
+                    inputs.extend(
+                        parts
+                            .into_iter()
+                            .map(|(pattern, part)| (pattern, self.contextual_input_type(part))),
+                    );
+                }
+                None => inputs.push((pattern.clone(), input(&field.value)?)),
+            }
             // GEN-2b, item 4: a partial field decides no pack, even where
             // another field gave its open part a type.
             let partial = source.map_or(&[][..], |source| &source.partial);
-            let ty = without_packs(pattern, ty, generics, partial);
-            let actual = self.inference_input(pattern, &ty, generics, &found, None);
-            infer_complete(pattern, actual, generics, &mut found);
-            if pack.is_some() && has_tuple_equation(pattern, generics) {
-                tuples.push((pattern.clone(), actual.clone()));
+            for (pattern, ty) in inputs {
+                if ty == Type::Unknown {
+                    continue;
+                }
+                let ty = without_packs(&pattern, ty, generics, partial);
+                let actual = self
+                    .inference_input(&pattern, &ty, generics, &found, None)
+                    .clone();
+                infer_complete(&pattern, &actual, generics, &mut found);
+                if pack.is_some() && has_tuple_equation(&pattern, generics) {
+                    tuples.push((pattern, actual));
+                }
             }
         }
         let tuples: Vec<_> = tuples.iter().map(|(ty, actual)| (ty, actual)).collect();

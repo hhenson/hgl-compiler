@@ -1305,16 +1305,135 @@ fn a_deciding_constructor_keeps_its_own_type() {
         ],
     );
     check_both_codes(
-        "struct Box<V> { val: V }\nstruct S<...Ps> { a: Box<tuple<...Ps>?> }",
-        &[("1", &constructed("a: Box(val: (chosen, 2))"), &[MISMATCH])],
-    );
-    check_both_codes(
         after,
         &[
             ("1", "f((1, [chosen]), Box(val: (1, [chosen])))", &[]),
             ("1", "f((1, [chosen]), Box(val: (1, [])))", &[]),
         ],
     );
+}
+
+/// GEN-2b (item 4), EXPR-5, EXPR-8: a constructor at a position beside the
+/// pack is read in the type written there, whichever argument decides.
+#[test]
+fn a_constructor_beside_the_pack_keeps_its_place() {
+    for (ty, value) in [
+        ("tuple<Box<f64>, ...Ps>", "(Box(val: 1), chosen)"),
+        ("tuple<...Ps, Box<f64>>", "(chosen, Box(val: 1))"),
+        ("tuple<Box<i64?>, ...Ps>", "(Box(val: null), chosen)"),
+    ] {
+        let function =
+            format!("struct Box<V> {{ val: V }}\nconst fn f<...Ps>(a: {ty}) -> bool => true");
+        check_pack_types(&function, "1", &format!("f({value})"), &["i64"]);
+        let construction = format!("struct Box<V> {{ val: V }}\nstruct S<...Ps> {{ a: {ty} }}");
+        let fields = constructed(&format!("a: {value}"));
+        check_both_codes(&construction, &[("1", &fields, &[])]);
+    }
+    check_pack_types(
+        "struct Box<V> { val: V }\nconst fn f<...Ps>(a: tuple<Box<f64>, ...Ps>, b: tuple<...Ps>) -> bool => true",
+        "1",
+        "f((Box(val: 1), []), ([chosen],))",
+        &["list<i64>"],
+    );
+}
+
+/// GEN-2, GEN-2b (item 4), TYPE-5, TYPE-14, EXPR-9: a constructor whose place
+/// names the open pack takes its type from its fields alone, so one of them
+/// has no place either. Where the place is written out, it has one.
+#[test]
+fn a_constructor_in_an_open_place_gives_its_fields_none() {
+    let written = "struct Box<V> { val: V }\nstruct S { a: Box<tuple<i64?, i64, list<i64>>> }";
+    for (first, value, code) in [("i64?", "null", NULL), ("list<i64>", "[]", EMPTY)] {
+        let open = format!(
+            "struct Box<V> {{ val: V }}\nstruct S<...Ps> {{ a: Box<tuple<{first}, ...Ps>> }}"
+        );
+        let built = format!("Box(val: ({value}, chosen, [chosen]))");
+        for a in [
+            built.clone(),
+            format!("{{ {built} }}"),
+            format!("{{ let q = 1\n {built} }}"),
+        ] {
+            check_both_codes(&open, &[("1", &constructed(&format!("a: {a}")), &[code])]);
+            for index in [1, 2] {
+                let used =
+                    format!("{{ let s = S(a: {a})\n let bad: str = s.a.val[{index}]\n true }}");
+                check_both_codes(&open, &[("1", &used, &[code])]);
+            }
+        }
+        let function = format!(
+            "struct Box<V> {{ val: V }}\nconst fn f<...Ps>(a: Box<tuple<{first}, ...Ps>>) -> bool => true"
+        );
+        check_both_codes(&function, &[("1", &format!("f({built})"), &[code])]);
+    }
+    let built = "Box(val: (null, chosen, [chosen]))";
+    check_both_codes(written, &[("1", &constructed(&format!("a: {built}")), &[])]);
+    for index in [1, 2] {
+        let used = format!("{{ let s = S(a: {built})\n let bad: str = s.a.val[{index}]\n true }}");
+        check_both_codes(written, &[("1", &used, &[MISMATCH])]);
+    }
+}
+
+/// GEN-2, TYPE-5, EXPR-5: the entries of a list say what a construction's pack
+/// is beside a part that takes its type from its place, as a call's do.
+#[test]
+fn a_list_field_gives_the_construction_its_type() {
+    for (first, value) in [("i64?", "null"), ("list<i64>", "[]")] {
+        let declaration = format!("struct S<...Ps> {{ a: list<tuple<{first}, ...Ps>> }}");
+        for (ty, codes) in [("str", &[MISMATCH][..]), ("i64", &[])] {
+            let used = format!(
+                "{{ let s = S(a: [({value}, chosen, [chosen])])\n let used: {ty} = s.a[0][1]\n true }}"
+            );
+            check_both_codes(&declaration, &[("1", &used, codes)]);
+        }
+    }
+}
+
+/// EXPR-9, GEN-2b: the first entry with a type gives it to those after it, and
+/// not to those before it. Entries of two types reject.
+#[test]
+fn a_list_entry_gives_those_after_it_their_type() {
+    for (pattern, argument, codes) in [
+        ("list<tuple<...Ps>>", "[(1, [2]), (chosen, [])]", &[][..]),
+        ("list<tuple<...Ps>>", "[(1, [chosen]), (chosen, [])]", &[]),
+        ("list<tuple<...Ps>>", "[(1, [2]), (1, [])]", &[]),
+        (
+            "list<tuple<...Ps>>",
+            "{ let one = 1\n [(one, [2]), (chosen, [])] }",
+            &[],
+        ),
+        (
+            "list<tuple<i64?, ...Ps>>",
+            "[(null, [chosen]), (1, [])]",
+            &[],
+        ),
+        (
+            "tuple<list<tuple<...Ps>>, i64?>",
+            "([(1, [2]), (chosen, [])], null)",
+            &[],
+        ),
+        (
+            "tuple<list<tuple<...Ps>>, tuple<...Ps>>",
+            "([(chosen, [2])], (chosen, []))",
+            &[],
+        ),
+        (
+            "tuple<list<tuple<...Ps>>, tuple<...Ps>>",
+            "([], (chosen, []))",
+            &[EMPTY],
+        ),
+        ("list<tuple<...Ps>>", "[(chosen, []), (1, [2])]", &[EMPTY]),
+        (
+            "list<tuple<...Ps>>",
+            "[(chosen, 1.5), (chosen, 1)]",
+            &[MISMATCH],
+        ),
+    ] {
+        let function = format!("const fn f<...Ps>(a: {pattern}) -> bool => true");
+        let structure = format!("struct S<...Ps> {{ a: {pattern} }}");
+        let built = constructed(&format!("a: {argument}"));
+        check_both_codes(&function, &[("1", &format!("f({argument})"), codes)]);
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
 }
 
 /// GEN-3: so a collection that settles late is held to the `requires`.

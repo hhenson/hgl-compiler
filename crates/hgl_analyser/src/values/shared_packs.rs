@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Category, Location, Severity};
+use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 
 use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::{Given, Place};
@@ -29,7 +29,7 @@ use super::{SourceUse, Typer, Written};
 use crate::body::terms::{Aggregate, Term};
 use crate::declared::mentions;
 use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
-use crate::program::Role;
+use crate::program::{Program, Role};
 use crate::types::{
     Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
     Type,
@@ -1418,6 +1418,11 @@ pub(super) fn is_pack(generic: &GenericParameter) -> bool {
     matches!(generic.kind, GenericKind::Pack { .. })
 }
 
+/// EXPR-5: true of a report that a value does not fit its place.
+fn is_two_types(report: &Diagnostic) -> bool {
+    report.code == Code::Catalogued(codes::TYPE_MISMATCH) && report.rule == Some("EXPR-5")
+}
+
 /// TYPE-7, TYPE-14, EXPR-9: true where `node` has no type but the one its
 /// place gives it, whatever the graph settles: `null`, `[]`, `.member`, a
 /// result form, or a tuple, sequence, block or `if` made of them alone.
@@ -2064,6 +2069,19 @@ impl Typer<'_> {
         let node = node.ungrouped();
         let known = !matches!(place, Type::Unknown)
             && !matches!(place, Type::Parameter { at, .. } if open.contains(at));
+        let undecided = !whole(place) || mentions(place, open);
+        if undecided && !inside && self.has_own_type(&node) {
+            if matches!(place, Type::List { .. } | Type::Set(_)) || !known {
+                self.report_two_types(&node, from);
+            }
+            let parts = matches!(
+                place,
+                Type::Tuple(_) | Type::Nullable(_) | Type::Named { .. }
+            );
+            if !parts || node.block() || node.conditional() {
+                return;
+            }
+        }
         let entries = written_entries(&node);
         let product = node.view().aggregate() == Some(Aggregate::Product);
         if !known && !product {
@@ -2080,12 +2098,24 @@ impl Typer<'_> {
             return;
         }
         if node.block() {
+            // CTRL-10: what stands before the last value can name something.
+            let scoped = inside || node.parts().nth(1).is_some();
             if let Some(tail) = node.tail() {
-                self.report_missing_context(&tail, place, given, (from, true));
+                self.report_missing_context(&tail, place, given, (from, scoped));
             }
             // Its names are in scope where it is read whole.
-            if !inside && mentions(place, open) {
-                self.read_alone(&node, from);
+            if scoped && !inside && undecided {
+                // TYPE-5: a struct's fields decide none of their own place.
+                let structs = |part: &Type| matches!(part, Type::Named { .. });
+                let decided = if place.any_part(&structs, &|_| false) {
+                    Vec::new()
+                } else {
+                    self.packs_decided(&node, place, given, false)
+                };
+                let named = |pack: &Location| mentions(place, &[*pack]);
+                if decided.is_empty() || open.iter().any(|at| named(at) && !decided.contains(at)) {
+                    self.read_alone(&node, from);
+                }
             }
             return;
         }
@@ -2112,23 +2142,27 @@ impl Typer<'_> {
                 let Some(taken) = taken else {
                     return;
                 };
-                for (position, entry) in entries.iter().enumerate() {
-                    let place = if taken.contains(&position) {
-                        &Type::Unknown
-                    } else if position < taken.start || spread.is_none() {
-                        &types[position]
-                    } else {
-                        &types[types.len() - (entries.len() - position)]
-                    };
-                    self.report_missing_context(entry, place, given, (from, inside));
-                }
+                let spread = spread.map(|index| (&types[index], taken));
+                let places = entries
+                    .iter()
+                    .enumerate()
+                    .map(|(position, _)| match &spread {
+                        None => &types[position],
+                        Some((_, taken)) if position < taken.start => &types[position],
+                        Some((pack, taken)) if position < taken.end => *pack,
+                        Some(_) => &types[types.len() - (entries.len() - position)],
+                    });
+                self.report_parts(entries.iter().zip(places), given, (from, inside));
             }
             (
                 Type::List { element, .. } | Type::Set(element),
                 Some(Aggregate::Sequence | Aggregate::Braces),
             ) => {
-                for entry in &entries {
-                    self.report_missing_context(entry, element, given, (from, inside));
+                let before = self.results.diagnostics.len();
+                let parts = entries.iter().map(|entry| (entry, &**element));
+                self.report_parts(parts, given, (from, inside));
+                if undecided && !inside && self.results.diagnostics.len() == before {
+                    self.report_two_types(&node, from);
                 }
             }
             (Type::Dict { key, value }, Some(_)) => {
@@ -2145,17 +2179,102 @@ impl Typer<'_> {
                     self.report_missing_context(&payload.retain(), side, given, (from, inside));
                 }
             }
-            (Type::Named { .. }, None) => {
-                if let Some(fields) = self.written_fields(&node, place) {
-                    for (field, place) in &fields {
-                        self.report_missing_context(field, place, given, (from, inside));
-                    }
-                } else if !inside && mentions(place, open) {
+            // GEN-2, TYPE-5: a struct built where the pack is open takes its
+            // type from its fields, and has no place to give them. Where that
+            // reading reports nothing, each field is read as a part.
+            (Type::Named { .. }, None) if undecided => {
+                let before = self.results.diagnostics.len();
+                if !inside {
                     self.read_alone(&node, from);
+                }
+                if self.results.diagnostics.len() == before {
+                    let fields = self.written_fields(&node, place).unwrap_or_default();
+                    let parts = fields.iter().map(|(field, place)| (field, place));
+                    self.report_parts(parts, given, (from, inside));
                 }
             }
             _ => {}
         }
+    }
+
+    /// GEN-2b, EXPR-9: the same for each of `parts` where its place says. A
+    /// pack that one of them decides gives the parts after it their type.
+    fn report_parts<'t>(
+        &mut self,
+        parts: impl Iterator<Item = (&'t SourceUse, &'t Type)>,
+        (generics, open): (&[GenericParameter], &[Location]),
+        (from, inside): (usize, bool),
+    ) {
+        let mut open = open.to_vec();
+        // The entries of one expanded pack decide it together.
+        let mut lacking = Vec::new();
+        let mut parts = parts.peekable();
+        while let Some((part, place)) = parts.next() {
+            let before = self.results.diagnostics.len();
+            let spread = expanded_pack(place, generics).map(|pack| generics[pack].at);
+            if let Some(at) = spread {
+                if !open.contains(&at) {
+                    continue;
+                }
+                self.report_missing_context(
+                    part,
+                    &Type::Unknown,
+                    (generics, &open),
+                    (from, inside),
+                );
+                if self.results.diagnostics.len() != before || lacks_type(part) {
+                    lacking.push(at);
+                }
+                let more = parts
+                    .peek()
+                    .is_some_and(|(_, next)| std::ptr::eq(*next, place));
+                open.retain(|pack| *pack != at || more || lacking.contains(pack));
+                continue;
+            }
+            self.report_missing_context(part, place, (generics, &open), (from, inside));
+            if self.results.diagnostics.len() == before {
+                let decided = self.packs_decided(part, place, (generics, &open), inside);
+                open.retain(|pack| !decided.contains(pack));
+            }
+        }
+    }
+
+    /// GEN-2b: the packs in `open` that `part` gives every type of, where its
+    /// place names them. The names of a block that it is `inside` are not in
+    /// scope, and it is then judged as it is written.
+    fn packs_decided(
+        &mut self,
+        part: &SourceUse,
+        place: &Type,
+        (generics, open): (&[GenericParameter], &[Location]),
+        inside: bool,
+    ) -> Vec<Location> {
+        let named = open.iter().filter(|pack| mentions(place, &[**pack]));
+        if inside || !self.may_reread() {
+            let written = |pack: &&Location| {
+                !part.empty_collection() && !never_supplies(part, place, generics, **pack)
+            };
+            return named.filter(written).copied().collect();
+        }
+        let mark = self.mark();
+        let value = self.read_source(part, None);
+        self.take_back(mark, false);
+        let mut inputs = Vec::new();
+        contextual_inputs(self.env.program, generics, place, &value, &mut inputs);
+        let decides = |pack: Location| {
+            inputs.iter().any(|(pattern, input)| {
+                let (Type::Tuple(types), Type::Tuple(given)) = (pattern, &input.ty) else {
+                    return mentions(pattern, &[pack]) && whole(&input.ty);
+                };
+                let spread = types.iter().position(|ty| {
+                    expanded_pack(ty, generics).is_some_and(|index| generics[index].at == pack)
+                });
+                spread
+                    .and_then(|index| expansion(types, index, given.len(), generics))
+                    .is_some_and(|taken| given[taken].iter().all(whole))
+            })
+        };
+        named.copied().filter(|pack| decides(*pack)).collect()
     }
 
     /// TYPE-5, GEN-2: the fields `node` writes, each with the type that the
@@ -2193,9 +2312,93 @@ impl Typer<'_> {
         )
     }
 
+    /// GEN-2, TYPE-5: whether a struct in a value of type `offer` is not the
+    /// one of its settled `place`, where `pattern` names a parameter there that
+    /// the value is `deciding`.
+    pub(super) fn builds_another(
+        &self,
+        pattern: &Type,
+        (place, offer): (&Type, &Type),
+        given: (&[GenericParameter], &[Location]),
+    ) -> bool {
+        let (generics, deciding) = given;
+        if !mentions(pattern, deciding) {
+            return false;
+        }
+        let differs = |pattern: &Type, place: &Type, offer: &Type| {
+            self.builds_another(pattern, (place, offer), given)
+        };
+        match (pattern, place, offer) {
+            (_, Type::Named { .. }, Type::Named { .. }) => !self.admits(place, offer),
+            (Type::Nullable(pattern), Type::Nullable(place), _) => {
+                differs(pattern, place, not_null(Some(offer)).unwrap_or(offer))
+            }
+            (Type::Tuple(patterns), Type::Tuple(places), Type::Tuple(offers))
+                if places.len() == offers.len() =>
+            {
+                let spread = patterns
+                    .iter()
+                    .position(|ty| expanded_pack(ty, generics).is_some());
+                let taken = match spread {
+                    Some(index) => expansion(patterns, index, places.len(), generics),
+                    None => (patterns.len() == places.len()).then_some(0..0),
+                };
+                taken.is_some_and(|taken| {
+                    places
+                        .iter()
+                        .zip(offers)
+                        .enumerate()
+                        .any(|(at, (place, offer))| {
+                            let pattern = match spread {
+                                Some(index) if taken.contains(&at) => &patterns[index],
+                                Some(_) if at >= taken.end => {
+                                    &patterns[patterns.len() - (places.len() - at)]
+                                }
+                                _ => &patterns[at],
+                            };
+                            differs(pattern, place, offer)
+                        })
+                })
+            }
+            (
+                Type::List { element, .. },
+                Type::List { element: place, .. },
+                Type::List { element: offer, .. },
+            )
+            | (Type::Set(element), Type::Set(place), Type::Set(offer)) => {
+                differs(element, place, offer)
+            }
+            (
+                Type::Dict { key, value },
+                Type::Dict { key: k, value: v },
+                Type::Dict {
+                    key: own_key,
+                    value: own_value,
+                },
+            ) => differs(key, k, own_key) || differs(value, v, own_value),
+            _ => false,
+        }
+    }
+
     /// Reads `node` with nothing expected of it for its reports alone, where
     /// no report since `from` is about a part of it already (ERR-9).
     fn read_alone(&mut self, node: &SourceUse, from: usize) {
+        self.report_alone(node, from, |_| true);
+    }
+
+    /// EXPR-9: the same for the entries of one list that have two types of
+    /// their own (EXPR-5).
+    fn report_two_types(&mut self, node: &SourceUse, from: usize) {
+        self.report_alone(node, from, is_two_types);
+    }
+
+    /// EXPR-9: whether one of the reports since `from` is of that kind.
+    pub(super) fn reports_two_types(&self, from: usize) -> bool {
+        let reports = &self.results.diagnostics.as_slice()[from..];
+        reports.iter().any(is_two_types)
+    }
+
+    fn report_alone(&mut self, node: &SourceUse, from: usize, keep: impl Fn(&Diagnostic) -> bool) {
         let at = node.at();
         let explained = self.results.diagnostics.as_slice()[from..]
             .iter()
@@ -2213,9 +2416,22 @@ impl Typer<'_> {
         self.read_source(node, None);
         let reports = self.results.diagnostics.as_slice()[before..].to_vec();
         self.take_back(mark, false);
-        for report in reports {
+        for report in reports.into_iter().filter(keep) {
             self.results.diagnostics.emit(report);
         }
+    }
+
+    /// GEN-2b, EXPR-9: true where `node` has a whole type with nothing
+    /// expected of it. A list takes that of its first entry with one, which
+    /// is then the place of the others.
+    fn has_own_type(&mut self, node: &SourceUse) -> bool {
+        if !self.may_reread() {
+            return false;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, None);
+        self.take_back(mark, false);
+        whole(&value.ty)
     }
 
     /// GEN-10, FN-8: the types the values given to `pack` have on their
@@ -2453,6 +2669,91 @@ fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
         };
     });
     waiting
+}
+
+/// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
+/// of its original place even after its children settle. Follow the
+/// declared shape to the children that can give independent evidence.
+/// Keep tuple expansions together so a sibling can determine a split.
+pub(super) fn contextual_inputs<'a>(
+    program: &Program,
+    generics: &[GenericParameter],
+    pattern: &Type,
+    value: &'a Expr,
+    inputs: &mut Vec<(Type, &'a Expr)>,
+) {
+    let mut visit = |ty: &Type, child: &'a Expr| {
+        contextual_inputs(program, generics, ty, child, inputs);
+    };
+    match (pattern, &value.kind) {
+        (_, ExprKind::Literal(Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_)) => {}
+        (
+            _,
+            ExprKind::Block {
+                value: Some(tail), ..
+            },
+        ) => visit(pattern, tail),
+        (Type::Nullable(inner), _) if !matches!(value.ty, Type::Nullable(_)) => visit(inner, value),
+        (Type::Tuple(types), ExprKind::Tuple(entries))
+            if types.len() == entries.len()
+                && !types.iter().any(|ty| expanded_pack(ty, generics).is_some()) =>
+        {
+            for (ty, entry) in types.iter().zip(entries) {
+                visit(ty, entry);
+            }
+        }
+        (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                visit(element, entry);
+            }
+        }
+        // EXPR-9: without a known dictionary place the first reading
+        // represents key-value entries as a sequence of pairs.
+        (Type::Dict { key, value }, ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                if let ExprKind::Tuple(pair) = &entry.kind
+                    && let [k, v] = pair.as_slice()
+                {
+                    visit(key, k);
+                    visit(value, v);
+                }
+            }
+        }
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            for (k, v) in entries {
+                visit(key, k);
+                visit(value, v);
+            }
+        }
+        (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+            visit(if *success { value } else { error }, payload);
+        }
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            ExprKind::Construct {
+                module: m,
+                declaration: d,
+                arguments: fields,
+                ..
+            },
+        ) if (module, declaration) == (m, d)
+            && let Detail::Struct(read) = &program.modules[*module].details[*declaration]
+            && let Some(types) = program.specialized_members(read, arguments) =>
+        {
+            for field in fields {
+                if let Some(ty) = field.parameter.and_then(|slot| types.get(slot)) {
+                    visit(ty, &field.value);
+                }
+            }
+        }
+        _ if offers_input(value) => inputs.push((pattern.clone(), value)),
+        _ => {}
+    }
 }
 
 /// GEN-10: whether an equation has any evidence, settled or pending.
