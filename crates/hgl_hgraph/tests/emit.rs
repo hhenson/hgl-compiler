@@ -33,6 +33,8 @@ mod expectations;
 mod part_equality;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
+#[path = "emit/ref_start.rs"]
+mod ref_start;
 
 /// What the target makes of a program.
 struct Emitted {
@@ -1711,6 +1713,37 @@ fn windows_are_written() {
     ] {
         assert!(core.contains(written), "{written} in\n{core}");
     }
+}
+
+/// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
+/// agree on the arrival type even though a window holds a list.
+#[test]
+fn a_dictionary_trace_keeps_the_window_arrival_delta() {
+    let emitted = emit_with(
+        &[(
+            "demo.window_trace.hgl",
+            include_str!("fixtures/demo.window_trace.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    let held = "::hglrt::dict<::hgraph::Int, ::hglrt::list<::hgraph::Int>>";
+    let change = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
+    let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
+    assert!(contains(&format!("put_GlobalState_str_V<{items}>")));
+    assert!(contains(&format!("testing::evaluate<{held}, {change}>")));
+    assert!(contains(&format!("testing::Dense<{held}, {change}>")));
+    assert!(contains(&format!("const {items}& items_hgl")));
+    assert!(contains(
+        "entries_hgl(::hglrt::testing::publications(v_hgl))"
+    ));
 }
 
 /// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose

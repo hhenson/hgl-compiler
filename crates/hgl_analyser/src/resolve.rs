@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
+use crate::RUN_CONFIG;
 use crate::body::origin::Origin;
 use crate::body::terms::{
     Binder, CollectionMode, Head, Input, IterationKind, Match, NameKey, Operand, Policy, Predicate,
@@ -42,7 +43,7 @@ use crate::body::{
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
 use crate::program::{
     Binding, Decision, DeclarationKind, ImportKind, Injectable, LocalKind, Module, NameUse,
-    PreludeName, Program, RUN_CONFIG,
+    PreludeName, Program,
 };
 use crate::{Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning};
 

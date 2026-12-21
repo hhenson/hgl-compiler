@@ -6,6 +6,10 @@ use crate::body::{
     Term,
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive, Role},
 };
+pub(crate) use crate::instance_set::has_forwarded_calls;
+pub(super) use crate::instance_set::{
+    statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
+};
 use crate::values::{SourceUse, operands::ungrouped};
 use std::collections::{HashMap, HashSet};
 
@@ -1161,20 +1165,6 @@ pub(super) fn pack_operand(iterable: &SourceUse) -> Option<SourceUse> {
     (args.next().is_none() && pack.is_name() && !pack.qualified()).then_some(pack)
 }
 
-/// Whether a body needs its concrete pack inputs for a spread or entry read.
-pub(crate) fn has_forwarded_calls(body: &crate::hir::Body) -> bool {
-    statements_need_pack_inputs(&body.statements)
-}
-
-/// Whether checking these statements needs the instance's pack inputs.
-pub(super) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bool {
-    let mut pending = false;
-    walk_nested_calls(statements, &mut |value| {
-        pending |= needs_pack_inputs(value);
-    });
-    pending
-}
-
 /// One concrete specialization reached by a call with a forwarding path.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ForwardingInstance {
@@ -1571,27 +1561,6 @@ impl ForwardingInstance {
     fn outgrew_its_inputs(&self) -> bool {
         self.constants.outgrown
     }
-}
-
-/// Include anonymous bodies, which have their own local tables and
-/// are separate from an ordinary HIR expression walk (FN-14).
-pub(super) fn visit_anonymous_bodies(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
-    visit(value);
-    let callee = match &value.kind {
-        ExprKind::Call { callee, .. } => callee,
-        ExprKind::StaticCallable(callee) => callee,
-        _ => return,
-    };
-    if let Callee::Anonymous(function) = callee {
-        walk_nested_calls(&function.body.statements, visit);
-    }
-}
-
-/// Walk expressions in the body and its nested anonymous functions.
-pub(super) fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(&Expr)) {
-    crate::hir::walk_statements(statements, &mut |value| {
-        visit_anonymous_bodies(value, visit)
-    });
 }
 
 /// GEN-13: limit growth along one path without limiting a single pack's

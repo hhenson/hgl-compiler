@@ -7,10 +7,10 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::Location;
 
-use crate::declared::substitute_within;
+use crate::declared::{names_one_of, substitute_within};
 use crate::hir::{Body, Callee, DefaultExpr, Expr, ExprKind, Value, walk_statements};
 use crate::program_tables::QueryKey;
-use crate::{Argument, ConstantValue, Detail, NamedKind, Program, Signature, Type};
+use crate::{Argument, ConstantValue, Detail, GenericKind, NamedKind, Program, Signature, Type};
 
 fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Option<QueryKey> {
     let keys = arguments
@@ -28,6 +28,64 @@ fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Option<QueryKe
 }
 
 impl Program {
+    /// The type of each field the struct `ty` has, in the struct's
+    /// order, with the generic arguments `ty` gives in place of the
+    /// struct's parameters. TYPE-4: "So has a struct's own field, with
+    /// the arguments the struct is given: the `value: T` of a
+    /// `Box<i64?>` is optional." `None` where `ty` is no struct. A field
+    /// whose type still names a parameter of the struct, one that is
+    /// given no argument, is not known, [`Type::Unknown`].
+    pub fn field_types(&self, ty: &Type) -> Option<Vec<Type>> {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        let Some(Detail::Struct(read)) = self.modules.get(*module)?.details.get(*declaration)
+        else {
+            return None;
+        };
+        // An argument is given to each parameter before a type pack,
+        // place for place (GEN-2); a pack takes the ones its neighbours
+        // leave (GEN-10), as `specialized_members` has them.
+        let map: Vec<(Location, &Argument)> = read
+            .generics
+            .iter()
+            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .map(|generic| generic.at)
+            .zip(arguments)
+            .collect();
+        if read
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            return Some(
+                self.specialized_members(read, arguments)
+                    .unwrap_or_else(|| vec![Type::Unknown; read.members.len()]),
+            );
+        }
+        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+        Some(
+            read.members
+                .iter()
+                .map(|member| {
+                    let ty = self.checked_layout_type(&member.ty, &map);
+                    if names_one_of(&ty, &own) {
+                        Type::Unknown
+                    } else {
+                        ty
+                    }
+                })
+                .collect(),
+        )
+    }
+
     fn checked_layout_identity(
         &self,
         at: Location,
@@ -259,7 +317,7 @@ impl LayoutApplications<'_> {
                     let applied = substitute_within(field, &map);
                     let applied = self.program.resolve_query_types(applied, &|at, args| {
                         let key = query_key(at, args)?;
-                        let table = self.program.layout_queries.0.get_or_init(Default::default);
+                        let table = self.program.layout_queries.table();
                         if let Some(known) = table.read().unwrap().get(&key) {
                             return Some(known.clone());
                         }

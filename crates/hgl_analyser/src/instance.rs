@@ -53,20 +53,8 @@ type Map<'a> = [(Location, &'a Argument)];
 
 use crate::values::PackTypes;
 
-/// The compile-time call inputs that specialize a declaration (FN-17, FN-19).
-#[derive(Clone, Copy, Default)]
-pub struct InstanceInputs<'a> {
-    /// Each function supplied at an original parameter slot.
-    pub functions: &'a [(usize, Callee)],
-    /// Generic type and reflected packs of the declaration.
-    pub type_packs: &'a [TypePackArgument],
-    /// Concrete entries held by the caller's packs, including an empty shape.
-    pub pack_inputs: Option<&'a [PackInput]>,
-    /// Ordinary const inputs read by a compile-time check, by original slot.
-    pub constants: &'a [crate::ConstInput],
-    /// The active test's module when reading this callable for a test run (TST-1).
-    pub test_candidates: Option<crate::TestCandidateScope>,
-}
+pub use crate::instance_set::InstanceInputs;
+pub(crate) use crate::instance_set::{CheckedInstance, ResultUseChecks};
 
 /// The enclosing declaration and the arguments common to its body and
 /// any anonymous bodies written inside it.
@@ -102,41 +90,6 @@ impl InstanceArguments<'_> {
             ty.clone()
         }
     }
-}
-
-/// A specialized callable, with any reports from rechecking the uses
-/// of an operator result whose type changed (GEN-7).
-#[derive(Debug, Clone)]
-pub(crate) struct CheckedInstance {
-    /// The concrete signature used to read the body.
-    pub(crate) signature: Signature,
-    /// The body with its concrete types and callees.
-    pub(crate) body: Body,
-    /// The declaration's `expect` lines, placed as the body is (FN-20):
-    /// `None` for a declaration with none, and where they do not read in
-    /// the instance: read again with its types (GEN-7), they report an
-    /// error, which is the instance's own.
-    pub(crate) expectations: Option<Expectations>,
-    /// The instance read the body from its store root with concrete types.
-    pub(crate) reread_body: bool,
-    /// Pack-key branches selected by this body for folded dependencies (CTRL-16).
-    pub(crate) selected_pack_branches: Vec<Location>,
-    /// Checks made when a selected result differs from the admitting result.
-    pub(crate) result_uses: Option<ResultUseChecks>,
-    /// CTRL-6: labels of one `switch` of the placed body that come to
-    /// one value. The generic pass could not judge a label that names a
-    /// generic value parameter (CTRL-12); placement gives it the value
-    /// the call passes (GEN-13).
-    pub(crate) label_reports: Diagnostics,
-}
-
-/// The calls whose results changed and the checks their new types caused.
-#[derive(Debug, Clone)]
-pub(crate) struct ResultUseChecks {
-    /// Written locations of the calls that selected a different result.
-    pub(crate) changed_results: Vec<Location>,
-    /// Type checks from reading the body with the selected results.
-    pub(crate) reports: Diagnostics,
 }
 
 impl CheckedInstance {

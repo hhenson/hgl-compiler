@@ -349,6 +349,38 @@ TEST_CASE("a list's and a dictionary's delta of atomic members holds each member
           "delta<dict<str, atomic<list<i64>>>>(updated: [\"a\": [1]], removed: [])");
 }
 
+TEST_CASE("a window member delta names the held list instead of slicing the arrival type "
+          "(TST-4, TYPE-11, TYPE-16)") {
+    // hgl-compiler#2038: a rolling window holds `list<W>` while its delta is
+    // the arriving `W`, which does not carry a `delta<...>` wrapper.
+    using Items = hglrt::list<i64>;
+    using WindowDictDelta = hglrt::dict_delta<i64, Items, i64>;
+    CHECK(hglrt::type_name<WindowDictDelta>() == "delta<dict<i64, list<i64>>>");
+    CHECK(hglrt::text_of(WindowDictDelta{.updated = {{1, 7}}}) ==
+          "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])");
+    using WindowListDelta = hglrt::list_delta<hglrt::list<Items>, i64>;
+    CHECK(hglrt::type_name<WindowListDelta>() == "delta<list<list<i64>>>");
+    CHECK(hglrt::text_of(WindowListDelta{.updated = {{0, 7}}}) ==
+          "delta<list<list<i64>>>(updated: [0: 7], removed: [])");
+    // Longer arrival names must not be silently sliced by `substr(6, size - 7)`.
+    using TupleWindowDelta =
+        hglrt::dict_delta<i64, hglrt::list<std::tuple<i64, str>>, std::tuple<i64, str>>;
+    CHECK(hglrt::type_name<TupleWindowDelta>() == "delta<dict<i64, list<tuple<i64, str>>>>");
+    // An arrival whose own type spells `delta<...>` must not be unwrapped.
+    using DeltaElemWindowDelta =
+        hglrt::dict_delta<i64, hglrt::list<hglrt::set_delta<i64>>, hglrt::set_delta<i64>>;
+    CHECK(hglrt::type_name<DeltaElemWindowDelta>() == "delta<dict<i64, list<delta<set<i64>>>>>");
+    // Nested inside a tuple member and a nullable delta.
+    using TupleMemberDelta =
+        hglrt::dict_delta<i64, std::tuple<Items, i64>,
+                          std::tuple<std::optional<i64>, std::optional<i64>>>;
+    CHECK(hglrt::type_name<TupleMemberDelta>() == "delta<dict<i64, tuple<list<i64>, i64>>>");
+    CHECK(hglrt::type_name<hglrt::nullable_delta<Items, i64>>() == "delta<list<i64>?>");
+    // Fallback guard when a non-`delta<...>` delta is not the list's element.
+    CHECK(hglrt::type_name<hglrt::dict_delta<i64, std::optional<Items>, i64>>() ==
+          "delta<dict<i64, list<i64>?>>");
+}
+
 TEST_CASE("a struct is a key through its fields") {
     const f64 nan = std::numeric_limits<f64>::quiet_NaN();
     const Point odd{nan, 0.0};

@@ -177,7 +177,7 @@ impl DefaultExpr {
     /// arguments in place.
     pub fn names_generic_parameter(&self, own: &[Location]) -> bool {
         fn names(value: &Expr, own: &[Location]) -> bool {
-            let ty = |ty: &Type| crate::declared::mentions(ty, own);
+            let ty = |ty: &Type| crate::type_facts::mentions(ty, own);
             if ty(&value.ty) {
                 return true;
             }
@@ -218,7 +218,7 @@ impl DefaultExpr {
         let mut found = self
             .locals
             .iter()
-            .any(|local| crate::declared::mentions(&local.ty, own));
+            .any(|local| crate::type_facts::mentions(&local.ty, own));
         self.value
             .walk(&mut |value| found = found || names(value, own));
         found
@@ -230,7 +230,7 @@ impl DefaultExpr {
     pub fn needs_type_specialization(&self) -> bool {
         fn depends(value: &Expr) -> bool {
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
-                || crate::constant::type_has_instance_query(&value.ty)
+                || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
             }
@@ -246,7 +246,7 @@ impl DefaultExpr {
                 .body
                 .locals
                 .iter()
-                .any(|local| crate::constant::type_has_instance_query(&local.ty));
+                .any(|local| crate::type_facts::type_has_instance_query(&local.ty));
             walk_statements(&function.body.statements, &mut |value| {
                 found = found || depends(value);
             });
@@ -255,7 +255,7 @@ impl DefaultExpr {
         let mut found = self
             .locals
             .iter()
-            .any(|local| crate::constant::type_has_instance_query(&local.ty));
+            .any(|local| crate::type_facts::type_has_instance_query(&local.ty));
         self.value
             .walk(&mut |value| found = found || depends(value));
         found

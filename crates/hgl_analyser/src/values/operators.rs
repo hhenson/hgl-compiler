@@ -3,6 +3,7 @@
 //! operator's value candidates (GEN-5, GEN-6, EXPR-2). Part of the typing
 //! pass ([`super`]); the candidate is selected in [`super::candidates`].
 
+pub(super) use crate::program_tables::ReflectedCall;
 use std::collections::HashSet;
 
 use super::SourceUse;
@@ -64,17 +65,6 @@ enum OperatorRead<'a> {
     BeforeSpread,
     /// GEN-7: a graph operand has acquired its instance type.
     Replay(ReplayedCall<'a>),
-}
-
-/// The source settings needed to check the public signature after a candidate
-/// has independently determined a bare callback's type (GEN-4, GEN-17).
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ReflectedCall {
-    name: TokenSite,
-    list: SourceUse,
-    /// Generics known from the call before reading any candidate's callback.
-    pub(super) found: Vec<Option<Argument>>,
-    said: bool,
 }
 
 /// How the output request uses the inferred public bindings.
