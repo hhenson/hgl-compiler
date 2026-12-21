@@ -488,10 +488,11 @@ impl Emitter<'_> {
                      {inner}{INDENT}::{lib}::refresh_element_designation({view}, {STATE}.modify().{view}, {OUT});\n{inner}}}\n"
                 ));
             } else {
-                // END-4, FN-16: a withdrawal wakes the follower but
-                // modified() is false. Keep the path for the next binding.
+                // MAP-8, END-4, FN-16: when a split disappears the node
+                // wakes, but its projected REF can already be unbound with
+                // neither event flag set. Withdraw only the selected path.
                 text.push_str(&format!(
-                    "{inner}if ({DESIGNATES} == {place} && ::{lib}::ticked({view}))\n{inner}{{\n\
+                    "{inner}if ({DESIGNATES} == {place} && (::{lib}::ticked({view}) || !{view}.valid()))\n{inner}{{\n\
                      {inner}{INDENT}::{lib}::follow_designation({view}, {OUT});\n{inner}}}\n"
                 ));
             }

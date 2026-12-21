@@ -221,11 +221,11 @@ struct impl_
             {
                 return;
             }
-            if (designates_ == 0 && ::hglrt::ticked(designated_01_))
+            if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))
             {
                 ::hglrt::follow_designation(designated_01_, out_);
             }
-            if (designates_ == 1 && ::hglrt::ticked(designated_02_))
+            if (designates_ == 1 && (::hglrt::ticked(designated_02_) || !designated_02_.valid()))
             {
                 ::hglrt::follow_designation(designated_02_, out_);
             }
@@ -337,11 +337,11 @@ struct impl_
             {
                 return;
             }
-            if (designates_ == 0 && ::hglrt::ticked(designated_01_0_))
+            if (designates_ == 0 && (::hglrt::ticked(designated_01_0_) || !designated_01_0_.valid()))
             {
                 ::hglrt::follow_designation(designated_01_0_, out_);
             }
-            if (designates_ == 1 && ::hglrt::ticked(designated_01_1_))
+            if (designates_ == 1 && (::hglrt::ticked(designated_01_1_) || !designated_01_1_.valid()))
             {
                 ::hglrt::follow_designation(designated_01_1_, out_);
             }

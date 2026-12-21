@@ -2061,7 +2061,7 @@ fn references_are_written() {
         // An input designated is given again, and followed.
         "(wiring_, flag_hgl, low_hgl, high_hgl, low_hgl, high_hgl).as<::hgraph::TS<::hgraph::Int>>()",
         "::hgraph::In<\"designated:low\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_",
-        "if (designates_ == 0 && ::hglrt::ticked(designated_01_))",
+        "if (designates_ == 0 && (::hglrt::ticked(designated_01_) || !designated_01_.valid()))",
         // FN-16: a position of a fixed list designated, `items[idx]`: each
         // position given again, the index checked, and the one it names
         // published.
@@ -2138,9 +2138,9 @@ fn child_designations_are_written() {
         // A position of a tuple, as a field is.
         "::hgraph::In<\"designated:data.1\", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_00_f1_",
         "::hglrt::field_port<1>(data_hgl)",
-        // FN-16, END-4: invalidation withdraws the result while the node
-        // keeps following the same position for a later binding.
-        "if (designates_ == 0 && ::hglrt::ticked(designated_00_f1_))",
+        // FN-16, END-4, MAP-8: a missing position can be invalid without
+        // reporting either event. Only the chosen path may withdraw out.
+        "if (designates_ == 0 && (::hglrt::ticked(designated_00_f1_) || !designated_00_f1_.valid()))",
         "::hglrt::follow_designation(designated_00_f1_, out_);",
         // A position of a growing list, read when the `return` runs.
         "::hgraph::In<\"designated:data[]\", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>, ::hgraph::InputValidity::Unchecked> designated_01_elem_",

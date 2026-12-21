@@ -1168,6 +1168,8 @@ fn map_switches_wire_each_split_and_the_explicit_key_reader() {
         ("fixed_returned_count", 0, 1, true),
         ("fixed_returned_presence", 0, 1, true),
         ("outer_returned", 1, 1, false),
+        ("outer_returned_count", 1, 1, false),
+        ("outer_returned_presence", 1, 1, false),
         ("by_left", 2, 0, false),
         ("pair", 2, 0, true),
         ("shared", 1, 0, true),
@@ -1214,7 +1216,7 @@ fn map_switches_run_on_the_sdk() {
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

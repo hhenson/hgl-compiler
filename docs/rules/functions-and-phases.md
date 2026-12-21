@@ -315,12 +315,12 @@ hgraph: partial
   An assignment to the whole `out` designates as a return does. An assignment to a part of
   `out` rejects during analysis.
 - A keyed map preserves the selected split entry's designation for a `ref` reader
-  of the entry, a nested dictionary entry or a path of tuple positions. A graph
-  projection or a node returning the position by reference follows the selected
-  tuple at each step, including `items[0][1]`. If the key remains live but the
-  entry disappears, the node withdraws its result and keeps the chosen path.
-  A returning entry rebinds the result without another handler invocation
-  (MAP-2, MAP-8, EXPR-7, END-4, END-10, #2061).
+  of the entry, a nested dictionary entry or a path of tuple positions such as
+  `items[0][1]` (MAP-2, EXPR-7, END-10, #2061). With explicit keys or an outer
+  join, a missing split leaves the tuple position invalid. A node that already
+  returned that position by reference withdraws its result while the entry is
+  absent. It follows the same path when the entry returns, without another
+  handler invocation (MAP-8, END-4, TIME-10).
   Dictionary entries of list or structural struct type remain unsupported (TYPE-9).
 - Preserves captured reference designations across parent `switch_` boundaries as
   `::hgraph::REF<S>` while keeping a value route beside it when the same input also needs
