@@ -906,3 +906,80 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         gen_inner_inputs[0]
     );
 }
+
+fn route_body(name: &str) -> &'static str {
+    // All four tests share the same immutable translation of the SDK fixture.
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let cpp = CPP.get_or_init(|| {
+        emit_modules(&[(
+            "review.routes.hgl",
+            include_str!("fixtures/review.routes.hgl"),
+        )])
+    });
+    namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"))
+}
+
+/// Follow the copies feeding the field projection, independent of temp numbering.
+fn projected_source(body: &str) -> &str {
+    let (before, field) = body
+        .split_once("::hglrt::field_port<0>(")
+        .expect("left projection");
+    let mut source = field.split_once(')').unwrap().0;
+    for line in before.lines().rev() {
+        if let Some((binding, value)) = line.trim().split_once(" = ")
+            && binding.split_whitespace().last() == Some(source)
+        {
+            source = value.trim_end_matches(';');
+        }
+    }
+    source
+}
+
+// CTRL-5, CTRL-14, EXPR-2: even a sibling argument can return from the graph.
+#[test]
+fn project_actual_call_result_after_nested_return() {
+    let body = route_body("project_return");
+    assert!(
+        projected_source(body).contains("::tap_or_return_hgl(wiring_"),
+        "{body}"
+    );
+}
+
+// EXPR-2, EXPR-7, TYPE-9, FN-16: both sinks run once, projection uses p.
+#[test]
+fn project_value_through_two_reference_consumers() {
+    let body = route_body("project_nested");
+    assert!(
+        projected_source(body) == "p_hgl"
+            && body
+                .matches("::tap_pair_hgl(wiring_, probe_hgl, ref_")
+                .count()
+                == 1
+            && body
+                .matches("::wrap_tap_pair_hgl(wiring_, probe_hgl, ref_")
+                .count()
+                == 1,
+        "{body}"
+    );
+}
+
+// CTRL-1, CTRL-13, EXPR-7: projection flows through the wiring-time arm tail.
+#[test]
+fn wiring_choice_inherits_enclosing_projection() {
+    let body = route_body("project_choice");
+    assert!(
+        body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), p_hgl, q_hgl)"),
+        "{body}"
+    );
+}
+
+// CTRL-4, CTRL-14, TIME-10, END-10: an output expression is the only ref reader.
+#[test]
+fn multi_output_branch_propagates_reference_demand() {
+    let body = route_body("two_outputs");
+    assert!(
+        body.contains("using outputs_ =")
+            && body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
+        "{body}"
+    );
+}

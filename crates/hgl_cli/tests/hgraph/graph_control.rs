@@ -897,3 +897,31 @@ fn switch_reference_designations_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// CTRL-1/4/5/13/14, EXPR-2/7, TIME-10, END-10: check the traces behind
+/// the four wiring assertions in hgl_hgraph's switch_references tests.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn branch_local_routes_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("branch-local-routes");
+    let file = write(
+        &root,
+        "review.routes.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/review.routes.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

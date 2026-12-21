@@ -33,11 +33,19 @@ pub struct SwitchReferences {
     /// widening, or non-whole node designation follower), so the branch
     /// boundary must keep a value route beside the reference route.
     pub projected: BTreeSet<usize>,
-    /// Per-branch subset of [`Self::projected`] that the branch itself
-    /// requires via the value route (directly or through a called graph). A
-    /// branch outside this set can bind its local directly to the reference
-    /// route.
-    pub branch_projected: Vec<BTreeSet<usize>>,
+    /// Demand for each branch, in selection order.
+    pub branches: Vec<BranchReferences>,
+}
+
+/// A single solution for a branch's captures, bindings and output expressions
+/// (CTRL-1, CTRL-4, CTRL-13, CTRL-14). Wiring-time arms share these local IDs.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct BranchReferences {
+    /// Locals that need a value port, including through a projected arm tail.
+    pub projected: BTreeSet<usize>,
+    /// Locals with reference demand and no value projection. Their producers
+    /// can use the reference route even when they return a choice of inputs.
+    pub ref_only_locals: BTreeSet<usize>,
 }
 
 impl SwitchReferences {
@@ -65,111 +73,61 @@ pub fn preserved_inputs(
     selection: &Selection,
 ) -> SwitchReferences {
     let mut analysis = RefUseAnalysis::new(program, instances);
-    let mut branch_results = Vec::with_capacity(selection.branches.len());
-    let mut preserved = BTreeSet::new();
-    let mut projected = BTreeSet::new();
+    let mut plan = SwitchReferences::default();
     for branch in &selection.branches {
-        let (branch_ref, branch_proj) = analysis.analyse_branch(locals, branch);
+        let (refs, projected) = analysis.analyse_branch(locals, branch);
         for &local in &selection.captures.inputs {
-            if branch_ref.contains(&local) && can_wrap_ref(&locals[local].ty) {
-                preserved.insert(local);
+            if refs.contains(&local) && can_wrap_ref(&locals[local].ty) {
+                plan.preserved.insert(local);
             }
         }
-        branch_results.push(branch_proj);
+        plan.branches.push(BranchReferences {
+            ref_only_locals: refs.difference(&projected).copied().collect(),
+            projected,
+        });
     }
-    let mut branch_projected = Vec::with_capacity(selection.branches.len());
-    for branch_proj in branch_results {
-        let proj: BTreeSet<usize> = preserved
-            .iter()
-            .copied()
-            .filter(|local| branch_proj.contains(local))
-            .collect();
-        projected.extend(proj.iter().copied());
-        branch_projected.push(proj);
+    // A projection and a reference use can occur in different branches.
+    for branch in &plan.branches {
+        plan.projected
+            .extend(plan.preserved.intersection(&branch.projected).copied());
     }
-    SwitchReferences {
-        preserved,
-        projected,
-        branch_projected,
-    }
+    plan
 }
 
-/// Runtime parameter indices of `call` that should receive a dual-routed
-/// local's reference route instead of its value route: parameters that may
-/// flow to a reference input and are not also projected by the callee
-/// (CTRL-2, TIME-10, FN-16).
-pub fn call_ref_params(program: &Program, instances: &Instances, call: &Call) -> BTreeSet<usize> {
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    let summary = analysis.lowered_callee_summary(call);
-    summary
-        .ref_params
-        .difference(&summary.projected_params)
-        .copied()
-        .collect()
+/// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
+#[derive(Default)]
+pub struct CallReferences {
+    /// Parameters that receive a reference route when one is available.
+    pub ref_params: BTreeSet<usize>,
+    /// Node parameters that receive both routes for child followers.
+    pub split_params: BTreeSet<usize>,
+    /// A parameter whose two routes can be carried through the call.
+    pub unchanged: Option<UnchangedReturn>,
 }
 
-/// Runtime parameter indices of `call` that may be returned directly along
-/// non-widening reference paths and are not projected inside `call`
-/// (CTRL-1, CTRL-2, TIME-10, END-10).
-pub fn call_returned_ref_params(
+/// Use one callee summary for intrinsic uses, projections and demand from
+/// the caller. A downstream reference use can select among returned inputs,
+/// but cannot replace a value port projected inside the callee (EXPR-7).
+pub fn call_references(
     program: &Program,
     instances: &Instances,
     call: &Call,
-) -> BTreeSet<usize> {
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    let summary = analysis.lowered_callee_summary(call);
-    summary
-        .returned_ref_params
-        .difference(&summary.projected_params)
-        .copied()
-        .collect()
-}
-
-/// Locals in `steps` that may flow to a `ref` demand (including through
-/// forwarding calls, aliases, and wiring-time `if` expressions) and are not
-/// projected in `steps` (CTRL-1, CTRL-2, TIME-10, END-10).
-pub fn step_ref_only_locals(
-    program: &Program,
-    instances: &Instances,
-    locals: &[Local],
-    steps: &[Step],
-) -> BTreeSet<usize> {
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    let mut demand = DemandGraph::default();
-    let scope = demand.fresh_scope();
-    analysis.collect_steps(steps, scope, locals, &[], &mut demand);
-    let refs = demand.solve_ref();
-    let projs = demand.solve_proj();
-    refs.difference(&projs).copied().collect()
-}
-
-/// Like [`step_ref_only_locals`], for the HIR statements and optional tail
-/// expression of a wiring-time `if` arm (CTRL-1, CTRL-2, CTRL-13, TIME-10).
-/// When `want_ref` is true, the tail expression is seeded with `ref` demand.
-pub fn hir_ref_only_locals(
-    program: &Program,
-    instances: &Instances,
-    locals: &[Local],
-    statements: &[Stmt],
-    tail: Option<&Expr>,
     want_ref: bool,
-) -> BTreeSet<usize> {
-    let mut analysis = RefUseAnalysis::new(program, instances);
-    let mut demand = DemandGraph::default();
-    for stmt in statements {
-        analysis.collect_hir_stmt(stmt, locals, None, false, &mut demand);
+) -> CallReferences {
+    let mut summary = RefUseAnalysis::new(program, instances).lowered_callee_summary(call);
+    let unchanged = unchanged_return_param(program, instances, call, &summary);
+    if want_ref {
+        summary.ref_params.extend(summary.returned_ref_params);
     }
-    if let Some(expr) = tail {
-        let target = want_ref.then(|| {
-            let node = demand.fresh_node();
-            demand.seed_ref(node);
-            node
-        });
-        analysis.collect_hir_expr(expr, target, None, locals, None, false, &mut demand);
+    CallReferences {
+        ref_params: summary
+            .ref_params
+            .difference(&summary.projected_params)
+            .copied()
+            .collect(),
+        split_params: summary.split_ref_params,
+        unchanged,
     }
-    let refs = demand.solve_ref();
-    let projs = demand.solve_proj();
-    refs.difference(&projs).copied().collect()
 }
 
 /// Runtime parameter indices of a node whose `ref` result designates a
@@ -198,52 +156,6 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
         }
     }
     whole.intersection(&child).copied().collect()
-}
-
-/// Runtime parameter indices of `call` whose node wiring function provides a
-/// separate `*_refs_` dual-route helper (FN-16, TIME-10).
-pub fn call_split_ref_params(
-    program: &Program,
-    instances: &Instances,
-    call: &Call,
-) -> BTreeSet<usize> {
-    match (call.instance, call.callee.declaration()) {
-        (Some(index), _) => {
-            let Some(instance) = instances.at(index) else {
-                return BTreeSet::new();
-            };
-            let (module, declaration) = instance.key().declaration;
-            if program.modules[module]
-                .phases
-                .get(declaration)
-                .copied()
-                .flatten()
-                != Some(Phase::Node)
-            {
-                return BTreeSet::new();
-            }
-            node_split_ref_params(&instance.signature, &instance.body)
-        }
-        (None, Some((module, declaration))) => {
-            let decl_module = &program.modules[module];
-            if !matches!(
-                decl_module.declarations[declaration].kind,
-                DeclarationKind::Function(Role::Temporal)
-                    | DeclarationKind::Implementation(Role::Temporal, _)
-            ) || decl_module.phases.get(declaration).copied().flatten() != Some(Phase::Node)
-            {
-                return BTreeSet::new();
-            }
-            let (Some(Detail::Callable(signature)), Some(body)) = (
-                decl_module.details.get(declaration),
-                decl_module.bodies.get(declaration).and_then(Option::as_ref),
-            ) else {
-                return BTreeSet::new();
-            };
-            node_split_ref_params(signature, body)
-        }
-        _ => BTreeSet::new(),
-    }
 }
 
 /// True where `ty` admits a reference designation (FN-16 forbids `ref` on
@@ -1608,30 +1520,21 @@ pub struct UnchangedReturn {
     pub projected: bool,
 }
 
-/// Returns the single runtime parameter index that `call` returns unchanged
-/// without nullable widening or expectations (CTRL-2, TIME-10, FN-16, EXPR-2),
-/// provided that parameter itself has no internal `ref` demand. Sibling
-/// arguments are not restricted (for example a wrapper may wire a sink on a
-/// different parameter), so callers must still execute `call` once.
-pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
-    unchanged_return_param(program, instances, call)
-        .and_then(|info| (!info.needs_ref).then_some(info.param))
-}
-
 /// Returns [`UnchangedReturn`] when `call` returns one runtime parameter
 /// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
 /// EXPR-7, FN-16). Returns `None` if that parameter both needs `ref` and is
 /// projected inside the same callee, since one callee cannot receive both
 /// routes in a single parameter slot.
-pub fn unchanged_return_param(
+fn unchanged_return_param(
     program: &Program,
     instances: &Instances,
     call: &Call,
+    summary: &CalleeRefSummary,
 ) -> Option<UnchangedReturn> {
     if !call.publishes.is_empty() {
         return None;
     }
-    let mut analysis = PureReturnAnalysis::new(program, instances);
+    let mut analysis = UnchangedReturnAnalysis::new(program, instances);
     let target = match &call.callee {
         Callee::Anonymous(function) if !function.template.value => {
             let signature = anonymous_signature(function);
@@ -1650,8 +1553,6 @@ pub fn unchanged_return_param(
             _ => None,
         },
     }?;
-    let mut ref_analysis = RefUseAnalysis::new(program, instances);
-    let summary = ref_analysis.lowered_callee_summary(call);
     let needs_ref = summary.ref_params.contains(&target);
     let projected = summary.projected_params.contains(&target);
     if needs_ref && projected {
@@ -1664,10 +1565,10 @@ pub fn unchanged_return_param(
     })
 }
 
-/// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks
+/// Memoized unchanged-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks
 /// unchanged returned parameters independently of sibling arguments and caches
 /// completed callee summaries so shared call DAGs stay linear.
-struct PureReturnAnalysis<'a> {
+struct UnchangedReturnAnalysis<'a> {
     program: &'a Program,
     instances: &'a Instances,
     memo: HashMap<CalleeKey, Option<usize>>,
@@ -1677,7 +1578,7 @@ struct PureReturnAnalysis<'a> {
     body_visits: usize,
 }
 
-impl<'a> PureReturnAnalysis<'a> {
+impl<'a> UnchangedReturnAnalysis<'a> {
     fn new(program: &'a Program, instances: &'a Instances) -> Self {
         Self {
             program,
@@ -1801,7 +1702,12 @@ impl<'a> PureReturnAnalysis<'a> {
                 Stmt::Return {
                     value: Some(value), ..
                 } => {
-                    if value.widened || is_nullable_widening(&value.ty, result) {
+                    // CTRL-5, CTRL-14, EXPR-2: any argument may exit the
+                    // enclosing graph before the call returns its parameter.
+                    if crate::graphs::returning(Some(value))
+                        || value.widened
+                        || is_nullable_widening(&value.ty, result)
+                    {
                         return None;
                     }
                     let param = self.expr_param(value, &aliases)?;
@@ -1945,7 +1851,7 @@ mod tests {
     use hgl_source::SourceMap;
 
     #[test]
-    fn pure_return_memoizes_shared_call_dag() {
+    fn unchanged_return_memoizes_shared_call_dag() {
         let mut src = String::from(
             "module review.dag\n\
              struct Pair { left: i64\n right: i64 }\n\
@@ -1990,7 +1896,7 @@ mod tests {
             .iter()
             .position(|d| d.name == "f20")
             .unwrap();
-        let mut analysis = PureReturnAnalysis::new(&program, &instances);
+        let mut analysis = UnchangedReturnAnalysis::new(&program, &instances);
         assert_eq!(analysis.declared(module, decl), Some(0));
         assert_eq!(
             analysis.body_visits, 21,

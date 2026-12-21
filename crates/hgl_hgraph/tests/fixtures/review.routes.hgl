@@ -1,0 +1,95 @@
+module review.routes
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn read_ord(probe: i64, x: i64) -> bool {
+    when modified(probe) && valid([]) { return valid(x) }
+}
+
+fn presence_pair(probe: i64, ref p: Pair) -> bool {
+    when modified(probe) { return valid(p) }
+}
+
+fn record_pair_presence(probe: i64, ref p: Pair) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_pair", valid(p)) }
+}
+
+fn first_pair(a: Pair, b: Pair) -> Pair => a
+
+fn tap_pair(probe: i64, p: Pair) -> Pair {
+    record_pair_presence(probe, p)
+    return p
+}
+
+fn wrap_tap_pair(probe: i64, p: Pair) -> Pair => first_pair(p, tap_pair(probe, p))
+
+fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+const fn ref_and_proj(a: bool, b: bool) -> i64 => (if a { 2 } else { 0 }) + (if b { 1 } else { 0 })
+
+fn tap_or_return(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair {
+    record_pair_presence(probe, p)
+    return first_pair(p, if flag { return q } else { q })
+}
+
+fn project_return(open: bool, p: Pair, flag: bool, q: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, tap_or_return(probe, p, flag, q).left) }
+}
+
+test sibling_argument_can_return {
+    assert eval project_return(open: [false,true,_,_], p: [_,_,_,_], flag: [true,_,_,_],
+        q: [Pair(left: 1, right: 2),_,_,_], probe: [1,2,3,4]) == [_,true,true,true]
+}
+
+fn project_nested(open: bool, p: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, tap_pair(probe, p)).left) }
+}
+
+test nested_calls_keep_value {
+    assert eval project_nested(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        probe: [1,2,3,4]) == [_,false,true,true]
+}
+
+fn project_choice(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open {
+        let z = if flag {
+            let y = choose_pair(flag, p, q)
+            record_pair_presence(probe, y)
+            y
+        } else { q }
+        read_ord(probe, z.left)
+    }
+}
+
+test enclosing_projection_reaches_local {
+    assert eval project_choice(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        q: [Pair(left: 3, right: 4),_,_,_], probe: [1,2,3,4], flag: true) == [_,false,true,true]
+}
+
+fn two_outputs(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    var t = probe
+    let score = if open {
+        let y = choose_pair(use_p, p, raw)
+        t = probe + 1
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, p.left))
+    }
+    return score + (t - t)
+}
+
+test output_reads_reference {
+    assert eval two_outputs(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) == [_,0,3,0,0,3]
+}
