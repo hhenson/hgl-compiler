@@ -190,7 +190,7 @@ fn member_delta(
 /// is that value's delta, so the target writes the member's delta for
 /// these ([`member_delta`]). A struct's delta is the target's own, which
 /// keeps it.
-fn changes_whole(ty: &Type) -> bool {
+pub(super) fn changes_whole(ty: &Type) -> bool {
     match ty {
         Type::Atomic(_) | Type::RollingWindow { .. } => true,
         Type::List { element, .. } => changes_whole(element),

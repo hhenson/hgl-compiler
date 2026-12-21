@@ -1597,6 +1597,8 @@ fn configurations_run_on_the_sdk() {
 /// run, a lifted helper given one, a window recorded and replayed, and two
 /// writes of a window result in one evaluation, the last of which arrives
 /// (TYPE-11, END-9). A changed branch starts a window afresh (CTRL-2).
+/// A dictionary of windows records an arrival and an empty change on
+/// expiry, both visible to a value helper (TYPE-16, TST-16, CEVAL-4).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn windows_run_on_the_sdk() {
@@ -1619,8 +1621,21 @@ fn windows_run_on_the_sdk() {
         "src/demo.own_window_reads.hgl",
         include_str!("fixtures/demo.own_window_reads.hgl"),
     );
+    let trace = write(
+        &root,
+        "src/demo.window_trace.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.window_trace.hgl"),
+    );
     let output = hgl_in(
-        &["test", &file, &withdrawal, &own_reads, "--target", "hgraph"],
+        &[
+            "test",
+            &file,
+            &withdrawal,
+            &own_reads,
+            &trace,
+            "--target",
+            "hgraph",
+        ],
         &[],
         &[],
     );
@@ -1632,7 +1647,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 24 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

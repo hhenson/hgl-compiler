@@ -80,16 +80,16 @@ inline constexpr bool publishes_whole = detail::published_whole<T>();
 
 /// A cell of a trace of a T: a T where a T publishes whole, and otherwise a
 /// delta of it or a whole value.
-template <class T>
-using Cell = std::conditional_t<publishes_whole<T>, T, std::variant<delta_t<T>, Whole<T>>>;
+template <class T, class D = delta_t<T>>
+using Cell = std::conditional_t<publishes_whole<T>, T, std::variant<D, Whole<T>>>;
 
 // ---- Traces (TST-6, TST-7, CEVAL-4) --------------------------------------
 
 /// A trace of a T written out dense, `[7, _, 9]` (TST-6): cell i is the
 /// publication i smallest steps after the run's start, and an empty cell,
 /// `_`, is none.
-template <class T>
-using Dense = std::vector<std::optional<Cell<T>>>;
+template <class T, class D = delta_t<T>>
+using Dense = std::vector<std::optional<Cell<T, D>>>;
 
 /// The key of a timed trace's entry (TST-7): a duration from the run's start,
 /// or an instant.
@@ -97,9 +97,9 @@ using TraceKey = std::variant<duration, datetime>;
 
 /// A trace of a T written out timed, `[0s: 7, 2s: 9]` (TST-7): its
 /// publications in the order written, each with its key.
-template <class T>
+template <class T, class D = delta_t<T>>
 struct Timed {
-    std::vector<std::pair<TraceKey, Cell<T>>> entries;
+    std::vector<std::pair<TraceKey, Cell<T, D>>> entries;
 };
 
 /// Publications as core's `record` keeps them, and as `replay` takes its
@@ -118,23 +118,26 @@ using Held = list<std::tuple<datetime, std::optional<T>>>;
 /// The trace of an eval of a target whose result is a T (CEVAL-4): the
 /// instant its run started at, which its publications are read against;
 /// what its run recorded; and, where its entry gave them, the values the
-/// result held.
-template <class T>
+/// result held. D is the HGL delta type (TST-16). The held C++ type
+/// alone loses the distinction between a window and a list (TYPE-11).
+template <class T, class D = delta_t<T>>
 struct Recording {
     datetime start{};
-    Recorded<delta_t<T>> entries{};
+    Recorded<D> entries{};
     std::optional<Held<T>> held{};
 };
 
 namespace detail {
-/// The T of a cell type `C`, a `Cell<T>`.
+/// The held value and delta of a `Cell<T, D>`.
 template <class C>
 struct value_of_cell {
     using type = C;
+    using delta = delta_t<C>;
 };
 template <class D, class T>
 struct value_of_cell<std::variant<D, Whole<T>>> {
     using type = T;
+    using delta = D;
 };
 } // namespace detail
 
@@ -168,11 +171,11 @@ std::string key_text(const TraceKey& key);
 /// One publication of a trace of a T, as two are compared: its key, and the
 /// cell written for it, or, in a recording, the delta it published and the
 /// value the result then held, where the run gave it.
-template <class T>
+template <class T, class D = delta_t<T>>
 struct Seen {
     TraceKey key;
-    const Cell<T>* written = nullptr;
-    const delta_t<T>* published = nullptr;
+    const Cell<T, D>* written = nullptr;
+    const D* published = nullptr;
     /// Whether the run gave the values its result held.
     bool holding = false;
     /// The value the result held, where it was given one for this instant;
@@ -180,13 +183,16 @@ struct Seen {
     const std::optional<T>* held = nullptr;
 };
 
+template <class C>
+using seen_cell = Seen<typename value_of_cell<C>::type, typename value_of_cell<C>::delta>;
+
 /// A trace as its publications, each with its key: a duration from the
 /// run's start where there is one to read it against. A dense trace's empty
 /// cells are no publication.
 template <class C>
-std::vector<Seen<typename value_of_cell<C>::type>> relative(const std::vector<std::optional<C>>& trace,
-                                                            const std::optional<datetime>&) {
-    std::vector<Seen<typename value_of_cell<C>::type>> out;
+std::vector<seen_cell<C>> relative(const std::vector<std::optional<C>>& trace,
+                                   const std::optional<datetime>&) {
+    std::vector<seen_cell<C>> out;
     for (std::size_t position = 0; position < trace.size(); ++position) {
         if (trace[position].has_value()) {
             out.push_back(
@@ -196,9 +202,9 @@ std::vector<Seen<typename value_of_cell<C>::type>> relative(const std::vector<st
     return out;
 }
 
-template <class T>
-std::vector<Seen<T>> relative(const Timed<T>& trace, const std::optional<datetime>& start) {
-    std::vector<Seen<T>> out;
+template <class T, class D>
+std::vector<Seen<T, D>> relative(const Timed<T, D>& trace, const std::optional<datetime>& start) {
+    std::vector<Seen<T, D>> out;
     for (const auto& [key, cell] : trace.entries) {
         TraceKey after = relative_key(key, start);
         if (!out.empty() && !before(out.back().key, after)) {
@@ -209,14 +215,14 @@ std::vector<Seen<T>> relative(const Timed<T>& trace, const std::optional<datetim
     return out;
 }
 
-template <class T>
-std::vector<Seen<T>> relative(const Recording<T>& trace, const std::optional<datetime>&) {
-    std::vector<Seen<T>> out;
+template <class T, class D>
+std::vector<Seen<T, D>> relative(const Recording<T, D>& trace, const std::optional<datetime>&) {
+    std::vector<Seen<T, D>> out;
     // The values held are in time order, as the publications are: each is
     // found walking the two together.
     std::size_t next_held = 0;
     for (const auto& [at, published] : trace.entries) {
-        Seen<T> seen{.key = at - trace.start, .published = &published, .holding = trace.held.has_value()};
+        Seen<T, D> seen{.key = at - trace.start, .published = &published, .holding = trace.held.has_value()};
         if (trace.held.has_value()) {
             const Held<T>& held = *trace.held;
             while (next_held < held.size() && std::get<0>(held[next_held]) < at) {
@@ -231,8 +237,8 @@ std::vector<Seen<T>> relative(const Recording<T>& trace, const std::optional<dat
     return out;
 }
 
-template <class T>
-std::optional<datetime> start_of(const Recording<T>& trace) {
+template <class T, class D>
+std::optional<datetime> start_of(const Recording<T, D>& trace) {
     return trace.start;
 }
 template <class Trace>
@@ -247,12 +253,12 @@ template <class C>
 struct trace_of<std::vector<std::optional<C>>> {
     using type = typename value_of_cell<C>::type;
 };
-template <class T>
-struct trace_of<Timed<T>> {
+template <class T, class D>
+struct trace_of<Timed<T, D>> {
     using type = T;
 };
-template <class T>
-struct trace_of<Recording<T>> {
+template <class T, class D>
+struct trace_of<Recording<T, D>> {
     using type = T;
 };
 
@@ -261,15 +267,15 @@ template <class Trace>
 std::string name_of(const Trace&) {
     return "the trace written out";
 }
-template <class T>
-std::string name_of(const Recording<T>&) {
+template <class T, class D>
+std::string name_of(const Recording<T, D>&) {
     return "the eval";
 }
 
 /// Whether two cells written out are the same: a whole value as a whole
 /// value, and a delta as a delta.
-template <class T>
-bool same_written(const Cell<T>& left, const Cell<T>& right) {
+template <class T, class D>
+bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
     if constexpr (publishes_whole<T>) {
         return eq__T_T(left, right);
     } else {
@@ -285,10 +291,10 @@ bool same_written(const Cell<T>& left, const Cell<T>& right) {
 
 /// Whether the cell written out `cell` is the publication `seen` of a
 /// recording (TST-5).
-template <class T>
-bool matches(const Cell<T>& cell, const Seen<T>& seen) {
+template <class T, class D>
+bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
     if constexpr (publishes_whole<T>) {
-        return eq__T_T(delta_t<T>(cell), *seen.published);
+        return eq__T_T(D(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
             return eq__T_T(std::get<0>(cell), *seen.published);
@@ -302,10 +308,10 @@ bool matches(const Cell<T>& cell, const Seen<T>& seen) {
 }
 
 /// Whether two publications are the same, keys apart.
-template <class T>
-bool same_cell(const Seen<T>& left, const Seen<T>& right) {
+template <class T, class D>
+bool same_cell(const Seen<T, D>& left, const Seen<T, D>& right) {
     if (left.written != nullptr && right.written != nullptr) {
-        return same_written<T>(*left.written, *right.written);
+        return same_written<T, D>(*left.written, *right.written);
     }
     if (left.published != nullptr && right.published != nullptr) {
         return eq__T_T(*left.published, *right.published);
@@ -314,13 +320,13 @@ bool same_cell(const Seen<T>& left, const Seen<T>& right) {
 }
 
 /// The text of a publication.
-template <class T>
-std::string seen_text(const Seen<T>& seen) {
+template <class T, class D>
+std::string seen_text(const Seen<T, D>& seen) {
     if (seen.written != nullptr) {
         return text_of(*seen.written);
     }
     std::string text;
-    if constexpr (hglrt::detail::is_nullable_delta<delta_t<T>>::value && publishes_whole<T>) {
+    if constexpr (hglrt::detail::is_nullable_delta<D>::value && publishes_whole<T>) {
         // "the two are one": the delta is written as the value it holds.
         text = text_of(seen.published->value);
     } else {
@@ -650,8 +656,8 @@ Recorded<delta_t<T>> replay_items(const Timed<T>& trace, datetime start) {
 
 /// A recorded trace already holds the absolute times and deltas that
 /// core's replay takes (CEVAL-2, CEVAL-4).
-template <class T>
-Recorded<delta_t<T>> replay_items(const Recording<T>& trace, datetime start) {
+template <class T, class D>
+Recorded<D> replay_items(const Recording<T, D>& trace, datetime start) {
     if (!trace.entries.empty() && std::get<0>(trace.entries.front()) < start) {
         detail::before_start();
     }
@@ -664,8 +670,8 @@ Recorded<delta_t<T>> replay_items(const Recording<T>& trace, datetime start) {
 /// written out has no run: a dense position, and a duration key, is that
 /// long after the earliest start, and an instant key is that instant; a
 /// cell written whole is the delta it publishes.
-template <class T>
-Recorded<delta_t<T>> publications(const Recording<T>& trace) {
+template <class T, class D>
+Recorded<D> publications(const Recording<T, D>& trace) {
     return trace.entries;
 }
 

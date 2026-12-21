@@ -908,7 +908,8 @@ hgraph: partial
 hgraph: partial
 
 - Records independent timestamp and delta pairs, including an empty recording. A cycle
-  that only ages a window adds no entry.
+  that only ages a window adds no entry for the window itself. A dictionary
+  that ticks on that exit records an empty change (TST-16).
 - Records supported concrete struct applications with generic type and value arguments
   (`i64`, `bool`, finite `f64`, enum, and `Type`).
   Remaining schema limits are under TYPE-9 and TYPE-16.
