@@ -649,3 +649,31 @@ fn s_relayed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
 test forward_relayed_start { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
 test forward_relayed_late { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
 test forward_relayed_switch { assert eval s_relayed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# ERR-7, FN-16, CTRL-2: a parameter a callee reads by reference and returns
+# only through a selection over a connection keeps its designation when a
+# paired form returns the call (#2105).
+fn fresh(probe: i64, a: Pair, b: Pair) -> Pair {
+    return if pair_presence(probe, a) == 0 { b } else { a }
+}
+fn choose_fresh(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if !yes { return a }
+    return fresh(probe, a, b)
+}
+fn chosen_fresh(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_fresh(probe, yes, p, q))
+fn c_fresh(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_fresh, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_fresh(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_fresh(probe, x, raw, true) } else { 0 }
+}
+test mixed_absent { assert eval c_fresh([0], [Pair(left: 7, right: 99)], [1]) == [7] }
+test mixed_absent_switch { assert eval s_fresh([true], [0], [Pair(left: 7, right: 99)], [1]) == [7] }
+fn fresh_read(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, fresh(probe, p, q))
+fn c_fresh_read(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(fresh_read, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+test direct_absent { assert eval c_fresh_read([0], [Pair(left: 7, right: 99)], [1]) == [7] }

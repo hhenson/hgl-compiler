@@ -107,7 +107,7 @@ crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	7	compiler	Hgraph recordi
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	80	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
+crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	83	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
 crates/hgl_hgraph/tests/fixtures/review.routes.hgl	11	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms and multiple outputs #2051
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
 crates/hgl_lower/src/tests/fixtures/runs/app/m.hgl	0	compiler	Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)

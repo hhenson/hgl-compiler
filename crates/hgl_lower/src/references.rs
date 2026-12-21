@@ -253,9 +253,27 @@ pub fn call_references(
     // independently of whether the result aliases one fixed parameter.
     match demand {
         Demand::Reference => summary.ref_params.extend(summary.returned_ref_params),
-        Demand::Projected => summary
-            .projected_params
-            .extend(summary.returned_value_params),
+        Demand::Projected => {
+            // CTRL-2, EXPR-7, FN-16: a parameter the callee reads by reference
+            // and returns, but not with its designation, reaches the result
+            // only as a new endpoint, which the caller projects. It keeps the
+            // reference route its own reader needs.
+            let fresh: BTreeSet<usize> = summary
+                .returned_value_params
+                .iter()
+                .copied()
+                .filter(|param| {
+                    summary.ref_params.contains(param)
+                        && summary.returned_ref_params.contains(param)
+                        && !summary.forwarded_params.contains(param)
+                        && !summary.split_ref_params.contains(param)
+                        && !summary.projected_params.contains(param)
+                })
+                .collect();
+            summary
+                .projected_params
+                .extend(summary.returned_value_params.difference(&fresh).copied());
+        }
         Demand::Ordinary => {}
     }
     CallReferences {
