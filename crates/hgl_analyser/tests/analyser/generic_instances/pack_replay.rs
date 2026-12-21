@@ -255,6 +255,12 @@ fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
     })
 }
 
+/// The codes a call reports in a graph instance alone.
+fn late_codes(declaration: &str, chosen: &str, call: &str) -> Vec<String> {
+    let [_, late] = both_codes(declaration, chosen, call);
+    late
+}
+
 /// The types the first call of a body gives its packs.
 fn pack_types(body: &Body) -> Vec<Vec<String>> {
     let mut found = None;
@@ -1365,11 +1371,170 @@ fn a_constructor_in_an_open_place_gives_its_fields_none() {
         );
         check_both_codes(&function, &[("1", &format!("f({built})"), &[code])]);
     }
-    let built = "Box(val: (null, chosen, [chosen]))";
-    check_both_codes(written, &[("1", &constructed(&format!("a: {built}")), &[])]);
-    for index in [1, 2] {
-        let used = format!("{{ let s = S(a: {built})\n let bad: str = s.a.val[{index}]\n true }}");
-        check_both_codes(written, &[("1", &used, &[MISMATCH])]);
+    // The place, or the constructor itself, can write the type out.
+    let open = "struct Box<V> { val: V }\nstruct S<...Ps> { a: Box<tuple<i64?, ...Ps>> }";
+    let fields = "(val: (null, chosen, [chosen]))";
+    let typed = format!("Box<tuple<i64?, i64, list<i64>>>{fields}");
+    for (declaration, built) in [
+        (written, format!("Box{fields}")),
+        (open, typed.clone()),
+        (open, format!("{{ let q = 1\n {typed} }}")),
+    ] {
+        let accepted = constructed(&format!("a: {built}"));
+        check_both_codes(declaration, &[("1", &accepted, &[])]);
+        for index in [1, 2] {
+            let used =
+                format!("{{ let s = S(a: {built})\n let bad: str = s.a.val[{index}]\n true }}");
+            check_both_codes(declaration, &[("1", &used, &[MISMATCH])]);
+        }
+    }
+}
+
+/// CTRL-10, TYPE-14, GEN-2b: in a block with names of its own, a part beside a
+/// constructor keeps the place written for it. One that names the open pack
+/// gives its own fields none.
+#[test]
+fn a_block_keeps_the_places_beside_a_constructor() {
+    for (pattern, entries, codes) in [
+        (
+            "Box<i64>, i64?, ...Ps",
+            "Box(val: q), null, chosen",
+            &[][..],
+        ),
+        ("Box<i64>, list<i64>, ...Ps", "Box(val: q), [], chosen", &[]),
+        ("Box<i64?>, ...Ps", "Box(val: null), chosen", &[]),
+        (
+            "Box<tuple<...Ps>>, i64?",
+            "Box(val: (chosen, q)), null",
+            &[],
+        ),
+        (
+            "Box<i64>, list<i64>, ...Ps",
+            "Box(val: q), [], chosen, null",
+            &[NULL],
+        ),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: tuple<{pattern}>) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: tuple<{pattern}> }}");
+        let block = format!("{{ let q = 1\n ({entries}) }}");
+        let built = constructed(&format!("a: {block}"));
+        check_both_codes(&function, &[("1", &format!("f({block})"), codes)]);
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+    for (first, value, code) in [("i64?", "null", NULL), ("list<i64>", "[]", EMPTY)] {
+        let declaration = format!(
+            "struct Box<V> {{ val: V }}\nstruct S<...Ps> {{ a: tuple<Box<tuple<{first}, ...Ps>>, i64> }}"
+        );
+        let built = format!("a: {{ let q = 1\n (Box(val: ({value}, chosen)), q) }}");
+        check_both_codes(&declaration, &[("1", &constructed(&built), &[code])]);
+    }
+}
+
+/// CTRL-10, TYPE-14, GEN-2b: the branches of an `if` that is not whole decide
+/// the pack beside a part written for its own place.
+#[test]
+fn a_conditional_keeps_the_places_written_beside_the_pack() {
+    for (pattern, entries, codes) in [
+        (
+            "Box<i64?>, Box<tuple<...Ps>>",
+            "Box(val: null), Box(val: (1, chosen))",
+            &[][..],
+        ),
+        ("i64?, list<tuple<...Ps>>", "null, [(1, [chosen])]", &[]),
+        (
+            "list<i64>, Box<tuple<...Ps>>",
+            "[], Box(val: (1, chosen))",
+            &[],
+        ),
+        ("i64?, list<tuple<...Ps>>", "null, [(1, chosen)]", &[]),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: tuple<{pattern}>) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: tuple<{pattern}> }}");
+        let value = format!("if true {{ ({entries}) }} else {{ ({entries}) }}");
+        let built = constructed(&format!("a: {value}"));
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+    let declaration = "const fn f<...Ps>(a: tuple<i64?, list<tuple<...Ps>>>) -> bool => true";
+    for other in ["(null, [(1.5, [chosen])])", "(null, [(1, chosen)])"] {
+        let call = format!("f(if true {{ (null, [(1, [chosen])]) }} else {{ {other} }})");
+        check_both_codes(declaration, &[("1", &call, &[MISMATCH])]);
+    }
+}
+
+/// EXPR-5, EXPR-8, EXPR-9: in a graph, entries of one list that differ where
+/// the pattern writes a type are read in that type. They reject where they
+/// give the pack two types.
+#[test]
+fn a_list_keeps_the_places_written_beside_the_pack() {
+    for (pattern, argument, codes) in [
+        (
+            "list<tuple<f64, ...Ps>>",
+            "[(1, chosen), (1.5, chosen)]",
+            &[][..],
+        ),
+        (
+            "list<tuple<f64, ...Ps>>",
+            "[(1.5, chosen), (1, chosen)]",
+            &[],
+        ),
+        (
+            "list<tuple<...Ps, f64>>",
+            "[(chosen, 1), (chosen, 1.5)]",
+            &[],
+        ),
+        (
+            "list<list<tuple<f64, ...Ps>>>",
+            "[[(1, chosen)], [(1.5, chosen)]]",
+            &[],
+        ),
+        (
+            "list<tuple<f64, ...Ps>>",
+            "{ let q = 1\n [(q * 1.0, chosen), (1, chosen)] }",
+            &[],
+        ),
+        (
+            "tuple<list<tuple<f64, ...Ps>>, i64?>",
+            "([(1, chosen), (1.5, chosen)], null)",
+            &[],
+        ),
+        (
+            "list<tuple<f64, ...Ps>>",
+            "[(1, chosen, 1.5), (1.5, chosen, 1)]",
+            &[MISMATCH],
+        ),
+        (
+            "list<tuple<f64, ...Ps>>",
+            "[(1, chosen), (1.5, true)]",
+            &[MISMATCH],
+        ),
+        (
+            "list<tuple<f64, ...Ps>>",
+            "[(1, chosen), (true, chosen)]",
+            &[MISMATCH],
+        ),
+    ] {
+        let function = format!("const fn f<...Ps>(a: {pattern}) -> bool => true");
+        let structure = format!("struct S<...Ps> {{ a: {pattern} }}");
+        let built = constructed(&format!("a: {argument}"));
+        for (declaration, call) in [(function, format!("f({argument})")), (structure, built)] {
+            let found = late_codes(&declaration, "1", &call);
+            assert_eq!(found, codes, "{declaration}\n{call}");
+        }
+    }
+    let structure = "struct S<...Ps> { a: list<tuple<f64, ...Ps>> }";
+    for (ty, index, codes) in [
+        ("f64", 0, &[][..]),
+        ("i64", 1, &[]),
+        ("str", 0, &[MISMATCH]),
+        ("str", 1, &[MISMATCH]),
+    ] {
+        let used = format!(
+            "{{ let s = S(a: [(1, chosen), (1.5, chosen)])\n let used: {ty} = s.a[0][{index}]\n true }}"
+        );
+        assert_eq!(late_codes(structure, "1", &used), codes, "{used}");
     }
 }
 
