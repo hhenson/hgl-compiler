@@ -425,7 +425,10 @@ fn lower_statement(
         _ => return Ok(None),
     };
     let assignment = match stmt {
-        Stmt::Assign { at, .. } => Some(*at),
+        // UNIT-12: a hoisted switch declaration is initialized by a
+        // synthetic assignment at the declaration site. It still defines
+        // the initial binding, which the analysis saw before hoisting.
+        Stmt::Assign { at, local, .. } if *at != site.locals[*local].at => Some(*at),
         _ => None,
     };
     // Give the last producer its destination directly. A bare local or

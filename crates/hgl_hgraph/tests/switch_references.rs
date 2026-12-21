@@ -1054,10 +1054,45 @@ fn consecutive_writes_have_independent_routes() {
 #[test]
 fn conditional_write_keeps_both_reaching_bindings() {
     let body = route_body("maybe_rebind");
-    assert_eq!(
-        body.matches("choose_pair_hgl(wiring_, flag_hgl.value(), ref_")
-            .count(),
-        2,
-        "{body}"
-    );
+    assert_eq!(body.matches("::choose_pair_hgl(").count(), 2, "{body}");
+    assert!(body.contains("flag_hgl.value(), ref_"), "{body}");
+    assert!(body.contains("flag_hgl.value(), raw_hgl, ref_"), "{body}");
+}
+
+// EXPR-3/6/7/16/17, CTRL-14/15, TYPE-9: both the structural slot and
+// designation of p must reach the switch, even across skipped writes.
+#[test]
+fn projection_tracks_loop_exits_and_skipped_operands() {
+    for name in [
+        "while_exit",
+        "empty_comprehension",
+        "carried_comprehension",
+        "skipped_rhs",
+        "skipped_or",
+    ] {
+        let body = route_body(name);
+        let inputs = all_switch_inputs(body);
+        assert!(
+            inputs[0].contains("p_hgl.erased()") && inputs[0].contains(".as<::hgraph::REF<"),
+            "{name}: {inputs:?}"
+        );
+    }
+}
+
+// CTRL-6/15, UNIT-12, TIME-10, END-10: failed paths and impossible
+// zero-pass exits cannot add a projection to the earlier choice.
+#[test]
+fn reference_routes_survive_definite_writes_and_hoisting() {
+    for name in [
+        "single_pass",
+        "several_passes",
+        "switch_write",
+        "hoisted_choice",
+    ] {
+        let body = route_body(name);
+        assert!(
+            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), ref_"),
+            "{name}: {body}"
+        );
+    }
 }

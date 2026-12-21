@@ -23,7 +23,14 @@ lowering: partial
 - Each whole assignment has its own readers. Its right-hand side reads the
   previous binding. A read after a choice can see the last binding from each
   continuing arm, including the incoming binding if an arm leaves it alone
-  (EXPR-3, CTRL-4, CTRL-14, TIME-10, END-10).
+  (EXPR-3, CTRL-4, CTRL-14, TIME-10, END-10). An unmatched switch fails
+  and contributes no binding. Hoisted case declarations keep their initial
+  readers (CTRL-6, UNIT-12).
+- Scalar short-circuit operators can skip the right operand. Loops and
+  comprehensions carry writes to the next pass only for outer variables
+  they can change. A known empty iteration keeps its incoming bindings,
+  a known nonempty one exits after the last pass, and a `while` exits
+  after evaluating its condition (EXPR-6/16/17, CTRL-15).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

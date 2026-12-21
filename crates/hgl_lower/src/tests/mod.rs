@@ -17,7 +17,7 @@ mod selection;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.
-fn program(files: &[(&str, &str)]) -> Program {
+pub(super) fn program(files: &[(&str, &str)]) -> Program {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -66,7 +66,8 @@ fn declaration(module: &Module, name: &str) -> usize {
         .unwrap_or_else(|| panic!("fixture declaration {name}"))
 }
 
-fn body<'p>(program: &'p Program, path: &str, name: &str) -> &'p Body {
+/// Return the body of a named fixture function.
+pub(super) fn body<'p>(program: &'p Program, path: &str, name: &str) -> &'p Body {
     let module = program.module(path).expect("fixture module");
     module.bodies[declaration(module, name)]
         .as_ref()

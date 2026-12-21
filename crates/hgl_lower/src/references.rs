@@ -13,7 +13,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use hgl_analyser::hir::{AnonymousFunction, Argument, Body, Callee, Expr, ExprKind, Local, Stmt};
-use hgl_analyser::{DeclarationKind, Detail, Phase, Program, Role, Signature, Type};
+use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::each::{Each, Over};
@@ -349,22 +349,41 @@ impl DemandGraph {
         }
     }
 
-    /// CTRL-15: a loop can read the entry binding or the previous pass's
-    /// last write. Closing the cycle lets the demand solver visit both.
-    fn loop_body(&mut self, locals: &[Local], visit: impl FnOnce(&mut Self)) {
-        let mut headers = Vec::new();
-        for (local, declared) in locals.iter().enumerate() {
-            if declared.kind == hgl_analyser::LocalKind::Var {
+    /// CTRL-15: only an outer binding assigned by the loop can carry a
+    /// value between passes. Each header joins entry and back edge.
+    fn loop_headers(&mut self, rebound: &[usize]) -> Vec<(usize, DemandNode)> {
+        rebound
+            .iter()
+            .map(|&local| {
                 let header = self.fresh_node();
                 self.both_edge(self.read(local), header);
                 self.bindings.insert(local, header);
-                headers.push((local, header));
-            }
-        }
-        visit(self);
-        for (local, header) in headers {
+                (local, header)
+            })
+            .collect()
+    }
+
+    fn back_edges(&mut self, headers: &[(usize, DemandNode)]) {
+        for &(local, header) in headers {
             self.both_edge(self.read(local), header);
-            self.bindings.insert(local, header);
+        }
+    }
+
+    /// CTRL-15, EXPR-16/17: the source has already run. Only a possibly
+    /// empty iteration can exit directly from the header. For a known
+    /// nonempty iteration the last pass supplies the outgoing bindings.
+    fn passes(&mut self, count: Option<u64>, rebound: &[usize], visit: impl FnOnce(&mut Self)) {
+        match count {
+            Some(0) => {}
+            Some(1) => visit(self),
+            _ => {
+                let headers = self.loop_headers(rebound);
+                visit(self);
+                self.back_edges(&headers);
+                if count.is_none() {
+                    self.bindings.extend(headers);
+                }
+            }
         }
     }
 
@@ -863,6 +882,31 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
+    // EXPR-16: a half-open range with reversed bounds is empty.
+    fn range_count(&self, lower: &Expr, upper: &Expr) -> Option<u64> {
+        let start = self.program.range_bound(lower, &[])?;
+        let end = self.program.range_bound(upper, &[])?;
+        Some(if start < end { start.abs_diff(end) } else { 0 })
+    }
+
+    fn pass_count(&self, sequence: &Expr) -> Option<u64> {
+        match &sequence.kind {
+            ExprKind::Range { lower, upper } => self.range_count(lower, upper),
+            ExprKind::Sequence(entries) => Some(entries.len() as u64),
+            ExprKind::Pairs(entries) => Some(entries.len() as u64),
+            _ => {
+                let Type::List { size, .. } = &sequence.ty else {
+                    return None;
+                };
+                let ConstantValue::Int(count) = crate::types::fixed_list_size(size.as_ref())?.value
+                else {
+                    return None;
+                };
+                u64::try_from(count).ok()
+            }
+        }
+    }
+
     fn collect_each(
         &mut self,
         each: &Each,
@@ -884,11 +928,25 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.seed_proj(node);
                 }
             }
-            Over::Children { list: Err(_), .. } | Over::Range { .. } => {}
+            Over::Children { list: Err(_), .. } => {}
+            Over::Range { lower, upper } => {
+                for bound in [lower, upper] {
+                    self.collect_hir_expr(bound, None, None, locals, None, false, demand);
+                }
+            }
         }
-        let pass_scope = demand.fresh_scope();
-        demand.loop_body(locals, |demand| {
+        let count = match &each.over {
+            Over::Range { lower, upper } => self.range_count(lower, upper),
+            Over::Positions { count, .. } => Some(*count),
+            Over::Children { count, .. } => u64::try_from(*count).ok(),
+            Over::Values(list) => self.pass_count(list),
+        };
+        demand.passes(count, &each.rebound, |demand| {
+            let pass_scope = demand.fresh_scope();
             self.collect_steps(&each.pass, pass_scope, locals, inputs, demand);
+            if let Some(entry) = &each.entry {
+                self.operand_node(&entry.from, pass_scope, locals, inputs, demand);
+            }
         });
     }
 
@@ -1157,27 +1215,46 @@ impl<'a> RefUseAnalysis<'a> {
                     false,
                     demand,
                 );
-                demand.loop_body(locals, |demand| {
+                let rebound = crate::graphs::assigned_outside(body, None);
+                demand.passes(self.pass_count(sequence), &rebound, |demand| {
                     self.collect_hir_stmts(body, locals, result_type, track_return, demand);
                 });
             }
             Stmt::While {
                 condition, body, ..
             } => {
-                demand.loop_body(locals, |demand| {
-                    if let Some(condition) = condition {
-                        self.collect_hir_expr(
-                            condition,
-                            None,
-                            None,
-                            locals,
-                            result_type,
-                            false,
-                            demand,
-                        );
-                    }
-                    self.collect_hir_stmts(body, locals, result_type, track_return, demand);
-                });
+                // CTRL-15: even a zero-pass while tests its condition.
+                // Only the body exit flows back to the next condition.
+                if condition.as_ref().is_some_and(|expr| {
+                    matches!(
+                        expr.kind,
+                        ExprKind::Literal(hgl_analyser::hir::Value::Bool(false))
+                    )
+                }) {
+                    return;
+                }
+                let rebound = crate::graphs::assigned_outside(body, condition.as_ref());
+                let headers = demand.loop_headers(&rebound);
+                if let Some(condition) = condition {
+                    self.collect_hir_expr(
+                        condition,
+                        None,
+                        None,
+                        locals,
+                        result_type,
+                        false,
+                        demand,
+                    );
+                }
+                let exit: Vec<_> = rebound
+                    .iter()
+                    .map(|&local| (local, demand.read(local)))
+                    .collect();
+                self.collect_hir_stmts(body, locals, result_type, track_return, demand);
+                if !crate::graphs::always_returns(self.program, body) {
+                    demand.back_edges(&headers);
+                }
+                demand.bindings.extend(exit);
             }
             Stmt::Switch {
                 selector,
@@ -1210,9 +1287,9 @@ impl<'a> RefUseAnalysis<'a> {
                     if !crate::graphs::always_returns(self.program, default) {
                         paths.push(std::mem::take(&mut demand.bindings));
                     }
-                } else if !crate::graphs::switch_cases_cover(self.program, &selector.ty, cases) {
-                    paths.push(std::mem::take(&mut demand.bindings));
                 }
+                // CTRL-6: an unmatched selector fails, so it cannot
+                // contribute a binding to a later read.
                 demand.join(&paths);
             }
             Stmt::AssignPlace { place, value, .. } => {
@@ -1252,7 +1329,7 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
-    /// Visits every HIR expression exactly once, forwarding `ref_target`
+    /// Visits each reachable HIR expression once, forwarding `ref_target`
     /// along non-widening reference paths and `value_target` along value-route
     /// and return paths.
     #[allow(clippy::too_many_arguments)]
@@ -1571,10 +1648,34 @@ impl<'a> RefUseAnalysis<'a> {
                     false,
                     demand,
                 );
-                self.collect_hir_expr(entry, None, None, locals, result_type, false, demand);
+                let rebound = crate::graphs::assigned_outside(&[], Some(entry));
+                demand.passes(self.pass_count(sequence), &rebound, |demand| {
+                    self.collect_hir_expr(entry, None, None, locals, result_type, false, demand);
+                });
             }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Range {
+            ExprKind::Binary {
+                operator,
+                left,
+                right,
+                ..
+            } => {
+                // EXPR-6: connected operators are calls. A scalar Boolean
+                // connective can reach its successor without visiting the RHS.
+                self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
+                if crate::graphs::always_evaluates_right(*operator, left) {
+                    self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
+                } else if !matches!(left.kind, ExprKind::Literal(_)) {
+                    let skipped = demand.bindings.clone();
+                    self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
+                    if crate::graphs::expression_always_returns(self.program, right) {
+                        demand.bindings = skipped;
+                    } else {
+                        let evaluated = std::mem::take(&mut demand.bindings);
+                        demand.join(&[skipped, evaluated]);
+                    }
+                }
+            }
+            ExprKind::Range {
                 lower: left,
                 upper: right,
             }
@@ -1971,11 +2072,29 @@ fn output_target(output: &Output, scope: usize) -> Option<DemandNode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hgl_analyser::{ParsedFile, analyse};
-    use hgl_diagnostics::Diagnostics;
-    use hgl_lexer::{lex, literal};
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
+    use crate::tests::{body, program};
+
+    // CTRL-15: a loop's back edges concern only its own outer writes.
+    // Count stored edges, so the test does not depend on machine speed.
+    #[test]
+    fn independent_loops_have_linear_demand_graphs() {
+        let mut src = String::from("module review.loops\nfn many(p: i64) -> i64 {\n");
+        let loops = 64;
+        for i in 0..loops {
+            src.push_str(&format!("var z{i} = p\nfor i in 0..<2 {{ z{i} = p }}\n"));
+        }
+        src.push_str("return z0\n}\n");
+        let program = program(&[("review.loops.hgl", &src)]);
+        let body = body(&program, "review.loops", "many");
+        let instances = Instances::default();
+        let mut analysis = RefUseAnalysis::new(&program, &instances);
+        let mut demand = DemandGraph::default();
+        analysis.collect_hir_stmts(&body.statements, &body.locals, None, false, &mut demand);
+        assert_eq!(demand.writes.len(), loops);
+        // Per loop: initializer, assignment, entry and back edge in each graph.
+        assert!(demand.ref_edges.len() <= 4 * loops);
+        assert!(demand.value_edges.len() <= 4 * loops);
+    }
 
     #[test]
     fn unchanged_return_memoizes_shared_call_dag() {
@@ -1990,28 +2109,7 @@ mod tests {
                 prev = level - 1
             ));
         }
-        let mut sources = SourceMap::new();
-        let mut diagnostics = Diagnostics::new();
-        let mut parsed = Vec::new();
-        for (name, text) in [("review.dag.hgl", src.as_str())]
-            .into_iter()
-            .chain(hgl_analyser::CORE_FILES.iter().copied())
-        {
-            let file = sources.add(name, text).unwrap();
-            let tokens = lex(&sources, file, &mut diagnostics);
-            literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-            let tree = parse(
-                &sources,
-                file,
-                &tokens,
-                Entry::SourceFile,
-                Limits::default(),
-                &mut diagnostics,
-            );
-            parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
-        }
-        let program = analyse(&parsed, &mut diagnostics);
-        assert!(!diagnostics.has_errors());
+        let program = program(&[("review.dag.hgl", &src)]);
         let instances = Instances::default();
         let module = program
             .modules

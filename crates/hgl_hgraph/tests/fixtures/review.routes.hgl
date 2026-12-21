@@ -160,8 +160,8 @@ fn project_before_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag
 fn rebind_twice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
     let p = pick_pair(sel, raw)
     if open {
-        var z = raw
-        z = choose_pair(flag, p, z)
+        var z = p
+        z = choose_pair(flag, z, raw)
         let seen = presence_pair(probe, z)
         z = tap_pair(probe, choose_pair(flag, p, raw))
         ref_and_proj(seen, read_ord(probe, z.left))
@@ -172,7 +172,7 @@ fn maybe_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool, c
     let p = pick_pair(sel, raw)
     if open {
         var z = choose_pair(flag, p, raw)
-        if replace { z = choose_pair(flag, p, raw) }
+        if replace { z = choose_pair(flag, raw, p) }
         let seen = presence_pair(probe, z)
         z = p
         ref_and_proj(seen, read_ord(probe, z.left))
@@ -189,5 +189,146 @@ test reads_follow_each_binding {
     assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: false) == [_,0,3,0,0,3]
     assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
-        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: true) == [_,0,3,0,0,3]
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: true) == [_,2,3,2,2,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false, replace: true) == [_,0,3,0,0,3]
+}
+
+# CTRL-14/15, EXPR-3/6/7/16/17, TYPE-9. The projected binding can
+# survive a skipped expression or come from the final condition.
+fn while_exit(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = q
+        var more = flag
+        while ({
+            z = p
+            more
+        }) {
+            z = q
+            more = false
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn empty_comprehension(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _xs = [for i in 0..<0: {
+            z = q
+            i
+        }]
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn carried_comprehension(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = q
+        var next = q
+        let _xs = [for i in 0..<2: {
+            z = next
+            next = p
+            i
+        }]
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn skipped_rhs(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _ok = flag && {
+            z = q
+            true
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn skipped_or(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _ok = flag || {
+            z = q
+            false
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+test projection_after_control_flow {
+    assert eval while_exit(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval empty_comprehension(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval carried_comprehension(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval skipped_rhs(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval skipped_rhs(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,2,2,2]
+    assert eval skipped_or(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,3,3,3]
+    assert eval while_exit(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,3,3,3]
+}
+
+# CTRL-6/15, UNIT-12, TIME-10, END-10. Only continuing paths reach the read.
+fn single_pass(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<1 { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn several_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<2 { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn switch_write(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        switch flag { case true: z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn hoisted_choice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        switch flag {
+            case true: var z = choose_pair(flag, p, raw)
+            default: return 0
+        }
+        return ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+    return 0
+}
+
+test reads_after_continuing_paths {
+    assert eval single_pass(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval several_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval switch_write(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval hoisted_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
 }
