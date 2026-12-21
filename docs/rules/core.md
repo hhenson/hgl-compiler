@@ -1049,6 +1049,9 @@ hgraph: partial
 
 - Adds recording to a result-bearing entry and retrieves the timestamped deltas after
   stop. Outputless entries have no recording.
+- An application reads the recording with the types test eval uses (TST-16): an atomic
+  struct whole, a window by its arrival (TYPE-16a) and a dictionary of windows with
+  core's delta type (TYPE-11), so the exact `store.key_type` check holds (#1346).
 - The recorder may write the run's key through `_store_put`. Other calls check the key (CAP-6).
 - A program's key that names the recording key fails with
   `store.reserved_key` at its store operation, and earlier as the graph is

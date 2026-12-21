@@ -63,12 +63,15 @@ testing::Entry seeded(Store& store, const testing::Entry& entry);
 /// once each"), within `bounds`, in `mode` (RUN-3), and its output (CRUN-8: "the value under that key once
 /// the run has stopped"), each publication as the host writes it. A run that runs no cycle, its end at or
 /// before its start, has an empty output; one that stops with nothing under the run's key fails, as an eval
-/// does (CEVAL-6). A failure of the run escapes.
-template <class T>
+/// does (CEVAL-6). D is the HGL delta type that core's `record` keeps of
+/// each publication (TST-16), as `testing::recording` reads it: the whole
+/// struct for an atomic struct, an arrival for a window (TYPE-16a). A
+/// failure of the run escapes.
+template <class T, class D = delta_t<T>>
 Output run(Store& store, const testing::Entry& entry, const testing::Bounds& bounds, testing::Mode mode) {
     const testing::Run ran = testing::run(detail::seeded(store, entry), bounds, mode);
     std::vector<Publication> published;
-    for (const auto& [at, value] : testing::recording<T>(ran).entries) {
+    for (const auto& [at, value] : testing::recording<T, D>(ran).entries) {
         published.push_back(Publication{detail::instant_text(at), hglrt::text_of(value)});
     }
     return published;
