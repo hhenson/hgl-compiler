@@ -24,13 +24,17 @@ lowering: partial
   previous binding. A read after a choice can see the last binding from each
   continuing arm, including the incoming binding if an arm leaves it alone
   (EXPR-3, CTRL-4, CTRL-14, TIME-10, END-10). An unmatched switch fails
-  and contributes no binding. Hoisted case declarations keep their initial
-  readers (CTRL-6, UNIT-12).
-- Scalar short-circuit operators can skip the right operand. Loops and
-  comprehensions carry writes to the next pass only for outer variables
-  they can change. A known empty iteration keeps its incoming bindings,
-  a known nonempty one exits after the last pass, and a `while` exits
-  after evaluating its condition (EXPR-6/16/17, CTRL-15).
+  and contributes no binding, even inside a continuing alternative. A
+  hoisted `let` or `var` keeps its designation alongside its value where
+  both are needed (CTRL-5/6, UNIT-12, END-10).
+- Scalar conditions keep separate true and false exits through short-circuit
+  operators, so a skipped operand contributes only to the arm it can reach.
+  A `while` exits through its condition's false path (EXPR-6, CTRL-15).
+- Loops and comprehensions carry writes only for outer variables they can
+  change. Lowering follows immutable locals in range bounds and composes
+  the passes of a known count. A reader inside the loop can see each pass,
+  while a later projection sees the binding after the last pass. Zero passes
+  keep the incoming bindings (EXPR-3/16/17, CTRL-15).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

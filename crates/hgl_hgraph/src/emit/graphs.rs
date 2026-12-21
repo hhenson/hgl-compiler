@@ -927,7 +927,11 @@ impl Family for Graphs {
                     text.push_str(&format!(
                         "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
                     ));
-                    if !scope.ref_ports.is_empty() && declared.kind == LocalKind::Var {
+                    // UNIT-12, END-10: a switch can reserve a let as well
+                    // as a var. Its case initializes both ports of the alias.
+                    if !scope.ref_ports.is_empty()
+                        && matches!(declared.kind, LocalKind::Var | LocalKind::Let)
+                    {
                         let ref_alias = names::temporary("ref_alias", emitter.temporary());
                         text.push_str(&format!(
                             "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"

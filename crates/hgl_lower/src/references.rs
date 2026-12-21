@@ -10,10 +10,17 @@
 //! designation follower, and which of those are also statically projected into
 //! a child so the boundary can keep a value route beside the reference route.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
-use hgl_analyser::hir::{AnonymousFunction, Argument, Body, Callee, Expr, ExprKind, Local, Stmt};
-use hgl_analyser::{ConstantValue, DeclarationKind, Detail, Phase, Program, Role, Signature, Type};
+use hgl_analyser::hir::{
+    AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
+    UnaryOperator, Value,
+};
+use hgl_analyser::{
+    ConstantValue, DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type,
+};
 use hgl_diagnostics::Location;
 
 use crate::each::{Each, Over};
@@ -21,6 +28,8 @@ use crate::instances::{Instance, Instances};
 use crate::nodes::{Designated, designations, is_reference};
 use crate::selection::{Branch, Output, Selection, Step};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
+
+mod passes;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
 /// TIME-10, FN-16).
@@ -117,13 +126,14 @@ impl SwitchReferences {
 pub fn preserved_inputs(
     program: &Program,
     instances: &Instances,
-    locals: &[Local],
+    body: &Body,
     selection: &Selection,
 ) -> SwitchReferences {
+    let locals = &body.locals;
     let mut analysis = RefUseAnalysis::new(program, instances);
     let mut plan = SwitchReferences::default();
     for branch in &selection.branches {
-        let uses = analysis.analyse_branch(locals, branch);
+        let uses = analysis.analyse_branch(body, branch);
         for &local in &selection.captures.inputs {
             if uses.references.contains(&local) && can_wrap_ref(&locals[local].ty) {
                 plan.preserved.insert(local);
@@ -238,26 +248,50 @@ enum DemandNode {
     /// A lowered temporary scoped by `(scope_id, temp_id)` so sibling
     /// branches and nested selections cannot collide on `Temp(0)`.
     Temp(usize, u32),
+    /// A direct reference reader or projection, in its respective graph.
+    Reader,
     /// The enclosing graph's `return` position (used for `returned_params`).
     Return,
 }
 
-/// Only rebound locals need entries. Other reads see the initial binding.
-type Bindings = HashMap<usize, DemandNode>;
+/// CTRL-5/6: a returning or failing path contributes no bindings to a
+/// join. A continuing path with no writes still supplies its initial ones.
+#[derive(Clone, Default)]
+struct Bindings {
+    writes: HashMap<usize, DemandNode>,
+    stopped: bool,
+}
+
+impl Bindings {
+    fn stopped() -> Self {
+        Self {
+            stopped: true,
+            ..Self::default()
+        }
+    }
+
+    fn read(&self, local: usize) -> DemandNode {
+        self.writes
+            .get(&local)
+            .copied()
+            .unwrap_or(DemandNode::Local(local))
+    }
+}
 
 /// Backward demand graph carrying reference demand, projection demand, and
 /// return-forwarding edges in a single pass.
 #[derive(Default)]
-struct DemandGraph {
+struct DemandGraph<'body> {
     next_scope: usize,
     /// EXPR-3: the write reaching the next read of each variable.
     bindings: Bindings,
+    /// EXPR-16: an immutable bound can be declared outside the selection.
+    /// Collect ordinary initializers lazily, only for bounds that need them.
+    body: Option<&'body Body>,
+    /// OnceCell shares one lookup table across all bounds in this graph.
+    known: OnceCell<Vec<(usize, Rc<Expr>)>>,
     /// A write site stays the same when a HIR statement becomes a wire.
     writes: HashMap<(usize, Location), DemandNode>,
-    /// Nodes directly demanded by a reference input.
-    ref_seeds: BTreeSet<DemandNode>,
-    /// Nodes directly demanded by a child projection.
-    proj_seeds: BTreeSet<DemandNode>,
     /// Edges `(src, dst)` along which reference demand flows backward.
     ref_edges: Vec<(DemandNode, DemandNode)>,
     /// Edges `(src, dst)` along which projection and return demand flow backward.
@@ -266,7 +300,42 @@ struct DemandGraph {
     temp_nullable: HashMap<(usize, u32), bool>,
 }
 
-impl DemandGraph {
+impl<'body> DemandGraph<'body> {
+    fn for_body(body: &'body Body) -> Self {
+        Self {
+            body: Some(body),
+            ..Self::default()
+        }
+    }
+
+    fn range_bound(&self, program: &Program, expr: &Expr) -> Option<i64> {
+        use hgl_analyser::hir::{Node, walk_statement_nodes};
+        // Most bounds are literals. Retry with the enclosing immutable
+        // declarations only if the bounded reader needs more context.
+        program.range_bound(expr, &[]).or_else(|| {
+            let body = self.body?;
+            let known = self.known.get_or_init(|| {
+                let mut values = Vec::new();
+                walk_statement_nodes(&body.statements, &mut |node| {
+                    if let Node::Statement(Stmt::Declare {
+                        local,
+                        value: Some(value),
+                    }) = node
+                        && matches!(
+                            body.locals[*local].kind,
+                            LocalKind::Let | LocalKind::Iteration
+                        )
+                        && !value.is_connection()
+                    {
+                        values.push((*local, Rc::new(value.clone())));
+                    }
+                });
+                values
+            });
+            program.range_bound(expr, known)
+        })
+    }
+
     fn fresh_scope(&mut self) -> usize {
         let id = self.next_scope;
         self.next_scope += 1;
@@ -279,11 +348,11 @@ impl DemandGraph {
     }
 
     fn seed_ref(&mut self, node: DemandNode) {
-        self.ref_seeds.insert(node);
+        self.ref_edge(node, DemandNode::Reader);
     }
 
     fn seed_proj(&mut self, node: DemandNode) {
-        self.proj_seeds.insert(node);
+        self.value_edge(node, DemandNode::Reader);
     }
 
     fn ref_edge(&mut self, src: DemandNode, dst: DemandNode) {
@@ -305,10 +374,7 @@ impl DemandGraph {
     }
 
     fn read(&self, local: usize) -> DemandNode {
-        self.bindings
-            .get(&local)
-            .copied()
-            .unwrap_or(DemandNode::Local(local))
+        self.bindings.read(local)
     }
 
     /// Allocate the target before visiting the RHS, but install it only
@@ -324,18 +390,18 @@ impl DemandGraph {
 
     /// CTRL-4, CTRL-14: a later read can see any continuing arm's last
     /// binding. An arm without a write contributes its incoming binding.
-    fn join(&mut self, paths: &[Bindings]) {
-        let locals: BTreeSet<_> = paths.iter().flat_map(|path| path.keys().copied()).collect();
-        self.bindings.clear();
+    fn merged(&mut self, paths: impl IntoIterator<Item = Bindings>) -> Bindings {
+        let mut paths: Vec<_> = paths.into_iter().filter(|path| !path.stopped).collect();
+        if paths.len() <= 1 {
+            return paths.pop().unwrap_or_else(Bindings::stopped);
+        }
+        let locals: BTreeSet<_> = paths
+            .iter()
+            .flat_map(|path| path.writes.keys().copied())
+            .collect();
+        let mut result = Bindings::default();
         for local in locals {
-            let sources: BTreeSet<_> = paths
-                .iter()
-                .map(|path| {
-                    path.get(&local)
-                        .copied()
-                        .unwrap_or(DemandNode::Local(local))
-                })
-                .collect();
+            let sources: BTreeSet<_> = paths.iter().map(|path| path.read(local)).collect();
             let merged = if sources.len() == 1 {
                 *sources.first().expect("one reaching write")
             } else {
@@ -345,8 +411,9 @@ impl DemandGraph {
                 }
                 node
             };
-            self.bindings.insert(local, merged);
+            result.writes.insert(local, merged);
         }
+        result
     }
 
     /// CTRL-15: only an outer binding assigned by the loop can carry a
@@ -357,7 +424,7 @@ impl DemandGraph {
             .map(|&local| {
                 let header = self.fresh_node();
                 self.both_edge(self.read(local), header);
-                self.bindings.insert(local, header);
+                self.bindings.writes.insert(local, header);
                 (local, header)
             })
             .collect()
@@ -369,28 +436,33 @@ impl DemandGraph {
         }
     }
 
-    /// CTRL-15, EXPR-16/17: the source has already run. Only a possibly
-    /// empty iteration can exit directly from the header. For a known
-    /// nonempty iteration the last pass supplies the outgoing bindings.
+    /// CTRL-15, EXPR-16/17: only unknown counts can both skip the
+    /// body and take its back edge an arbitrary number of times.
     fn passes(&mut self, count: Option<u64>, rebound: &[usize], visit: impl FnOnce(&mut Self)) {
+        if self.bindings.stopped {
+            return;
+        }
         match count {
             Some(0) => {}
             Some(1) => visit(self),
-            _ => {
+            Some(_) if rebound.is_empty() => visit(self),
+            Some(n) => self.fixed_passes(n, rebound, visit),
+            None => {
                 let headers = self.loop_headers(rebound);
+                let exit = self.bindings.clone();
                 visit(self);
-                self.back_edges(&headers);
-                if count.is_none() {
-                    self.bindings.extend(headers);
+                if !self.bindings.stopped {
+                    self.back_edges(&headers);
                 }
+                self.bindings = exit;
             }
         }
     }
 
     /// Solve for all reads together, retaining the identity of each write.
     fn solve_uses(&self) -> RouteDemands {
-        let refs = Self::solve_from(&self.ref_edges, self.ref_seeds.iter().copied());
-        let projected = Self::solve_from(&self.value_edges, self.proj_seeds.iter().copied());
+        let refs = Self::solve_from(&Self::incoming(&self.ref_edges), DemandNode::Reader);
+        let projected = Self::solve_from(&Self::incoming(&self.value_edges), DemandNode::Reader);
         let locals = |nodes: &BTreeSet<DemandNode>| {
             nodes
                 .iter()
@@ -418,7 +490,7 @@ impl DemandGraph {
     /// Propagate return demand backward along non-widening reference edges
     /// and return locals flowing directly to `return` (TYPE-14).
     fn solve_return_ref(&self) -> BTreeSet<usize> {
-        Self::solve_from(&self.ref_edges, [DemandNode::Return])
+        Self::solve_from(&Self::incoming(&self.ref_edges), DemandNode::Return)
             .into_iter()
             .filter_map(|node| match node {
                 DemandNode::Local(local) => Some(local),
@@ -430,7 +502,7 @@ impl DemandGraph {
     /// Propagate return demand backward along value edges and return locals
     /// flowing to `return` (for propagating projection/value-route demand).
     fn solve_return_value(&self) -> BTreeSet<usize> {
-        Self::solve_from(&self.value_edges, [DemandNode::Return])
+        Self::solve_from(&Self::incoming(&self.value_edges), DemandNode::Return)
             .into_iter()
             .filter_map(|node| match node {
                 DemandNode::Local(local) => Some(local),
@@ -439,23 +511,21 @@ impl DemandGraph {
             .collect()
     }
 
-    /// Propagate demand backward from `roots` along `edges`.
-    fn solve_from(
-        edges: &[(DemandNode, DemandNode)],
-        roots: impl IntoIterator<Item = DemandNode>,
-    ) -> BTreeSet<DemandNode> {
-        let mut reached = BTreeSet::new();
-        let mut work: Vec<DemandNode> = Vec::new();
-        for root in roots {
-            if reached.insert(root) {
-                work.push(root);
-            }
-        }
-        // Reverse adjacency lets each node be visited once per solve.
-        let mut incoming: HashMap<DemandNode, Vec<DemandNode>> = HashMap::new();
+    fn incoming(edges: &[(DemandNode, DemandNode)]) -> HashMap<DemandNode, Vec<DemandNode>> {
+        let mut incoming: HashMap<_, Vec<_>> = HashMap::new();
         for &(src, dst) in edges {
             incoming.entry(dst).or_default().push(src);
         }
+        incoming
+    }
+
+    /// Reverse adjacency lets each node be visited once per solve.
+    fn solve_from(
+        incoming: &HashMap<DemandNode, Vec<DemandNode>>,
+        root: DemandNode,
+    ) -> BTreeSet<DemandNode> {
+        let mut reached = BTreeSet::from([root]);
+        let mut work = vec![root];
         while let Some(node) = work.pop() {
             if let Some(sources) = incoming.get(&node) {
                 for &src in sources {
@@ -558,8 +628,9 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
-    fn analyse_branch(&mut self, locals: &[Local], branch: &Branch) -> RouteDemands {
-        let mut demand = DemandGraph::default();
+    fn analyse_branch(&mut self, body: &Body, branch: &Branch) -> RouteDemands {
+        let locals = &body.locals;
+        let mut demand = DemandGraph::for_body(body);
         let scope = demand.fresh_scope();
         self.collect_steps(&branch.body.steps, scope, locals, &[], &mut demand);
         for source in branch.sources.iter().flatten() {
@@ -729,7 +800,7 @@ impl<'a> RefUseAnalysis<'a> {
         let mut summary = CalleeRefSummary::default();
         if phase == Some(Phase::Graph) {
             if let Some(body) = body {
-                let mut demand = DemandGraph::default();
+                let mut demand = DemandGraph::for_body(body);
                 self.collect_hir_stmts(
                     &body.statements,
                     &body.locals,
@@ -803,6 +874,9 @@ impl<'a> RefUseAnalysis<'a> {
         demand: &mut DemandGraph,
     ) {
         for step in steps {
+            if demand.bindings.stopped {
+                break;
+            }
             match step {
                 Step::Wire(wire) => self.collect_wire(wire, scope, locals, inputs, demand),
                 Step::Selection(selection) => {
@@ -838,7 +912,7 @@ impl<'a> RefUseAnalysis<'a> {
                             paths.push(std::mem::take(&mut demand.bindings));
                         }
                     }
-                    demand.join(&paths);
+                    demand.bindings = demand.merged(paths);
                 }
                 Step::Each(each) => self.collect_each(each, scope, locals, inputs, demand),
                 Step::KeyedMap(map) => {
@@ -883,15 +957,15 @@ impl<'a> RefUseAnalysis<'a> {
     }
 
     // EXPR-16: a half-open range with reversed bounds is empty.
-    fn range_count(&self, lower: &Expr, upper: &Expr) -> Option<u64> {
-        let start = self.program.range_bound(lower, &[])?;
-        let end = self.program.range_bound(upper, &[])?;
+    fn range_count(&self, lower: &Expr, upper: &Expr, demand: &DemandGraph) -> Option<u64> {
+        let start = demand.range_bound(self.program, lower)?;
+        let end = demand.range_bound(self.program, upper)?;
         Some(if start < end { start.abs_diff(end) } else { 0 })
     }
 
-    fn pass_count(&self, sequence: &Expr) -> Option<u64> {
+    fn pass_count(&self, sequence: &Expr, demand: &DemandGraph) -> Option<u64> {
         match &sequence.kind {
-            ExprKind::Range { lower, upper } => self.range_count(lower, upper),
+            ExprKind::Range { lower, upper } => self.range_count(lower, upper, demand),
             ExprKind::Sequence(entries) => Some(entries.len() as u64),
             ExprKind::Pairs(entries) => Some(entries.len() as u64),
             _ => {
@@ -936,10 +1010,10 @@ impl<'a> RefUseAnalysis<'a> {
             }
         }
         let count = match &each.over {
-            Over::Range { lower, upper } => self.range_count(lower, upper),
+            Over::Range { lower, upper } => self.range_count(lower, upper, demand),
             Over::Positions { count, .. } => Some(*count),
             Over::Children { count, .. } => u64::try_from(*count).ok(),
-            Over::Values(list) => self.pass_count(list),
+            Over::Values(list) => self.pass_count(list, demand),
         };
         demand.passes(count, &each.rebound, |demand| {
             let pass_scope = demand.fresh_scope();
@@ -1075,7 +1149,7 @@ impl<'a> RefUseAnalysis<'a> {
             | Wired::Silent { .. } => {}
         }
         if let Some((local, node)) = write {
-            demand.bindings.insert(local, node);
+            demand.bindings.writes.insert(local, node);
         }
     }
 
@@ -1116,6 +1190,9 @@ impl<'a> RefUseAnalysis<'a> {
         demand: &mut DemandGraph,
     ) {
         for stmt in stmts {
+            if demand.bindings.stopped {
+                break;
+            }
             self.collect_hir_stmt(stmt, locals, result_type, track_return, demand);
         }
     }
@@ -1161,9 +1238,9 @@ impl<'a> RefUseAnalysis<'a> {
                 );
                 // EXPR-3, CTRL-14: this binding reaches only subsequent reads.
                 if matches!(stmt, Stmt::Assign { .. }) {
-                    demand.bindings.insert(*local, target);
+                    demand.bindings.writes.insert(*local, target);
                 } else {
-                    demand.bindings.remove(local);
+                    demand.bindings.writes.remove(local);
                 }
             }
             Stmt::Expr(value) => {
@@ -1216,45 +1293,28 @@ impl<'a> RefUseAnalysis<'a> {
                     demand,
                 );
                 let rebound = crate::graphs::assigned_outside(body, None);
-                demand.passes(self.pass_count(sequence), &rebound, |demand| {
+                demand.passes(self.pass_count(sequence, demand), &rebound, |demand| {
                     self.collect_hir_stmts(body, locals, result_type, track_return, demand);
                 });
             }
             Stmt::While {
                 condition, body, ..
             } => {
-                // CTRL-15: even a zero-pass while tests its condition.
-                // Only the body exit flows back to the next condition.
-                if condition.as_ref().is_some_and(|expr| {
-                    matches!(
-                        expr.kind,
-                        ExprKind::Literal(hgl_analyser::hir::Value::Bool(false))
-                    )
-                }) {
-                    return;
-                }
+                // CTRL-15: the true exit enters the body, the false exit
+                // leaves the loop. Only a continuing body can feed another test.
                 let rebound = crate::graphs::assigned_outside(body, condition.as_ref());
                 let headers = demand.loop_headers(&rebound);
-                if let Some(condition) = condition {
-                    self.collect_hir_expr(
-                        condition,
-                        None,
-                        None,
-                        locals,
-                        result_type,
-                        false,
-                        demand,
-                    );
-                }
-                let exit: Vec<_> = rebound
-                    .iter()
-                    .map(|&local| (local, demand.read(local)))
-                    .collect();
+                let (enter, exit) = if let Some(condition) = condition {
+                    self.condition(condition, locals, result_type, track_return, demand)
+                } else {
+                    (std::mem::take(&mut demand.bindings), Bindings::stopped())
+                };
+                demand.bindings = enter;
                 self.collect_hir_stmts(body, locals, result_type, track_return, demand);
-                if !crate::graphs::always_returns(self.program, body) {
+                if !demand.bindings.stopped {
                     demand.back_edges(&headers);
                 }
-                demand.bindings.extend(exit);
+                demand.bindings = exit;
             }
             Stmt::Switch {
                 selector,
@@ -1277,20 +1337,16 @@ impl<'a> RefUseAnalysis<'a> {
                         demand,
                     );
                     self.collect_hir_stmts(&case.body, locals, result_type, track_return, demand);
-                    if !crate::graphs::always_returns(self.program, &case.body) {
-                        paths.push(std::mem::take(&mut demand.bindings));
-                    }
+                    paths.push(std::mem::take(&mut demand.bindings));
                 }
                 demand.bindings = entry;
                 if let Some(default) = default {
                     self.collect_hir_stmts(default, locals, result_type, track_return, demand);
-                    if !crate::graphs::always_returns(self.program, default) {
-                        paths.push(std::mem::take(&mut demand.bindings));
-                    }
+                    paths.push(std::mem::take(&mut demand.bindings));
                 }
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
-                demand.join(&paths);
+                demand.bindings = demand.merged(paths);
             }
             Stmt::AssignPlace { place, value, .. } => {
                 self.collect_hir_expr(place, None, None, locals, result_type, false, demand);
@@ -1327,6 +1383,90 @@ impl<'a> RefUseAnalysis<'a> {
             | Stmt::Inject { .. }
             | Stmt::Unread { .. } => {}
         }
+        if matches!(stmt, Stmt::Return { .. }) {
+            demand.bindings = Bindings::stopped();
+        }
+    }
+
+    /// EXPR-6: the two exits of a scalar condition carry different
+    /// bindings. Only one of them evaluates the right operand. Delay
+    /// merging until the consumer has used the truth value.
+    fn condition(
+        &mut self,
+        expr: &Expr,
+        locals: &[Local],
+        result_type: Option<&Type>,
+        track_return: bool,
+        demand: &mut DemandGraph,
+    ) -> (Bindings, Bindings) {
+        if demand.bindings.stopped {
+            return (Bindings::stopped(), Bindings::stopped());
+        }
+        match &expr.kind {
+            ExprKind::Literal(Value::Bool(value)) => {
+                let path = std::mem::take(&mut demand.bindings);
+                if *value {
+                    (path, Bindings::stopped())
+                } else {
+                    (Bindings::stopped(), path)
+                }
+            }
+            ExprKind::Unary {
+                operator: UnaryOperator::Not,
+                operand,
+            } => {
+                let (yes, no) = self.condition(operand, locals, result_type, track_return, demand);
+                (no, yes)
+            }
+            ExprKind::Binary {
+                operator: op @ (BinaryOperator::And | BinaryOperator::Or),
+                left,
+                right,
+                ..
+            } => {
+                let (yes, no) = self.condition(left, locals, result_type, track_return, demand);
+                let and = *op == BinaryOperator::And;
+                let (evaluate, skip) = if and { (yes, no) } else { (no, yes) };
+                demand.bindings = evaluate;
+                let (yes, no) = self.condition(right, locals, result_type, track_return, demand);
+                if and {
+                    (yes, demand.merged([skip, no]))
+                } else {
+                    (demand.merged([skip, yes]), no)
+                }
+            }
+            ExprKind::Block {
+                statements,
+                value: Some(tail),
+            } => {
+                self.collect_hir_stmts(statements, locals, result_type, track_return, demand);
+                self.condition(tail, locals, result_type, track_return, demand)
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => {
+                let (yes, no) =
+                    self.condition(condition, locals, result_type, track_return, demand);
+                demand.bindings = yes;
+                let (then_true, then_false) =
+                    self.condition(then, locals, result_type, track_return, demand);
+                demand.bindings = no;
+                let (else_true, else_false) =
+                    self.condition(otherwise, locals, result_type, track_return, demand);
+                (
+                    demand.merged([then_true, else_true]),
+                    demand.merged([then_false, else_false]),
+                )
+            }
+            _ => {
+                self.collect_hir_expr(expr, None, None, locals, result_type, track_return, demand);
+                let path = std::mem::take(&mut demand.bindings);
+                (path.clone(), path)
+            }
+        }
     }
 
     /// Visits each reachable HIR expression once, forwarding `ref_target`
@@ -1343,6 +1483,9 @@ impl<'a> RefUseAnalysis<'a> {
         track_return: bool,
         demand: &mut DemandGraph,
     ) {
+        if demand.bindings.stopped {
+            return;
+        }
         // TYPE-14: stop backward reference demand at any widened expression
         // and request the plain value route instead.
         let (ref_target, value_target) = if expr.widened {
@@ -1382,28 +1525,32 @@ impl<'a> RefUseAnalysis<'a> {
                 otherwise,
                 ..
             } => {
-                self.collect_hir_expr(condition, None, None, locals, result_type, false, demand);
-                let entry = demand.bindings.clone();
-                let mut paths = Vec::new();
-                for arm in [Some(then.as_ref()), otherwise.as_deref()] {
-                    demand.bindings.clone_from(&entry);
-                    if let Some(arm) = arm {
-                        self.collect_hir_expr(
-                            arm,
-                            ref_target,
-                            value_target,
-                            locals,
-                            result_type,
-                            track_return,
-                            demand,
-                        );
-                        if crate::graphs::expression_always_returns(self.program, arm) {
-                            continue;
-                        }
-                    }
-                    paths.push(std::mem::take(&mut demand.bindings));
+                let (yes, no) =
+                    self.condition(condition, locals, result_type, track_return, demand);
+                demand.bindings = yes;
+                self.collect_hir_expr(
+                    then,
+                    ref_target,
+                    value_target,
+                    locals,
+                    result_type,
+                    track_return,
+                    demand,
+                );
+                let after_then = std::mem::replace(&mut demand.bindings, no);
+                if let Some(otherwise) = otherwise {
+                    self.collect_hir_expr(
+                        otherwise,
+                        ref_target,
+                        value_target,
+                        locals,
+                        result_type,
+                        track_return,
+                        demand,
+                    );
                 }
-                demand.join(&paths);
+                let after_else = std::mem::take(&mut demand.bindings);
+                demand.bindings = demand.merged([after_then, after_else]);
             }
             ExprKind::Widen(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
@@ -1649,33 +1796,19 @@ impl<'a> RefUseAnalysis<'a> {
                     demand,
                 );
                 let rebound = crate::graphs::assigned_outside(&[], Some(entry));
-                demand.passes(self.pass_count(sequence), &rebound, |demand| {
+                demand.passes(self.pass_count(sequence, demand), &rebound, |demand| {
                     self.collect_hir_expr(entry, None, None, locals, result_type, false, demand);
                 });
             }
             ExprKind::Binary {
-                operator,
-                left,
-                right,
+                operator: BinaryOperator::And | BinaryOperator::Or,
                 ..
             } => {
-                // EXPR-6: connected operators are calls. A scalar Boolean
-                // connective can reach its successor without visiting the RHS.
-                self.collect_hir_expr(left, None, None, locals, result_type, false, demand);
-                if crate::graphs::always_evaluates_right(*operator, left) {
-                    self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
-                } else if !matches!(left.kind, ExprKind::Literal(_)) {
-                    let skipped = demand.bindings.clone();
-                    self.collect_hir_expr(right, None, None, locals, result_type, false, demand);
-                    if crate::graphs::expression_always_returns(self.program, right) {
-                        demand.bindings = skipped;
-                    } else {
-                        let evaluated = std::mem::take(&mut demand.bindings);
-                        demand.join(&[skipped, evaluated]);
-                    }
-                }
+                let (yes, no) = self.condition(expr, locals, result_type, track_return, demand);
+                demand.bindings = demand.merged([yes, no]);
             }
-            ExprKind::Range {
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range {
                 lower: left,
                 upper: right,
             }
@@ -2074,6 +2207,63 @@ mod tests {
     use super::*;
     use crate::tests::{body, program};
 
+    // EXPR-16/17: value code admits a local bound on a comprehension.
+    // Exercise the same HIR visitor as the graph's statement loop.
+    #[test]
+    fn immutable_local_supplies_comprehension_count() {
+        let src = "module review.extent
+const fn local_count(a: i64, b: i64) -> i64 {
+    var z = a
+    let n = 1
+    let _xs = [for i in 0..<n: {
+        z = b
+        i
+    }]
+    return z
+}
+";
+        let program = program(&[("review.extent.hgl", src)]);
+        let body = body(&program, "review.extent", "local_count");
+        let instances = Instances::default();
+        let mut demand = DemandGraph::for_body(body);
+        RefUseAnalysis::new(&program, &instances).collect_hir_stmts(
+            &body.statements,
+            &body.locals,
+            None,
+            true,
+            &mut demand,
+        );
+        let returned = demand.solve_return_value();
+        assert!(
+            !returned.contains(&0) && returned.contains(&1),
+            "{returned:?}"
+        );
+    }
+
+    // CTRL-15, EXPR-3: a swap has period two. A reader inside the loop
+    // sees both inputs, but the exit sees just the one selected by parity.
+    #[test]
+    fn repeated_copies_keep_exact_exit_and_accumulate_internal_reads() {
+        for count in [2, 3, u64::MAX - 1, u64::MAX] {
+            let mut demand = DemandGraph::default();
+            demand.passes(Some(count), &[0, 1], |demand| {
+                let a = demand.read(0);
+                let b = demand.read(1);
+                demand.seed_ref(a);
+                let first = demand.fresh_node();
+                let second = demand.fresh_node();
+                demand.both_edge(b, first);
+                demand.both_edge(a, second);
+                demand.bindings.writes.insert(0, first);
+                demand.bindings.writes.insert(1, second);
+            });
+            demand.seed_proj(demand.read(0));
+            let uses = demand.solve_uses();
+            assert_eq!(uses.references, BTreeSet::from([0, 1]));
+            assert_eq!(uses.projected, BTreeSet::from([(count % 2) as usize]));
+        }
+    }
+
     // CTRL-15: a loop's back edges concern only its own outer writes.
     // Count stored edges, so the test does not depend on machine speed.
     #[test]
@@ -2088,10 +2278,10 @@ mod tests {
         let body = body(&program, "review.loops", "many");
         let instances = Instances::default();
         let mut analysis = RefUseAnalysis::new(&program, &instances);
-        let mut demand = DemandGraph::default();
+        let mut demand = DemandGraph::for_body(body);
         analysis.collect_hir_stmts(&body.statements, &body.locals, None, false, &mut demand);
         assert_eq!(demand.writes.len(), loops);
-        // Per loop: initializer, assignment, entry and back edge in each graph.
+        // Per loop: initializer, assignment, result and at most one direct reader.
         assert!(demand.ref_edges.len() <= 4 * loops);
         assert!(demand.value_edges.len() <= 4 * loops);
     }

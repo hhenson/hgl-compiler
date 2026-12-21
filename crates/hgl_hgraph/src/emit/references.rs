@@ -779,9 +779,9 @@ impl Emitter<'_> {
     /// route for child projections.
     pub(super) fn preserved_switch_references(
         &self,
-        locals: &[Local],
+        body: &Body,
         selection: &Selection,
     ) -> SwitchReferences {
-        hgl_lower::references::preserved_inputs(self.program, self.instances, locals, selection)
+        hgl_lower::references::preserved_inputs(self.program, self.instances, body, selection)
     }
 }

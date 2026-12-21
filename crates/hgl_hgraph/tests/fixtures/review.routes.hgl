@@ -332,3 +332,99 @@ test reads_after_continuing_paths {
     assert eval hoisted_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
         raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
 }
+
+# EXPR-3/6/16/17, CTRL-5/6/14/15, UNIT-12, TIME-10, END-10.
+# Only the final copy reaches the projection. Earlier reads see the
+# selection's original designation, including when it is unwritten.
+fn local_extent(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        let n = 1
+        for i in 0..<n { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn outer_extent(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    let one = 1
+    let n = one
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<n { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn last_copy(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        var last = raw
+        for i in 0..<2 {
+            last = z
+            z = p
+        }
+        ref_and_proj(seen, read_ord(probe, last.left))
+    }
+}
+
+fn condition_writes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        if (flag || {
+            z = p
+            false
+        }) { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn return_or_fail(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        z = p
+        if !flag {
+            switch flag { case false: return 0 }
+        }
+        return ref_and_proj(seen, read_ord(probe, z.left))
+    }
+    return 0
+}
+
+fn hoisted_alias(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        switch flag {
+            case true: let z = p
+            default: return 0
+        }
+        return ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+    return 0
+}
+
+test only_reaching_copies_supply_the_projection {
+    assert eval local_extent(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval outer_extent(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval last_copy(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval condition_writes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval return_or_fail(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
+    assert eval hoisted_alias(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
+    assert eval condition_writes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+}

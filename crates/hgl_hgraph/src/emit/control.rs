@@ -985,7 +985,7 @@ impl Emitter<'_> {
         // CTRL-2, TIME-10, FN-16: preserve `REF<S>` on captured inputs that
         // may flow to a `REF` input inside a branch or forwarding graph, and
         // append a separate reference slot when the same input is also projected.
-        let switch_refs = self.preserved_switch_references(locals, &selection);
+        let switch_refs = self.preserved_switch_references(scope.body, &selection);
         let dual_ports: Vec<(usize, String, String)> = inputs
             .iter()
             .zip(&ports)

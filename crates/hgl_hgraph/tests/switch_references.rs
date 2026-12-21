@@ -1096,3 +1096,38 @@ fn reference_routes_survive_definite_writes_and_hoisting() {
         );
     }
 }
+
+// EXPR-3/6/16/17, CTRL-5/6/14/15, TIME-10: the assignment reaching a
+// projection excludes the original binding on every continuing path.
+#[test]
+fn only_reaching_writes_affect_the_choice() {
+    let lost: Vec<_> = [
+        "local_extent",
+        "outer_extent",
+        "last_copy",
+        "condition_writes",
+        "return_or_fail",
+    ]
+    .into_iter()
+    .filter(|name| !route_body(name).contains("choose_pair_hgl(wiring_, flag_hgl.value(), ref_"))
+    .collect();
+    assert!(
+        lost.is_empty(),
+        "choices missing their designation: {lost:?}"
+    );
+}
+
+// UNIT-12, END-10: a hoisted let needs storage for its reference too.
+#[test]
+fn hoisted_let_keeps_the_reference_of_its_initializer() {
+    let body = route_body("hoisted_alias");
+    let call = body
+        .split_once("::presence_pair_hgl(wiring_, probe_hgl, ")
+        .unwrap()
+        .1;
+    let alias = call.split_once(')').unwrap().0;
+    assert!(
+        alias.starts_with("ref_alias_") && body.contains(&format!("{alias} = ref_")),
+        "{body}"
+    );
+}
