@@ -357,70 +357,7 @@ impl<'a> Reader<'a> {
 
 // ---- Reading the core ----
 
-/// TYPE-1 to TYPE-3, GEN-3: use the slot or input mode for references.
-/// FN-17 callable signatures and FN-19 packs have their own readers.
-/// TYPE-10's unbounded operand is an extent even on a type edge.
-pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
-    use crate::body::terms::{NameKey, ReadMode};
-    use walk::{Edge, Holder};
-    let used = own(body, used);
-    let holder = body.parents.holder(walk::outer_term(body, used.term));
-    body.term_site(used.term) == used.at
-        && match body.term(used.term) {
-            Term::Ref(NameKey::Lexical(_)) => match holder {
-                Some((Holder::Root(slot), _)) => matches!(
-                    slot,
-                    Slot::GenericType(_)
-                        | Slot::ConfigType(_)
-                        | Slot::ParamType(_)
-                        | Slot::Result
-                        | Slot::Base(_)
-                        | Slot::MemberType(_)
-                        | Slot::PropertyDomain(_)
-                        | Slot::Type
-                ),
-                Some((Holder::Term { parent, edge }, _)) => match edge {
-                    Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
-                    Edge::Input(i) => {
-                        matches!(body.term(parent.term), Term::Apply { inputs, .. } if inputs[i].mode == ReadMode::Type)
-                    }
-                    // GEN-10, ERR-9: a quantifier domain and recovery's
-                    // surviving children have no input mode. A bare Ts can
-                    // be written as a type or as a value on these edges.
-                    Edge::Domain | Edge::Surviving(_) => {
-                        body.origin(used.at).form == WrittenForm::NamedType
-                    }
-                    _ => false,
-                },
-                None => false,
-            },
-            // A builtin callee shares its construction's site (LEX-10).
-            Term::Ref(NameKey::Builtin(_)) => !matches!(
-                holder,
-                Some((
-                    Holder::Term {
-                        edge: Edge::Callee,
-                        ..
-                    },
-                    _
-                ))
-            ),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(constructor)),
-                ..
-            } => !matches!(
-                constructor,
-                TypeConstructor::Function(_) | TypeConstructor::Pack
-            ),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Specialize),
-                inputs,
-            } => inputs
-                .first()
-                .is_some_and(|callee| callee.mode == ReadMode::Type),
-            _ => false,
-        }
-}
+pub(crate) use crate::resolve::type_position;
 
 /// The type constructor at a direct occurrence, including under ERR-9 recovery.
 fn constructor_of(body: &OwnerBody, used: Use) -> Option<TypeConstructor> {
