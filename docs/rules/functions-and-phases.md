@@ -319,7 +319,10 @@ hgraph: partial
   rebinding, propagating them through aliases and calls returning an input unchanged, and passing both
   ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
   `ref` parameter (#2051).
-- Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`; active `ref` startup callbacks remain in #2050; whole/captured map arguments in #2052; widening `ref T` to `ref T?` fails in hgraph; and a single forwarding graph parameter cannot carry both a value route for projections and a reference route into the same callee.
+- Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
+  Whole and captured map arguments remain open in #2052. Widening `ref T` to
+  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
+  both a value route for projections and a reference route into the same callee.
 
 ## FN-17
 

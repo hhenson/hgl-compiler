@@ -222,7 +222,7 @@ fn disambiguated_timers_and_inherited_captures_run_on_the_sdk() {
 /// designations across branch/switch boundaries, including nested forwarding
 /// graphs, sink branches, mixed `ref`/ordinary readers, plain inputs with no
 /// initial value, empty relay designations, and `modified(x)` followers.
-/// Active `when valid([])` startup checks wait for #2050 (PR #2055).
+/// The `ref_start` suite covers active `when valid([])` startup checks (#2050).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn switch_reference_designations_run_on_the_sdk() {
