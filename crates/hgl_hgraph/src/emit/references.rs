@@ -447,7 +447,11 @@ impl Emitter<'_> {
     /// of that endpoint"); and, where none of the node's own inputs woke
     /// it, the evaluation left before any handler ("without waking the
     /// node for it"). `body` is the node's, `inputs` its temporal inputs,
-    /// `active` those a handler subscribes to.
+    /// `active` those a handler subscribes to. `also_woken` are the other
+    /// conditions that wake the node: a due timer, and where the node
+    /// filters its start cycle, the local that holds whether an active
+    /// `ref`'s initial designation admitted it, which wakes it as a tick
+    /// does (TIME-3, TIME-10, FN-20; hgl-compiler#2098).
     pub(super) fn designation_prologue(
         &self,
         designated: &Designations,
@@ -455,7 +459,7 @@ impl Emitter<'_> {
         local_names: &names::LocalNames,
         inputs: &[usize],
         active: &[usize],
-        has_timer: bool,
+        also_woken: &[String],
     ) -> String {
         if designated.followed.is_empty() {
             return String::new();
@@ -521,9 +525,7 @@ impl Emitter<'_> {
                 }
             })
             .collect();
-        if has_timer {
-            woken.push(super::scheduling::TIMER_WOKE.to_string());
-        }
+        woken.extend_from_slice(also_woken);
         let woken = if woken.is_empty() {
             "false".to_string()
         } else {

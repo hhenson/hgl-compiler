@@ -854,11 +854,13 @@ impl Emitter<'_> {
             Callee::Function {
                 module,
                 declaration,
+                generics,
                 ..
             }
             | Callee::Candidate {
                 module,
                 declaration,
+                generics,
                 ..
             } => {
                 let Some(Detail::Callable(declared)) =
@@ -872,6 +874,24 @@ impl Emitter<'_> {
                         return true;
                     };
                     (&instance.signature, Some(instance))
+                } else if !declared.generics.is_empty() && !generics.is_empty() {
+                    // Non-instanced generic calls (native functions and
+                    // candidates) keep `Type::Parameter` in the declared
+                    // signature, so substitute the call's bindings before
+                    // checking `any` / `any?` conversions (TYPE-8, TYPE-14,
+                    // LIST-1, CAP-6).
+                    let map: Vec<(Location, &hgl_analyser::Argument)> = declared
+                        .generics
+                        .iter()
+                        .map(|generic| generic.at)
+                        .zip(generics)
+                        .collect();
+                    let mut specialized = declared.clone();
+                    for parameter in &mut specialized.parameters {
+                        parameter.ty = hgl_analyser::substitute_within(&parameter.ty, &map);
+                    }
+                    owned_signature = specialized;
+                    (&owned_signature, None)
                 } else {
                     (declared, None)
                 }

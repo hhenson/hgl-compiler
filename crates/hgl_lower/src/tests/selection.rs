@@ -630,6 +630,90 @@ fn temporal(open: bool, choice: i64) -> i64 {
     }
 }
 
+/// FN-9, CTRL-2: wiring-time work an arm composes defers the arm until it
+/// is selected where it may fail: a null read (ERR-12), a raised result
+/// (ERR-15), an enum made from a number (TYPE-7), a literal naming a zone,
+/// whose catalog membership the provider checks (LEX-12), and a non-empty
+/// set or dictionary with `any` keys (TYPE-1, `key.unstable`). The
+/// infallible forms leave the arm precompiled.
+#[test]
+fn fallible_ordinary_work_in_an_arm_defers_it() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+enum Mode { on, off }
+fn scaled(value: i64, const by: i64) -> i64 { when { return value + by } }
+fn moded(value: i64, const mode: Mode) -> i64 { when { return value } }
+fn zoned(value: i64, const zone: timezone) -> i64 { when { return value } }
+fn dated(value: i64, const day: date) -> i64 { when { return value } }
+fn held(value: i64, const keys: set<any>) -> i64 { when { return value } }
+fn keyed(value: i64, const keys: dict<any, i64>) -> i64 { when { return value } }
+fn plain_set(value: i64, const keys: set<i64>) -> i64 { when { return value } }
+fn null_read(open: bool, n: i64, const opt: i64? = null) -> i64 {
+    if open { return scaled(n, opt) }
+    return n
+}
+fn raised(open: bool, n: i64, const r: result<i64, error>) -> i64 {
+    if open { return scaled(n, r) }
+    return n
+}
+fn enum_from(open: bool, n: i64, const m: i64) -> i64 {
+    if open { return moded(n, Mode(m)) }
+    return n
+}
+fn zoned_literal(open: bool, n: i64) -> i64 {
+    if open { return zoned(n, @[Nowhere/Atlantis]) }
+    return n
+}
+fn any_set(open: bool, n: i64, const k: any = 1.5) -> i64 {
+    if open { return held(n, {k,}) }
+    return n
+}
+fn any_dict(open: bool, n: i64, const k: any = 1.5) -> i64 {
+    if open { return keyed(n, {k: 1}) }
+    return n
+}
+fn member(open: bool, n: i64) -> i64 {
+    if open { return moded(n, Mode.on) }
+    return n
+}
+fn local(open: bool, n: i64, const by: i64) -> i64 {
+    if open { return scaled(n, by) }
+    return n
+}
+fn unzoned(open: bool, n: i64) -> i64 {
+    if open { return dated(n, @2026-01-01) }
+    return n
+}
+fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
+    if open { return plain_set(n, {k,}) }
+    return n
+}
+"#,
+    )]);
+    for (name, deferred) in [
+        ("null_read", true),
+        ("raised", true),
+        ("enum_from", true),
+        ("zoned_literal", true),
+        ("any_set", true),
+        ("any_dict", true),
+        ("member", false),
+        ("local", false),
+        ("unzoned", false),
+        ("typed_set", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let (selection, _) = selection(at.lower(0));
+        assert_eq!(
+            selection.branches[0].body.built.on_activation(),
+            deferred,
+            "{name}"
+        );
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
+    }
+}
+
 /// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
 /// condition or selector now and defers fallible work within its arms.
 #[test]

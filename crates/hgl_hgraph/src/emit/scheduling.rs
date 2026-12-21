@@ -318,21 +318,31 @@ pub(super) fn made_in(
 /// `eval` is entered, after its capabilities are made: nothing for a node
 /// with neither. It is read once: a handler before another may ask for a
 /// wake under the tag that is due or passivate the input that ticked,
-/// and neither changes what woke the evaluation.
-pub(super) fn woken(context: &Context, body: &Body, inputs: &[usize]) -> String {
+/// and neither changes what woke the evaluation. `start_designated`,
+/// where the node filters its start cycle, names the local that holds
+/// whether an active `ref`'s initial designation woke it, an input wake
+/// though that designation need not tick (TIME-3, TIME-10, TIME-11;
+/// hgl-compiler#2098).
+pub(super) fn woken(
+    context: &Context,
+    body: &Body,
+    inputs: &[usize],
+    start_designated: Option<&str>,
+) -> String {
     let Some((timer, timer_local)) = context.timer else {
         return String::new();
     };
     let library = runtime::NAMESPACE;
     // TIME-3, TIME-11: hgraph keeps an unsubscribed or passivated
     // input readable. Only active inputs can wake this evaluation.
-    let woke: Vec<String> = inputs
+    let mut woke: Vec<String> = inputs
         .iter()
         .map(|&local| {
             let view = context.local_names.local(&body.locals, local);
             format!("(::{library}::fn_is_active({view}) && ::{library}::ticked({view}))")
         })
         .collect();
+    woke.extend(start_designated.map(str::to_string));
     let input_woke = match woke.as_slice() {
         [] => "false".to_string(),
         _ => woke.join(" || "),
