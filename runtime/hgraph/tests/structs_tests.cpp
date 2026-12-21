@@ -1538,6 +1538,16 @@ TEST_CASE("a whole struct cell keeps each window field's state from earlier cell
         CHECK_THROWS_AS((void)hglrt::testing::replay_items(whole_any, start), std::logic_error);
         CHECK_THROWS_AS((void)hglrt::testing::publications(whole_any), std::logic_error);
     }
+    // An atomic list is its own delta and publishes whole, at a position
+    // of a list too (TYPE-9, TYPE-16): `list<atomic<list<i64>>>`.
+    using Atoms = hglrt::list<hglrt::list<i64>>;
+    using AtomsDelta = hglrt::list_delta<Atoms, hglrt::list<i64>>;
+    const Dense<Atoms, AtomsDelta> atoms{Whole<Atoms>{Atoms{{4, 5}}}, Whole<Atoms>{Atoms{{}}}};
+    const Recorded<AtomsDelta> atoms_published{
+        {start, AtomsDelta{.updated = {{0, {4, 5}}}, .size_modified = 1}},
+        {start + 1us, AtomsDelta{.updated = {{0, {}}}}}};
+    CHECK(hglrt::testing::replay_items(atoms, start) == atoms_published);
+    CHECK(hglrt::testing::publications(atoms) == atoms_published);
     // A whole struct whose window list holds samples has no arrival.
     CHECK_THROWS_AS((void)hglrt::testing::replay_items(
                         Dense<t::WindowRows>{Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{{1}}, 3}}}},

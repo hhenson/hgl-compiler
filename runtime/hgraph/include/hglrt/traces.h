@@ -707,9 +707,11 @@ class Writer {
     static constexpr bool same = std::is_same_v<D, delta_t<T>>;
     // A growing list whose delta is no list's change is a window's
     // samples (TYPE-11): its delta is one arrival. A list of windows is
-    // the specialization below, whose delta is a `list_delta`.
-    static constexpr bool held_window =
-        !same && hglrt::detail::is_list<T>::value && !hglrt::detail::is_list_delta<D>::value;
+    // the specialization below, whose delta is a `list_delta`. An atomic
+    // list is its own delta (TYPE-9, TYPE-16: "`atomic<V>`: V") and
+    // publishes whole.
+    static constexpr bool held_window = !same && !std::is_same_v<T, D> && hglrt::detail::is_list<T>::value &&
+                                        !hglrt::detail::is_list_delta<D>::value;
     // What T's `Publisher` keeps, where it gives D; nothing otherwise.
     std::conditional_t<same, Publisher<T>, std::monostate> publish_{};
 };
