@@ -192,10 +192,10 @@ auto child(const E& view) {
 template <std::size_t I, class S>
 hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::Port<S>& port) {
     using Field = typename detail::field_of<I, S>::schema;
-    // MAP-2, END-10: split_reference presents a REF<S> as a Port<S>.
-    // Start a fresh reference at each intermediate tuple so the final
-    // position is always one hop from the actual selected endpoint.
-    if constexpr (detail::tuple_schema<S> && detail::tuple_schema<Field>) {
+    // MAP-2, MAP-8, END-10: split_reference presents a REF<S> as a Port<S>.
+    // Follow it through every position, including the leaf. Projecting the
+    // leaf through the value view gives an absent entry a valid empty REF.
+    if constexpr (detail::tuple_schema<S>) {
         if (port.node() && port.path().empty() && port.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
             const auto* type = port.node()->builder.type().schema();
             if (type && type->output_schema == hgraph::schema_descriptor<hgraph::REF<S>>::ts_meta()) {

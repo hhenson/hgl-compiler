@@ -298,6 +298,54 @@ test missing_split_has_no_designation {
         [{1: true}, {1: false}, {1: true}]
 }
 
+# MAP-8, EXPR-7, FN-16: the child survives a missing tuple. Its leaf
+# has no designation until the split has an entry again.
+fn fixed_pair(items: dict<str, tuple<i64, i64>>) -> dict<str, i64> =>
+    map{keys: {"a",}}(projected, items)
+
+fn fixed_deep(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map{keys: {"a",}}(deep, choose_nested_pairs(flag, a, b))
+
+fn deep_with_anchor(items: tuple<tuple<i64, i64>, i64>, anchor: i64) -> i64 => deep(items)
+
+fn outer_deep(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, anchor: dict<str, i64>) -> dict<str, i64> =>
+    map{join: .outer}(deep_with_anchor, choose_nested_pairs(flag, a, b), anchor)
+
+fn deep_present(items: tuple<tuple<i64, i64>, i64>, pulse: i64) -> bool =>
+    present(items[0][1], pulse)
+
+fn fixed_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, pulse: i64) -> dict<str, bool> =>
+    map{keys: {"a",}}(deep_present, choose_nested_pairs(flag, a, b), pulse)
+
+fn outer_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, pulse: dict<str, i64>) -> dict<str, bool> =>
+    map{join: .outer}(deep_present, choose_nested_pairs(flag, a, b), pulse)
+
+# TIME-10, END-10: no initial tick, no tick on removal, and one on return.
+test missing_tuple_under_explicit_keys {
+    assert eval fixed_pair(items: [{"a": (10, 20)},
+        delta<dict<str, tuple<i64, i64>>>(removed: ["a"]), {"a": (10, 20)}]) ==
+        [{"a": 1}, _, {"a": 2}]
+    assert eval fixed_deep(flag: [true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
+        [{:}, {"a": 1}]
+    assert eval fixed_deep(flag: [false, true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
+        [{"a": 1}, _, {"a": 2}]
+    assert eval fixed_deep_presence(flag: [true, false, true, false],
+        a: [{"a": ((10, 20), 0)}], b: [{:}], pulse: [0, 1, 2, 3]) ==
+        [{"a": false}, {"a": true}, {"a": false}, {"a": true}]
+}
+
+test missing_tuple_under_outer_join {
+    assert eval outer_deep(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{:}], anchor: [{"a": 1}]) == [{:}, {"a": 1}, _, {"a": 2}]
+    assert eval outer_deep_presence(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{:}], pulse: [{"a": 0}, {"a": 1}, {"a": 2}, {"a": 3}]) ==
+        [{"a": false}, {"a": true}, {"a": false}, {"a": true}]
+}
+
 # MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
 fn first_live(left: i64, right: i64) -> i64 {
     state count: i64 = 0
