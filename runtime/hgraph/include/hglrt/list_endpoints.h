@@ -295,7 +295,7 @@ void invalidated(const O& child) {
         // TYPE-11, END-4: reusing a position starts with no held samples.
         window_invalidate(child);
     } else {
-        static_cast<void>(child.begin_mutation(child.evaluation_time()).invalidate());
+        fn_invalidate(child);
     }
 }
 
