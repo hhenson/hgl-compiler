@@ -66,6 +66,49 @@ test single_split_samples_and_sparse_changes {
     ]
 }
 
+# MAP-5, MAP-7: forward sparse membership changes between switches. Only
+# the returning key starts over. Its sibling runs again on its next write.
+test sparse_split_removal_and_reentry {
+    assert eval inferred(flag: [false, true], a: [{1: 10, 2: 20}], b: [
+        {1: 11, 2: 21},
+        _,
+        delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {1: 12}),
+        delta<dict<i64, i64>>(updated: {2: 22}),
+    ]) == [
+        {1: 110, 2: 120}, {1: 211, 2: 221},
+        delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {1: 112}),
+        delta<dict<i64, i64>>(updated: {2: 322}),
+    ]
+}
+
+# MAP-2, FN-16, TIME-10, END-10: the reference follows the selected
+# entry. A write to its value alone does not change the designation.
+fn designations(ref data: i64) -> i64 {
+    state count: i64 = 0
+    when modified(data) {
+        count += 1
+        return count
+    }
+}
+
+fn by_designation(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(designations, pick(flag, a, b))
+
+fn forwarded(data: i64) -> i64 => designations(data)
+
+fn by_forwarder(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {1,}}(forwarded, pick(flag, a, b))
+
+test changes_of_split_designation {
+    assert eval by_designation(flag: [false, true, false], a: [{1: 10}], b: [{1: 20}]) ==
+        [{1: 1}, {1: 2}, {1: 3}]
+    assert eval by_forwarder(flag: [false, true, true, _, false, _],
+        a: [{1: 10}, _, _, _, _, {1: 12}], b: [{1: 10}, _, _, {1: 11}]) ==
+        [{1: 1}, {1: 2}, _, _, {1: 3}, _]
+}
+
 # MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
 fn first_live(left: i64, right: i64) -> i64 {
     state count: i64 = 0

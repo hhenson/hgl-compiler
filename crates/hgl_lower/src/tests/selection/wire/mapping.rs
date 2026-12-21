@@ -6,6 +6,31 @@ use crate::wire::MapSource;
 
 const SOURCE: &str = include_str!("../../fixtures/mapping/m.hgl");
 
+/// MAP-2, FN-16: only the split given to the reference reader needs the
+/// selected entry's designation, even with arguments in reverse order.
+#[test]
+fn split_reference_follows_the_callback_slot() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn mixed(x: i64, ref y: i64) -> i64 {
+    when modified(y) && valid(x) { return x }
+}
+fn apply(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(mixed, y: b, x: a)
+"#,
+    )]);
+    let at = At::new(&program, "apply", 0);
+    let run = steps(&program, "apply");
+    let [Step::KeyedMap(map)] = run.as_slice() else {
+        panic!("{run:?}")
+    };
+    assert_eq!(
+        crate::references::map_split_references(&program, &at.instances, at.body, map),
+        [1].into()
+    );
+}
+
 fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     assert_eq!(child.captures.inputs, inputs);
     assert_eq!(child.captures.configured, configured);

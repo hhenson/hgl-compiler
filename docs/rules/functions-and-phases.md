@@ -302,6 +302,7 @@ analyser: partial
 lowering: partial
 
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
+- Finds split dictionary arguments that reach a `ref` reader directly or through a forwarding graph (`hgl_lower::references`, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
 - Left: the forms the `hgraph` entry lists.
 
@@ -319,6 +320,7 @@ hgraph: partial
   rebinding, propagating them through aliases and calls returning an input unchanged, and passing both
   ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
   `ref` parameter (#2051).
+- Preserves split entry designations across keyed map boundaries (MAP-2, END-10, #2061).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
   `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry

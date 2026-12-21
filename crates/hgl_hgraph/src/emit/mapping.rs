@@ -21,6 +21,12 @@ impl Emitter<'_> {
         printer: &mut Printer,
         mut map: KeyedMap,
     ) -> String {
+        let split_refs = hgl_lower::references::map_split_references(
+            self.program,
+            self.instances,
+            scope.body,
+            &map,
+        );
         let Some(Step::Wire(callback)) = map.child.steps.pop() else {
             unreachable!("MAP-1 ends in a call")
         };
@@ -73,6 +79,22 @@ impl Emitter<'_> {
                         split.push(input_ports.len());
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
                         // from the same stable dictionary for each split.
+                        if split_refs.contains(&position) {
+                            // FN-16, END-10: preserve the original entry's
+                            // designation across the deferred child boundary.
+                            input_ports
+                                .push(format!("::hglrt::map_split_references({WIRING}, {port})"));
+                            runtime_parameters.push(format!(
+                                "::hgraph::Port<::hgraph::TS<::hgraph::TimeSeriesReference>> {child_name}"
+                            ));
+                            given.push((
+                                position,
+                                format!(
+                                    "::hglrt::split_reference<{schema}>({WIRING}, {child_name})"
+                                ),
+                            ));
+                            continue;
+                        }
                         if !map.positional {
                             port = format!("::hglrt::map_split({WIRING}, {port})");
                         }

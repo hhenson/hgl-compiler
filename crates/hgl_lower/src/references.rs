@@ -150,6 +150,43 @@ pub fn preserved_inputs(
     plan
 }
 
+/// MAP-2, FN-16, TIME-10: split dictionary slots whose callback reads the
+/// entry's designation, including through a forwarding graph. Track the
+/// child inputs separately from the enclosing graph's locals.
+pub fn map_split_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+) -> BTreeSet<usize> {
+    if map.positional {
+        return BTreeSet::new();
+    }
+    let mut demand = DemandGraph::for_body(body);
+    let inputs: Vec<_> = map
+        .inputs
+        .iter()
+        .map(|input| matches!(input.source, MapSource::Split(_)).then(|| demand.fresh_node()))
+        .collect();
+    let scope = demand.fresh_scope();
+    RefUseAnalysis::new(program, instances).collect_steps(
+        &map.child.steps,
+        scope,
+        &body.locals,
+        &inputs,
+        &mut demand,
+    );
+    let refs = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.ref_edges),
+        DemandNode::Reader,
+    );
+    inputs
+        .into_iter()
+        .enumerate()
+        .filter_map(|(slot, node)| node.filter(|n| refs.contains(n)).map(|_| slot))
+        .collect()
+}
+
 /// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
 #[derive(Default)]
 pub struct CallReferences {

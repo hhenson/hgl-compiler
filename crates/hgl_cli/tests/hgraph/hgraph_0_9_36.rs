@@ -1143,12 +1143,14 @@ fn map_switches_wire_each_split_and_the_explicit_key_reader() {
             cpp.push_str(&std::fs::read_to_string(path).unwrap());
         }
     }
-    for (graph, splits, explicit) in [
-        ("explicit", 1, true),
-        ("inferred", 1, false),
-        ("by_left", 2, false),
-        ("pair", 2, true),
-        ("shared", 1, true),
+    for (graph, splits, references, explicit) in [
+        ("explicit", 1, 0, true),
+        ("inferred", 1, 0, false),
+        ("by_designation", 0, 1, false),
+        ("by_forwarder", 0, 1, true),
+        ("by_left", 2, 0, false),
+        ("pair", 2, 0, true),
+        ("shared", 1, 0, true),
     ] {
         let start = format!("namespace n_::{graph}_hgl");
         let (_, body) = cpp
@@ -1158,6 +1160,16 @@ fn map_switches_wire_each_split_and_the_explicit_key_reader() {
         assert_eq!(
             body.matches("::hglrt::map_split(").count(),
             splits,
+            "{graph}"
+        );
+        assert_eq!(
+            body.matches("::hglrt::map_split_references(").count(),
+            references,
+            "{graph}"
+        );
+        assert_eq!(
+            body.matches("::hglrt::split_reference<").count(),
+            references,
             "{graph}"
         );
         assert_eq!(
@@ -1182,7 +1194,7 @@ fn map_switches_run_on_the_sdk() {
     let stdout = text(&tested.stdout);
     assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
     assert!(
-        stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

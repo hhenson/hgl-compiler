@@ -63,6 +63,65 @@ struct MapSplit {
     }
 };
 
+// MAP-2, FN-16, END-10: keep the slot for a common key, but let its REF
+// designate the selected entry itself. A write to that entry is silent
+// for a reference reader. An ordinary reader follows it through the REF.
+struct MapSplitReferences {
+    using Key = hgraph::ScalarVar<"K">;
+    using Entry = hgraph::TsVar<"V">;
+    using Dictionary = hgraph::TSD<Key, Entry>;
+    using References = hgraph::TSD<Key, hgraph::TS<hgraph::TimeSeriesReference>>;
+    static constexpr auto name = "hgl.map_split_references";
+
+    static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
+                     hgraph::Out<References> out) {
+        const hgraph::TSDInputView& entries = source;
+        const hgraph::TSDOutputView& result = out;
+        auto mutation = result.begin_mutation(result.evaluation_time());
+        if (!entries.valid()) {
+            if (!result.empty()) {
+                mutation.clear();
+            }
+            return;
+        }
+        const auto follow = [&](const hgraph::ValueView& key, const hgraph::TSInputView& entry) {
+            const auto reference = entry.reference();
+            if (result.contains(key) && result.at(key).value().checked_as<hgraph::TimeSeriesReference>() == reference) {
+                return;
+            }
+            mutation.set(key, hgraph::Value{reference}.view());
+        };
+        if (!result.valid() || entries.base().delta_is_sampled_rebind()) {
+            // MAP-7: compare by key before erasing any old slots.
+            std::vector<hgraph::Value> removed;
+            for (const auto& key : result.keys()) {
+                if (!entries.contains(key)) {
+                    removed.emplace_back(key);
+                }
+            }
+            for (const auto& key : removed) {
+                static_cast<void>(mutation.erase(key.view()));
+            }
+            for (const auto& [key, entry] : entries.items()) {
+                follow(key, entry);
+            }
+            if (!result.valid()) {
+                mutation.touch();
+            }
+        } else {
+            for (const auto& key : entries.removed_keys()) {
+                static_cast<void>(mutation.erase(key));
+            }
+            for (const auto& [key, entry] : entries.added_items()) {
+                follow(key, entry);
+            }
+            for (const auto& [key, entry] : entries.modified_items()) {
+                follow(key, entry);
+            }
+        }
+    }
+};
+
 // MAP-5, SET-2: reconcile each key against the current input memberships.
 // An invalid input contributes no keys, and an unchanged set stays silent.
 template <bool Outer>
@@ -168,6 +227,10 @@ hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPort
         }
     }
     return hgraph::wire<MapSplit>(wiring, hgraph::Port<void>{wiring, dictionary}).erased();
+}
+
+hgraph::WiringPortRef map_split_references(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
+    return hgraph::wire<MapSplitReferences>(wiring, hgraph::Port<void>{wiring, dictionary}).erased();
 }
 
 hgraph::WiringPortRef explicit_map_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys) {

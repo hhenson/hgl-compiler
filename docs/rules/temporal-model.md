@@ -289,8 +289,9 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
-- A keyed map samples each switched split independently. Its membership reader
-  leaves the selected set's sample visible to ordinary readers (MAP-2, MAP-5, #2061).
+- A keyed map samples each switched split independently. A `ref` reader observes the
+  selected entry's designation. The map's membership reader leaves the selected
+  set's sample visible to ordinary readers (MAP-2, MAP-5, END-10, #2061).
 - Parent `switch_` boundaries pass `::hgraph::REF<S>` for captured inputs that flow to
   a reference input (including across forwarding graphs and sink branches), keeping a
   value route beside it when the same input also needs a value route, keeping captured
