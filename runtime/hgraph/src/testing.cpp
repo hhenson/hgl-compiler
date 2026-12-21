@@ -99,6 +99,12 @@ void detail::nothing_held() {
         "result held (hglrt::testing::hold)");
 }
 
+void detail::window_written_whole() {
+    throw std::logic_error(
+        "hglrt: a cell written whole replays a window's samples, which name no arrival "
+        "(a window's delta)");
+}
+
 TraceKey detail::relative_key(const TraceKey& key, const std::optional<datetime>& start) {
     if (const datetime* instant = std::get_if<datetime>(&key); instant != nullptr && start.has_value()) {
         return *instant - *start;

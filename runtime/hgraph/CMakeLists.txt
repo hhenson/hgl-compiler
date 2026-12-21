@@ -242,6 +242,7 @@ add_library(hglrt SHARED
     src/host.cpp
     src/key_sets.cpp
     src/list_endpoints.cpp
+    src/map_entries.cpp
     src/output.cpp
     src/scalar.cpp
     src/temporal.cpp
@@ -354,6 +355,7 @@ if(BUILD_TESTING)
         tests/host_tests.cpp
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
+        tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
