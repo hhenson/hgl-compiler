@@ -387,6 +387,18 @@ template <class T>
 struct can_hash
     : std::bool_constant<trait_reach<false>(&trait_node_holder<hash_tag, std::remove_cvref_t<T>>::value)> {};
 
+// TYPE-8: set and dictionary equality use contains/find, including in
+// their deltas. Only keys need a hash. The graph still checks equality
+// of the keys and the stored values.
+template <class K>
+struct trait_base<eq_tag, set<K>> : can_hash<K> {};
+template <class K, class V>
+struct trait_base<eq_tag, dict<K, V>> : can_hash<K> {};
+template <class K>
+struct trait_base<eq_tag, set_delta<K>> : can_hash<K> {};
+template <class K, class V, class D>
+struct trait_base<eq_tag, dict_delta<K, V, D>> : can_hash<K> {};
+
 /// TYPE-3, TYPE-6, TYPE-8: text_of needs names for every field and every
 /// type argument in a generated name. A recursive field can lead back to
 /// this struct, so use the same visited graph as equality and hashing.

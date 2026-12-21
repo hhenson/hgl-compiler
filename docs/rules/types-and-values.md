@@ -112,7 +112,8 @@ hgraph: partial
 - Writes a nullable recursive field that terminates in a null default: the
   payload is `hglrt::recursive<T>`, an indirect value that names the struct
   without needing it complete and copies, compares, hashes and writes as the
-  optional it stands for. A struct that holds itself has no delta or temporal
+  optional it stands for. Its name in a generic application is `T?`.
+  A struct that holds itself has no delta or temporal
   bundle of its own, which its uses report; it is still named
   (`hglrt::type_named`), and its nullable form is (`hglrt::nullable_of`,
   which a result read as its nullable form, ERR-15, goes through).
@@ -181,6 +182,7 @@ hgraph: partial
   key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
   inside `any` (checked recursively across container and struct parts) fail
   only when the operation is requested instead of failing to compile.
+  Equality of sets, dictionaries and their deltas requires hashable keys.
 - Boxed struct text checks field and generic argument names across recursive
   types (TYPE-3, TYPE-6). A missing name selects the existing fallback text.
 - `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.

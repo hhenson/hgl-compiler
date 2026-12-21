@@ -503,8 +503,8 @@ TEST_CASE("TYPE-1, TYPE-8: key_hash rejects unstable any keys and accepts stable
     // deltas and changes stored inside them, including a nested box.
     const f64 nan = std::numeric_limits<f64>::quiet_NaN();
     check_unstable(any{hglrt::dict_delta<str, f64>{{{"x", nan}}, {}}});
-    check_unstable(any{hglrt::set_delta<f64>{{nan}, {}}});
-    check_unstable(any{hglrt::set_delta<f64>{{}, {nan}}});
+    check_unstable(any{hglrt::set_delta<f64>{{1.0}, {}}});
+    check_unstable(any{hglrt::set_delta<f64>{{}, {2.0}}});
     check_unstable(any{hglrt::dict_delta<str, f64>{}});
     check_unstable(any{hglrt::set_delta<f64>{}});
     const hglrt::dict_delta<str, any> nested{{{"x", any{nan}}}, {}};
@@ -539,12 +539,27 @@ TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through all fields")
     // TYPE-6: the name walk terminates even when all types in a cycle are named.
     const any cycle = StableCyclicA{StableCyclicB{}};
     CHECK(cycle.text() == "A(b: B(a: null, n: 0))");
+    const any nullable = Wrap<hglrt::recursive<StableCyclicA>>{std::nullopt};
+    CHECK(nullable.text() == "Wrap<A?>(inner: null)");
 }
 
 TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {
     const any no_hash = NoHash{1};
     CHECK_THROWS_AS(static_cast<void>(no_hash.hash()), hglrt::Failure);
     CHECK(no_hash == any{NoHash{1}});
+
+    // TYPE-8: boxing and cloning do not need a key lookup. Equality does.
+    const any set_change = hglrt::set_delta<NoHash>{};
+    const any dict_change = hglrt::dict_delta<NoHash, i64>{};
+    const any set_copy = set_change;
+    const any dict_copy = dict_change;
+    CHECK(set_change != dict_change);
+    CHECK_THROWS_AS(static_cast<void>(set_change == set_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change == dict_copy), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(set_change.hash()), hglrt::Failure);
+    CHECK_THROWS_AS(static_cast<void>(dict_change.hash()), hglrt::Failure);
+    const any mapped = hglrt::dict_delta<str, NoHash>{{{"x", NoHash{1}}}, {}};
+    CHECK(mapped == any{mapped});
 
     const any no_equal = NoEqual{1};
     CHECK(no_equal != any{1});

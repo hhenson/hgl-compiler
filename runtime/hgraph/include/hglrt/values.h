@@ -320,6 +320,9 @@ struct nullable_delta {
 template <class T>
 class recursive {
   public:
+    /// The payload type, as for std::optional (TYPE-6).
+    using value_type = T;
+
     recursive() = default;
     recursive(std::nullopt_t) {}
     recursive(T value) : value_(std::make_unique<T>(std::move(value))) {}
@@ -575,7 +578,8 @@ std::string type_name() {
         } else {
             return "delta<list<" + element + ">>";
         }
-    } else if constexpr (detail::is_optional<T>::value) {
+    } else if constexpr (detail::is_optional<T>::value || detail::is_recursive<T>::value) {
+        // TYPE-3, TYPE-6: a recursive nullable in a generic name is still T?.
         return type_name<typename T::value_type>() + "?";
     } else if constexpr (detail::is_nullable_delta<T>::value) {
         // A payload whose delta is the whole of it, where its own is not,
