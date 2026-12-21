@@ -651,7 +651,7 @@ class Writer {
         if constexpr (same) {
             return publish_(cell);
         } else if constexpr (publishes_whole<T>) {
-            return D(cell);
+            return whole(cell);
         } else {
             if (cell.index() == 0) {
                 return std::get<0>(cell);
@@ -664,8 +664,30 @@ class Writer {
     D whole(const T& value) {
         if constexpr (same) {
             return whole_part(publish_, value);
+        } else if constexpr (held_window) {
+            // TYPE-11: a window held as the list of its samples names no
+            // arrival, even where D, an `any`, could box the list.
+            static_cast<void>(value);
+            window_written_whole();
         } else if constexpr (std::is_constructible_v<D, const T&>) {
             return D(value);
+        } else if constexpr (hglrt::detail::is_recursive<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
+            // TYPE-6, TYPE-16: a nullable that holds itself, `recursive<P>`,
+            // records a null published, or its payload published whole,
+            // from nothing held, as `Publisher` of a nullable does. It is
+            // no window.
+            using Payload = typename T::value_type;
+            using PayloadDelta = typename D::delta_type;
+            if (!value.has_value()) {
+                return D{};
+            }
+            if constexpr (std::is_same_v<PayloadDelta, Payload>) {
+                return D{*value};
+            } else {
+                static_assert(std::is_same_v<PayloadDelta, delta_t<Payload>>,
+                              "TYPE-16: a recursive nullable's delta holds its payload's delta");
+                return D{whole_delta(*value, 0)};
+            }
         } else {
             static_cast<void>(value);
             window_written_whole();
@@ -683,6 +705,13 @@ class Writer {
 
   private:
     static constexpr bool same = std::is_same_v<D, delta_t<T>>;
+    // A growing list whose delta is no list's change is a window's
+    // samples (TYPE-11): its delta is one arrival. A list of windows is
+    // the specialization below, whose delta is a `list_delta`. An atomic
+    // list is its own delta (TYPE-9, TYPE-16: "`atomic<V>`: V") and
+    // publishes whole.
+    static constexpr bool held_window = !same && !std::is_same_v<T, D> && hglrt::detail::is_list<T>::value &&
+                                        !hglrt::detail::is_list_delta<D>::value;
     // What T's `Publisher` keeps, where it gives D; nothing otherwise.
     std::conditional_t<same, Publisher<T>, std::monostate> publish_{};
 };
