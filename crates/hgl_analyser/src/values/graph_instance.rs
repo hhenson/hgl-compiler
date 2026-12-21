@@ -18,7 +18,7 @@ use super::control::{
 use super::fit::{field_value_type, not_null, open, whole};
 use super::inference::type_pack;
 use super::lifting::{
-    assignment_category, block_tail, contextual_tail_use, record, record_with,
+    assignment_category, block_tail, contextual_tail_use, gives_a_value, record, record_with,
     resolve_contextual_tail,
 };
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
@@ -40,6 +40,9 @@ use crate::types::{Argument, Constant, Detail, Scalar, Signature, Type};
 pub(crate) struct GraphDestinations {
     sources: super::ReadSources,
     expressions: HashSet<Location>,
+    /// The type each construction among them had at the declaration, which
+    /// says whether the bounds of its type pack were checked there.
+    constructions: HashMap<Location, Type>,
     captures: HashSet<Location>,
     unsettled_arguments: HashSet<Location>,
     index_bases: HashSet<Location>,
@@ -54,6 +57,7 @@ impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources) -> Self {
         let mut expressions = HashSet::new();
+        let mut constructions = HashMap::new();
         let mut replay_source = false;
         let mut captures = HashSet::new();
         let mut unsettled_arguments = HashSet::new();
@@ -81,6 +85,9 @@ impl GraphDestinations {
             };
             if !whole(&value.ty) {
                 expressions.insert(value.at);
+                if matches!(value.kind, ExprKind::Construct { .. }) {
+                    constructions.insert(value.at, value.ty.clone());
+                }
             }
             match &value.kind {
                 ExprKind::Range { lower, upper } => {
@@ -149,6 +156,7 @@ impl GraphDestinations {
         Self {
             sources,
             expressions,
+            constructions,
             captures,
             unsettled_arguments,
             index_bases,
@@ -864,6 +872,14 @@ impl GraphDestinations {
             return;
         };
         let before = typer.results.diagnostics.len();
+        // GEN-2b, GEN-10c: a pack the fields decided only now has its final
+        // width only now.
+        if completed
+            && infer_types
+            && let Some(declared) = self.constructions.get(&at)
+        {
+            typer.check_settled_pack(at, &structure.generics, declared, generic_arguments);
+        }
         for argument in arguments {
             let Some(slot) = argument.parameter else {
                 continue;
@@ -969,23 +985,34 @@ impl GraphDestinations {
             }
             // GEN-10: another width is the tuple's own mismatch.
             (ExprKind::Tuple(entries), Type::Tuple(_)) => ExprKind::Tuple(entries.clone()),
+            // CTRL-1, CTRL-13: a branch that returns has no value to fit,
+            // and an `if` with no `else` has the one branch.
             (
                 ExprKind::If {
                     condition,
                     then,
-                    otherwise: Some(otherwise),
-                    inference: IfInference::Both,
+                    otherwise,
+                    inference,
                 },
                 _,
-            ) => {
-                let mut branch = |part| {
-                    Box::new(self.complete_part(typer, part, expected, "the value of this block"))
+            ) if *inference != IfInference::None || otherwise.is_none() && gives_a_value(then) => {
+                let mut branch = |part: &Expr, returns| {
+                    Box::new(if returns {
+                        part.clone()
+                    } else {
+                        self.complete_part(typer, part, expected, "the value of this block")
+                    })
                 };
                 ExprKind::If {
                     condition: condition.clone(),
-                    then: branch(then),
-                    otherwise: Some(branch(otherwise)),
-                    inference: IfInference::None,
+                    then: branch(then, *inference == IfInference::Otherwise),
+                    otherwise: otherwise
+                        .as_deref()
+                        .map(|part| branch(part, *inference == IfInference::Then)),
+                    inference: match inference {
+                        IfInference::Both => IfInference::None,
+                        one_branch => *one_branch,
+                    },
                 }
             }
             _ => ExprKind::Unread,

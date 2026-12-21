@@ -529,7 +529,7 @@ pub(super) fn report_instance_checks(
 /// True when an expression gives a value where it stands. A block gives
 /// the one it ends in (CTRL-10), and none when it ends in a `return` or
 /// any other statement; an `if` gives one where a branch does.
-fn gives_a_value(value: &Expr) -> bool {
+pub(super) fn gives_a_value(value: &Expr) -> bool {
     match value.kind.branch_values() {
         Some(values) => values.into_iter().any(gives_a_value),
         None => true,

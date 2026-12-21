@@ -388,6 +388,30 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if structure.generics.iter().any(is_pack)))
     }
 
+    /// GEN-2b, GEN-10c: the bounds of the pack of `generics` judge the width a
+    /// graph settled in `arguments`, unless the type `declared` for the
+    /// construction had the pack whole, and so was judged there.
+    pub(super) fn check_settled_pack(
+        &mut self,
+        at: Location,
+        generics: &[GenericParameter],
+        declared: &Type,
+        arguments: &[Argument],
+    ) {
+        let decided = matches!(declared, Type::Named { arguments, .. }
+        if pack_arguments(generics, arguments).is_some_and(|types| {
+            types.iter().all(|ty| !matches!(ty, Argument::Type(ty) if !whole(ty)))
+        }));
+        if !decided
+            && let Some(types) = pack_arguments(generics, arguments)
+            && let Some(pack) = generics.iter().find(|generic| is_pack(generic))
+            && let GenericKind::Pack { minimum, maximum } = pack.kind
+        {
+            let width = types.len() as u64;
+            self.check_pack_count_at(at, &pack.name, (minimum, maximum), width);
+        }
+    }
+
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
     /// from its children. None means the field still needs a graph pass.
     pub(super) fn infer_fields_with(
@@ -415,8 +439,7 @@ impl<'a> Typer<'a> {
         // struct's arguments, as many as its neighbours leave.
         let pack = generics.iter().position(is_pack);
         let width = match pack {
-            Some(pack) if generics[pack + 1..].iter().any(is_pack) => return None,
-            Some(_) => (arguments.len() + 1).checked_sub(generics.len())?,
+            Some(_) => pack_width(generics, arguments.len())?,
             None if arguments.len() == generics.len() => 1,
             None => return None,
         };
@@ -1298,6 +1321,24 @@ impl Takes {
             Takes::Fields => "field",
         }
     }
+}
+
+/// GEN-10d: how many of a struct's `count` arguments stand in the place of
+/// its one type pack: as many as its neighbours leave. `None` where it has
+/// no such pack.
+fn pack_width(generics: &[GenericParameter], count: usize) -> Option<usize> {
+    let packs = generics.iter().filter(|generic| is_pack(generic)).count();
+    (packs == 1).then(|| (count + 1).checked_sub(generics.len()))?
+}
+
+/// GEN-10d: those of a struct's `arguments` that its type pack takes.
+fn pack_arguments<'a>(
+    generics: &[GenericParameter],
+    arguments: &'a [Argument],
+) -> Option<&'a [Argument]> {
+    let first = generics.iter().position(is_pack)?;
+    let width = pack_width(generics, arguments.len())?;
+    arguments.get(first..first + width)
 }
 
 /// True when `given` are arguments the generic parameters `generics`

@@ -18,8 +18,8 @@ use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
-    PartialGiven, Reflections, SharedPack, decides_partial_packs, open_callback_inputs, open_pack,
-    reopen, without_partial_packs,
+    PartialGiven, Reflections, SharedPack, adopt_decided_packs, may_supply, open_callback_inputs,
+    open_pack, reopen, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
@@ -181,12 +181,13 @@ impl<'a> Typer<'a> {
         pending: &std::collections::HashSet<Location>,
         widenable_by_later: &[bool],
     ) -> bool {
-        let Some(mut trial) = without_partial_packs(pattern, generics, found, pending) else {
+        let Some(opened) = without_partial_packs(pattern, generics, found, pending) else {
             return false;
         };
         if !self.may_reread() {
             return false;
         }
+        let mut trial = opened.clone();
         self.infer_function_argument(
             node,
             pattern,
@@ -195,11 +196,7 @@ impl<'a> Typer<'a> {
             false,
             widenable_by_later,
         );
-        let decided = decides_partial_packs(found, &trial);
-        if decided {
-            *found = trial;
-        }
-        decided
+        adopt_decided_packs(found, &opened, trial)
     }
 
     /// FN-17 and GEN-2: a later argument may supply an unwritten input.
@@ -1681,7 +1678,10 @@ impl<'a> Typer<'a> {
                         // declared parameter order.
                         found[index] = None;
                     }
-                    if unsettled && found[index].is_none() && mentions(pattern, &[generic.at]) {
+                    if unsettled
+                        && found[index].is_none()
+                        && may_supply(node, pattern, generics, generic)
+                    {
                         late.insert(generic.at);
                     }
                     by_argument[index] |= found[index].is_some();
@@ -2087,6 +2087,7 @@ impl<'a> Typer<'a> {
                 named: written_pack.map(|(parameter, _)| parameter),
                 takes,
                 evidence: &tuple_evidence,
+                evidence_slots: &tuple_slots,
                 found: &found,
             };
             self.settle_partial_packs(&given, &mut type_packs, &late, &mut pending)

@@ -18,7 +18,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::{Given, Place};
 use super::dependent_packs::{PackTypes, reflected_bounds};
-use super::fit::whole;
+use super::fit::{not_null, nullable, whole};
 use super::inference::{
     expanded_pack, has_tuple_equation, infer_complete, revisit_tuple_inputs,
     tuple_pack_cardinality, type_pack,
@@ -1366,7 +1366,28 @@ pub(super) struct PartialGiven<'a> {
     pub(super) takes: Takes,
     /// Each tuple equation read so far, and what was found of the generics.
     pub(super) evidence: &'a [(Type, Type)],
+    /// The place each of those equations comes from.
+    pub(super) evidence_slots: &'a [usize],
     pub(super) found: &'a [Option<Argument>],
+}
+
+impl PartialGiven<'_> {
+    /// GEN-2b, item 4: true where the first tuple given to the pack at `at`
+    /// lacks no type but what the graph has yet to settle.
+    fn first_tuple_supplies(&self, at: Location) -> bool {
+        let slot = self
+            .evidence
+            .iter()
+            .zip(self.evidence_slots)
+            .find(|((pattern, _), _)| mentions(pattern, &[at]))
+            .map(|(_, slot)| *slot);
+        slot.is_some_and(|slot| {
+            self.assigned
+                .iter()
+                .filter(|entry| entry.slot == Some(slot))
+                .all(|entry| !never_supplies(&entry.value, self.patterns[slot], self.generics, at))
+        })
+    }
 }
 
 /// What the values given to a pack say of its types.
@@ -1401,9 +1422,7 @@ fn lacks_type(node: &SourceUse) -> bool {
         return node.tail().is_some_and(|tail| lacks_type(&tail));
     }
     if node.conditional() {
-        return [true, false]
-            .into_iter()
-            .all(|yes| node.branch(yes).is_some_and(|branch| lacks_type(&branch)));
+        return every_branch_value(&node, lacks_type);
     }
     let entries = written_entries(&node);
     match node.view().aggregate() {
@@ -1411,6 +1430,29 @@ fn lacks_type(node: &SourceUse) -> bool {
         Some(Aggregate::Sequence | Aggregate::Braces) => entries.iter().all(lacks_type),
         None => false,
     }
+}
+
+/// CTRL-10, CTRL-13: true where `holds` is true of each branch that gives the
+/// `if` its value, one at least. A branch that returns gives none.
+fn every_branch_value(node: &SourceUse, holds: impl Fn(&SourceUse) -> bool) -> bool {
+    let branches: Vec<_> = [true, false]
+        .into_iter()
+        .filter_map(|yes| node.branch(yes))
+        .filter(gives_a_value)
+        .collect();
+    !branches.is_empty() && branches.iter().all(holds)
+}
+
+fn gives_a_value(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    if node.block() {
+        return node.tail().is_some_and(|tail| gives_a_value(&tail));
+    }
+    !node.conditional()
+        || [true, false]
+            .into_iter()
+            .filter_map(|yes| node.branch(yes))
+            .any(|branch| gives_a_value(&branch))
 }
 
 fn written_entries(node: &SourceUse) -> Vec<SourceUse> {
@@ -1436,10 +1478,7 @@ fn never_supplies(
             .is_some_and(|tail| supplies_nothing(&tail, pattern));
     }
     if node.conditional() {
-        return [true, false].into_iter().all(|yes| {
-            node.branch(yes)
-                .is_some_and(|branch| supplies_nothing(&branch, pattern))
-        });
+        return every_branch_value(&node, |branch| supplies_nothing(branch, pattern));
     }
     let entries = written_entries(&node);
     match (pattern, node.view().aggregate()) {
@@ -1463,6 +1502,18 @@ fn never_supplies(
         }
         _ => false,
     }
+}
+
+/// GEN-2 and GEN-2b, item 4: true where `node`, given to a place of type
+/// `pattern` before its graph value settles, may still decide `generic`.
+pub(super) fn may_supply(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    generic: &GenericParameter,
+) -> bool {
+    mentions(pattern, &[generic.at])
+        && !(is_pack(generic) && never_supplies(node, pattern, generics, generic.at))
 }
 
 /// GEN-10: the entries, of `count`, that the expansion at `index` of a
@@ -1523,8 +1574,8 @@ pub(super) fn reopen(
 /// GEN-2b (item 4), GEN-17: what is found where a callback of type
 /// `pattern` stands, without the packs that earlier tuples said only a part
 /// of: in its declared order the callback decides those, before a later
-/// tuple does. `None` where it names none, or where a graph value of an
-/// earlier tuple can still decide one (GEN-7).
+/// tuple does. One that a graph value of an earlier tuple can still decide
+/// is kept (GEN-7). `None` where the callback has none to decide.
 pub(super) fn without_partial_packs(
     pattern: &Type,
     generics: &[GenericParameter],
@@ -1534,10 +1585,7 @@ pub(super) fn without_partial_packs(
     let mut taken = found.to_vec();
     let mut any = false;
     for (generic, value) in generics.iter().zip(&mut taken) {
-        if open_pack(value) && mentions(pattern, &[generic.at]) {
-            if pending.contains(&generic.at) {
-                return None;
-            }
+        if open_pack(value) && mentions(pattern, &[generic.at]) && !pending.contains(&generic.at) {
             *value = None;
             any = true;
         }
@@ -1576,15 +1624,29 @@ fn uncaptured_packs(
         .collect()
 }
 
-/// True where `trial` has every type of each pack `found` holds in part.
-pub(super) fn decides_partial_packs(
-    found: &[Option<Argument>],
-    trial: &[Option<Argument>],
+/// GEN-2b (item 4), FN-17: takes into `found` what a callback decided in
+/// `trial`, which began as `opened`. Each pack stands alone: one the callback
+/// left undecided keeps what its tuples said, and the answer is then false,
+/// for the callback is still to be read in its order.
+pub(super) fn adopt_decided_packs(
+    found: &mut Vec<Option<Argument>>,
+    opened: &[Option<Argument>],
+    trial: Vec<Option<Argument>>,
 ) -> bool {
-    found
-        .iter()
-        .zip(trial)
-        .all(|(before, after)| !open_pack(before) || after.is_some() && !open_pack(after))
+    let decided = |index: usize| trial[index].is_some() && !open_pack(&trial[index]);
+    let taken: Vec<_> = (0..found.len())
+        .filter(|&index| found[index].is_some() && opened[index].is_none())
+        .collect();
+    if taken.iter().all(|&index| decided(index)) {
+        *found = trial;
+        return true;
+    }
+    for index in taken {
+        if decided(index) {
+            found[index].clone_from(&trial[index]);
+        }
+    }
+    false
 }
 
 /// GEN-10: a pack nothing has decided has no width either. A tuple of it is
@@ -1626,7 +1688,9 @@ impl Typer<'_> {
         if !self.modes.graph || self.modes.hook.is_some() || whole(&value.ty) {
             return Vec::new();
         }
-        if self.category(value) != ValueCategory::Unsettled && !waiting_for_input(self, value) {
+        // EXPR-9: a list whose parts have all settled only waits to be
+        // joined, which gives none of them a type.
+        if self.category(value) != ValueCategory::Unsettled && !waiting_for_part(self, value) {
             return Vec::new();
         }
         generics
@@ -1671,8 +1735,12 @@ impl Typer<'_> {
                 }
             }
             // GEN-2b, item 4: what a tuple that is not whole says is no
-            // place for another argument. Only its width is kept.
-            pack.types.fill(Type::Unknown);
+            // place for another argument. Only its width is kept. One that
+            // is whole once its graph values settle decides the pack, and
+            // the types it has now are those of the pack (GEN-2, GEN-7).
+            if !(pending.contains(&at) && given.first_tuple_supplies(at)) {
+                pack.types.fill(Type::Unknown);
+            }
         }
         open.extend(uncaptured_packs(given, (late, pending)));
         open
@@ -1700,7 +1768,9 @@ impl Typer<'_> {
         let mut fit = |entry: &mut Expr, ty: &Type| {
             *entry = self.fit_parts(entry.clone(), ty, "this entry");
         };
-        match (&mut value.kind, expected) {
+        // TYPE-14: a value written for a `T?` has the parts of a `T`.
+        let shape = not_null(Some(expected)).unwrap_or(expected);
+        match (&mut value.kind, shape) {
             (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() == types.len() => {
                 for (entry, ty) in entries.iter_mut().zip(types) {
                     fit(entry, ty);
@@ -1711,10 +1781,47 @@ impl Typer<'_> {
                     fit(entry, element);
                 }
             }
+            // CTRL-10, EXPR-5: the place of a block is its last value's.
+            (
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+                _,
+            ) => {
+                fit(tail, expected);
+                value.ty = tail.ty.clone();
+                return Some(self.fit_input(value, expected, "this value"));
+            }
+            // CTRL-13: an `if` keeps the `?` it has of its own, which its
+            // place then judges.
+            (
+                ExprKind::If {
+                    then,
+                    otherwise,
+                    inference,
+                    ..
+                },
+                _,
+            ) => {
+                let ty = match &value.ty {
+                    Type::Nullable(_) => nullable(expected.clone()),
+                    _ => expected.clone(),
+                };
+                if *inference != IfInference::Otherwise {
+                    fit(then, &ty);
+                }
+                if *inference != IfInference::Then
+                    && let Some(otherwise) = otherwise
+                {
+                    fit(otherwise, &ty);
+                }
+                value.ty = ty;
+                return Some(self.fit_input(value, expected, "this value"));
+            }
             _ => return None,
         }
-        value.ty = expected.clone();
-        Some(value)
+        value.ty = shape.clone();
+        Some(self.fit_input(value, expected, "this value"))
     }
 
     /// GEN-2b, item 4: an argument that leaves a pack in `open` without a
@@ -2003,6 +2110,15 @@ impl Typer<'_> {
 /// GEN-7: graph traversal is preorder. Wait for a pending aggregate
 /// update as well as the graph leaves that supply that update.
 pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
+    waiting(typer, value, true)
+}
+
+/// GEN-7: the same for the graph leaves alone.
+fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
+    waiting(typer, value, false)
+}
+
+fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
     let mut waiting = false;
     value.walk(&mut |part| {
         if waiting || whole(&part.ty) {
@@ -2010,7 +2126,7 @@ pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
         }
         waiting = match &part.kind {
             ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Block { .. } => {
-                contextual_type_is_pending(typer, part)
+                aggregates && contextual_type_is_pending(typer, part)
             }
             ExprKind::Construct {
                 arguments,
