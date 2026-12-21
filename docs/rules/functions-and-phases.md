@@ -291,6 +291,7 @@ parser: done
 
 analyser: partial
 
+- Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A mark on a value function, a value candidate, a graph, an operator, or a native implementation part that is a graph (`{}`) is `ref.position`; a node, a temporal candidate that is one, and a native temporal declaration with no body take it
 - A mark on a `signal` parameter, `ref tick: signal` or one that may be left out, of any of them is `ref.position` too (with TYPE-12: "a signal has no payload to designate")

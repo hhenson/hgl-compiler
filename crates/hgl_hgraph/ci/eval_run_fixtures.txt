@@ -97,6 +97,7 @@ crates/hgl_hgraph/tests/fixtures/demo.store.reserved.hgl	63	compiler	baseline 20
 crates/hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl	18	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl	0	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.string_append.hgl	3	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.struct_window_trace.hgl	7	compiler	Runtime Publisher<T> of a whole struct cell keeping window field state, nested, timed, published and mapped #2139
 crates/hgl_hgraph/tests/fixtures/demo.structs.hgl	25	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.temporal.hgl	8	golden	Temporal emission, including whole tuple constant connections (FN-3, #1267)
 crates/hgl_hgraph/tests/fixtures/demo.timing.hgl	17	compiler	baseline 2026-12-06

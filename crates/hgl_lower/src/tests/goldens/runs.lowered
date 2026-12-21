@@ -1,6 +1,6 @@
 === fixture runs/m.hgl
 === instances 11
---- core instance 0 `replay` @4:18668..18674 line 656
+--- core instance 0 `replay` @4:18760..18766 line 658
   suffix:
     "i64"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "items",
-          at: @4:18684..18689,
+          at: @4:18776..18781,
           configuration: false,
           constant: true,
           var: false,
@@ -37,7 +37,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `replay` @4:18668..18674 line 656
+--- core instance 1 `replay` @4:18760..18766 line 658
   suffix:
     "list_i64_"
   key:
@@ -58,7 +58,7 @@
       parameters: [
         Parameter {
           name: "items",
-          at: @4:18684..18689,
+          at: @4:18776..18781,
           configuration: false,
           constant: true,
           var: false,
@@ -77,7 +77,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `record` @4:19118..19124 line 667
+--- core instance 2 `record` @4:19210..19216 line 669
   suffix:
     "i64"
   key:
@@ -98,7 +98,7 @@
       parameters: [
         Parameter {
           name: "input",
-          at: @4:19128..19133,
+          at: @4:19220..19225,
           configuration: false,
           constant: false,
           var: false,
@@ -110,7 +110,7 @@
         },
         Parameter {
           name: "key",
-          at: @4:19144..19147,
+          at: @4:19236..19239,
           configuration: false,
           constant: true,
           var: false,
@@ -126,7 +126,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `record` @4:19118..19124 line 667
+--- core instance 3 `record` @4:19210..19216 line 669
   suffix:
     "list_i64_"
   key:
@@ -147,7 +147,7 @@
       parameters: [
         Parameter {
           name: "input",
-          at: @4:19128..19133,
+          at: @4:19220..19225,
           configuration: false,
           constant: false,
           var: false,
@@ -159,7 +159,7 @@
         },
         Parameter {
           name: "key",
-          at: @4:19144..19147,
+          at: @4:19236..19239,
           configuration: false,
           constant: true,
           var: false,
@@ -175,7 +175,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 4 `join` @4:127212..127216 line 3459
+--- core instance 4 `join` @4:127721..127725 line 3470
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -196,7 +196,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @4:127217..127226,
+          at: @4:127726..127735,
           configuration: true,
           constant: false,
           var: false,
@@ -208,7 +208,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @4:127239..127245,
+          at: @4:127748..127754,
           configuration: false,
           constant: false,
           var: false,
