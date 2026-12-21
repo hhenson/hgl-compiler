@@ -11,7 +11,7 @@
 //! | `put(global_state, "limit", limit)`, `get`, `has` in a graph (FN-9) | the library's natives, as a node's hook calls them (`capabilities.h`), called as `compose` runs: once, in the order written, before any node of the graph starts |
 //! | `application demo.app` (UNIT-14) | `::hglrt::application::Output application_()` in the namespace of its module's unit, and `applications/app-demo-app.cpp`, whose `main` is the library's host of it (`assemble`) |
 //! | `inject run_config{length: 3s}`, `inject global_state` and each `put` before the run statement (UNIT-14, RUN-6) | the function's first statements, in the order written, on a store of its own, `::hglrt::application::Store store_;`: `const ::hglrt::RunConfig run_config = ...;` (`lifecycle`), `const ::hglrt::GlobalState global_state{store_.view()};` and the natives' calls, which the run gives its graph before the entry is wired |
-//! | `eval counted(upto: 3)`, `run counted()` (RUN-1, RUN-3) | `::hglrt::application::run<T>(store_, entry, bounds_, mode)`: the entry wires the call and core's `record` of its result under `"run.output"` (CRUN-8), as an eval's does; `run` of an entry with no result. `eval` is `Mode::simulation`, `run` `Mode::real_time` |
+//! | `eval counted(upto: 3)`, `run counted()` (RUN-1, RUN-3) | `::hglrt::application::run<T, D>(store_, entry, bounds_, mode)`: the entry wires the call and core's `record` of its result under `"run.output"`, read with test eval's trace types (an atomic struct whole, a window by its arrival) (CRUN-8), as an eval's does; `run` of an entry with no result. `eval` is `Mode::simulation`, `run` `Mode::real_time` |
 //! | The run's configuration (RUN-6) | `const ::hglrt::testing::Bounds bounds_ = ...;`, each field of the application's `run_config`, or `Bounds{}` where it injects none. `hgl run` writes what starts the application supplies over the braces before the program is compiled (`hgl_cli`) |
 //! | The call's arguments (RUN-1) | where more than one of them may fail, or one runs statements, each argument is held first, in the order written (EXPR-2), as an eval's are |
 //! | `inject run_config{...}` in an integration test (TST-17, RUN-6) | `const ::hglrt::RunConfig run_config = ...;` of its entries: `hgl test` supplies nothing, and the defaults stand |
@@ -259,11 +259,14 @@ impl Emitter<'_> {
         let ran = match &plan.record {
             Some(record) => {
                 let result = &record.ty;
-                // CRUN-8: the run's output is a recording of the result,
-                // a trace of it, which a family may not write yet.
-                if !self.traced(result, run.call.at) {
+                // CRUN-8: the run's output is core's recording of the
+                // result, a trace of it (TST-16), which a family may not
+                // write yet. It is read as test eval reads it (CEVAL-4):
+                // an atomic struct whole and a window by its arrival
+                // (TYPE-16, TYPE-16a), not as the value the result holds.
+                let Some((_, types)) = self.trace_types(result, run.call.at) else {
                     return;
-                }
+                };
                 let record = match &record.record {
                     Ok(record) => self.core_wiring(*record),
                     Err(error) => {
@@ -271,13 +274,10 @@ impl Emitter<'_> {
                         return;
                     }
                 };
-                let Some(written) = self.written_type(result, run.call.at) else {
-                    return;
-                };
                 entry.push_str(&format!(
                     "{inner}{record}({WIRING}, {target}, ::hgraph::Str{{{testing}::run_output}});\n"
                 ));
-                format!("::{library}::application::run<{written}>")
+                format!("::{library}::application::run<{types}>")
             }
             None => {
                 entry.push_str(&format!("{inner}{target};\n"));

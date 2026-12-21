@@ -27,6 +27,8 @@ use hgl_source::SourceMap;
 
 #[path = "emit/any_values.rs"]
 mod any_values;
+#[path = "emit/application_output.rs"]
+mod application_output;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/part_equality.rs"]
