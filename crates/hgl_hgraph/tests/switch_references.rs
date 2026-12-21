@@ -947,6 +947,20 @@ fn projected_source<'a>(body: &'a str, projection: &str) -> &'a str {
     source
 }
 
+/// The call whose value route `port` is: the call itself, or the `*_refs_`
+/// call whose pair's `.first` it takes (FN-16).
+fn value_route<'a>(body: &'a str, port: &'a str) -> &'a str {
+    let Some(routes) = port.strip_suffix(".first") else {
+        return port;
+    };
+    body.lines()
+        .find_map(|line| {
+            let (binding, value) = line.trim().split_once(" = ")?;
+            (binding.split_whitespace().last() == Some(routes)).then(|| value.trim_end_matches(';'))
+        })
+        .unwrap_or(port)
+}
+
 // CTRL-5, CTRL-14, EXPR-2: even a sibling argument can return from the graph.
 #[test]
 fn project_actual_call_result_after_nested_return() {
@@ -1025,14 +1039,19 @@ fn fixed_list_iteration_projects_the_source() {
     let failures: Vec<_> = ["project_for", "project_comprehension"]
         .into_iter()
         .map(|name| {
+            let body = route_body(name);
             (
                 name,
-                projected_source(route_body(name), "::hglrt::element_port("),
+                value_route(body, projected_source(body, "::hglrt::element_port(")),
             )
         })
         .filter(|(_, port)| {
+            // FN-16 (#2105): with both designations to hand, the choice is the
+            // `*_refs_` form, and the source is the value route of its pair.
             !port.contains(
                 "choose_list_hgl(wiring_, flag_hgl.value(), probe_hgl, items_hgl, other_hgl)",
+            ) && !port.contains(
+                "choose_list_hgl_refs_(wiring_, flag_hgl.value(), probe_hgl, items_hgl, other_hgl, ref_",
             )
         })
         .collect();
