@@ -4,21 +4,13 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock, RwLock};
 
 use hgl_diagnostics::Location;
 
 use crate::declared::substitute_within;
 use crate::hir::{Body, Callee, DefaultExpr, Expr, ExprKind, Value, walk_statements};
+use crate::program_tables::QueryKey;
 use crate::{Argument, ConstantValue, Detail, NamedKind, Program, Signature, Type};
-
-type QueryKey = (Location, Vec<(Location, String)>);
-type Values = HashMap<QueryKey, Type>;
-
-/// A program may be lowered with different instance limits. Later lowerings
-/// can add checked applications and parallel readers retain stable answers.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LayoutQueries(OnceLock<Arc<RwLock<Values>>>);
 
 fn query_key(at: Location, arguments: &[(Location, Argument)]) -> Option<QueryKey> {
     let keys = arguments

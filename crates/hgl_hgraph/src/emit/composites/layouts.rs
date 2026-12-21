@@ -1107,7 +1107,14 @@ impl Emitter<'_> {
             )
         };
         let mut traits = String::new();
-        if !is_abstract {
+        if is_abstract {
+            let field_types: Vec<&str> = members.iter().map(|(_, ty, _)| ty.as_str()).collect();
+            traits.push_str(&format!(
+                "{specialized}struct {}::abstract_fields<{qualified}>\n{{\n{INDENT}using types = ::std::tuple<{}>;\n}};\n",
+                runtime::NAMESPACE,
+                field_types.join(", ")
+            ));
+        } else {
             traits.push_str(&members_of(&qualified));
         }
         if has_delta {

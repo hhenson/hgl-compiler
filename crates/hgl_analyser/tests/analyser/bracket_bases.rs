@@ -594,3 +594,138 @@ fn grouped_unused_callback_checks_its_instance() {
         assert!(checked.report.contains("grouped_unused<bool>"));
     }
 }
+
+/// EXPR-7, GEN-21 and GEN-33: constant reads and writes reject at the
+/// index in value code and composition, including an atomic payload.
+#[test]
+fn fixed_list_index_rejects_at_the_index() {
+    let checked = module(concat!(
+        "const End: i64 = 3\n",
+        "fn sixth(xs: list<i64, 3>) -> i64 => xs[5]\n",
+        "const fn value(xs: list<i64, 3>) -> i64 => xs[5]\n",
+        "fn below(xs: list<i64, 3>) -> i64 => xs[-4]\n",
+        "fn of_atomic(xs: atomic<list<i64, 3>>) -> i64 => xs[5]\n",
+        "const fn folded(xs: list<i64, 3>) -> i64 => xs[End + 0]\n",
+        "const fn replaced(xs: list<i64, 3>) -> list<i64, 3> {\n",
+        "    var changed = xs\n",
+        "    changed[5] = 1\n",
+        "    return changed\n",
+        "}\n",
+        "fn update(xs: list<i64, 3>, price: i64) -> list<i64, 3> {\n",
+        "    var row = xs\n",
+        "    row[5] = price\n",
+        "    return row\n",
+        "}\n",
+        "fn atomic_update(xs: atomic<list<i64, 3>>) -> atomic<list<i64, 3>> {\n",
+        "    var row = xs\n",
+        "    row[-4] = 1\n",
+        "    return row\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:41 type/list.index EXPR-7",
+            "m.hgl:4:47 type/list.index EXPR-7",
+            "m.hgl:5:41 type/list.index EXPR-7",
+            "m.hgl:6:53 type/list.index EXPR-7",
+            "m.hgl:7:48 type/list.index EXPR-7",
+            "m.hgl:10:13 type/list.index EXPR-7",
+            "m.hgl:15:9 type/list.index EXPR-7",
+            "m.hgl:20:9 type/list.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7i, EXPR-7: a generic size or position is checked only in the
+/// instance, including arithmetic on a generic value parameter.
+#[test]
+fn fixed_list_index_checks_each_instance_at_its_call() {
+    let checked = module(concat!(
+        "fn head<T, N>(xs: list<T, N>) -> T => xs[0]\n",
+        "fn sixth<T, N>(xs: list<T, N>) -> T => xs[5]\n",
+        "const fn at<const I: i64>(xs: list<i64, 3>) -> i64 => xs[I]\n",
+        "fn next<const I: i64>(xs: list<i64, 3>) -> i64 => xs[I + 1]\n",
+        "fn first_of_none(xs: list<i64, 0>) -> i64 => head(xs)\n",
+        "fn of_three(xs: list<i64, 3>) -> i64 => sixth(xs)\n",
+        "const fn before(xs: list<i64, 3>) -> i64 => at<-4>(xs)\n",
+        "fn after(xs: list<i64, 3>) -> i64 => next<2>(xs)\n",
+        "fn one(xs: list<i64, 1>) -> i64 => head(xs)\n",
+        "fn six(xs: list<i64, 6>) -> i64 => sixth(xs)\n",
+        "const fn first(xs: list<i64, 3>) -> i64 => at<-3>(xs)\n",
+        "fn last(xs: list<i64, 3>) -> i64 => next<1>(xs)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:46 type/list.index EXPR-7",
+            "m.hgl:7:41 type/list.index EXPR-7",
+            "m.hgl:8:45 type/list.index EXPR-7",
+            "m.hgl:9:38 type/list.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+    for instance in ["head<i64, 0>", "sixth<i64, 3>", "at<-4>", "next<2>"] {
+        assert!(
+            checked
+                .report
+                .contains(&format!("this call makes the instance `{instance}`")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-7 and GEN-21: both ends are reachable. A dynamic index or
+/// a growing list has no compile-time bounds failure.
+#[test]
+fn fixed_list_index_accepts_endpoints_and_runtime_indices() {
+    let checked = module(concat!(
+        "fn first(xs: list<i64, 3>) -> i64 => xs[-3]\n",
+        "const fn last(xs: list<i64, 3>) -> i64 => xs[-1]\n",
+        "fn high(xs: atomic<list<i64, 3>>) -> i64 => xs[2]\n",
+        "fn live(xs: list<i64, 3>, i: i64) -> i64 => xs[i]\n",
+        "const fn dynamic(xs: list<i64, 0>, i: i64) -> i64 => xs[i]\n",
+        "fn growing(xs: list<i64>) -> i64 => xs[5]\n",
+        "const fn grow(xs: list<i64>) -> i64 => xs[-4]\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-7i, FN-7: a computed size and a generic index in an anonymous
+/// function both wait for the making call.
+#[test]
+fn fixed_list_index_rechecks_computed_sizes_and_captures() {
+    let checked = module(concat!(
+        "fn third<const N: i64>(xs: list<i64, N + 1>) -> i64 => xs[2]\n",
+        "fn small(xs: list<i64, 2>) -> i64 => third<1>(xs)\n",
+        "fn enough(xs: list<i64, 3>) -> i64 => third<2>(xs)\n",
+        "fn pick<const I: i64>(xs: list<i64, 3>) -> i64 => (fn() -> i64 => xs[I])()\n",
+        "fn bad(xs: list<i64, 3>) -> i64 => pick<3>(xs)\n",
+        "fn good(xs: list<i64, 3>) -> i64 => pick<2>(xs)\n",
+        "fn empty<N>(xs: list<i64, N>) -> i64 => (fn() -> i64 => xs[0])()\n",
+        "fn zero(xs: list<i64, 0>) -> i64 => empty(xs)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:38 type/list.index EXPR-7",
+            "m.hgl:6:36 type/list.index EXPR-7",
+            "m.hgl:9:37 type/list.index EXPR-7",
+        ],
+        "{}",
+        checked.report
+    );
+    for instance in ["third<1>", "pick<3>", "empty<0>"] {
+        assert!(
+            checked
+                .report
+                .contains(&format!("this call makes the instance `{instance}`")),
+            "{}",
+            checked.report
+        );
+    }
+}

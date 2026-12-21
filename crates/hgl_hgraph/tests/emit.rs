@@ -20,11 +20,13 @@ use std::path::{Path, PathBuf};
 
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_hgraph::{Output, transpile_for};
+use hgl_hgraph::{CALLABLE_LIMITS, Output, transpile_for};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
+#[path = "emit/any_values.rs"]
+mod any_values;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/part_equality.rs"]
@@ -85,7 +87,8 @@ fn emit_named(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool, named: bo
     let before = diagnostics.len();
     let file_name = |at: hgl_diagnostics::Location| sources.file(at.file).name().to_string();
     let file_name: Option<hgl_hgraph::FileName> = named.then_some(&file_name);
-    let output = transpile_for(&program, provides, file_name, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
+    let output = transpile_for(&lowered, provides, file_name, &mut diagnostics);
     let reported = diagnostics.as_slice()[before..]
         .iter()
         .map(|diagnostic| {
@@ -169,8 +172,9 @@ fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
         panic!("if")
     };
     let at = selection.at;
+    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut diagnostics);
     transpile_for(
-        &program,
+        &lowered,
         &hgl_hgraph::runtime::provides,
         None,
         &mut diagnostics,
@@ -1707,6 +1711,37 @@ fn windows_are_written() {
     ] {
         assert!(core.contains(written), "{written} in\n{core}");
     }
+}
+
+/// TST-16, TYPE-11, TYPE-16, CEVAL-4: the store, eval and value helper
+/// agree on the arrival type even though a window holds a list.
+#[test]
+fn a_dictionary_trace_keeps_the_window_arrival_delta() {
+    let emitted = emit_with(
+        &[(
+            "demo.window_trace.hgl",
+            include_str!("fixtures/demo.window_trace.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let contains = |part: &str| {
+        emitted
+            .output
+            .files
+            .iter()
+            .any(|file| file.text.contains(part))
+    };
+    let held = "::hglrt::dict<::hgraph::Int, ::hglrt::list<::hgraph::Int>>";
+    let change = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
+    let items = format!("::hglrt::list<::std::tuple<::hgraph::DateTime, {change}>>");
+    assert!(contains(&format!("put_GlobalState_str_V<{items}>")));
+    assert!(contains(&format!("testing::evaluate<{held}, {change}>")));
+    assert!(contains(&format!("testing::Dense<{held}, {change}>")));
+    assert!(contains(&format!("const {items}& items_hgl")));
+    assert!(contains(
+        "entries_hgl(::hglrt::testing::publications(v_hgl))"
+    ));
 }
 
 /// FN-11, FN-12, TYPE-11: a window given to a lifted helper whose
@@ -7261,4 +7296,77 @@ fn anonymous_value_helper_parameters_match_disambiguated_captures() {
             && unit.contains("return anonymous_01_(n_hgl, increment_by_hgl_l1_);"),
         "expected branch local and forwarded capture to keep distinct identities:\n{unit}"
     );
+}
+
+/// UNIT-14, RUN-6, #1950: the bounds of an application's run read the
+/// `run_config` its store binds, by the name the store gives it, here
+/// another than the run's own since a comprehension in the injection
+/// binds `run_config` first.
+#[test]
+fn an_applications_bounds_read_the_run_config_its_store_binds() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "application m\n",
+                "fn ticks() -> i64 {\n",
+                "    yield 1s: 1\n",
+                "}\n",
+                "inject run_config{length: [for run_config in 3..<5: run_config * 1s][0]}\n",
+                "eval ticks()\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let application = &emitted.output.applications[0];
+    assert!(application.blocked.is_none(), "{:?}", application.blocked);
+    let unit = emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .expect("the application's module unit");
+    let text = &unit.text;
+    let declared = text
+        .lines()
+        .find_map(|line| {
+            let (_, rest) = line.split_once("const ::hglrt::RunConfig ")?;
+            rest.split_once(' ').map(|(name, _)| name.to_string())
+        })
+        .expect("the store's run_config");
+    let bounds = text
+        .lines()
+        .find(|line| line.contains("bounds_ ="))
+        .expect("the run's bounds");
+    for field in ["start", "end", "length"] {
+        assert!(
+            bounds.contains(&format!(".{field} = {declared}.{field}()")),
+            "{bounds}\n{text}"
+        );
+    }
+}
+
+/// RUN-1, NATIVE-1, NATIVE-7, #1950: an application's entry is a temporal
+/// function, native or not: its call is wired as one, whose native body
+/// the target reports where it is not provided, never lifted as value
+/// code; with its arguments held where each may fail (EXPR-2).
+#[test]
+fn an_applications_native_entry_is_wired_as_a_temporal_call() {
+    for (declared, call) in [
+        ("native fn source() -> i64\n", "eval source()\n"),
+        (
+            "native fn source(const a: i64, const b: i64) -> i64\n",
+            "eval source(a: 6 // divisor, b: 7 // divisor)\n",
+        ),
+    ] {
+        let source = format!("application m\nconst divisor: i64 = 2\n{declared}{call}");
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        let application = &emitted.output.applications[0];
+        let blocked = application.blocked.as_ref().expect("it is blocked");
+        assert_eq!(
+            blocked.message, "the hgraph target does not write this call of connections yet",
+            "{call}"
+        );
+    }
 }

@@ -316,6 +316,11 @@ stores the whole `Money` value.
 export const fn audit_names<...Ts>(row: tuple<str, ...Ts>) -> str => row[0]
 ```
 
+The example leaves out column headings read from a forwarded writer's
+parameter names ([GEN-17][generics]). When a tuple supplies the cell
+types, the compiler can still give `arg_keys` positions instead of those
+names (hgl-compiler#1976).
+
 `AuditRow` holds the same cells in a struct. Its pack takes the types a
 use writes, `AuditRow<str, i64>`, so `row.cells` is a
 `tuple<str, str, i64>`.
@@ -497,6 +502,27 @@ test wrapped_lots_compare_by_quote_and_quantity {
 }
 ```
 
+For boxed values whose types differ at runtime, `any` keeps each value's
+exact type and compares equal only when both the type and value match
+([TYPE-8][types]). `any?` adds `null` without conflating it with a boxed
+value ([TYPE-14][types]).
+
+```hgl
+/** Whether two boxed values match on both exact type and value. */
+const fn same_tagged(a: any, b: any) -> bool => a == b
+
+/** Whether an optional boxed tag is absent. */
+const fn tag_missing(tag: any? = null) -> bool => tag == null
+
+test tagged_values_keep_their_exact_type_and_absence {
+    assert same_tagged(1, 1)
+    assert !same_tagged(1, 1.0)
+    assert !same_tagged(1, true)
+    assert tag_missing()
+    assert !tag_missing("desk")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -516,19 +542,34 @@ passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
+passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 rejection cases: 1 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+executable cases: 13 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its
 case as `hgl test` does ([TST-13][tests]): the error its annotation
-expects is counted, not reported, and the program is accepted:
+expects is counted and the program is accepted. Run this from the example
+directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
+finds the source without a directory argument. This project uses only
+core and needs no lock file.
 
 ```console
-$ hgl check .
+$ hgl check
 checked 1 file in 1 module: no errors
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+To try adding a library, work in a copy of this example. The first
+command adds std to `hgl.toml` and writes `hgl.lock`. Run the second after
+a new release to raise the requirement to the newest version your
+compiler supports. These commands need repository access and their
+output depends on the available tags, so they are shown only.
+
+```console no-run
+$ hgl add std
+$ hgl update std
 ```
 
 An `eval` application returning `atomic<Summary<Money>>` is left out:

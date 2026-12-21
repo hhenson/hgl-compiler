@@ -1,0 +1,379 @@
+//! CLI project discovery before compilation (LIB-10 to LIB-14).
+//! Each test writes its own manifest, lock and cache without fetching.
+
+mod common;
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+use common::{text, write};
+use tempfile::tempdir;
+
+const COMMANDS: &[&[&str]] = &[
+    &["check"],
+    &["test"],
+    &["build"],
+    &["run"],
+    &["doc", "--format", "json"],
+    &["emit", "--out", "out"],
+];
+const SOURCE: &str = "source = ['src']\n";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const HINT: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
+
+fn run(dir: &Path, args: &[&str], status: i32) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        .current_dir(dir)
+        .env("HGL_LIBRARY_CACHE", dir.join("libraries"))
+        .env("HGL_PROGRESS", "off")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(status), "{args:?}: {output:?}");
+    output
+}
+
+fn local(dir: &Path, extra: &str) {
+    let entry = "pricing = { path = 'local' }";
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\n{entry}\n"),
+    );
+    write(
+        dir,
+        "hgl.lock",
+        &format!(
+            "[project.dependencies]\n{entry}\n[[library]]\nname = 'pricing'\npath = 'local'\n"
+        ),
+    );
+    write(
+        dir,
+        "local/hgl.toml",
+        &format!("source = ['lib']\ntests = ['absent']\n[library]\nname = 'pricing'\n{extra}"),
+    );
+}
+
+fn locked(dir: &Path, test: bool) {
+    let table = if test {
+        "test-dependencies"
+    } else {
+        "dependencies"
+    };
+    let entry = "std = '2026.12.1'";
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}tests = ['cases']\n[{table}]\n{entry}\n"),
+    );
+    write(
+        dir,
+        "hgl.lock",
+        &format!(
+            "[project.{table}]\n{entry}\n[[library]]\nname = 'std'\nrelease = '2026.12.1'\n\
+         git = '{}'\ncommit = '{COMMIT}'\ntest = {test}\n",
+            hgl_manifest::STD_ADDRESS
+        ),
+    );
+}
+
+/// LIB-12: clap's missing argument plus the result of the upward search.
+#[test]
+fn no_manifest_explains_the_missing_root() {
+    let dir = tempdir().unwrap();
+    for args in COMMANDS {
+        let error = text(&run(dir.path(), args, 2).stderr);
+        assert!(
+            error.contains("the following required arguments were not provided")
+                && error.contains("<ROOT>...")
+                && error.contains("no hgl.toml was found"),
+            "{error}"
+        );
+    }
+}
+
+/// LIB-6, LIB-10, LIB-12: the nearest manifest sets the base directory.
+/// Source alone needs no lock. Only test reads the project's tests.
+#[test]
+fn project_roots_are_relative_to_the_manifest_two_directories_up() {
+    let dir = tempdir().unwrap();
+    let project = dir.path().join("project");
+    let cwd = project.join("one/two");
+    std::fs::create_dir_all(&cwd).unwrap();
+    write(dir.path(), "hgl.toml", "invalid");
+    write(&project, "hgl.toml", SOURCE);
+    write(
+        &project,
+        "src/app.hgl",
+        "module app\nexport fn value() {}\n",
+    );
+    write(&project, "outside.hgl", "invalid");
+    let doc = run(&cwd, &["doc", "--format", "json"], 0);
+    assert!(text(&doc.stdout).contains("value"));
+    run(&cwd, &["emit", "--out", "out"], 0);
+    assert!(cwd.join("out/modules/mod-app.cpp").is_file());
+    write(
+        &project,
+        "hgl.toml",
+        &format!("{SOURCE}tests = ['cases']\n[dependencies]\n[test-dependencies]\n"),
+    );
+    write(
+        &project,
+        "cases/tests.hgl",
+        "module cases\nuse app::{value}\ntest included { assert true }\n",
+    );
+    let check = run(&cwd, &["check"], 0);
+    assert!(text(&check.stdout).contains("checked 1 file"));
+    let test = run(&cwd, &["test"], 2);
+    assert!(text(&test.stdout).contains("cases::included"), "{test:?}");
+}
+
+/// LIB-6: source is required and both lists stay in the manifest's directory.
+#[test]
+fn missing_source_and_invalid_roots_name_the_manifest_and_key() {
+    let dir = tempdir().unwrap();
+    for (manifest, key) in [
+        ("", "source"),
+        ("source = ['../outside']", "source"),
+        ("source = ['/outside']", "source"),
+        ("source = ['src']\ntests = ['one/../../outside']", "tests"),
+        ("source = ['src']\ntests = ['/outside']", "tests"),
+    ] {
+        write(dir.path(), "hgl.toml", manifest);
+        let error = text(&run(dir.path(), &["check"], 2).stderr);
+        assert!(
+            error.contains("hgl.toml") && error.contains(&format!("`{key}`")),
+            "{error}"
+        );
+    }
+}
+
+/// LIB-7, LIB-10, LIB-12, FND-12: read the live library's source only.
+#[test]
+fn a_path_is_relative_to_the_project_and_uses_the_live_source() {
+    let dir = tempdir().unwrap();
+    local(
+        dir.path(),
+        &format!("compiler = '{}'\n", hgl_manifest::compiler_release()),
+    );
+    write(dir.path(), "local/hgl.lock", "invalid");
+    write(
+        dir.path(),
+        "local/lib/p.hgl",
+        "module pricing\nexport fn quote() {}\n",
+    );
+    write(
+        dir.path(),
+        "src/app.hgl",
+        "module app\nuse pricing::{quote}\n",
+    );
+    let output = run(&dir.path().join("src"), &["check"], 0);
+    assert!(text(&output.stdout).contains("checked 2 files"));
+}
+
+/// LIB-10 to LIB-12: read the lock's exact commit and respect its test mark.
+#[test]
+fn cached_source_is_selected_by_name_commit_and_test_mark() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    let tree = dir.join("libraries/std").join(COMMIT);
+    write(
+        &tree,
+        "hgl.toml",
+        "source = ['hgl']\ntests = ['absent']\n[library]\nname = 'std'\n",
+    );
+    write(
+        &tree,
+        "hgl/math.hgl",
+        "module std.math\nexport fn value() {}\n",
+    );
+    write(dir, "libraries/std/other/invalid.hgl", "invalid");
+    write(dir, "src/app.hgl", "module app\nuse std.math::{value}\n");
+    locked(dir, false);
+    run(dir, &["check"], 0);
+    run(dir, &["emit", "--out", "out"], 0);
+    assert!(dir.join("out/modules/mod-std-math.cpp").is_file());
+    locked(dir, true);
+    write(dir, "src/app.hgl", "module app\n");
+    write(
+        dir,
+        "cases/test.hgl",
+        "module cases\nuse std.math::{value}\n",
+    );
+    let check = run(dir, &["check"], 0);
+    assert!(text(&check.stdout).contains("checked 1 file"));
+    run(dir, &["test"], 0);
+}
+
+/// LIB-7, LIB-11, LIB-13: a rev uses the cached manifest too. A library
+/// with the wrong name is refused even under the compiler override.
+#[test]
+fn a_locked_revision_checks_the_cached_library() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    let tree = dir.join("libraries/pricing").join(COMMIT);
+    let entry = format!("pricing = {{ git = 'https://example.org/pricing', rev = '{COMMIT}' }}");
+    write(dir, "hgl.toml", &format!("{SOURCE}[dependencies]\n{entry}"));
+    write(
+        dir,
+        "hgl.lock",
+        &format!(
+            "[project.dependencies]\n{entry}\n[[library]]\nname = 'pricing'\n\
+        git = 'https://example.org/pricing'\nrev = '{COMMIT}'\ncommit = '{COMMIT}'"
+        ),
+    );
+    write(
+        &tree,
+        "hgl.toml",
+        "source = ['lib']\n[library]\nname = 'other'\n",
+    );
+    let args = ["check", "--ignore-library-compiler"];
+    let error = text(&run(dir, &args, 2).stderr);
+    assert!(
+        error.contains("library.name") && error.contains("pricing"),
+        "{error}"
+    );
+    write(
+        &tree,
+        "hgl.toml",
+        "source = ['lib']\n[library]\nname = 'pricing'\ncompiler = '9999.1.1'",
+    );
+    assert!(text(&run(dir, &["check"], 2).stderr).contains("9999.1.1"));
+    write(&tree, "lib/p.hgl", "module pricing\n");
+    write(dir, "src/app.hgl", "module app\nuse pricing as p\n");
+    run(dir, &args, 0);
+}
+
+/// Each refusal precedes even discovery of the absent project source.
+/// LIB-10, LIB-11, LIB-13: JSON mode preserves stderr and status.
+fn refusal(dir: &Path, message: &str) -> String {
+    let error = text(&run(dir, &["check"], 2).stderr);
+    assert!(error.contains(message), "{error}");
+    assert_eq!(error.lines().count(), 1, "{error}");
+    for args in COMMANDS[1..]
+        .iter()
+        .copied()
+        .chain([&["check", "--json"][..]])
+    {
+        let output = run(dir, args, 2);
+        assert!(output.stdout.is_empty());
+        assert_eq!(text(&output.stderr), error, "{args:?}");
+    }
+    error
+}
+
+/// LIB-10, LIB-11: missing and stale locks, changed path dependencies and
+/// an absent locked commit each give the recovery command (#1929).
+#[test]
+fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\nstd = '2026.12.1'"),
+    );
+    assert!(refusal(dir, "run `hgl fetch`").contains("hgl.lock"));
+    write(dir, "hgl.lock", "");
+    assert!(refusal(dir, "run `hgl fetch`").contains("dependencies.std"));
+    local(dir, "[dependencies]\nstd = '2026.12.1'\n");
+    assert!(refusal(dir, "run `hgl fetch`").contains("pricing"));
+    locked(dir, false);
+    assert!(refusal(dir, "run `hgl fetch`").contains(COMMIT));
+    let output = run(dir, &["check", "--ignore-library-compiler"], 2);
+    assert!(text(&output.stderr).contains("run `hgl fetch`"));
+}
+
+/// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an
+/// unreadable or invalid manifest in a tree that is already present.
+#[test]
+fn invalid_locks_and_library_manifests_do_not_suggest_fetch() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "compiler = 'invalid'\n");
+    let path = refusal(dir, "`library.compiler`");
+
+    write(dir, "hgl.lock", "[");
+    let lock = refusal(dir, "hgl.lock");
+
+    locked(dir, false);
+    let tree = dir.join("libraries/std").join(COMMIT);
+    std::fs::create_dir_all(&tree).unwrap();
+    let missing = refusal(dir, "hgl.toml");
+    write(&tree, "hgl.toml", "source = 42");
+    let cached = refusal(dir, "`source`");
+
+    for error in [path, lock, missing, cached] {
+        assert!(!error.contains("hgl fetch"), "{error}");
+    }
+}
+
+/// LIB-13, FND-12: the override is specific to the version check.
+#[test]
+fn a_later_compiler_is_required_unless_overridden() {
+    let dir = tempdir().unwrap();
+    local(dir.path(), "compiler = '9999.12.10'\n");
+    let error = refusal(dir.path(), "--ignore-library-compiler");
+    assert!(
+        error.contains("9999.12.10")
+            && error.contains(&hgl_manifest::compiler_release().to_string())
+    );
+    write(dir.path(), "local/lib/p.hgl", "module pricing\n");
+    write(dir.path(), "src/app.hgl", "module app\n");
+    run(dir.path(), &["check", "--ignore-library-compiler"], 0);
+}
+
+/// UNIT-2, LIB-12, LIB-14: only an unknown std import gets the extra line.
+#[test]
+fn only_project_commands_explain_a_missing_std_dependency() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "src/app.hgl",
+        "module app\nuse std.math as math\nuse std.text as text\n",
+    );
+    write(dir.path(), "hgl.toml", SOURCE);
+    for args in COMMANDS {
+        let error = text(&run(dir.path(), args, 1).stderr);
+        assert!(error.contains("import.unknown_module"), "{error}");
+        assert_eq!(error.matches(HINT).count(), 1, "{error}");
+    }
+    let json = run(dir.path(), &["check", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(
+        report["diagnostics"][0]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note == HINT)
+    );
+    assert_eq!(text(&json.stdout).matches(HINT).count(), 1);
+    write(
+        dir.path(),
+        "src/app.hgl",
+        "module app\nuse stdout as output\n",
+    );
+    let error = text(&run(dir.path(), &["check"], 1).stderr);
+    assert!(error.contains("import.unknown_module") && !error.contains(HINT));
+}
+
+/// LIB-12: a root bypasses even a manifest that cannot be parsed.
+#[test]
+fn explicit_roots_bypass_the_manifest_and_its_hints() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "hgl.toml", "invalid");
+    write(
+        dir.path(),
+        "src/app.hgl",
+        "module app\nuse std.math as math\n",
+    );
+    for args in COMMANDS {
+        let mut args = args.to_vec();
+        args.push("src");
+        let error = text(&run(dir.path(), &args, 1).stderr);
+        assert!(
+            error.contains("import.unknown_module") && !error.contains(HINT),
+            "{error}"
+        );
+    }
+}

@@ -16,7 +16,12 @@ analyser: partial
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `return quote`, `rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
 - A generic hook checks a whole read against the instance's input shape, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7, ERR-14).
 
-transpiler: partial
+lowering: partial
+
+- Says which values are read whole only where all valid: a struct with a field, a tuple, a fixed list (`hgl_lower::types::read_whole_all_valid`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Checks validity of reads, preserving silence, null and equal publications. Whole and
   child reads use the value's temporal family.
@@ -41,10 +46,12 @@ analyser: partial
   use the bounds of iteration names and their immutable aliases. Reached
   initializers and loop bindings supply the category of later reads.
 
-transpiler: done
+hgraph: partial
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
   dependency order, coalescing same-cycle work.
+- Left: feedback edges (#1999) and a `rolling_window` crossing a feedback as core's
+  `CSVC-5` says (#2012).
 
 ## TIME-3
 
@@ -59,7 +66,12 @@ analyser: partial
 - `modified([])` is that selector alone or as a top-level conjunct of its header; read as a bool, in a body or under a negation or a disjunction, it sets no subscription, and is not warned of: a handler whose header has no `modified` selector subscribes to every input
 - A sequence that names inputs is no selector's form (`endpoint.argument`)
 
-transpiler: partial
+lowering: partial
+
+- Gives a node's handlers' subscriptions, what wakes each, and what each requires valid (`hgl_lower::nodes`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Runs eligible handlers in source order and stops on return. Filters scheduled and
   modified-input wakes and applies each handler's validity requirements. Ordinary
@@ -82,13 +94,17 @@ analyser: partial
 - A test of `modified(input)` guards what `valid(input)` does, in a header's top-level conjunct, `when modified(a) && valid([])`, and in a body, in `stop` too, and `modified` of a child as the read names it guards that child: "An input is not modified without being valid"; `modified(a, b)` and `modified()` guard none, nor does a saved bool
 - Not settled: whether `modified` of a collection admits a read of its child, which `valid` of it does not; such a read is left rejected (`payload.unguarded`)
 
-transpiler: partial
+lowering: partial
 
 - Lowering takes the union of the handlers' subscriptions and shares only the
   validity requirements common to executable handlers. Other checks stay in
   their handlers.
 - A node's `expect` line that reads an input counts with the handlers by the
   inputs it reads, and subscribes to none (FN-20, `hgl_lower::nodes::guarded_inputs`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
+
 - Resolves guards and subscriptions on direct pack entries to the corresponding concrete input slots. The SDK case observes the selected entry's active subscription and the other entry's passive subscription with `is_active`.
 - Direct guards on `out` and fixed-list input children can run per handler.
 - Left: Other endpoint views follow the limits in TIME-3 and END-9.
@@ -104,7 +120,7 @@ analyser: done
 - A cache's initialiser reads no temporal input (`cache.input_read`, TIME-6).
 - A read in an anonymous function written in any of them is held to the same
 
-transpiler: partial
+hgraph: partial
 
 - Builds the node's state, cache and capability members, then emits distinct start,
   evaluation and stop hooks. Initializers and start do not read temporal inputs.
@@ -116,7 +132,7 @@ transpiler: partial
 
 ## TIME-6
 
-transpiler: partial
+hgraph: partial
 
 - Emits state members and reconstructs cache at start. Sources preserve coroutine locals
   across yields.
@@ -134,7 +150,7 @@ analyser: partial
 - What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
 - A `ref` result takes no value: a `return` to it, and `out =` of it, names an endpoint, which it designates, and `out` of it is as a `ref` parameter is (FN-16)
 
-transpiler: partial
+hgraph: partial
 
 - A scalar `out` read in a `when` sees the latest write in the evaluation or the retained value. A read in `stop` sees the last published value.
 - A dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). A whole dictionary read in a `when` condition or body keeps the result unstaged; one confined to `stop` leaves it eligible. A set `out` read whole passes analysis but fails hgraph emission with `build/target.unsupported`, in a `when` condition, a body or `stop` (not yet supported). A read of an entry or element of `out` (`out["a"]`, `out[0]`) is not written yet.
@@ -196,16 +212,13 @@ analyser: partial
 
 - `inject` names one of the listed capabilities and binds each but `out` to a local of the type core declares for it; `alarm` and `scheduler` in one node are rejected (`inject.alarm_and_scheduler`)
 - `run_config` is an application's and an integration test's, and no function's (`inject.position`, RUN-6); braces after any other capability are `inject.configuration`
-- A known global store key, including one resolved from a `const` parameter, is
-  used with one type in a program. A conflicting `put` or `get` is `store.key_type`
-  at the later use (CAP-6).
 - A capability type may be written as the whole type of a parameter of a `const fn` or native value function, or as a type listed in an operator declaration's membership (GEN-3). Other positions reject with `capability.as_value`.
 - The analyser reports `capability.as_value` for a capability held in `state`, `cache`, a tuple, list, set, dictionary or struct, returned or published, or given to a parameter written as a generic parameter or `any` (hhenson/hgl_spec#73). A `let` and an argument to a parameter of its type are uses. A property is read with its type (NATIVE-6).
 - A capability alias assigned by a discarded reading is restored through `Mark`, including where the assigned `var` predates that reading; a clean by-place reading keeps the alias with its other flow (EXPR-3, GEN-5).
 - A capture by an anonymous function is reported: of the injected name by the resolver (`name.captured`, FN-14), and of a `let` it is bound to or a parameter of its type here
 - A wake asked of the scheduler or the alarm, a call of core's `schedule`, with a duration the compiler sees, a literal, a constant or a constant expression of them, that is not more than zero rejects (`schedule.duration_bounds`): in `start` a negative one, and in a `when` or `stop` zero too; in a value function given the capability a negative one, and a zero is left to the target, since the rule does not say whether a call there is in `start`
 
-transpiler: partial
+hgraph: partial
 
 - Supplies the declared node, source and application capabilities, including timers and
   run configuration. Wires them before initializers that read them.
@@ -243,7 +256,12 @@ analyser: partial
   `scheduled()` in state initializers and inline callbacks in a node with a
   scheduler.
 
-transpiler: partial
+lowering: partial
+
+- Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Writes observation and activity calls on supported endpoints, including borrowed
   arguments to known native helpers and scheduler wake detection.
@@ -258,7 +276,12 @@ analyser: done
 
 - A `ref` parameter's `valid`, `modified` and `last_modified` are endpoint operations as any input's are (FN-16)
 
-transpiler: partial
+lowering: partial
+
+- A child of a connection is followed by its readers as its designation changes (`hgl_lower::wire::children`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Uses hgraph reference ports to follow endpoint rebinding without re-evaluating the
   designating node. Supports sampled, whole-input, fixed-list and growing-list child,
@@ -269,7 +292,7 @@ transpiler: partial
 
 ## TIME-11
 
-transpiler: partial
+hgraph: partial
 
 - The alarm keeps the earliest requested wake (CAP-5). An active publication
   or an active scalar's in-place invalidation takes precedence, even when a
@@ -283,10 +306,18 @@ transpiler: partial
 
 ## TIME-12
 
-analyser: unscheduled
+analyser: done
 
-- Added by the Spec pin raise (#1453). The analyser checks a key's type
-  across one program (`store.key_type`) and the run's own key
-  (`store.reserved_key`), but cites them as TIME-8 (#1964). The runner's
-  rejection cases of `store.key_type` cite TIME-12
-  (`crates/hgl_cli/tests/rejection_owners.rs`).
+- A known global store key, including one resolved from a `const` parameter or
+  generic value, is used with one exact ordinary type in a program. A
+  conflicting `put` or `get` is `store.key_type` at the later use (CAP-6).
+- The run's own key `"run.output"` rejects with `store.reserved_key` where the
+  text fixes it, at the call that fixes it (GEN-7); keys that can differ
+  between calls of a cycle or are computed in composition are left to the
+  target (CAP-6).
+- Target scope (separate from the analyser's part): graph-build and runtime
+  checks for computed or dynamic keys, cross-program `store.key_type`
+  failures, and runtime store semantics belong to the targets (the runner's
+  rejection cases of `store.key_type` cite TIME-12 in
+  `crates/hgl_cli/tests/rejection_owners.rs`; the hgraph target still cites
+  TIME-8 for its checks).

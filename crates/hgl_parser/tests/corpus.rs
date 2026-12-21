@@ -39,9 +39,9 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
-const MAPPING: &str = "hgl_core/spec/mapping.md";
+const CORE_SERVICES: &str = "hgl_core/spec/services.md";
 
-const EXPLANATIONS_SERVICES: &str = "hgl_spec/explanations/services-and-adaptors.md";
+const MAPPING: &str = "hgl_core/spec/mapping.md";
 
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
@@ -101,44 +101,29 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
-        file: EXPLANATIONS_SERVICES,
-        opening: "module market",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: EXPLANATIONS_SERVICES,
-        opening: "application desk.live",
-        reason: "SVC-11, SVC-20: `bind` statement syntax",
+        file: SERVICES,
+        opening: "struct Event {",
+        reason: "SVC-51: `publish` declaration syntax (#2009)",
     },
     Pending {
         file: SERVICES,
-        opening: "export feed ticks() -> Tick",
-        reason: "SVC-1 to SVC-31: services and adaptors declaration syntax",
+        opening: "export publish audit(event: Event)",
+        reason: "SVC-53: `publish` declaration syntax (#2009)",
     },
     Pending {
         file: SERVICES,
-        opening: "application examples.market.live",
-        reason: "SVC-11: `bind` statement syntax",
+        opening: "export publish recent(prices: rolling_window<f64, 3>)",
+        reason: "SVC-53: `publish` declaration syntax (#2009)",
     },
     Pending {
-        file: SERVICES,
-        opening: "export subscribe latest<T>(key: str) -> T",
-        reason: "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
+        file: CORE_SERVICES,
+        opening: "export publish recent(prices: rolling_window<f64, 3>)",
+        reason: "CSVC-5, CSVC-44, CSVC-46: `publish` declaration syntax (#2009)",
     },
     Pending {
-        file: SERVICES,
-        opening: "module examples.services.desk",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "module examples.services.wire",
-        reason: "SVC-1 to SVC-31: services and adaptors syntax",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "module examples.services.wire part provider",
-        reason: "SVC-30: `native adaptor` syntax",
+        file: CORE_SERVICES,
+        opening: "export publish quotes(prices: rolling_window<f64, 10us>)",
+        reason: "CSVC-5: `publish` declaration syntax (#2009)",
     },
 ];
 

@@ -69,44 +69,29 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "EXPR-21: `in` inside `requires` and illustrative declarations",
     ),
     (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "module market",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "application desk.live",
-        "SVC-11, SVC-20: `bind` statement syntax",
+        "hgl_spec/spec/language/services-and-adaptors.md",
+        "struct Event {",
+        "SVC-51: `publish` declaration syntax (#2009)",
     ),
     (
         "hgl_spec/spec/language/services-and-adaptors.md",
-        "export feed ticks() -> Tick",
-        "SVC-1 to SVC-31: services and adaptors declaration syntax",
+        "export publish audit(event: Event)",
+        "SVC-53: `publish` declaration syntax (#2009)",
     ),
     (
         "hgl_spec/spec/language/services-and-adaptors.md",
-        "application examples.market.live",
-        "SVC-11: `bind` statement syntax",
+        "export publish recent(prices: rolling_window<f64, 3>)",
+        "SVC-53: `publish` declaration syntax (#2009)",
     ),
     (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "export subscribe latest<T>(key: str) -> T",
-        "SVC-2, SVC-10: `subscribe` and `adaptor` syntax",
+        "hgl_core/spec/services.md",
+        "export publish recent(prices: rolling_window<f64, 3>)",
+        "CSVC-5, CSVC-44, CSVC-46: `publish` declaration syntax (#2009)",
     ),
     (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.desk",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.wire",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "module examples.services.wire part provider",
-        "SVC-30: `native adaptor` syntax",
+        "hgl_core/spec/services.md",
+        "export publish quotes(prices: rolling_window<f64, 10us>)",
+        "CSVC-5: `publish` declaration syntax (#2009)",
     ),
 ];
 

@@ -63,6 +63,11 @@ pub(crate) fn documentable(kind: SyntaxKind) -> bool {
             | SyntaxKind::NativeTypeDecl
             | SyntaxKind::NativeProperty
             | SyntaxKind::ConstantDecl
+            // SDOC-1: "an interface, an adaptor, a native adaptor
+            // (SVC-2, SVC-10, SVC-30)".
+            | SyntaxKind::InterfaceDecl
+            | SyntaxKind::AdaptorDecl
+            | SyntaxKind::NativeAdaptorDecl
             | SyntaxKind::TestDecl
     )
 }

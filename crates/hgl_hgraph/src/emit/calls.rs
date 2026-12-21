@@ -50,8 +50,8 @@ use hgl_analyser::{
     Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
-pub(super) use hgl_lower::calls::may_fail;
 use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
+pub(super) use hgl_lower::calls::{changes, may_fail};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
 use hgl_lower::types::{fixed_list_size, inherited};
@@ -119,7 +119,7 @@ impl Emitter<'_> {
         let mut checked_read = false;
         if self.temporal.is_some() {
             value.walk(&mut |expression| {
-                if let ExprKind::Local(local) = expression.kind {
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = expression.kind {
                     checked_read |= self.role(local) == super::nodes::Role::Out
                         || self.input_reader(local).is_some();
                 }
@@ -428,7 +428,7 @@ impl Emitter<'_> {
                 // A hidden FN-14 capture passes the selector itself,
                 // without checking its position or reading its payload (ERR-14).
                 let value = match argument.value.kind {
-                    ExprKind::Local(local) => Some(scope.local(local)),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(scope.local(local)),
                     ExprKind::EndpointOf(local) => self.view(&scope.body.locals, local),
                     _ => None,
                 };
@@ -949,7 +949,7 @@ fn abstract_field(program: &Program, place: &Expr) -> bool {
 fn reads_local(value: &Expr, local: usize) -> bool {
     let mut found = false;
     value.walk(&mut |expression| {
-        found |= matches!(expression.kind, ExprKind::Local(read) if read == local);
+        found |= matches!(expression.kind, ExprKind::Local(read) | ExprKind::Narrowed(read) if read == local);
     });
     found
 }
@@ -1031,17 +1031,6 @@ impl Emitter<'_> {
         }
         Some(value)
     }
-}
-
-/// True where evaluating `value` runs statements of its own, a block's
-/// or a branch's, which may assign a local (EXPR-3).
-pub(super) fn changes(value: &Expr) -> bool {
-    let mut found = false;
-    value.walk(&mut |inner| {
-        found |=
-            matches!(&inner.kind, ExprKind::Block { statements, .. } if !statements.is_empty());
-    });
-    found
 }
 
 impl Emitter<'_> {

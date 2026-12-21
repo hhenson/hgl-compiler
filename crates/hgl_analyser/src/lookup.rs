@@ -251,13 +251,13 @@ impl Program {
         })
     }
 
-    /// TIME-8: publish runtime store key terms and clear any cached owner index.
+    /// TIME-12: publish runtime store key terms and clear any cached owner index.
     pub(crate) fn set_runtime_store_keys(&mut self, keys: HashSet<TermKey>) {
         self.runtime_store_keys = keys;
         self.runtime_store_key_owners = std::sync::OnceLock::new();
     }
 
-    /// TIME-8: whether the store key expression at `at` (inside `owner`, when
+    /// TIME-12: whether the store key expression at `at` (inside `owner`, when
     /// known) is left to execution. HIR-only queries (`owner == None`) locate
     /// the containing owner in O(log K) via the lazily indexed owner spans.
     pub(crate) fn is_runtime_store_key_in(&self, owner: Option<OwnerId>, at: Location) -> bool {
@@ -316,7 +316,7 @@ impl Program {
         false
     }
 
-    /// TIME-8: whether the store key expression at `at` is left to execution
+    /// TIME-12: whether the store key expression at `at` is left to execution
     /// (for HIR-only callers without an owner handle).
     pub(crate) fn is_runtime_store_key(&self, at: Location) -> bool {
         self.is_runtime_store_key_in(None, at)

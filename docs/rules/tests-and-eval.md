@@ -7,7 +7,7 @@
 parser: done
 
 - An unnamed test context holds functions, structs, enums and named tests only
-- A named test, including an integration test, admits private functions, constants, structs, enums, operators and candidates before its statements. Imports, native declarations, exports and declarations after statements reject.
+- A named test, including an integration test, admits private functions, constants, structs, enums, operators, candidates and adaptors before its statements. Imports, native declarations (a native adaptor among them), exports and declarations after statements reject.
 
 analyser: done
 
@@ -21,7 +21,7 @@ analyser: done
 
 - Production and other tests cannot name a named test’s private declarations. A test-local declaration cannot reuse a name visible to its test. FN-4 allows a pair of function roles within one test. Duplicate test names, declarations and roles reject.
 
-transpiler: partial
+hgraph: partial
 
 - A plain build or run writes and compiles production units alone. A mixed
   build includes both a runnable application and tests. It writes test bodies,
@@ -35,6 +35,10 @@ transpiler: partial
   return in a test.
 
 ## TST-3
+
+parser: done
+
+- A test's `bind` statements follow its declarations, each with a line break after it; one after another statement is read and reported (SVC-11).
 
 analyser: partial
 
@@ -50,7 +54,7 @@ analyser: partial
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator; the other side is a trace of the same cells
 
-transpiler: done
+hgraph: done
 
 - Writes wiring-time assertions and intrinsic trace comparisons, reporting the first
   differing presence, value or position.
@@ -79,7 +83,12 @@ analyser: done
   can supply generic arguments of the target: the declared dictionary gives the
   cell its shape, and its entries say what the member type is (#838).
 
-transpiler: partial
+lowering: partial
+
+- An eval's result is compared read whole after each publication where its delta is no T and it is no window (`hgl_lower::runs::Record::whole`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Runs resolved value and temporal functions with replayed literal or recorded traces
   and ordinary configuration. Applies ordinary value helper lifting and expands
@@ -92,7 +101,7 @@ transpiler: partial
 
 ## TST-6
 
-transpiler: done
+hgraph: done
 
 - Maps dense entries to run-relative microsteps and ignores silent cells as scheduled
   events. Renders dense recorded comparisons with their gaps.
@@ -111,7 +120,7 @@ runner: planned
 
 - Sparse expectations match the actual ticks and times
 
-transpiler: done
+hgraph: done
 
 - Emits timed replay from duration offsets or absolute times and compares a timed
   expectation at its recorded timestamps.
@@ -124,13 +133,17 @@ analyser: done
 
 - An eval of a target with no result stands as a statement; bound or compared it is `eval.no_result`
 
+lowering: done
+
+- An eval's call is a held call of a temporal target or a value function lifted, with what it records or nothing for a target with no result (`hgl_lower::runs::RunPlan`).
+
 runner: planned
 
 - Eval builds core replay, the target and core record; fresh state for each invocation
 
 ## TST-9
 
-transpiler: partial
+hgraph: partial
 
 - Replays scalar false, zero and empty values as present and dispatches whole and delta
   cells through their publication forms. An empty cell for a zero-size fixed
@@ -149,7 +162,7 @@ analyser: done
 
 - `assert raises` takes one string literal whose value is an accepted code of the test's module (`test.raises_code`, ERR-16): an execution code of the catalogue, `value.index_out_of_range` among them, a code of its `errors` block, or one of a module it imports
 
-transpiler: done
+hgraph: done
 
 - Emits an assertion and its `raises` block. A matching escaping failure passes after
   successful teardown. Assertion statements outside the harness have defensive reports.
@@ -160,7 +173,7 @@ runner: planned
 
 ## TST-11
 
-transpiler: done
+hgraph: done
 
 - The runtime keeps nested assertion failures and cleanup-only failures distinct from an
   escaping execution failure.
@@ -196,7 +209,7 @@ runner: done
 - Invalid metadata and surviving-source errors stop the run, and nothing is then executed, and are errors of `check` and `build` (#1940); selectors; counts of rejection cases and of tests passed, failed and not run
 - The given source roots determine which modules' named tests and documentation examples are checked and run.
 
-transpiler: partial
+hgraph: partial
 
 - The target excludes a case whose reachable code cannot be emitted and retains
   independent supported cases, with the first source-located reason.
@@ -209,7 +222,7 @@ runner: done
 - When a run succeeds; identity, kind and outcome of each case
 - A test is run by the executor the run is given, and is not run with none
 
-transpiler: done
+hgraph: done
 
 - Registers executable cases by module and name and reports their execution status to
   the runner.
@@ -223,10 +236,11 @@ analyser: partial
 - Left: A trace nested in a value such as `[seen]` remains a trace during
   argument checking.
 
-transpiler: partial
+hgraph: partial
 
 - Exposes a recorded trace to a value helper as a list of timestamp and delta pairs.
-  Structural traces retain each supported form's delta.
+  A dictionary of windows passes the arrival for each updated key and an empty
+  dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
 - Left: A trace whose form has no value representation, or an unsupported trace read in
   ordinary code, is reported (TYPE-16, TST-9).
 
@@ -247,7 +261,7 @@ analyser: done
 - Its `run call` is read as an eval is, in real time; in a test that is none it is `run.position`
 - It may inject `run_config` before its other statements, and read it in its value code (RUN-6)
 
-transpiler: done
+hgraph: done
 
 - Emits integration test runs in both modes and passes inherited run configuration and
   timeouts to the host.

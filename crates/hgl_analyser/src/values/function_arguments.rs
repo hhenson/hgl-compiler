@@ -463,6 +463,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Value,
+            widened: false,
         }
     }
 
@@ -2717,6 +2718,7 @@ fn callback_operand(position: usize, node: &SourceUse, at: Location, ty: Type) -
             ty,
             at,
             category: ValueCategory::Value,
+            widened: false,
         },
     )
 }

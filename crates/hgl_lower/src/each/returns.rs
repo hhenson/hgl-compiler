@@ -194,7 +194,7 @@ impl Written<'_> {
                 let mut reads = false;
                 sequence.walk_nodes(&mut |node| {
                     if let Node::Expression(Expr {
-                        kind: ExprKind::Local(local),
+                        kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
                         ..
                     }) = node
                     {
@@ -391,6 +391,7 @@ impl Expansion<'_> {
                         ty: element.clone(),
                         category: ValueCategory::Connection,
                         at,
+                        widened: false,
                     }))
                 }
             }
@@ -456,6 +457,7 @@ impl Expansion<'_> {
             ty: value.ty.clone(),
             at: value.at,
             category: ValueCategory::Connection,
+            widened: false,
         };
         out.push(Stmt::Declare {
             local,
@@ -481,5 +483,6 @@ fn integer(value: i64, at: Location) -> Expr {
         ty: Type::Scalar(Scalar::I64),
         category: ValueCategory::Value,
         at,
+        widened: false,
     }
 }

@@ -38,12 +38,12 @@ clean-up itself.
 | # | Layer | Owns |
 | --- | --- | --- |
 | 1 | Ground | Diagnostic codes, the `error` and `warning` constructors, limits |
-| 2 | Body tree | What was written and where: terms, origins, sites, owners. No meaning |
-| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables. Data and questions about data |
+| 2 | Body tree | What was written and where: terms, origins, sites, owners, the operator enums. No meaning |
+| 3 | Model | The vocabulary: `Type`, the typed tree, `Program` and its tables (`program_tables`). Data and questions about data |
 | 4 | Names | Modules, scopes, what each name is bound to, the GEN-14 choice |
 | 5 | Constants | The value of a compile-time constant; an operator's laws |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node |
-| 7 | Typing: state | The state of one read: locals and what is proved of them, modes, results and their undo journal, solver and selection state |
+| 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
 | 8 | Typing: type relations | Whether a value fits a place, result forms, deltas, sizes, connections |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs |
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given |
@@ -56,7 +56,8 @@ clean-up itself.
 | 17 | Entry | The order of the passes |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that
-reaches each confirms it. Layer 17 is empty until the pass order leaves `lib.rs`.
+reaches each confirms it. Layer 17 is `pipeline.rs`: the entry points
+(`analyse` and the others) and `analyse_store`, the order of the passes.
 
 ## Doors
 

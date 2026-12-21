@@ -1621,3 +1621,767 @@ fn a_candidate_that_takes_its_own_types_is_held_to_the_public_shared_pack() {
     );
     rejects(&values, "operator/operator.no_candidate");
 }
+
+const PAIRS: &str = "module m
+const fn ints(a: i64, b: i64) -> bool => true
+const fn strs(a: str, b: str) -> bool => true
+";
+
+#[test]
+fn forwarding_callbacks_share_their_fixed_inputs_and_tail_bounds() {
+    // GEN-2, GEN-10, GEN-17, FN-17 (#1960): the reflected suffix starts
+    // with the fixed inputs and ends with the caller's bounded pack.
+    let signature =
+        "sample<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool) -> bool";
+    for operator in [false, true] {
+        let declaration = if operator {
+            format!("operator {signature}\nimpl const fn {signature} => true")
+        } else {
+            format!("const fn {signature} => true")
+        };
+        for (bound, prefix, second, ok) in [
+            ("", "a: str, ", "ints", false),
+            ("", "a: i64, ", "ints", true),
+            ("", "a: i64, b: i64, c: i64, ", "ints", false),
+            ("", "a: i64, b: i64, ", "ints", true),
+            ("{3:*}", "", "ints", false),
+            ("{2:*}", "", "ints", true),
+            ("{0}", "a: i64, b: i64, ", "strs", false),
+            ("{0}", "a: i64, b: i64, ", "ints", true),
+            ("", "a: i64, ", "g2", false),
+            ("", "a: str, ", "g2", true),
+        ] {
+            let source = format!("{PAIRS}{declaration}
+export const fn probe<...Us{bound}, ...Vs>(g: const fn({prefix}...{{Us}}) -> bool, g2: const fn(a: str, ...{{Vs}}) -> bool) -> bool => sample(g, {second})\n");
+            for (source, later) in [
+                (source.clone(), second),
+                (
+                    source.replace(
+                        &format!("sample(g, {second})"),
+                        &format!("sample({second}, g)"),
+                    ),
+                    "g",
+                ),
+            ] {
+                if ok {
+                    accepts(&source);
+                } else if operator {
+                    expect(&source, &[("operator/operator.no_candidate", "sample")]);
+                } else {
+                    expect(&source, &[("type/type.mismatch", later)]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tuple_holds_an_operator_callback_to_its_reflection() {
+    // GEN-17 (#1955): the tuple gives the width of the reflected pack.
+    let signature = "both<...Ps>(f: const fn(...{Ps}{3:*}) -> bool, given: tuple<...Ps>) -> bool";
+    let program = |types: &str| {
+        format!("module m
+operator {signature}
+impl const fn {signature} => true
+export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool, t: tuple<{types}>) -> bool => both(g, t)\n")
+    };
+    accepts(&program("i64, i64, i64"));
+    expect(&program("i64, i64"), &[("type/type.mismatch", "t")]);
+    let literal =
+        |tuple: &str| program("i64, i64").replace("both(g, t)", &format!("both(g, {tuple})"));
+    accepts(&literal("(1, 2, 3)"));
+    expect(&literal("(1, 2)"), &[("type/type.mismatch", "(1, 2)")]);
+    let tuple_first = |types: &str| {
+        program(types)
+            .replace(
+                "f: const fn(...{Ps}{3:*}) -> bool, given: tuple<...Ps>",
+                "given: tuple<...Ps>, f: const fn(...{Ps}{3:*}) -> bool",
+            )
+            .replace("both(g, t)", "both(t, g)")
+    };
+    accepts(&tuple_first("i64, i64, i64"));
+    expect(&tuple_first("i64, i64"), &[("type/type.mismatch", "g")]);
+    let fixed = |types: &str| program(types).replace("fn(...{Us})", "fn(a: str, ...{Us})");
+    accepts(&fixed("str, i64, i64"));
+    expect(&fixed("i64, i64, i64"), &[("type/type.mismatch", "t")]);
+}
+
+#[test]
+fn values_hold_a_forwarding_callback_to_its_reflected_width() {
+    // FN-8, GEN-10 (#1956): values settle the width of an open reflection.
+    let program = |values: &str| {
+        format!(
+            "module m
+const fn many<...Ps>(f: const fn(...{{Ps}}{{3:*}}) -> bool, values: ...Ps) -> bool => true
+export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => many(g, {values})\n"
+        )
+    };
+    accepts(&program("1, 2, 3"));
+    expect(&program("1, 2"), &[("type/pack.cardinality", ")")]);
+    let bounded = |values: &str| program(values).replace("{3:*}", "{1:2}");
+    accepts(&bounded("1, 2"));
+    expect(&bounded("1, 2, 3"), &[("type/pack.cardinality", "3")]);
+}
+
+#[test]
+fn an_open_reflection_preserves_the_types_captured_from_values() {
+    // GEN-2, GEN-10, GEN-17 (#1962): the requirement sees the values.
+    let program = |values: &str| {
+        format!(
+            "module m
+const fn vs<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool
+    requires each T in types(Ps) {{ T == i64 }} => true
+export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> bool => vs(g, {values})\n"
+        )
+    };
+    accepts(&program("1, 2"));
+    expect(
+        &program("\"bad\", \"worse\""),
+        &[("constraint/requires.unmet", "vs(g, \"bad\", \"worse\")")],
+    );
+}
+
+#[test]
+fn a_conflicting_reflection_preserves_the_first_result_binding() {
+    // GEN-2, GEN-10, GEN-17 (#1962): only the second callback disagrees.
+    let program = |second: &str| {
+        format!("{PAIRS}native const fn tp<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>
+export const fn probe() -> tuple<i64, i64> {{
+    let pair = tp(ints, {second})
+    return pair
+}}\n")
+    };
+    accepts(&program("ints"));
+    expect(&program("strs"), &[("type/type.mismatch", "strs")]);
+}
+
+#[test]
+fn each_open_callback_constrains_the_leading_values() {
+    // GEN-2, GEN-10, GEN-17, FN-17, FN-8: only the second callback
+    // has a fixed input. The values supply the rest of the pack.
+    let signature = "many<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool, values: ...Ps) -> bool";
+    for operator in [false, true] {
+        let declaration = if operator {
+            format!("operator {signature}\nimpl const fn {signature} => true")
+        } else {
+            format!("const fn {signature} => true")
+        };
+        let program = |ty: &str, first: &str| {
+            format!("module m
+{declaration}
+export const fn probe<...Us, ...Vs>(g: const fn(...{{Us}}) -> bool, h: const fn(a: {ty}, ...{{Vs}}) -> bool) -> bool => many(g, h, {first}, 2)\n")
+        };
+        accepts(&program("str", "\"yes\""));
+        accepts(&program("f64", "1"));
+        let mismatch = if operator {
+            ("operator/operator.no_candidate", "many")
+        } else {
+            ("type/type.mismatch", "1")
+        };
+        expect(&program("str", "1"), &[mismatch]);
+    }
+}
+
+#[test]
+fn a_rejected_callback_cannot_replace_a_binding_or_fit_values() {
+    // GEN-2, GEN-10, GEN-17, FN-8 (#1962): a value pack cannot
+    // replace the first callback's result types or its named keys.
+    let program = |arguments: &str| {
+        format!("{PAIRS}native const fn tp<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool, values: ...Ps) -> tuple<...Ps>
+    requires \"a\" in arg_keys(Ps)
+export const fn probe() -> tuple<i64, i64> {{
+    let pair = tp({arguments})
+    return pair
+}}\n")
+    };
+    accepts(&program("ints, ints, 1, 2"));
+    expect(
+        &program("ints, strs, 1, 2"),
+        &[("type/type.mismatch", "strs")],
+    );
+    expect(
+        &program("ints, strs"),
+        &[
+            ("type/type.mismatch", "strs"),
+            ("type/pack.cardinality", ")"),
+        ],
+    );
+
+    // A rejected callback gives no place to the second value.
+    let open = |second: &str| {
+        format!("{PAIRS}const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool, values: ...Ps) -> bool => true
+export const fn probe<...Us>(g: const fn(a: i64, ...{{Us}}) -> bool) -> bool => sample(g, {second}, 1, 2)\n")
+    };
+    accepts(&open("ints"));
+    accepts(&open("g"));
+    expect(&open("strs"), &[("type/type.mismatch", "strs")]);
+}
+
+#[test]
+fn the_first_complete_callback_survives_another_disagreeing() {
+    // GEN-2, GEN-10, GEN-17 (#1962): an open prefix does not bind
+    // the result, but an empty tail does.
+    let program = |bound: &str, prefix: &str, extra: &str, arguments: &str| {
+        format!("{PAIRS}native const fn tp<...Ps>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool{extra}) -> tuple<...Ps>
+export const fn probe<...Us{bound}>(g: const fn({prefix}...{{Us}}) -> bool) -> tuple<i64, i64> {{
+    let pair = tp({arguments})
+    return pair
+}}\n")
+    };
+    for order in ["g, ints", "ints, g"] {
+        let three = |last: &str| {
+            program(
+                "",
+                "",
+                ", k: const fn(...{Ps}) -> bool",
+                &format!("{order}, {last}"),
+            )
+        };
+        accepts(&three("ints"));
+        expect(&three("strs"), &[("type/type.mismatch", "strs")]);
+    }
+    let empty = |last: &str| program("{0}", "a: i64, b: i64, ", "", &format!("g, {last}"));
+    accepts(&empty("ints"));
+    expect(&empty("strs"), &[("type/type.mismatch", "strs")]);
+}
+
+#[test]
+fn an_empty_tail_and_a_concrete_callback_count_the_generic_once() {
+    // GEN-10, GEN-17: the concrete callback checked the width already.
+    let source = |count: usize, arguments: &str| {
+        format!("{PAIRS}const fn sample<...Ps{{{count}}}>(f: const fn(...{{Ps}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true
+export const fn probe<...Us{{0}}>(g: const fn(a: i64, b: i64, ...{{Us}}) -> bool) -> bool => sample({arguments})\n")
+    };
+    for (arguments, later) in [("g, ints", "strs"), ("ints, g", "g")] {
+        accepts(&source(2, arguments));
+        expect(&source(1, arguments), &[("type/pack.cardinality", "ints")]);
+        // GEN-17: a separate disagreement over types cannot cause
+        // the generic bound to be reported again.
+        expect(
+            &source(1, &arguments.replace("ints", "strs")),
+            &[
+                ("type/pack.cardinality", "strs"),
+                ("type/type.mismatch", later),
+            ],
+        );
+    }
+}
+
+/// GEN-17: an operator with a tuple and a forwarding callback in either order.
+fn tuple_call(first: bool, bound: &str, tuple: &str) -> (String, String) {
+    let callback = format!("f: const fn(...{{Ps}}{bound}) -> bool");
+    let given = "given: tuple<...Ps>";
+    if first {
+        (format!("{callback}, {given}"), format!("g, {tuple}"))
+    } else {
+        (format!("{given}, {callback}"), format!("{tuple}, g"))
+    }
+}
+
+/// GEN-17: an operator that returns a fixed type.
+fn tuple_operator(first: bool, bound: &str, tail: &str, prefix: &str, tuple: &str) -> String {
+    let (parameters, arguments) = tuple_call(first, bound, tuple);
+    let signature = format!("both<...Ps>({parameters}) -> bool");
+    format!("module m
+operator {signature}
+impl const fn {signature} => true
+export const fn probe<...Us{tail}>(g: const fn({prefix}...{{Us}}) -> bool, t: tuple<i64, i64, i64>) -> bool => both({arguments})\n")
+}
+
+#[test]
+fn an_impossible_callback_does_not_blame_the_tuple() {
+    // GEN-10, GEN-17, FN-17: the callback itself rules out this candidate.
+    for first in [true, false] {
+        for (tail, prefix) in [("{0}", "a: i64, b: i64, "), ("{0:1}", "a: i64, ")] {
+            let program = |bound, tuple| tuple_operator(first, bound, tail, prefix, tuple);
+            accepts(&program("{2:*}", "(1, 2)"));
+            for tuple in ["t", "(1, 2)"] {
+                expect(
+                    &program("{3:*}", tuple),
+                    &[("operator/operator.no_candidate", "both")],
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_forwarded_prefix_supplies_the_place_of_a_later_tuple_literal() {
+    // EXPR-5, GEN-2, GEN-17: allow contextual widening and nullable
+    // inputs only where the callback supplies the place.
+    for (tail, suffix) in [("", ""), ("{0}", "b: i64, ")] {
+        let program = |first, ty, tuple| {
+            tuple_operator(first, "", tail, &format!("a: {ty}, {suffix}"), tuple)
+        };
+        accepts(&program(true, "f64", "(1, 2)"));
+        accepts(&program(true, "i64?", "(null, 2)"));
+        rejects(
+            &program(true, "f64", "(\"bad\", 2)"),
+            "operator/operator.no_candidate",
+        );
+        accepts(&program(false, "f64", "(1.0, 2)"));
+        expect(
+            &program(false, "f64", "(1, 2)"),
+            &[("type/type.mismatch", "g")],
+        );
+    }
+}
+
+#[test]
+fn open_callbacks_must_admit_a_width_within_the_declared_bounds() {
+    // GEN-10, GEN-17, FN-17: even without values or a concrete
+    // callback the pack must have a possible width.
+    for generic in [false, true] {
+        let source = |bound: &str, tail: &str, prefix: &str| {
+            let (generic, template) = if generic { (bound, "") } else { ("", bound) };
+            format!(
+                "module m
+const fn sample<...Ps{generic}>(f: const fn(...{{Ps}}{template}) -> bool) -> bool => true
+export const fn probe<...Us{tail}>(g: const fn({prefix}...{{Us}}) -> bool) -> bool => sample(g)\n"
+            )
+        };
+        let three = "a: i64, b: i64, c: i64, ";
+        accepts(&source("{0:3}", "", three));
+        expect(
+            &source("{0:2}", "", three),
+            &[("type/pack.cardinality", "g")],
+        );
+        accepts(&source("{2:*}", "{0:1}", "a: i64, "));
+        expect(
+            &source("{3:*}", "{0:1}", "a: i64, "),
+            &[("type/pack.cardinality", ")")],
+        );
+    }
+    let own = |bound: &str| {
+        format!(
+            "module m
+const fn sample<...Ps>(f: const fn(...{{Ps}}) -> bool) -> bool => true
+export const fn probe<...Us{{0:1}}>(g: const fn(...{{Us}}{bound}) -> bool) -> bool => sample(g)\n"
+        )
+    };
+    accepts(&own("{1:3}"));
+    expect(&own("{2:3}"), &[("type/pack.cardinality", "g")]);
+    for arguments in ["g, g2", "g2, g"] {
+        let source = |width| {
+            format!("module m
+const fn sample<...Ps>(f: const fn(...{{Ps}}{{{width}}}) -> bool, h: const fn(...{{Ps}}) -> bool) -> bool => true
+export const fn probe<...Us, ...Vs>(g: const fn(a: i64, ...{{Us}}) -> bool, g2: const fn(a: i64, b: i64, c: i64, ...{{Vs}}) -> bool) -> bool => sample({arguments})\n")
+        };
+        accepts(&source(3));
+        expect(&source(2), &[("type/pack.cardinality", "g2")]);
+    }
+}
+
+/// GEN-5, GEN-17: the requested result also names the reflected pack.
+fn returning_tuple(first: bool, bound: &str, leading: &str, tuple: &str, result: &str) -> String {
+    let (parameters, arguments) = tuple_call(first, bound, tuple);
+    let signature = format!("both<...Ps>({parameters}) -> tuple<...Ps>");
+    format!("module m
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn({leading}...{{Us}}) -> bool, t: tuple<i64, i64>, x: i64) -> tuple<{result}> => both({arguments})\n")
+}
+
+#[test]
+fn the_operator_checks_the_supplied_tuple_independently_of_the_result() {
+    // GEN-17, GEN-5 (#1955): only the input tuple can disagree with g.
+    for first in [true, false] {
+        let program = |bound, prefix, result| returning_tuple(first, bound, prefix, "t", result);
+        accepts(&program("{2:*}", "", "i64, i64"));
+        expect(
+            &program("{3:*}", "", "i64, i64, i64"),
+            &[("type/type.mismatch", if first { "t" } else { "g" })],
+        );
+        expect(
+            &program("", "a: i64, ", "str, i64"),
+            &[("operator/operator.no_candidate", "both")],
+        );
+    }
+}
+
+#[test]
+fn the_result_can_give_a_tuple_literal_its_remaining_places() {
+    // GEN-2b.1, GEN-5, EXPR-5: context applies beyond a forwarded prefix.
+    for first in [true, false] {
+        let program = |prefix, tuple, result| returning_tuple(first, "", prefix, tuple, result);
+        accepts(&program("", "(1, 2)", "f64, f64"));
+        accepts(&program("", "(null, null)", "i64?, i64?"));
+        accepts(&program("a: i64, ", "(1, 2)", "i64, f64"));
+        rejects(
+            &program("", "(true, 2)", "f64, f64"),
+            "operator/operator.no_candidate",
+        );
+    }
+}
+
+#[test]
+fn an_unusable_result_place_does_not_change_the_tuple_supplied() {
+    // GEN-5, GEN-17, EXPR-5: the callback and tuple agree, but the
+    // requested result cannot type the literal or widen the variable.
+    for first in [false, true] {
+        let program = |tuple, result| returning_tuple(first, "", "a: i64, ", tuple, result);
+        for (tuple, result) in [("(1, 2)", "str, i64"), ("(x, 2)", "f64, i64")] {
+            accepts(&program(tuple, "i64, f64"));
+            expect(
+                &program(tuple, result),
+                &[("operator/operator.no_candidate", "both")],
+            );
+        }
+    }
+    // The requested pack covers only the suffix of the input tuple.
+    let signature = "both<T, ...Ps>(head: T, given: tuple<T, ...Ps>, f: const fn(...{Ps}) -> bool) -> tuple<...Ps>";
+    accepts(&format!("module m
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> tuple<f64, i64> => both(true, (true, 1, 2), g)\n"));
+}
+
+#[test]
+fn a_tuple_literal_uses_all_the_requested_packs() {
+    // EXPR-5, GEN-5, GEN-17: the leading pack supplies the bool place
+    // whether or not a second callback reflects it. The 1 takes f64.
+    for (parameter, argument) in [("", ""), (", h: const fn(...{As}) -> bool", ", flag")] {
+        let signature = format!(
+            "both<...As, ...Ps>(given: tuple<...As, ...Ps>, f: const fn(...{{Ps}}) -> bool{parameter}) -> tuple<tuple<...As>, tuple<...Ps>>"
+        );
+        let program = |value| {
+            format!("module m
+const fn flag(b: bool) -> bool => b
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> tuple<tuple<bool>, tuple<f64, i64>> => both((true, {value}, 2), g{argument})\n")
+        };
+        accepts(&program("1"));
+        expect(&program("\"bad\""), &[("type/type.mismatch", "g")]);
+    }
+}
+
+#[test]
+fn a_temporal_candidate_takes_a_connection_at_a_forwarded_signal_input() {
+    // TYPE-12, GEN-17, FN-1: a signal place admits an i64 connection.
+    let signature = "many<...Ps>(f: fn(...{Ps}) -> bool, values: ...Ps) -> bool";
+    let program = |leading, tail| {
+        format!(
+            "module m
+operator {signature}
+impl fn {signature} => true
+export fn probe<...Us{tail}>(g: fn({leading}...{{Us}}) -> bool, x: i64) -> bool => many(g, x, 2)\n"
+        )
+    };
+    accepts(&program("a: signal, b: i64, ", "{0}"));
+    accepts(&program("a: signal, ", ""));
+    expect(
+        &program("a: str, ", ""),
+        &[("operator/operator.no_candidate", "many")],
+    );
+}
+
+const MANY: &str = "many<...Ps>(f: const fn(...{Ps}) -> bool, values: ...Ps) -> bool";
+
+#[test]
+fn a_forwarded_input_admits_the_candidates_checked_and_lifted_reads() {
+    // GEN-2b.3, ERR-12, ERR-15, FN-12, TYPE-9.
+    for (kind, expected, actual) in [
+        ("const fn", "i64", "i64?"),
+        ("const fn", "i64", "result<i64, error>"),
+        ("fn", "list<i64>", "rolling_window<i64, 3>"),
+        ("fn", "S", "atomic<S>"),
+    ] {
+        let program = |place| {
+            format!("module m
+struct S {{ x: i64 }}
+operator {MANY}
+impl const fn {MANY} => true
+export {kind} probe<...Us>(g: const fn(a: {place}, ...{{Us}}) -> bool, held: {actual}) -> bool => many(g, held, 2)\n")
+        };
+        accepts(&program(expected));
+        rejects(&program("str"), "operator/operator.no_candidate");
+    }
+}
+
+#[test]
+fn an_open_callback_elides_empty_splices_in_its_leading_inputs() {
+    // GEN-10 (#1771), GEN-17: Vs contributes no tuple element.
+    for (declaration, mismatch) in [
+        (
+            format!("operator {MANY}\nimpl const fn {MANY} => true"),
+            ("operator/operator.no_candidate", "many"),
+        ),
+        (
+            format!("const fn {MANY} => true"),
+            ("type/type.mismatch", "x"),
+        ),
+    ] {
+        let program = |ty| {
+            format!("module m
+{declaration}
+export const fn probe<...Us, ...Vs{{0}}>(g: const fn(a: tuple<...Vs, f64>, ...{{Us}}) -> bool, x: tuple<{ty}>) -> bool => many(g, x, 2)\n")
+        };
+        accepts(&program("f64"));
+        expect(&program("str"), &[mismatch]);
+    }
+}
+
+#[test]
+fn a_computed_spread_can_still_supply_the_reflected_minimum() {
+    // FN-19, GEN-7, GEN-10: the written arguments still obey the maximum.
+    for tail in ["", "{0}", "{0:1}"] {
+        let program = |before| {
+            format!("module m
+const fn {MANY} => true
+export const fn outer<...Us{tail}, ...Vs>(g: const fn(a: i64, ...{{Us}}) -> bool, items: ...Vs) -> bool => many(g, {before}...{{for k in arg_keys(Vs): items[k]}})\n")
+        };
+        accepts(&program(""));
+        if !tail.is_empty() {
+            let excess = if tail == "{0}" { "2" } else { "3" };
+            expect(&program("1, 2, 3, "), &[("type/pack.cardinality", excess)]);
+        }
+    }
+    // GEN-7: once the keys are known the minimum applies again.
+    let call = |items| {
+        format!(
+            "{PAIRS}const fn {MANY} => true
+const fn outer<...Vs>(items: ...Vs) -> bool => many(ints, ...{{for k in arg_keys(Vs): items[k]}})
+export const fn invoke() -> bool => outer({items})\n"
+        )
+    };
+    accepts(&call("1, 2"));
+    rejects(&call("1"), "type/pack.cardinality");
+}
+
+#[test]
+fn values_cannot_repair_an_impossible_callback_bound() {
+    // GEN-10, GEN-17, FN-8: the values themselves fit the declared width.
+    for (generic, template) in [("{0:1}", ""), ("", "{0:1}")] {
+        let program = |extra| {
+            format!("module m
+const fn many<...Ps{generic}>(f: const fn(...{{Ps}}{template}) -> bool, values: ...Ps) -> bool => true
+export const fn probe<...Us>(g: const fn(a: i64, {extra}...{{Us}}) -> bool) -> bool => many(g, 1)\n")
+        };
+        accepts(&program(""));
+        expect(
+            &program("b: i64, c: i64, "),
+            &[("type/pack.cardinality", "g")],
+        );
+    }
+}
+
+#[test]
+fn conflicting_callbacks_rule_out_an_operator_before_a_later_tuple() {
+    // GEN-17, FN-17: the tuple agrees with just one callback.
+    let signature = "tri<...Ps>(f: const fn(...{Ps}) -> bool, h: const fn(...{Ps}) -> bool, given: tuple<...Ps>) -> bool";
+    let program = |ty, arguments| {
+        format!("module m
+operator {signature}
+impl const fn {signature} => true
+export const fn probe<...Us, ...Vs>(g1: const fn(a: i64, ...{{Us}}) -> bool, g2: const fn(a: {ty}, ...{{Vs}}) -> bool, t: tuple<i64, i64>) -> bool => tri({arguments}, t)\n")
+    };
+    for arguments in ["g1, g2", "g2, g1"] {
+        accepts(&program("i64", arguments));
+        expect(
+            &program("str", arguments),
+            &[("operator/operator.no_candidate", "tri")],
+        );
+    }
+}
+
+#[test]
+fn an_input_can_settle_the_pack_beside_a_contextual_result() {
+    // GEN-2b.1, GEN-5, GEN-17, EXPR-5: the result supplies Ps alone.
+    for (head, value) in [
+        ("head: tuple<...As>", "(true,)"),
+        ("h: const fn(...{As}) -> bool", "flag"),
+    ] {
+        for first in [true, false] {
+            let tuple = "given: tuple<...As, ...Ps>";
+            let parameters = if first {
+                format!("{head}, {tuple}")
+            } else {
+                format!("{tuple}, {head}")
+            };
+            let signature = format!(
+                "both<...As, ...Ps>({parameters}, f: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>"
+            );
+            let program = |items, result| {
+                let tuple = format!("(true, {items})");
+                let arguments = if first {
+                    format!("{value}, {tuple}")
+                } else {
+                    format!("{tuple}, {value}")
+                };
+                format!("module m
+const fn flag(b: bool) -> bool => b
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(g: const fn(...{{Us}}) -> bool) -> tuple<{result}> => both({arguments}, g)\n")
+            };
+            accepts(&program("1, 2", "f64, f64"));
+            accepts(&program("null, null", "i64?, i64?"));
+            rejects(
+                &program("true, 2", "f64, f64"),
+                "operator/operator.no_candidate",
+            );
+        }
+    }
+}
+
+#[test]
+fn the_result_width_cannot_move_the_split_between_input_packs() {
+    // GEN-5, GEN-17: h fixes As before t is compared with g.
+    for first in [true, false] {
+        let (parameters, arguments) = if first {
+            ("given: tuple<...As, ...Ps>, head: tuple<...As>", "t, h, g")
+        } else {
+            ("head: tuple<...As>, given: tuple<...As, ...Ps>", "h, t, g")
+        };
+        let signature = format!(
+            "both<...As, ...Ps>({parameters}, f: const fn(...{{Ps}}) -> bool) -> tuple<...Ps>"
+        );
+        let program = |ty, result| {
+            format!("module m
+operator {signature}
+native impl const fn {signature}
+export const fn probe<...Us>(t: tuple<i64, bool, i64>, h: tuple<i64, bool>, g: const fn(a: {ty}, ...{{Us}}) -> bool) -> tuple<{result}> => both({arguments})\n")
+        };
+        accepts(&program("i64", "i64"));
+        expect(
+            &program("i64", "i64, i64"),
+            &[("operator/operator.no_candidate", "both")],
+        );
+        expect(
+            &program("bool", "bool, i64"),
+            &[("type/type.mismatch", "g")],
+        );
+    }
+}
+
+#[test]
+fn an_impossible_forwarding_callback_is_reported_before_a_tuple() {
+    // GEN-10, GEN-17, FN-17, ERR-9: the callback cannot supply any
+    // admitted width, whether the tuple is open or fully written.
+    for first in [true, false] {
+        let program = |generic, template, tail, prefix, own, tuple| {
+            let f = format!("f: const fn(...{{Ps}}{template}) -> bool");
+            let given = "given: tuple<...Ps>";
+            let (params, args) = if first {
+                (format!("{f}, {given}"), "g, t")
+            } else {
+                (format!("{given}, {f}"), "t, g")
+            };
+            format!("module m
+const fn both<...Ps{generic}>({params}) -> bool => true
+export const fn probe<...Us{tail}, ...Vs>(g: const fn({prefix}...{{Us}}{own}) -> bool, t: tuple<{tuple}>) -> bool => both({args})\n")
+        };
+        let bad = &[("type/pack.cardinality", "g")];
+        let one = "a: i64, ";
+        let three = "a: i64, b: i64, c: i64, ";
+        accepts(&program("", "{0:3}", "", three, "", "...Vs"));
+        expect(&program("", "{0:2}", "", three, "", "...Vs"), bad);
+        expect(&program("{0:2}", "", "", three, "", "...Vs"), bad);
+        let bounded = |bound| {
+            program("", bound, "", one, "", "...Vs").replace("...Us, ...Vs>", "...Us, ...Vs{1:3}>")
+        };
+        accepts(&bounded("{3:*}"));
+        expect(&bounded("{4:*}"), bad);
+        expect(&program("", "{3:*}", "{0:1}", one, "", "...Vs"), bad);
+        expect(
+            &program("", "{3:*}", "{0:1}", one, "", "i64, i64, i64"),
+            bad,
+        );
+        expect(
+            &program("{3:*}", "", "{0:1}", one, "", "i64, i64, i64"),
+            bad,
+        );
+        expect(&program("", "", "{0:1}", "", "{2:3}", "i64"), bad);
+        accepts(&program("", "", "{0:1}", "", "{1:3}", "i64"));
+    }
+}
+
+#[test]
+fn value_pack_requirements_keep_the_fixed_inputs_of_open_callbacks() {
+    // GEN-2b.1, GEN-17, TYPE-9, TYPE-10, TYPE-12: fitting can leave
+    // the expression unchanged while the pack holds the callback type.
+    for (kind, caller, leading, actual, other) in [
+        (
+            "const fn",
+            "const fn",
+            "list<i64>",
+            "list<i64, 3>",
+            "list<i64>",
+        ),
+        ("const fn", "fn", "S", "atomic<S>", "S"),
+        ("fn", "fn", "signal", "i64", "i64"),
+    ] {
+        let program = |requirement: &str| {
+            format!("module m
+struct S {{ x: i64 }}
+{kind} vs<...Ps>(f: {kind}(...{{Ps}}) -> bool, values: ...Ps) -> bool
+    requires {requirement} => true
+export {caller} probe<...Us>(g: {kind}(a: {leading}, ...{{Us}}) -> bool, x: {actual}, y: {other}) -> bool => vs(g, x, y)\n")
+        };
+        if leading == "signal" {
+            accepts(&program("any T in types(Ps) { T == signal }"));
+            rejects(
+                &program("each T in types(Ps) { T == i64 }"),
+                "constraint/requires.unmet",
+            );
+        } else {
+            accepts(&program(&format!(
+                "each T in types(Ps) {{ T == {leading} }}"
+            )));
+            rejects(
+                &program(&format!("any T in types(Ps) {{ T == {actual} }}")),
+                "constraint/requires.unmet",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_function_returns_the_fixed_input_type_beside_the_inferred_tail() {
+    // GEN-10, GEN-17, TYPE-10: the first input is unsized.
+    accepts("module m
+native const fn vs<...Ps>(f: const fn(...{Ps}) -> bool, values: ...Ps) -> tuple<...Ps>
+export const fn probe<...Us>(g: const fn(a: list<i64>, ...{Us}) -> bool, x: list<i64, 3>) -> tuple<list<i64>, str> {
+    let pair = vs(g, x, \"tail\")
+    return pair
+}\n");
+}
+
+#[test]
+fn contextual_leading_values_still_check_the_public_operator_requirement() {
+    // GEN-3, GEN-4, GEN-17, EXPR-5: the callback gives null or [] its
+    // place, and the trailing value must still meet the requirement.
+    for (leading, literal) in [("i64?", "null"), ("list<i64>", "[]")] {
+        let program = |last| {
+            format!("module m
+operator {MANY}
+    requires each T in types(Ps) {{ T == {leading} }}
+impl const fn {MANY} => true
+export const fn probe<...Us>(g: const fn(a: {leading}, ...{{Us}}) -> bool, x: {leading}) -> bool => many(g, {literal}, {last})\n")
+        };
+        accepts(&program("x"));
+        rejects(&program("\"worse\""), "constraint/requires.unmet");
+    }
+}
+
+#[test]
+fn a_trailing_value_can_bind_the_public_result_after_a_contextual_input() {
+    // GEN-3, GEN-4, GEN-10, GEN-17: the public requirement selects the
+    // candidate from the element type of the second value.
+    let source = |ty| {
+        format!(
+            "module m
+operator pick<U, ...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> U
+    requires any T in types(Ps) {{ T == list<U> }}
+impl const fn pick<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> i64 => 1
+impl const fn pick<...Ps>(f: const fn(...{{Ps}}) -> bool, values: ...Ps) -> str => \"ok\"
+export const fn probe<...Us>(g: const fn(a: i64?, ...{{Us}}) -> bool, xs: list<{ty}>) -> {ty} {{
+    let selected = pick(g, null, xs)
+    return selected
+}}\n"
+        )
+    };
+    accepts(&source("i64"));
+    accepts(&source("str"));
+}

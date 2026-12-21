@@ -1453,6 +1453,7 @@ mod tests {
             at: near.at,
             ty: Type::Scalar(ty),
             category: ValueCategory::Value,
+            widened: false,
         }
     }
 

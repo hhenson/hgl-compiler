@@ -132,6 +132,9 @@ pub(crate) enum Choice {
     /// A line that begins `expect(` is an `expect` clause: `raises`
     /// follows its condition (FN-20), rather than a store call.
     ExpectClause,
+    /// An argument that is a name with braced options and no call: an
+    /// `interface_reference` (SVC-3a).
+    InterfaceReference,
 }
 
 /// The opening brackets that directly follow what they apply to (LEX-27).

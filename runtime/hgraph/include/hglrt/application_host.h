@@ -26,8 +26,10 @@
 // not what the process prints, so that nothing a program or hgraph prints can
 // be taken for an outcome.
 //
-// RUN-3: a run in real time runs "until the configuration's end or until its
-// host stops it". The host asks for a stop in one of two ways: an interrupt
+// RUN-3 sets a run in real time, as against a simulation. Such a run ends at
+// its configuration's end or when its host stops it: core's CRUN-2, "A
+// real-time run with an `end` or a `length` ends there, or when its host stops
+// it if that is first". The host asks for a stop in one of two ways: an interrupt
 // or a request to end, of this process (SIGINT, SIGTERM), or a line `stop` on
 // standard input, which what started the process writes for a request that
 // reached it alone; standard input closed is such a request too, as what

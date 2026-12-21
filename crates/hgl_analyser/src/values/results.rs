@@ -643,6 +643,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         // "It names a callable": a struct's name constructs a value,
         // and is no call that a boundary covers.

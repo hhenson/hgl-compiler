@@ -1,6 +1,8 @@
 // Core's RED-5 ordered reduction of a growing list.
 #pragma once
 
+#include <hglrt/endpoints.h>
+
 #include <hgraph/types/generated.h>
 
 #include <array>
@@ -25,11 +27,11 @@ namespace ordered_reduce_detail {
 template <class Accumulator, class Member>
 struct MemberPresent {
     static void eval(
-        hgraph::In<"accumulator", Accumulator>,
+        hgraph::In<"accumulator", Accumulator, hgraph::InputValidity::Unchecked> accumulator,
         hgraph::In<"member", Member, hgraph::InputValidity::Unchecked> member,
         hgraph::Out<hgraph::TS<hgraph::Bool>> out
     ) {
-        const auto present = member.valid();
+        const auto present = fn_valid(accumulator) && fn_valid(member);
         if (!out.valid() || present != out.value().checked_as<hgraph::Bool>()) {
             out.set(present);
         }
@@ -51,8 +53,10 @@ struct GuardedCombiner {
         hgraph::Wiring& wiring, hgraph::Port<Accumulator> accumulator, hgraph::Port<Member> member,
         hgraph::Scalar<"captures", Captures>... captures
     ) {
-        // RED-2: the active member can arrive or be withdrawn. An invalid
-        // member selects the accumulator itself and never calls the combiner.
+        // RED-2, RED-5: either the accumulator or the active member can arrive
+        // or be withdrawn. Select the combiner only while both satisfy HGL
+        // `valid`; otherwise forward the accumulator (including its invalid
+        // state) so the step stops and resets its state.
         const auto present = hgraph::wire<MemberPresent<Accumulator, Member>>(wiring, accumulator, member);
         const std::array inputs{accumulator.erased(), member.erased()};
         std::vector<hgraph::SwitchBranchGraph> branches;

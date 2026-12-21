@@ -42,6 +42,7 @@ catalogue! {
     CONSTANT_VALUE = "a constant with no value", Some("UNIT-13"), None;
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
+    ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), Some(1296);
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
     NATIVE_TYPE = "a native type", Some("NATIVE-7"), Some(519);
@@ -166,7 +167,7 @@ mod tests {
 
     use super::*;
 
-    use hgl_lower::reasons::{EACH, SELECTION, WIRE};
+    use hgl_lower::reasons::{EACH, RUNS, SELECTION, WIRE};
 
     // Check the catalogue in both directions so stale entries and
     // uncatalogued names cannot escape the tracker check.
@@ -209,6 +210,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire/children.rs"),
             ],
         );
+        check_sites(RUNS, [include_str!("../../../hgl_lower/src/runs.rs")]);
         check_sites(
             SELECTION,
             [include_str!("../../../hgl_lower/src/selection.rs")],
@@ -261,7 +263,13 @@ mod tests {
             .split_whitespace()
             .map(|n| n.parse().expect("an issue number"))
             .collect();
-        for reason in CATALOGUE.iter().chain(SELECTION).chain(EACH).chain(WIRE) {
+        for reason in CATALOGUE
+            .iter()
+            .chain(SELECTION)
+            .chain(EACH)
+            .chain(WIRE)
+            .chain(RUNS)
+        {
             if let Some(issue) = reason.issue {
                 assert!(
                     open.contains(&issue),

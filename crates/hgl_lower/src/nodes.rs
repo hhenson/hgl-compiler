@@ -158,7 +158,7 @@ pub fn guard_inputs(inputs: &[usize], condition: &Expr) -> Vec<usize> {
             _ => &[],
         };
         let direct = match part.kind {
-            ExprKind::Local(local) => Some(local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
             _ => None,
         };
         for &local in direct.iter().chain(captured) {
@@ -299,7 +299,7 @@ pub fn designated(
         }
         ExprKind::ChildEndpointOf(child) => match &child.kind {
             ExprKind::Index { base, .. } => match (&base.kind, &base.ty) {
-                (ExprKind::Local(local), Type::List { size, .. })
+                (ExprKind::Local(local) | ExprKind::Narrowed(local), Type::List { size, .. })
                     if is_input(locals, signature, *local) =>
                 {
                     Some((
@@ -311,7 +311,7 @@ pub fn designated(
                         },
                     ))
                 }
-                (ExprKind::Local(local), Type::Dict { .. })
+                (ExprKind::Local(local) | ExprKind::Narrowed(local), Type::Dict { .. })
                     if is_input(locals, signature, *local) =>
                 {
                     Some((*local, Designated::Key))
@@ -356,7 +356,9 @@ fn member_path(
                 path.push(usize::try_from(position).ok()?);
                 current = base;
             }
-            ExprKind::Local(local) if !path.is_empty() && is_input(locals, signature, *local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local)
+                if !path.is_empty() && is_input(locals, signature, *local) =>
+            {
                 path.reverse();
                 return Some((*local, Designated::Field(path)));
             }

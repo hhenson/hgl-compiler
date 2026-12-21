@@ -8,6 +8,8 @@
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
 
+#[path = "hgraph/any_values.rs"]
+mod any_values;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]
@@ -317,7 +319,8 @@ const LIVE: &str = concat!(
     "run counted(every: 50ms)\n",
 );
 
-/// RUN-3: `run`, in real time, with no end: until its host stops it. Only
+/// RUN-3 (`run`, in real time) and CRUN-2: with no end, until its host stops
+/// it. Only
 /// the Unix-only interrupt test uses it.
 #[cfg(unix)]
 const ENDLESS: &str = concat!(
@@ -1594,6 +1597,8 @@ fn configurations_run_on_the_sdk() {
 /// run, a lifted helper given one, a window recorded and replayed, and two
 /// writes of a window result in one evaluation, the last of which arrives
 /// (TYPE-11, END-9). A changed branch starts a window afresh (CTRL-2).
+/// A dictionary of windows records an arrival and an empty change on
+/// expiry, both visible to a value helper (TYPE-16, TST-16, CEVAL-4).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn windows_run_on_the_sdk() {
@@ -1616,8 +1621,21 @@ fn windows_run_on_the_sdk() {
         "src/demo.own_window_reads.hgl",
         include_str!("fixtures/demo.own_window_reads.hgl"),
     );
+    let trace = write(
+        &root,
+        "src/demo.window_trace.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.window_trace.hgl"),
+    );
     let output = hgl_in(
-        &["test", &file, &withdrawal, &own_reads, "--target", "hgraph"],
+        &[
+            "test",
+            &file,
+            &withdrawal,
+            &own_reads,
+            &trace,
+            "--target",
+            "hgraph",
+        ],
         &[],
         &[],
     );
@@ -1629,7 +1647,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -6723,21 +6741,23 @@ fn an_interrupt_of_hgl_alone_stops_a_run_in_real_time() {
     write(&root, "endless.hgl", ENDLESS);
     let kept = root.join("build");
     let results = kept.join("results/app-demo-ticks-endless.run.txt");
+    // Build in the workspace that `run` will reuse so the startup hang
+    // guard excludes compilation and any wait for the toolchain lock.
+    let sources = argument(&root);
+    let workspace = argument(&kept);
+    let built = hgl_in(
+        &["build", &sources, "--target", "hgraph", "--out", &workspace],
+        &[],
+        &[],
+    );
+    assert!(built.status.success(), "{}", text(&built.stderr));
     let mut child = Command::new(env!("CARGO_BIN_EXE_hgl"))
-        .args([
-            "run",
-            &argument(&root),
-            "--target",
-            "hgraph",
-            "--keep",
-            &argument(&kept),
-        ])
+        .args(["run", &sources, "--target", "hgraph", "--keep", &workspace])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the hgl binary runs");
-    // Wait for the running application rather than guessing how long its
-    // build takes. An interrupt during the build has a different outcome.
+    // Only interrupt once the application has recorded its start.
     let started = std::time::Instant::now();
     loop {
         let recorded = fs::read_to_string(&results).unwrap_or_default();

@@ -29,6 +29,7 @@ It is built in passes:
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
 Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).
+The entry points and the order of the passes are in `crates/hgl_analyser/src/pipeline.rs`.
 
 `hgl check` says what it checked: modules, declarations, imports, names,
 written types and the bodies of value functions, nodes, sources, graphs
@@ -440,7 +441,7 @@ capability.
 | --- | --- | --- |
 | `inject run_config` in a function, in a test that is no integration test, or after an integration test's other statements (the phase pass) | RUN-6 | `inject.position` |
 | Braces after any capability but `run_config` | RUN-6 | `inject.configuration` |
-| A key of the global store the text fixes, written out or given by a `const` argument or generic value, used with two types in one program (`store_keys`, once every body is typed) | TIME-8 | `store.key_type` |
+| A key of the global store the text fixes, written out or given by a `const` argument or generic value, used with two types in one program (`store_keys`, once every body is typed) | TIME-12 | `store.key_type` |
 
 ## Integration tests
 
@@ -519,7 +520,7 @@ What is rejected there:
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |
 | A wake asked of the scheduler or the alarm with a duration the compiler sees, a literal or a constant, that is not more than zero, but a zero in `start`: `schedule(scheduler, 0s)` in a `when`. `Typer::wake_durations` judges it where the call is finished | `schedule.duration_bounds` | TIME-8 |
-| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-8 |
+| The run's own key, `"run.output"`, as the key of a `get`, `has` or `put` on the global store, where the text fixes it: written out, or given by a `const` argument or generic value through the calls that reach it. `Typer::store_keys` judges it where the call is finished, in the instance the call makes, and the call that fixes it is the place (GEN-7). `const_inputs` finds the `const` slots of each cycle whose key can differ between its calls, a cycle closed through an operator's candidates included; such a key, and one computed in composition, is left to the target, whose every store operation checks its key | `store.reserved_key` | TIME-12 |
 
 `modified([])` subscribes to no input, so only the node's scheduler or
 alarm wakes the handler (TIME-3). It is that selector alone or as a
@@ -646,6 +647,18 @@ each cell of a trace (`hir::Cell::publication`) and on each `yield`
 writes what it says and does not compare types. A generic source's
 instance decides each `yield` again with its types, where its body is not
 read again (`values::republished`).
+
+A read of a nullable binding that a test proved not null is
+`ExprKind::Narrowed` (ERR-12): it has the payload's type, and a transpiler
+takes the payload from the optional the local holds where it reads one,
+and does not compare the read's type with the local's. It is a read of the
+local in every other way (`Expr::local_read`).
+
+A `T` taken where a `T?` is (TYPE-14) is marked `Expr::widened`, in `fit`
+and where a reduction's seed meets its accumulator
+(`OrderedReduction::seed_widened`). Lowering builds the view from the mark
+and does not compare the two types. The `?` of a temporal input that may be
+left out is no nullable, so a value given to it is not marked.
 
 What an `inject` binds is recorded on the local's kind
 (`LocalKind::Inject(Injectable)`: `out`, the timer, or another
@@ -789,9 +802,10 @@ its type, and a node wherever the source leaves a step unwritten, such
 as an `i64` taken as an `f64`. It names no target. It is what the stages
 after the analyser read; the syntax tree stays for the formatter.
 
-It is the module `values` (`crates/hgl_analyser/src/values.rs`): its
-`Typer` reads one body, and each part of what it reads is a module of
-`values/`: `statements`, `expressions`, `symbols`, `calls`,
+It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
+driver): its `Typer` reads one body. `values/typer` holds the reader's
+state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
 `fit`, `results`, `evals`, `node`, `endpoints`, `children`,

@@ -13,7 +13,7 @@ use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
-use super::inference::{Inferred, Places, infer, mentions, placed};
+use super::inference::{Inferred, Places, infer_complete, mentions, placed};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
@@ -364,10 +364,20 @@ impl<'a> Typer<'a> {
     /// GEN-2: finish inference for a constructor whose supplied fields
     /// included an unsettled value. As with source inference, the first
     /// eligible field in written order decides each argument.
-    pub(super) fn infer_settled_fields(
+    pub(super) fn infer_settled_fields(&self, ty: Type, fields: &[hir::Argument]) -> Option<Type> {
+        // A later field must wait if this one can still decide the slot.
+        self.infer_fields_with(ty, fields, |field| {
+            whole(&field.ty).then(|| field.ty.clone())
+        })
+    }
+
+    /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
+    /// from its children. None means the field still needs a graph pass.
+    pub(super) fn infer_fields_with(
         &self,
         mut ty: Type,
         fields: &[hir::Argument],
+        input: impl Fn(&Expr) -> Option<Type>,
     ) -> Option<Type> {
         let Type::Named {
             module,
@@ -416,16 +426,15 @@ impl<'a> Typer<'a> {
             if !mentions(pattern, &unfound) {
                 continue;
             }
-            // A later field must wait if this one can still decide
-            // the slot. Other fields' already known types stay fixed.
-            if !whole(&field.value.ty) {
-                return None;
+            let ty = input(&field.value)?;
+            if ty == Type::Unknown {
+                continue;
             }
             let field_pattern = (!self.composes(&field.value) && is_atomic_field(pattern))
                 .then(|| field_value_type(pattern));
             let pattern = field_pattern.as_ref().unwrap_or(pattern);
-            let actual = self.inference_input(pattern, &field.value.ty, generics, &found, None);
-            infer(pattern, actual, generics, &mut found);
+            let actual = self.inference_input(pattern, &ty, generics, &found, None);
+            infer_complete(pattern, actual, generics, &mut found);
         }
         for (argument, inferred) in arguments.iter_mut().zip(found) {
             if let Some(inferred) = inferred {
@@ -457,10 +466,13 @@ impl<'a> Typer<'a> {
         aside: &[&str],
     ) -> Vec<Assigned> {
         self.assign_dependent(callee, list, slots, takes, aside, None)
+            .0
     }
 
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
+    /// Also return whether a computed spread still has entries to supply
+    /// so inference checks the same partial assignment (FN-19).
     pub(super) fn assign_dependent(
         &mut self,
         callee: &TokenSite,
@@ -469,7 +481,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
         dependent: Option<usize>,
-    ) -> Vec<Assigned> {
+    ) -> (Vec<Assigned>, bool) {
         let what = takes.noun();
         let callee_at = if list.view().keyed() {
             list.list_at()
@@ -736,15 +748,15 @@ impl<'a> Typer<'a> {
                     &pack_locations[index],
                 );
             }
-            let (minimum, maximum) = slots[index].pack_bounds;
-            self.check_pack_count(
+            self.check_value_pack_count(
                 list,
                 slots[index].name,
-                (if computed { 0 } else { minimum }, maximum),
+                slots[index].pack_bounds,
                 &pack_locations[index],
+                computed,
             );
         }
-        arguments
+        (arguments, computed)
     }
 
     /// GEN-8 and FN-19: an ordinary pack entry is a runtime value,
@@ -765,6 +777,24 @@ impl<'a> Typer<'a> {
             ),
             "GEN-8",
         ));
+    }
+
+    /// FN-19, GEN-7: a deferred computed spread can still supply missing
+    /// entries. Written values already count against the maximum.
+    pub(super) fn check_value_pack_count(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        (minimum, maximum): (u64, Option<u64>),
+        given: &[Location],
+        computed: bool,
+    ) {
+        self.check_pack_count(
+            list,
+            name,
+            (if computed { 0 } else { minimum }, maximum),
+            given,
+        );
     }
 
     /// GEN-10 and the owner's decision on #336: blame the first excess

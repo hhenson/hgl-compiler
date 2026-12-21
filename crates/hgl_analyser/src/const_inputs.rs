@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::body::{OwnerId, TermKey};
 use hgl_diagnostics::{Diagnostics, Location};
@@ -19,6 +18,9 @@ use crate::hir::{
     Answer, Argument, BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackInput, Stmt,
     UnaryOperator, Value, ValueCategory,
 };
+use crate::program_tables::{
+    ChangingSlots, Demand, Demands, InstanceSlot, SelectedDemand, StoreInputContext, StoreRoute,
+};
 use crate::{
     Argument as GenericArgument, Binding, ConstantValue, Detail, Phase, Program, Role, Scalar,
     Signature, Type,
@@ -28,34 +30,6 @@ type Declaration = (usize, usize);
 type Slot = (Declaration, usize);
 /// Const-slot dependency edges in a declaration or type-instance call graph.
 type StoreUses<N> = HashMap<(N, usize), Vec<((N, usize), Demand)>>;
-pub(crate) type Demands = HashMap<Declaration, BTreeMap<usize, Demand>>;
-
-/// The `const` slots of a cycle whose key can differ between its calls
-/// (TIME-8: "Where a function calls itself, directly or through other
-/// functions, and the key can differ between the calls on the way round
-/// ... the call that uses it fails with that code as it is evaluated"):
-/// those its calls change, exchange or give anew. "A key handed round
-/// unchanged is as fixed as in a function that does not call itself."
-pub(crate) type ChangingSlots = HashSet<Slot>;
-
-/// Store proofs are keyed without key values, so changing strings never
-/// create more instances. `None` also guards a proof currently being read.
-pub(crate) type StoreRoutes =
-    RefCell<HashMap<(String, Option<crate::TestCandidateScope>), Option<StoreRoute>>>;
-
-#[derive(Clone, Debug)]
-pub(crate) struct StoreRoute {
-    fixed: HashSet<usize>,
-    pub(crate) changing: HashSet<usize>,
-}
-
-/// Lexical provenance survives when an instance replaces a parameter read
-/// with a literal at the original read's source location.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct StoreInputContext {
-    parameters: HashSet<Location>,
-    fixed: HashSet<Location>,
-}
 
 /// Restores the outer store proof even when instance checking stops early.
 pub(crate) struct StoreInputScope<'a> {
@@ -69,33 +43,9 @@ impl Drop for StoreInputScope<'_> {
     }
 }
 
-/// Selected value calls or the resolved demand for a generic instance and slot.
-pub(crate) type SelectedDemands = RefCell<HashMap<InstanceSlot, SelectedDemand>>;
-
-type InstanceSlot = (String, Option<crate::TestCandidateScope>, usize);
-
 /// A slot followed into an instance: its key, the index of the slot whose
 /// instance made the call, and the instance's declaration.
 type FollowedSlot = (InstanceSlot, Option<usize>, Declaration);
-
-/// A call to follow: its callee, the entries it gives a pack, and the slot.
-type FollowedCall = (Callee, Option<Vec<PackInput>>, usize);
-
-#[derive(Clone, Debug)]
-pub(crate) enum SelectedDemand {
-    Read(bool),
-    // Cached on Program, which can move between threads after analysis.
-    Calls(Arc<[FollowedCall]>),
-}
-
-/// A deferred operator can select a body that only uses this value at run time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Demand {
-    /// A key may be compared during source checking when its value is known.
-    StoreKey,
-    IfSelected,
-    Always,
-}
 
 /// A known ordinary const input that participates in the instance identity.
 #[derive(Clone, Debug)]
@@ -233,7 +183,7 @@ impl Program {
         found && fixed
     }
 
-    /// TIME-8: HIR crossing the public boundary carries locations only.
+    /// TIME-12: HIR crossing the public boundary carries locations only.
     /// Recover the occurrence from the owner's site index before lookup.
     pub(crate) fn store_binding(&self, at: Location) -> Option<&Location> {
         let store = &self.body_tree;
@@ -346,7 +296,7 @@ impl Program {
                 if demand == Demand::StoreKey && !check_store {
                     return None;
                 }
-                // CAP-6/TIME-8: conditional discovery can supersede StoreKey
+                // CAP-6/TIME-12: conditional discovery can supersede StoreKey
                 // in the declaration's demand map. A candidate that does not
                 // read this value for formatting must still retain a separate
                 // fixed-store proof, using the store reader's staging rules.
@@ -396,7 +346,7 @@ impl Program {
                 let given = arguments
                     .iter()
                     .find(|argument| argument.parameter == Some(slot));
-                // TIME-8: a key a cycle changes is the run's, on this route.
+                // TIME-12: a key a cycle changes is the run's, on this route.
                 // An instance reifies the value as a literal without
                 // recording the route that made it, so withhold the fixed
                 // proof below even when the value must still be read.
@@ -445,6 +395,7 @@ impl Program {
                         ty: parameter.ty.clone(),
                         at: parameter.at,
                         category: ValueCategory::Value,
+                        widened: false,
                     }
                 } else {
                     return Err(Unread);
@@ -458,7 +409,7 @@ impl Program {
                 {
                     return Err(ReaderLimit);
                 }
-                // TIME-8: an input the call's text fixes keeps its proof
+                // TIME-12: an input the call's text fixes keeps its proof
                 // even where no route proof was needed; one at a location
                 // a cycle changes is the run's on this route.
                 let store_fixed = !runtime_given
@@ -907,7 +858,7 @@ impl<'a> Reader<'a> {
                 declaration: *declaration,
                 member: *member,
             },
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 let locals = self.locals.ok_or(Unread)?;
                 let (_, value) = locals.iter().find(|(id, _)| id == local).ok_or(Unread)?;
                 return self.read(value, next, generics);
@@ -1138,6 +1089,7 @@ impl<'a> Reader<'a> {
             at: expression.at,
             ty: expression.ty.clone(),
             category: ValueCategory::Value,
+            widened: false,
         })
     }
 
@@ -1507,6 +1459,7 @@ impl<'a> Reader<'a> {
             at: value.at,
             ty: value.ty.clone(),
             category: ValueCategory::Value,
+            widened: false,
         })
     }
 
@@ -1880,8 +1833,7 @@ fn is_builtin_comparison_body(
             let Some((BinaryOperator::Or, left, right)) = expr.kind.binary() else {
                 return false;
             };
-            let is_outcome =
-                |target: &Expr| matches!(target.kind, ExprKind::Local(id) if id == *outcome);
+            let is_outcome = |target: &Expr| matches!(target.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == *outcome);
             let first = cmp_outcome_member_check(program, core, left, is_outcome);
             let second = cmp_outcome_member_check(program, core, right, is_outcome);
             let expected_order = if op == BinaryOperator::LessEqual {
@@ -2111,8 +2063,8 @@ fn is_cmp_outcome_of_compare(
     };
     first.parameter == Some(inner_lhs)
         && second.parameter == Some(inner_rhs)
-        && matches!(first.value.kind, ExprKind::Local(id) if id == lhs)
-        && matches!(second.value.kind, ExprKind::Local(id) if id == rhs)
+        && matches!(first.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == lhs)
+        && matches!(second.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == rhs)
 }
 
 /// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
@@ -2155,7 +2107,7 @@ fn is_forwarded_comparison_call(
         let Some(slot) = argument.parameter else {
             return false;
         };
-        let ExprKind::Local(local) = argument.value.kind else {
+        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = argument.value.kind else {
             return false;
         };
         if slot == inner_lhs {
@@ -2341,7 +2293,7 @@ pub(crate) fn demands(
             }
             let mut read_compile_time_value = |value: &Expr, demand: Demand| {
                 if crate::values::fixed_expression(value, &|read| {
-                    matches!(read.kind, ExprKind::Local(_))
+                    matches!(read.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
                         && program
                             .local_binding(owner, read.at)
                             .is_some_and(|at| slots.contains_key(at))
@@ -2400,7 +2352,7 @@ pub(crate) fn demands(
                     let Some(Detail::Callable(parameters)) = candidate.details.get(member) else {
                         continue;
                     };
-                    // TIME-8: a call an instance resolves reaches each
+                    // TIME-12: a call an instance resolves reaches each
                     // candidate it can select, so a cycle closed through
                     // the operator is a cycle.
                     if uses_store && (borrows_store(parameters) || is_graph((unit, member))) {
@@ -2589,7 +2541,7 @@ pub(crate) fn demands(
     // A recursive helper can calculate the actual key before using it.
     // A separate compile-time check can still need the initial input:
     // an instance made for it is given no key a cycle changes, at an
-    // operation or in the argument that hands it to a helper (TIME-8).
+    // operation or in the argument that hands it to a helper (TIME-12).
     //
     // A helper outside the cycle given such a key is the run's on that
     // route too: follow the argument supply edges back from the cycle's
@@ -2660,7 +2612,9 @@ impl Program {
                 .iter()
                 .filter_map(|argument| {
                     match argument.value.kind {
-                        ExprKind::Local(local) => Some((argument.parameter, local)),
+                        ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                            Some((argument.parameter, local))
+                        }
                         _ => None,
                     }
                 })
@@ -2758,7 +2712,7 @@ impl Program {
 
 /// Retain only the entry's alias partition, never its string values. Each
 /// unproved input is a separate external port. Stable reads and primitive
-/// expressions can name one value before the first edge of a cycle (TIME-8).
+/// expressions can name one value before the first edge of a cycle (TIME-12).
 fn store_entry_arguments(
     program: &Program,
     signature: &Signature,
@@ -2835,15 +2789,18 @@ fn same_store_entry(
     // Compare source-known strings independently of their spelling and order.
     // A named constant is no more fixed than its inlined primitive expression.
     if first.ty == Type::Scalar(Scalar::Str)
-        && !matches!(first.kind, ExprKind::Local(_))
-        && !matches!(second.kind, ExprKind::Local(_))
+        && !matches!(first.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
+        && !matches!(second.kind, ExprKind::Local(_) | ExprKind::Narrowed(_))
         && let Some(equal) = same_known_store_entry(program, first, second, depth, remaining)
     {
         return equal;
     }
     let mut same = |a: &Expr, b: &Expr| same_store_entry(program, a, b, depth - 1, remaining);
     match (&first.kind, &second.kind) {
-        (ExprKind::Local(a), ExprKind::Local(b)) => a == b,
+        (
+            ExprKind::Local(a) | ExprKind::Narrowed(a),
+            ExprKind::Local(b) | ExprKind::Narrowed(b),
+        ) => a == b,
         (ExprKind::Literal(a), ExprKind::Literal(b))
             if !matches!(a, Value::Type(_) | Value::Str(_)) =>
         {
@@ -2947,7 +2904,7 @@ fn same_store_entry(
 }
 
 /// Compare both source-known entries with the same bounded reader (UNIT-13,
-/// TIME-8), without evaluating helpers. Unread values retain structural proof.
+/// TIME-12), without evaluating helpers. Unread values retain structural proof.
 fn same_known_store_entry(
     program: &Program,
     first: &Expr,
@@ -3000,7 +2957,7 @@ fn store_entry_root<'a>(
     None
 }
 
-/// TIME-8 follows the calls an instance makes, not all candidates of the
+/// TIME-12 follows the calls an instance makes, not all candidates of the
 /// operator it names. Keys stay symbolic here: this graph specializes types
 /// and forwarding shapes, never the values a recursive key can reach.
 fn resolved_store_changes(
@@ -3408,7 +3365,9 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
                         .then(|| sources[*slot].clone())
                 });
                 let source = earlier.unwrap_or_else(|| match &argument.kind {
-                    ExprKind::Local(local) => StoreSource::Parameter(*local),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                        StoreSource::Parameter(*local)
+                    }
                     ExprKind::Literal(Value::Str(text)) => StoreSource::Literal(text.clone()),
                     _ if same_store_entry(
                         program,
@@ -3432,7 +3391,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
             // Equal expressions on an entry edge can alias, but an expression
             // evaluated anew inside the cycle is still not plain forwarding.
             let forwarded = argument_for(slot).and_then(|argument| match argument.kind {
-                ExprKind::Local(local)
+                ExprKind::Local(local) | ExprKind::Narrowed(local)
                     if signature
                         .parameters
                         .get(local)
@@ -3484,7 +3443,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
         true
     }
 
-    /// Recursive components of this call graph (TIME-8).
+    /// Recursive components of this call graph (TIME-12).
     fn components(&self) -> Vec<HashSet<N>> {
         let mut graph = DiGraph::<N, ()>::new();
         let mut nodes = HashMap::new();
@@ -3507,7 +3466,7 @@ impl<N: Copy + Eq + Hash> StoreCalls<N> {
     }
 
     /// The slots of each cycle whose key can differ between its calls
-    /// (TIME-8): one the cycle's calls compute or give anew, one that
+    /// (TIME-12): one the cycle's calls compute or give anew, one that
     /// receives another parameter on the way round, and what such a slot
     /// is handed on to in the cycle. `observed` holds the slots a store
     /// operation's key reads.
@@ -3589,7 +3548,7 @@ fn follow_slots<S: Copy + Eq + Hash>(slots: &mut HashSet<S>, edges: &HashMap<S, 
 }
 
 /// Trace the inputs of a key back round a cycle, through the slots that
-/// hand it on unchanged (TIME-8: "where it is another `const` parameter,
+/// hand it on unchanged (TIME-12: "where it is another `const` parameter,
 /// as two exchanged on the way round are"). The key is exchanged where
 /// the trace reaches two non-aliased slots of one function, that of the
 /// key or any other on the way round, and where it reaches a slot of a function that
@@ -3671,7 +3630,7 @@ fn slots_read(
     value.walk(&mut |value| {
         if matches!(
             value.kind,
-            ExprKind::Local(_) | ExprKind::DeferredPresent(_)
+            ExprKind::Local(_) | ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_)
         ) && let Some(location) = program.local_binding(owner, value.at)
             && let Some(slot) = slots.get(location)
         {
@@ -3706,6 +3665,7 @@ mod tests {
             at: program.modules[0].declarations[declaration].at,
             ty: Type::Scalar(Scalar::Str),
             category: ValueCategory::Value,
+            widened: false,
         };
         let read = |budget| {
             let mut reader = Reader::new(&program);
@@ -3798,6 +3758,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            widened: false,
         };
         let dictionary_type = Type::Dict {
             key: Box::new(Type::Scalar(Scalar::I64)),
@@ -3813,6 +3774,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: dictionary_type.clone(),
             category: ValueCategory::Value,
+            widened: false,
         };
         let key_of = |value: &Expr| {
             let mut output = String::new();
@@ -3831,6 +3793,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             at,
             ty: Type::Scalar(Scalar::Str),
             category: ValueCategory::Value,
+            widened: false,
         };
         let outer = Expr {
             kind: ExprKind::Pairs(vec![(overwritten, pattern)]),
@@ -3840,6 +3803,7 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
                 value: Box::new(Type::Scalar(Scalar::Str)),
             },
             category: ValueCategory::Value,
+            widened: false,
         };
         let found = Reader::new(&program)
             .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
@@ -4010,6 +3974,7 @@ const OK: bool = 1.0 == 1
                         at: program.modules[user_module].declarations[0].at,
                         ty: Type::Scalar(Scalar::I64),
                         category: ValueCategory::Value,
+                        widened: false,
                     },
                 }],
                 form: Form::Named,
@@ -4020,6 +3985,7 @@ const OK: bool = 1.0 == 1
             at: program.modules[user_module].declarations[0].at,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            widened: false,
         };
         assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
     }

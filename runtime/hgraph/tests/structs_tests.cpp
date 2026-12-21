@@ -150,6 +150,74 @@ struct Lists {
     friend bool operator==(const Lists&, const Lists&) = default;
 };
 
+/// `struct WindowBox { price: rolling_window<i64, 3> }`.
+struct WindowBox {
+    hglrt::list<i64> price;
+
+    friend bool operator==(const WindowBox&, const WindowBox&) = default;
+};
+
+namespace d_ {
+/// `delta<WindowBox>`: a window field's HGL delta is its arrival `i64`.
+struct WindowBox {
+    std::optional<i64> price{};
+
+    friend bool operator==(const WindowBox&, const WindowBox&) = default;
+};
+} // namespace d_
+
+/// `struct WindowAndList { items: list<i64>, price: rolling_window<i64, 3> }`.
+struct WindowAndList {
+    hglrt::list<i64> items;
+    hglrt::list<i64> price;
+
+    friend bool operator==(const WindowAndList&, const WindowAndList&) = default;
+};
+
+namespace d_ {
+/// `delta<WindowAndList>`: position changes for `items`, arrival for `price`.
+struct WindowAndList {
+    std::optional<hglrt::list_delta<hglrt::list<i64>>> items{};
+    std::optional<i64> price{};
+
+    friend bool operator==(const WindowAndList&, const WindowAndList&) = default;
+};
+} // namespace d_
+
+/// `struct NestedWindow { inner: WindowAndList }`.
+struct NestedWindow {
+    WindowAndList inner;
+
+    friend bool operator==(const NestedWindow&, const NestedWindow&) = default;
+};
+
+namespace d_ {
+/// `delta<NestedWindow>`.
+struct NestedWindow {
+    std::optional<d_::WindowAndList> inner{};
+
+    friend bool operator==(const NestedWindow&, const NestedWindow&) = default;
+};
+} // namespace d_
+
+/// `struct WindowDictAndList { windows: dict<i64, rolling_window<i64, 3>>, items: list<i64> }`.
+struct WindowDictAndList {
+    hglrt::dict<i64, hglrt::list<i64>> windows;
+    hglrt::list<i64> items;
+
+    friend bool operator==(const WindowDictAndList&, const WindowDictAndList&) = default;
+};
+
+namespace d_ {
+/// `delta<WindowDictAndList>`.
+struct WindowDictAndList {
+    std::optional<hglrt::dict_delta<i64, hglrt::list<i64>, i64>> windows{};
+    std::optional<hglrt::list_delta<hglrt::list<i64>>> items{};
+
+    friend bool operator==(const WindowDictAndList&, const WindowDictAndList&) = default;
+};
+} // namespace d_
+
 } // namespace hglrt_structs_test
 
 namespace t = hglrt_structs_test;
@@ -299,6 +367,81 @@ struct hgraph::native_bundle<t::Lists> {
         Field<"quotes", hglrt::list_value<native_bundle<t::Quote>::schema, 2>>,
         Field<"empty", hglrt::list_value<Int, 0>>>;
     static constexpr auto members = ::hglrt::fields<t::Lists>::members;
+};
+template <>
+struct hglrt::delta_of<t::WindowBox> {
+    using type = t::d_::WindowBox;
+};
+template <>
+struct hglrt::fields<t::WindowBox> {
+    static constexpr auto members = std::tuple{&t::WindowBox::price};
+};
+template <>
+struct hglrt::fields<t::d_::WindowBox> {
+    static constexpr auto members = std::tuple{&t::d_::WindowBox::price};
+};
+template <>
+struct hgraph::native_bundle<t::WindowBox> {
+    using schema = NominalBundle<"test.structs", "WindowBox", false, BundleParents<>, BundleArguments<>,
+                                 Field<"price", hglrt::list_value<Int, 3>>>;
+    static constexpr auto members = ::hglrt::fields<t::WindowBox>::members;
+};
+template <>
+struct hglrt::delta_of<t::WindowAndList> {
+    using type = t::d_::WindowAndList;
+};
+template <>
+struct hglrt::fields<t::WindowAndList> {
+    static constexpr auto members = std::tuple{&t::WindowAndList::items, &t::WindowAndList::price};
+};
+template <>
+struct hglrt::fields<t::d_::WindowAndList> {
+    static constexpr auto members = std::tuple{&t::d_::WindowAndList::items, &t::d_::WindowAndList::price};
+};
+template <>
+struct hgraph::native_bundle<t::WindowAndList> {
+    using schema =
+        NominalBundle<"test.structs", "WindowAndList", false, BundleParents<>, BundleArguments<>,
+                      Field<"items", hglrt::list_value<Int>>, Field<"price", hglrt::list_value<Int, 3>>>;
+    static constexpr auto members = ::hglrt::fields<t::WindowAndList>::members;
+};
+template <>
+struct hglrt::delta_of<t::NestedWindow> {
+    using type = t::d_::NestedWindow;
+};
+template <>
+struct hglrt::fields<t::NestedWindow> {
+    static constexpr auto members = std::tuple{&t::NestedWindow::inner};
+};
+template <>
+struct hglrt::fields<t::d_::NestedWindow> {
+    static constexpr auto members = std::tuple{&t::d_::NestedWindow::inner};
+};
+template <>
+struct hgraph::native_bundle<t::NestedWindow> {
+    using schema = NominalBundle<"test.structs", "NestedWindow", false, BundleParents<>, BundleArguments<>,
+                                 Field<"inner", native_bundle<t::WindowAndList>::schema>>;
+    static constexpr auto members = ::hglrt::fields<t::NestedWindow>::members;
+};
+template <>
+struct hglrt::delta_of<t::WindowDictAndList> {
+    using type = t::d_::WindowDictAndList;
+};
+template <>
+struct hglrt::fields<t::WindowDictAndList> {
+    static constexpr auto members = std::tuple{&t::WindowDictAndList::windows, &t::WindowDictAndList::items};
+};
+template <>
+struct hglrt::fields<t::d_::WindowDictAndList> {
+    static constexpr auto members =
+        std::tuple{&t::d_::WindowDictAndList::windows, &t::d_::WindowDictAndList::items};
+};
+template <>
+struct hgraph::native_bundle<t::WindowDictAndList> {
+    using schema = NominalBundle<"test.structs", "WindowDictAndList", false, BundleParents<>,
+                                 BundleArguments<>, Field<"windows", Map<Int, hglrt::list_value<Int, 3>>>,
+                                 Field<"items", hglrt::list_value<Int>>>;
+    static constexpr auto members = ::hglrt::fields<t::WindowDictAndList>::members;
 };
 
 namespace {
@@ -1122,6 +1265,68 @@ void publish_bad_tuple_at_hgl_source(const ListedTupleOutput& out) {
     const hglrt::delta_t<ListedTuple> delta{Delta{.updated = {{2, 8}}, .size_modified = 1}};
 #line 24 "demo/list_publications.hgl"
     hglrt::publish_as_form(out, delta, std::source_location::current());
+}
+
+TEST_CASE("a struct with a window field replays arrivals and preserves sibling list deltas (TST-5, TST-9, "
+          "TYPE-11, TYPE-16)") {
+    using hglrt::testing::Cell;
+    using hglrt::testing::Recorded;
+    using hglrt::testing::Timed;
+    using hglrt::testing::Whole;
+    using ListDelta = hglrt::list_delta<hglrt::list<i64>>;
+    using DictWinDelta = hglrt::dict_delta<i64, hglrt::list<i64>, i64>;
+
+    const Dense<t::WindowBox> dense_box{Cell<t::WindowBox>{t::d_::WindowBox{1}},
+                                        Cell<t::WindowBox>{t::d_::WindowBox{2}}};
+    const Recorded<t::d_::WindowBox> expected_box{{start, t::d_::WindowBox{1}},
+                                                  {start + 1us, t::d_::WindowBox{2}}};
+    CHECK(hglrt::testing::replay_items(dense_box, start) == expected_box);
+    CHECK(hglrt::testing::publications(dense_box) == expected_box);
+
+    const Timed<t::WindowBox> timed_box{
+        {{0s, Cell<t::WindowBox>{t::d_::WindowBox{1}}}, {2us, Cell<t::WindowBox>{t::d_::WindowBox{2}}}}};
+    CHECK(hglrt::testing::replay_items(timed_box, start) ==
+          Recorded<t::d_::WindowBox>{{start, t::d_::WindowBox{1}}, {start + 2us, t::d_::WindowBox{2}}});
+
+    const t::d_::WindowAndList step0{ListDelta{.updated = {{0, 10}}, .size_modified = 1}, 1};
+    const t::d_::WindowAndList step1{ListDelta{.updated = {{1, 20}}, .size_modified = 2}, 2};
+    const t::d_::WindowAndList step2{ListDelta{.removed = {1}, .size_modified = 1}, std::nullopt};
+    const t::d_::WindowAndList step3{std::nullopt, 3};
+    const Dense<t::WindowAndList> dense_both{Cell<t::WindowAndList>{step0}, Cell<t::WindowAndList>{step1},
+                                             Cell<t::WindowAndList>{step2}, Cell<t::WindowAndList>{step3}};
+    const Recorded<t::d_::WindowAndList> expected_both{
+        {start, step0}, {start + 1us, step1}, {start + 2us, step2}, {start + 3us, step3}};
+    CHECK(hglrt::testing::replay_items(dense_both, start) == expected_both);
+    CHECK(hglrt::testing::publications(dense_both) == expected_both);
+
+    const Timed<t::WindowAndList> timed_both{
+        {{0s, Cell<t::WindowAndList>{step0}}, {2us, Cell<t::WindowAndList>{step3}}}};
+    CHECK(hglrt::testing::replay_items(timed_both, start) ==
+          Recorded<t::d_::WindowAndList>{{start, step0}, {start + 2us, step3}});
+
+    const Dense<t::NestedWindow> nested{Cell<t::NestedWindow>{t::d_::NestedWindow{step0}},
+                                        Cell<t::NestedWindow>{t::d_::NestedWindow{step2}}};
+    CHECK(hglrt::testing::replay_items(nested, start) ==
+          Recorded<t::d_::NestedWindow>{{start, t::d_::NestedWindow{step0}},
+                                        {start + 1us, t::d_::NestedWindow{step2}}});
+
+    const t::d_::WindowDictAndList dict_step{DictWinDelta{{{1, 7}}, {}},
+                                             ListDelta{.updated = {{0, 10}}, .size_modified = 1}};
+    const Dense<t::WindowDictAndList> dict_and_list{Cell<t::WindowDictAndList>{dict_step}};
+    CHECK(hglrt::testing::replay_items(dict_and_list, start) ==
+          Recorded<t::d_::WindowDictAndList>{{start, dict_step}});
+
+    // A whole cell cannot derive a single arrival from a window's held samples.
+    CHECK(hglrt_test::code_raised([&] {
+              (void)hglrt::testing::replay_items(
+                  Dense<t::WindowBox>{Cell<t::WindowBox>{Whole<t::WindowBox>{t::WindowBox{{1, 2}}}}}, start);
+          }) == "(no code)");
+    CHECK(hglrt_test::code_raised([&] {
+              (void)hglrt::testing::replay_items(
+                  Dense<t::WindowAndList>{
+                      Cell<t::WindowAndList>{Whole<t::WindowAndList>{t::WindowAndList{{10}, {1, 2}}}}},
+                  start);
+          }) == "(no code)");
 }
 
 } // namespace

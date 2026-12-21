@@ -239,38 +239,9 @@ impl Emitter<'_> {
         is_struct
     }
 
-    /// An eval or application run can hold defaults as well as written inputs.
-    pub(super) fn temporal_call_held(
-        &mut self,
-        scope: &mut Scope,
-        value: &Expr,
-        given: &[(usize, String)],
-        defaults: &[(usize, String)],
-        result: Option<&Type>,
-    ) -> String {
-        let held = HeldInputs {
-            given,
-            defaults,
-            sink: result.is_none(),
-        };
-        let run = self.at_site(scope, |site| {
-            wire::held_call(
-                site,
-                value,
-                wire::Held {
-                    given: &held.given.iter().map(|&(pos, _)| pos).collect::<Vec<_>>(),
-                    defaults: &held
-                        .defaults
-                        .iter()
-                        .map(|&(pos, _)| pos)
-                        .collect::<Vec<_>>(),
-                    raw: &[],
-                },
-            )
-        });
-        self.print_run(scope, run, held)
-    }
-
+    /// The C++ of `run`, a run lowering gives (`hgl_lower::wire`), over
+    /// the inputs `held` names: an eval's or an application's call, or
+    /// another held call. A refusal is reported, and gives `0`.
     pub(super) fn print_run(
         &mut self,
         scope: &mut Scope,

@@ -191,6 +191,9 @@ impl Emitter<'_> {
         let Type::List { element, size } = &value.ty else {
             return self.missing_reason(value.at, &reasons::VALUE_LIST_COMPREHENSION);
         };
+        if !self.check_any_conversion(element, entry) {
+            return "0".to_string();
+        }
         let Some(result) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };
@@ -418,18 +421,17 @@ impl Emitter<'_> {
         let ExprKind::Index { base, index } = &child.kind else {
             return None;
         };
-        let parent = match &base.kind {
-            // TYPE-11: a window's value is read as an ordinary `list<V>`
-            // it holds, no list whose children are endpoints: an index of
-            // it reads that ordinary list (`windows`, `expressions`), and
-            // is no child of an input of this family's form.
-            ExprKind::Local(local)
-                if self.role(*local) == Role::Input
-                    && !matches!(scope.body.locals[*local].ty, Type::RollingWindow { .. }) =>
-            {
-                self.view(&scope.body.locals, *local)?
-            }
-            ExprKind::Index { .. } => self.child_endpoint(scope, base)?,
+        // TYPE-11: a window's value is read as an ordinary `list<V>` it
+        // holds, no list whose children are endpoints: an index of it
+        // reads that ordinary list (`windows`, `expressions`), and is no
+        // child of an input of this family's form.
+        let input = base.local_read().filter(|local| {
+            self.role(*local) == Role::Input
+                && !matches!(scope.body.locals[*local].ty, Type::RollingWindow { .. })
+        });
+        let parent = match (&base.kind, input) {
+            (_, Some(local)) => self.view(&scope.body.locals, local)?,
+            (ExprKind::Index { .. }, None) => self.child_endpoint(scope, base)?,
             _ => return None,
         };
         let namespace = runtime::NAMESPACE;
@@ -446,7 +448,7 @@ impl Emitter<'_> {
                 let index = self.expression(scope, index);
                 // An input's view, which hgraph does not copy, is named by
                 // reference; a child of one is the value the library made.
-                let kept = if matches!(base.kind, ExprKind::Local(_)) {
+                let kept = if base.local_read().is_some() {
                     "const auto&"
                 } else {
                     "const auto"

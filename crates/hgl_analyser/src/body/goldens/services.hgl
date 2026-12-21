@@ -1,0 +1,17 @@
+module demo.services
+
+export feed ticks() -> i64
+channel wire(send: i64) -> i64
+
+export adaptor fix{depth: i64 = 1} serves ticks, latest<i64> {
+    ticks = wire(map(latest{path: "b"}, latest.keys))
+}
+
+export native adaptor socket{host: str} serves wire
+
+const fn one() -> i64 => 1
+
+test stubbed {
+    bind{max_pending: 8} fix{depth: 2} at "b"
+    assert one() == 1
+}

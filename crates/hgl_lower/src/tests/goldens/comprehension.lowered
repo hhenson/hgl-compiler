@@ -1,0 +1,657 @@
+=== fixture comprehension/m.hgl
+=== instances 7
+--- core instance 0 `join` @4:127212..127216 line 3459
+  suffix:
+    "arguments_1_0__list_str_"
+  key:
+    InstanceKey {
+      declaration: (0, 75),
+      generics: [],
+      packs: [],
+      functions: [],
+      pack_entries: Some([(1, Position(0), Whole("list<str>"))]),
+      constants: [],
+      answers: [],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "separator",
+          at: @4:127217..127226,
+          configuration: true,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Str),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: true,
+        },
+        Parameter {
+          name: "pack_1_0",
+          at: @4:127239..127245,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: List { element: Scalar(Str), size: None },
+          pack: None,
+          pack_bounds: (1, Some(1)),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Str)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 1 `on_or_after` @1:8909..8920 line 269
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 82),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:8924..8927,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:8935..8943,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 2 `on_or_before` @1:9176..9188 line 279
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 83),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:9192..9195,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:9203..9211,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 3 `business_days_on` @1:10042..10058 line 300
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 86),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10062..10065,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10073..10078,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10085..10093,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 4 `business_days_back` @1:10482..10500 line 313
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 87),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10504..10507,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @1:10515..10520,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10527..10535,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `moved_on` @1:10835..10843 line 325
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 88),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:10847..10850,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:10858..10860,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:10869..10877,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 6 `moved_back` @1:11200..11210 line 336
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: (0, 89),
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: (0, 77), declaration: (0, 81), generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @1:11214..11217,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "by",
+          at: @1:11225..11227,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Tenor),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @1:11236..11244,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", module: 0, declaration: 80, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+=== readers
+=== runs 0
+=== places
+--- m graph `pair` @0:157..161 line 5
+  statement 0
+    steps
+      return: list<i64, 2> = made list<i64, 2> entries [x#0, x#0] @0:189..195
+--- m graph `copy` @0:199..203 line 6
+  statement 0
+    steps
+      return: i64 = alias x#0 @0:222..223
+--- m graph `first` @0:227..232 line 7
+  statement 0
+    steps
+      return: i64 = child xs#0: list<i64, 2> by at [0] @0:261..266
+          [0] index:
+            Expr {
+              kind: Literal(Int(0)),
+              ty: Scalar(I64),
+              at: @0:264..265,
+              category: Value,
+              widened: false,
+            }
+--- m graph `nested` @0:270..276 line 8
+  statement 0
+    steps
+      %0: list<i64, 2> = call m.pair [0] (p0@0 x#0) @0:330..337
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 0,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+            }
+      %1: list<i64, 2> = each children %0 count 2 names [item#2] entry %1 count 2 @0:317..418
+        pass
+          hir [0]
+              [0] statement:
+                Declare {
+                  local: 3,
+                  value: Some(
+                    Expr {
+                      kind: Call {
+                        callee: Function {
+                          module: 1,
+                          declaration: 1,
+                          generics: [],
+                          type_packs: [],
+                          requirements: [],
+                          defer_pack_members: false,
+                          contextual: [],
+                          test_candidates: None,
+                        },
+                        arguments: [
+                          Argument {
+                            parameter: Some(0),
+                            pack: None,
+                            value: Expr {
+                              kind: Local(2),
+                              ty: Scalar(I64),
+                              at: @0:366..370,
+                              category: Connection,
+                              widened: false,
+                            },
+                          },
+                        ],
+                        form: Named,
+                        text: None,
+                        braced: [],
+                        lifted: false,
+                      },
+                      ty: Scalar(I64),
+                      at: @0:361..371,
+                      category: Connection,
+                      widened: false,
+                    },
+                  ),
+                }
+          %1: i64 = selection if [0] inputs [item#2, saved#3] configured [] stores [] @0:380..411
+              [0] key:
+                Expr { kind: Local(1), ty: Scalar(Bool), at: @0:383..387, category: Connection, widened: false }
+            branch true declares [] sources [[0]]
+                [0] source:
+                  Expr { kind: Local(3), ty: Scalar(I64), at: @0:390..395, category: Connection, widened: false }
+              body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
+            branch false declares [] sources [[0]]
+                [0] source:
+                  Expr { kind: Local(2), ty: Scalar(I64), at: @0:405..409, category: Connection, widened: false }
+              body inputs [item#2, saved#3] configured [] stores [] built gives [%1: i64]
+      return: i64 = call m.first [0] (p0@0 %1) sequenced @0:311..419
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 2,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+            }
+--- m graph `constants` @0:502..511 line 15
+  statement 0
+    steps
+      %0: list<i64, 2> = each children xs#0 count 2 names [item#1] entry %0 count 2 @0:549..568
+        pass
+          %0: i64 = constant value [0]: i64 @0:566..567
+              [0] value:
+                Expr {
+                  kind: Literal(Int(7)),
+                  ty: Scalar(I64),
+                  at: @0:566..567,
+                  category: Value,
+                  widened: false,
+                }
+      return: list<i64, 2> = alias %0 @0:549..568
+--- m graph `configured` @0:572..582 line 16
+  statement 0
+    steps
+      %0: list<i64, 2> = each range [0]..<[1] names [i#1] entry %0 count 2 @0:610..633
+          [0] lower:
+            Expr {
+              kind: Literal(Int(0)),
+              ty: Scalar(I64),
+              at: @0:620..621,
+              category: Value,
+              widened: false,
+            }
+          [1] upper:
+            Expr {
+              kind: Literal(Int(2)),
+              ty: Scalar(I64),
+              at: @0:624..625,
+              category: Value,
+              widened: false,
+            }
+        pass
+          %0: i64 = lifted core.add_ [0] (p0@0 x#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:627..632
+              [0] callee:
+                Candidate {
+                  operator: (0, 22),
+                  operator_generics: [],
+                  operator_type_packs: [],
+                  module: 0,
+                  declaration: 217,
+                  generics: [],
+                  type_packs: [],
+                  requirements: [],
+                  test_candidates: None,
+                }
+              [1] value:
+                Expr { kind: Local(1), ty: Scalar(I64), at: @0:631..632, category: Value, widened: false }
+              [2] body:
+                Body {
+                  locals: [
+                    Local { name: "lhs", at: @0:627..628, kind: Parameter, ty: Scalar(I64), category: Value },
+                    Local { name: "rhs", at: @0:631..632, kind: Parameter, ty: Scalar(I64), category: Value },
+                  ],
+                  statements: [
+                    Return {
+                      value: Some(
+                        Expr {
+                          kind: Call {
+                            callee: Candidate {
+                              operator: (0, 22),
+                              operator_generics: [],
+                              operator_type_packs: [],
+                              module: 0,
+                              declaration: 217,
+                              generics: [],
+                              type_packs: [],
+                              requirements: [],
+                              test_candidates: None,
+                            },
+                            arguments: [
+                              Argument {
+                                parameter: Some(0),
+                                pack: None,
+                                value: Expr {
+                                  kind: Local(0),
+                                  ty: Scalar(I64),
+                                  at: @0:627..628,
+                                  category: Value,
+                                  widened: false,
+                                },
+                              },
+                              Argument {
+                                parameter: Some(1),
+                                pack: None,
+                                value: Expr {
+                                  kind: Local(1),
+                                  ty: Scalar(I64),
+                                  at: @0:631..632,
+                                  category: Value,
+                                  widened: false,
+                                },
+                              },
+                            ],
+                            form: Binary(Add),
+                            text: None,
+                            braced: [],
+                            lifted: false,
+                          },
+                          ty: Scalar(I64),
+                          at: @0:627..632,
+                          category: Value,
+                          widened: false,
+                        },
+                      ),
+                      at: @0:627..632,
+                    },
+                  ],
+                }
+      return: list<i64, 2> = alias %0 @0:610..633
+--- m graph `empty` @0:706..711 line 19
+  statement 0
+    steps
+      return: list<i64, 0> = alias xs#0 @0:749..751
+--- m graph `none` @0:755..759 line 20
+  statement 0
+    steps
+      %0: list<i64, 0> = call m.empty [0] (p0@0 xs#0) @0:810..819
+          [0] callee:
+            Function {
+              module: 1,
+              declaration: 6,
+              generics: [],
+              type_packs: [],
+              requirements: [],
+              defer_pack_members: false,
+              contextual: [],
+              test_candidates: None,
+            }
+      %1: list<i64, 0> = each children %0 count 0 names [item#1] entry %0 count 0 @0:797..832
+        pass
+          %0: i64 = call m.copy [0] (p0@0 item#1) @0:821..831
+              [0] callee:
+                Function {
+                  module: 1,
+                  declaration: 1,
+                  generics: [],
+                  type_packs: [],
+                  requirements: [],
+                  defer_pack_members: false,
+                  contextual: [],
+                  test_candidates: None,
+                }
+      return: list<i64, 0> = alias %1 @0:797..832

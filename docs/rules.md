@@ -18,6 +18,12 @@ documents: every rule has an entry, no entry names an unknown rule, and a
 conformance claim. A proposed rule is listed like an agreed one; the
 specification says which is which.
 
+The library rules belong to `hgl-project`. The driver implements the
+[project root and compiler checks](architecture/cli.md#project-roots)
+and [release selection for add and update](architecture/cli.md#fetching-libraries)
+of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
+checks (#1936) and `hgl libraries` (#1926).
+
 ## Stages
 
 | Stage | Crates | Its part |
@@ -27,17 +33,29 @@ specification says which is which.
 | formatter | planned | Syntax tree to source text |
 | analyser | `hgl_analyser` | Names, types, phases and constants: every source rejection the parser cannot make |
 | optimiser | `hgl_lower::optimise` | Plans changes that preserve a program's result and evaluation order |
-| transpiler | `hgl_lower`, `hgl_hgraph` | The generated program and the runtime it runs on. A rule here may need a change to the runtime, not to generated code |
+| lowering | `hgl_lower` | What follows from the language's rules alone, for every target: copies, instances, graph wiring and selection, node and type facts, and the forms it does not write |
+| hgraph | `hgl_hgraph`, `runtime/hgraph` | The generated program and its runtime library. A rule here may need a change to the runtime library, not to generated code |
 | runner | `hgl_runner` | `hgl test`: selects cases, matches `# expect-error`, runs eval; the rejection cases of `check`, `doc`, `emit`, `build` and `run` |
 | driver | `hgl_cli`, `hgl_driver`, `hgl_targets`, `hgl_hgraph_driver` | Source roots, target selection, entry and run configuration, and native build and execution |
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
-The chapter entries cover C++ lowering, emission and runtime support.
-They identify the language forms the emitter reports as unsupported.
+A `lowering` entry says what `hgl_lower` decides for a rule, which every
+target takes; an `hgraph` entry says what the hgraph target writes and its
+runtime library does, which another engine implements again. A rule with an
+`hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
+nothing of its own: another engine implements what the `hgraph` entry says,
+beside what the analyser records. A `lowering` entry names lowering's own
+refusals; one marked defensive is met by no program the analyser is known
+to accept. A `partial` entry says what is left, or points to the other stage's
+entry where that one does. OPS-9, OPS-11, MAP-4 and FN-18 have no `hgraph`
+entry: the target writes them, but none of its Rust or C++ cites them
+(#1988).
+`rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
+where `hgl_hgraph` or the C++ of `runtime/hgraph` cites it.
 The control-flow chapter records the separate selection outputs for CTRL-4,
-CTRL-13 and CTRL-14. `hgl_lower::reasons` lists the remaining selection
-and composition-loop lowering refusals. `hgl_hgraph::emit::reasons` lists the target's selection
+CTRL-13 and CTRL-14. `hgl_lower::reasons` lists lowering's refusals: selection,
+composition loops, graph wiring and runs. `hgl_hgraph::emit::reasons` lists the target's selection
 capability refusal and refusals from its value writer and type forms.
 The catalogues record the rule and tracking issue where they apply.
 `catalogues_match_their_refusal_sites` checks the catalogues against the
@@ -226,7 +244,8 @@ the runtime case counts.
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
 | Tests registered by name and run as named, from an entry unit that includes no hgraph header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `testing_tests.cpp` |
 | Traces of scalars, nullables, tuples and lists, written dense and timed, each cell whole or a delta; their comparison with an eval's recording and the values its result held, and where two first differ; what one written out replays to an input and gives a `const fn`, a cell written whole published from what each position of a list or a tuple held, a list of lists among them | TST-4, TST-5, TST-6, TST-7, TST-9, TST-16, CEVAL-2, TYPE-16 | `traces.h`, `testing.h` | `traces_tests.cpp`, `testing_tests.cpp` |
+| A dictionary of windows given to a `const fn` as a trace preserves arrivals and empty changes on expiry | TYPE-11, TYPE-16, TST-16, CEVAL-4 | `traces.h`, `testing.h` | `traces_tests.cpp`, `demo.window_trace.hgl` in `windows_run_on_the_sdk` |
 | A run's bounds, the run in simulation and in real time, its store and its recording; an eval and its failure | CRUN-1, CRUN-2, CRUN-3, CRUN-7, CRUN-8, CEVAL-1, CEVAL-4, CEVAL-5, CEVAL-6, RUN-3 | `testing.h` | `testing_tests.cpp`, `sources_tests.cpp` |
 | A window of a tick count and of a duration, hgraph's `TSW` and `TSWDuration`: a publication to one; `all_valid`; its value read checked, where hgraph reads the values held below the minimum (`hgraph_window_read.cpp`, hgraph alone); its delta, absent at branch entry or an exit alone, in plain, result and nullable reads; `removed_value` where a `result` is taken; values leaving by age, and `last_modified` at an exit | CTRL-2, TYPE-11, END-3, END-9, ERR-14 | `windows.h` | `window_tests.cpp`, `hgraph_window_read.cpp` |
 | Whether an input holds what a lifted call reads, as a node's `expect` line reads it: valid, all valid where a struct, a tuple, a fixed list or a window, and no child however deep valid and not all valid; a position of an unsized list that holds no value read as TIME-1's table has it, NaN for an `f64`, null for a `T?`, and a failed read, `value.unset_read`, for any other | FN-11, FN-12, FN-20, LIFT-11 | `admitted.h` | `hgl_cli`'s `hgraph/expect_guards.rs` |
-| An application's run: its store set before its graph is built, its output as text; its host, from an entry unit that includes no hgraph header, writing what became of the run, and stopping a run in real time asked down standard input or by an interrupt, as at its end; a simulation asked to stop, and a second interrupt, ending at once | UNIT-14, RUN-1, RUN-3, RUN-4, CRUN-1, CRUN-6, CRUN-7, CRUN-8 | `application.h`, `application_host.h` | `application_tests.cpp` |
+| An application's run: its store set before its graph is built, its output as text; its host, from an entry unit that includes no hgraph header, writing what became of the run, and stopping a run in real time asked down standard input or by an interrupt, as at its end; a simulation asked to stop, and a second interrupt, ending at once | UNIT-14, RUN-1, RUN-3, RUN-4, CRUN-1, CRUN-2, CRUN-6, CRUN-7, CRUN-8 | `application.h`, `application_host.h` | `application_tests.cpp` |

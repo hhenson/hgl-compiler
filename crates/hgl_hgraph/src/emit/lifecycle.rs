@@ -11,7 +11,10 @@
 //! | `inject run_config{length: 3s}` in an application or an integration test (RUN-6) | `const ::hglrt::RunConfig run_config{::hglrt::RunConfig::Fields{.length = 3s}};`: the configuration as supplied. An application's braces are what `hgl run` has written what starts it gives over (`hgl_cli`); `hgl test` supplies nothing, and the defaults stand |
 //! | `run_config.start`, a property (core's CAP-7) | `(run_config).start()`, as any capability's (`endpoints`) |
 
-use hgl_analyser::hir::{ConfigEntry, Expr};
+use hgl_analyser::hir::ConfigEntry;
+use hgl_diagnostics::Location;
+use hgl_lower::runs::Bounds;
+use hgl_lower::wire::Operand;
 
 use super::Emitter;
 use super::calls::{changes, may_fail};
@@ -25,31 +28,45 @@ use crate::runtime;
 const FIELDS: [&str; 3] = ["start", "end", "length"];
 
 impl Emitter<'_> {
-    /// The bounds the configuration `config` of an eval gives its run
-    /// (RUN-6; core's CRUN-2: "`start` is inclusive and `end` exclusive
-    /// ... `length` gives the end counted from the start the run has"):
+    /// The bounds `bounds` of an eval's plan give its run (RUN-6; core's
+    /// CRUN-2: "`start` is inclusive and `end` exclusive ... `length`
+    /// gives the end counted from the start the run has"):
     /// `::hglrt::testing::Bounds`, each field the configuration names in
     /// place. RUN-6: "a field the statement does not name is the
-    /// injected configuration's", read from `inherited`, the C++ name of
-    /// the `run_config` an integration test injects, where it has one;
-    /// null otherwise. The entries are evaluated in the order written
-    /// (EXPR-2): where more than one may fail, or one runs statements,
-    /// each is held first, in that order.
+    /// injected configuration's", read from the `run_config` an
+    /// integration test injects, where the plan names one; null
+    /// otherwise. The entries are written in the order written (EXPR-2),
+    /// each held first where the plan holds them.
+    /// `inherited` is the C++ name of the plan's `run_config`, where it
+    /// names one; `at` is the run's.
     pub(super) fn run_bounds(
         &mut self,
         scope: &mut Scope,
-        config: &[ConfigEntry],
-        inherited: Option<&str>,
+        bounds: &Bounds,
+        inherited: Option<String>,
+        at: Location,
     ) -> String {
-        let Some((steps, fields)) = self.config_fields(scope, config) else {
-            return "{}".to_string();
-        };
+        let mut steps = String::new();
+        let mut fields = Vec::new();
+        for (field, value) in &bounds.given {
+            let Operand::Value { value, .. } = value else {
+                self.missing(at, "this field of a run's configuration");
+                return "{}".to_string();
+            };
+            let mut written = self.expression(scope, value);
+            if bounds.sequenced {
+                let held = names::temporary("bound", self.temporary());
+                steps.push_str(&format!("const auto {held} = {written}; "));
+                written = held;
+            }
+            fields.push((field.name(), written));
+        }
         let given: Vec<String> = FIELDS
             .iter()
             .filter_map(|field| {
                 match fields.iter().find(|(named, _)| named == field) {
                     Some((_, written)) => Some(written.clone()),
-                    None => inherited.map(|local| format!("{local}.{field}()")),
+                    None => inherited.as_ref().map(|local| format!("{local}.{field}()")),
                 }
                 .map(|written| format!(".{field} = {written}"))
             })
@@ -112,27 +129,6 @@ impl Emitter<'_> {
         }
         Some((steps, fields))
     }
-
-    /// The bounds a run of an application is given from its
-    /// `run_config`, the C++ name `local` (RUN-6, core's CRUN-2): each
-    /// field of it.
-    pub(super) fn bounds_of(&self, local: &str) -> String {
-        let given: Vec<String> = FIELDS
-            .iter()
-            .map(|field| format!(".{field} = {local}.{field}()"))
-            .collect();
-        format!("{}{{{}}}", names::testing("Bounds"), given.join(", "))
-    }
-}
-
-/// True where an entry of `config` may fail or runs statements, and so
-/// is held where it is evaluated among other parts (EXPR-2).
-pub(super) fn config_held(config: &[ConfigEntry]) -> (usize, bool) {
-    let values = || config.iter().map(|entry| &entry.value);
-    (
-        values().filter(|value: &&Expr| may_fail(value)).count(),
-        values().any(changes),
-    )
 }
 
 /// `value`, after the statements `steps` that hold its parts, as one

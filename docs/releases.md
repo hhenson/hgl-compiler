@@ -11,7 +11,7 @@ the workspace version and hgraph tag.
 | `linux-x86_64` | x86-64 Ubuntu 26.04 LTS, glibc 2.43 | Ubuntu's GCC 15 |
 
 Building and running HGL programs with the [hgraph target](hgraph-target.md)
-also requires CMake and Ninja. Set `HGL_HGRAPH_SDK` or `HGL_HGRAPH_DEPS`
+also requires CMake and Ninja, and `hgl fetch` requires `git`. Set `HGL_HGRAPH_SDK` or `HGL_HGRAPH_DEPS`
 to override the corresponding bundled prefix. The Linux bundle and
 generated programs use Ubuntu's system glibc and libstdc++. Ubuntu 24.04
 ships GCC 13 and glibc 2.39, and Ubuntu 22.04 ships GCC 11 and glibc 2.35.

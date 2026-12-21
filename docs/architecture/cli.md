@@ -1,5 +1,27 @@
 # CLI
 
+## Project roots
+
+With no roots, `check`, `test`, `build`, `run`, `doc` and `emit` search upward
+for the nearest `hgl.toml`. Giving a file or directory bypasses the search
+and all manifest checks (LIB-12). See the [generic stats example](../../examples/generic-stats/README.md).
+
+- Each manifest supplies its own `source` directories (LIB-6). Only `test`
+  adds the project's `tests` and libraries marked `test` in the lock.
+  A library contributes only its `source`.
+- Before source discovery, the CLI checks `hgl.lock` against both project
+  tables and each path library's dependencies (LIB-10). Projects with no
+  dependencies can omit the lock. A path entry uses the local directory.
+  Other entries use the locked commit in the library cache (LIB-11).
+  A stale or required but missing lock, or a missing tree, calls for
+  `hgl fetch`. Automatic fetching remains open (#1929).
+- A library requiring a later compiler stops the command unless
+  `--ignore-library-compiler` is given (FND-12, LIB-13). Project refusals
+  exit 2 and go to standard error even with `check --json`.
+- When the project omits `std`, an unresolved import of a `std` module
+  gets one hint to run `hgl add std` (LIB-14). JSON reports carry it
+  in the diagnostic's notes.
+
 ## Target commands
 
 The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `build`,
@@ -240,6 +262,98 @@ and passes them along: `hgl` does, and so does the helper the
 analyser's own tests check a program with, so a test's program has
 core as every program does. A test holds the list to the pin: a pin
 that adds a file to core fails it until the list has the file.
+
+## Fetching libraries
+
+Only `hgl add` and `hgl update` choose releases by compiler version
+(LIB-12, LIB-13). Both find the project as `hgl fetch` does, edit
+`hgl.toml`, then fetch under the same project lock.
+
+- `hgl add std` writes a short release entry in `[dependencies]`. Only
+  std has a built-in address (LIB-4, LIB-14).
+- `hgl add --git ADDRESS` writes a git and release entry there. It takes
+  the name from the selected tag's `[library]` table (LIB-7, LIB-16).
+  Adding an existing dependency fails without replacing it.
+- `hgl update` raises release entries in both dependency tables, leaving
+  `path` and `rev` entries alone. `hgl update NAME` limits the change to
+  one library. Neither lowers a minimum.
+
+The commands list release tags with `git ls-remote`, order them numerically
+(LIB-8), then read each tagged `hgl.toml` from newest down. They stop at
+the first library whose `compiler` is absent or at most the installed
+release (FND-12). A missing manifest file or a library with dependencies
+of its own (#1928) fails selection before either file changes. The manifest
+editor uses TOML source ranges to keep comments and order. It refuses
+to replace a symbolic link to a manifest. Fetch resolves the exact text
+checked after the edit, so a change of address cannot inherit a commit
+from the previous address. A later fetch failure leaves the edited
+manifest in place for `hgl fetch` to retry.
+
+`hgl fetch` finds `hgl.toml` from the current directory upward, resolves
+it with `hgl_manifest`, and makes sure the tree of each library that is
+not a `path` entry is in the cache; then it writes `hgl.lock` beside the
+manifest (LIB-10). `hgl_fetch` does the work; the CLI prints.
+
+```text
+$ hgl fetch
+pricing 2026.11.2  in the cache
+std 2026.12.1  fetched  (62f36548)
+wrote hgl.lock
+```
+
+- A release is the tag of that name (LIB-8), found with `git ls-remote`;
+  an annotated tag is peeled to its commit, which is what the lock holds.
+  A `rev` is that commit; a `rev` that is a tag's own id is refused. Only
+  that one commit is fetched, with no history, into a staging repository
+  of the commit's object format (SHA-1 or SHA-256).
+- The cache is `libraries/NAME/COMMIT/` beside the build cache: in the
+  user's cache directory, `hgl/libraries`, or where `HGL_LIBRARY_CACHE`
+  says (LIB-11). A tree has no `.git`. It is written in a `.fetch-`
+  directory beside the trees and renamed into place, and one in place is
+  never changed.
+- Each library's manifest is checked before the lock is written (LIB-7):
+  a `[library]` table with the entry's name, and in this slice no
+  `[dependencies]` (#1928). A release whose tag is at another commit than
+  the lock holds for it is refused, naming both (LIB-10).
+- Where the lock is in step, it is kept as it is: a missing tree is
+  fetched at the commit the lock holds (LIB-11), and with every tree in
+  the cache git is not run. Otherwise the manifests are resolved anew,
+  and the lock is written whole, renamed into place, only when every
+  library passed. A tag that moves between its lookup and its fetch is
+  refused, naming both commits.
+- A fetch first reads with no lock and writes nothing. Where the lock is
+  in step and every tree is in the cache it ends there, so a checkout that
+  cannot be written passes. Otherwise one fetch of a project at a time
+  holds the lock of `.hgl-fetch.lock` beside its manifest, reads the
+  manifests and the lock again, and keeps it until it has written
+  `hgl.lock`, whatever cache it uses; another waits and says so. The file holds
+  nothing and stays: the lock ends with the process. A tree in place is
+  never written again, so two projects share a cache with no lock.
+- A missing tree that a lock in step holds is fetched at its commit, and
+  its line names the release the lock holds.
+- On Windows an address with a colon after one letter is a drive; on other
+  systems it is git's `host:path` form.
+- A library whose `compiler` is later than this compiler is a warning that
+  names both releases; it is still fetched and locked (LIB-13).
+- `--offline` refuses where a tree would be fetched or a tag looked up.
+- An address that is not a URL or git's `host:path` form is a directory,
+  taken from the manifest's directory once, so a lookup and a fetch name
+  one repository and neither reads it as a remote's name. git runs on
+  repositories it is given by path, with the variables that name a
+  repository (`GIT_DIR` and others) cleared. Where git fails, the message
+  names the library, the address and git's last line.
+- A library's name is a directory of the cache, so a name other than ASCII
+  letters, digits and `_` is refused. Whether it is one module-path name
+  (LIB-16) is #1933's check.
+- `std = "RELEASE"` uses std's address, `STD_ADDRESS` (LIB-14). The hidden
+  `--std-address ADDRESS` fetches std from another address, for tests; the
+  lock still holds std's own.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Every library is in the cache and the lock is written or in step |
+| 1 | A manifest, a library's tree or the lock is refused |
+| 2 | No `hgl.toml` was found, git failed, `--offline` would fetch, or a file could not be written |
 
 ## Native application debug launch
 

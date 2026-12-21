@@ -56,11 +56,14 @@ pub fn lifted(
     result: Option<&Type>,
 ) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.lift(value, given, defaults, result, None)?;
-    Ok(Run {
-        steps: builder.steps,
-        result,
-    })
+    let run = builder
+        .lift(value, given, defaults, result, None)
+        .map(|result| Run {
+            steps: builder.steps,
+            result,
+        });
+    crate::check::debug_run(&run, site, given.len() + defaults.len());
+    run
 }
 
 impl Builder<'_, '_> {
@@ -259,6 +262,7 @@ impl Builder<'_, '_> {
                 ty: read,
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             synthetic.push(Argument {
                 parameter: argument.parameter,
@@ -321,6 +325,7 @@ impl Builder<'_, '_> {
                     ty: ty.clone(),
                     at: value.at,
                     category: ValueCategory::Value,
+                    widened: false,
                 },
             });
             locals.push(Local {
@@ -344,6 +349,7 @@ impl Builder<'_, '_> {
             ty: value.ty.clone(),
             at: value.at,
             category: ValueCategory::Value,
+            widened: false,
         };
         let mut publishes = Vec::new();
         let eval = if let Some(form) = publication {
@@ -409,6 +415,7 @@ fn form_on(form: &Expr, operand: Expr) -> Expr {
         ty: form.ty.clone(),
         at: form.at,
         category: ValueCategory::Value,
+        widened: false,
     }
 }
 
@@ -484,7 +491,7 @@ fn reads_guarded_connection(value: &Expr, guarded: &HashSet<LocalId>) -> bool {
 }
 
 fn nullable_connection_local(value: &Expr) -> Option<LocalId> {
-    if let ExprKind::Local(local) = value.kind
+    if let ExprKind::Local(local) | ExprKind::Narrowed(local) = value.kind
         && value.is_connection()
         && matches!(value.ty, Type::Nullable(_))
     {

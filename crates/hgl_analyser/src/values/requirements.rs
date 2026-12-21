@@ -3430,7 +3430,10 @@ pub(super) fn instances_hold(
         .enumerate()
         .flat_map(|(index, module)| {
             (0..module.declarations.len())
-                .filter(|&position| module.selects_per_instance(position))
+                .filter(move |&position| {
+                    module.selects_per_instance(position)
+                        || program.has_contextual_pack((index, position))
+                })
                 .map(move |position| (index, position))
         })
         .chain(passed.keys().copied())
@@ -3558,7 +3561,7 @@ pub(super) fn instances_hold(
         let mut followed: HashMap<(usize, usize), usize> = HashMap::new();
         let mut exhausted = false;
         while let Some((made, parent, making)) = waiting.pop_front() {
-            // TIME-8: source locations shared by other instances do not erase
+            // TIME-12: source locations shared by other instances do not erase
             // the fixed store inputs of this making call. The guard restores
             // the outer context on every exit from this iteration.
             let _store_inputs = program.store_input_scope(made.callee, &made.constants.values);
@@ -3582,8 +3585,11 @@ pub(super) fn instances_hold(
             let unit = &program.modules[made.callee.0];
             let graph = unit.phases.get(made.callee.1) == Some(&Some(Phase::Graph));
             let recheck_tests = test_body(made.callee, made.test_candidates);
-            let recheck_graph =
-                graph && (recheck_tests || !selecting.is_empty() || !made.answers.is_empty());
+            let recheck_graph = graph
+                && (recheck_tests
+                    || !selecting.is_empty()
+                    || !made.answers.is_empty()
+                    || program.has_contextual_pack(made.callee));
             // GEN-7: a required call is of its selected candidate's
             // result in the instance, which its requirement may not say.
             let recheck_results = selecting.iter().any(|call| call.result.is_some())
@@ -3828,23 +3834,13 @@ pub(super) fn instances_hold(
                         "this destination in the generic graph is checked for this instance",
                     ),
                 ] {
-                    let mut elsewhere = Diagnostics::new();
-                    for report in reports.as_slice() {
-                        if diagnostics.as_slice().contains(report) {
-                            continue;
-                        }
-                        if let Some(call) = selected_call_for_connection(selecting, report) {
-                            rejected_calls.record(
-                                program,
-                                &chain,
-                                call,
-                                vec![report.clone()],
-                                diagnostics,
-                            );
-                        } else {
-                            elsewhere.emit(report.clone());
-                        }
-                    }
+                    let elsewhere = rejected_calls.graph_reports(
+                        program,
+                        &chain,
+                        selecting,
+                        reports,
+                        diagnostics,
+                    );
                     super::lifting::report_instance_checks(&elsewhere, &from, diagnostics, message);
                 }
             }
@@ -4092,12 +4088,7 @@ pub(super) fn instances_hold(
                             };
                             typer.fit_selected_result(
                                 call,
-                                Expr {
-                                    kind,
-                                    ty,
-                                    at: call.at,
-                                    category: ValueCategory::Unsettled,
-                                },
+                                Expr::unsettled(kind, ty, call.at),
                                 |ty| placed(substitute_within(ty, &map), &declared),
                             );
                             let reports = typer.results.diagnostics.as_slice()[mark..].to_vec();
@@ -4520,6 +4511,38 @@ struct InstanceCallRejections {
 }
 
 impl InstanceCallRejections {
+    /// GEN-7p: report graph faults that name the making instances and
+    /// leave the other checks at their graph destinations.
+    fn graph_reports(
+        &mut self,
+        program: &Program,
+        chain: &InstanceChain,
+        selecting: &[super::candidates::Selecting],
+        reports: &Diagnostics,
+        diagnostics: &mut Diagnostics,
+    ) -> Diagnostics {
+        let mut elsewhere = Diagnostics::new();
+        for report in reports.as_slice() {
+            if diagnostics.as_slice().contains(report) {
+                continue;
+            }
+            // GEN-7i: a bound that settles in a graph names the same
+            // instances as a bound checked by rereading a value body.
+            if report.code == Code::Catalogued(codes::LIST_INDEX) {
+                emit_instance_report(
+                    report.clone(),
+                    &chain.paths(program, chain.from),
+                    diagnostics,
+                );
+            } else if let Some(call) = selected_call_for_connection(selecting, report) {
+                self.record(program, chain, call, vec![report.clone()], diagnostics);
+            } else {
+                elsewhere.emit(report.clone());
+            }
+        }
+        elsewhere
+    }
+
     fn record(
         &mut self,
         program: &Program,
@@ -5395,7 +5418,7 @@ fn changed_result_source(
     let mut initializers = HashMap::new();
     hir::walk_statement_nodes(&body.statements, &mut |node| match node {
         hir::Node::Expression(Expr {
-            kind: ExprKind::Local(local),
+            kind: ExprKind::Local(local) | ExprKind::Narrowed(local),
             at,
             ..
         }) if matches!(body.locals[*local].kind, LocalKind::Let | LocalKind::Var) => {

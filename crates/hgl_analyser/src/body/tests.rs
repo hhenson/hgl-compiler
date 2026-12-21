@@ -23,7 +23,7 @@ use super::{BodyStore, build, verify};
 use crate::{ParsedFile, codes};
 
 /// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
-const GOLDENS: [(&str, &str); 8] = [
+const GOLDENS: [(&str, &str); 9] = [
     ("worked_example", include_str!("goldens/worked_example.hgl")),
     ("declarations", include_str!("goldens/declarations.hgl")),
     ("expressions", include_str!("goldens/expressions.hgl")),
@@ -32,6 +32,7 @@ const GOLDENS: [(&str, &str); 8] = [
     ("application", include_str!("goldens/application.hgl")),
     ("recovery", include_str!("goldens/recovery.hgl")),
     ("documentation", include_str!("goldens/documentation.hgl")),
+    ("services", include_str!("goldens/services.hgl")),
 ];
 
 /// Parses `text` as one file with its runnable examples (SDOC-9), as the
@@ -295,7 +296,7 @@ fn a_compound_update_reads_its_place_once() {
         })
         .expect("a store");
     let Term::Apply {
-        head: Head::Identity(super::terms::CoreName::Binary(crate::hir::BinaryOperator::Add)),
+        head: Head::Identity(super::terms::CoreName::Binary(super::operators::BinaryOperator::Add)),
         inputs,
     } = &body.terms[value.term.index()]
     else {

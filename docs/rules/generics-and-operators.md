@@ -32,7 +32,12 @@ analyser: partial
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - Left: packs; temporal bodies
 
-transpiler: partial
+lowering: partial
+
+- Reads each instance the analyser made by its position and gives a target its name (`Instance::suffix`); a piece reaches the instances it calls (`hgl_lower::pieces`).
+- Left: a call, or a lifted call, of an instance that is not written is reported (`WIRE_INSTANCE`, `LIFT_INSTANCE`).
+
+hgraph: partial
 
 - Writes each demanded concrete value or temporal function instance and ordinary generic
   struct templates. Keeps references to instances in the declaring module.
@@ -88,7 +93,7 @@ analyser: partial
 - A private operator is used only in its own module. Importing one rejects with `import.private` (UNIT-3). A candidate in another module needs a binding to an exported operator or reports `impl.unknown_operator`.
 - A symbol call whose core identity is private rejects outside core with `operator.no_candidate`.
 
-transpiler: done
+hgraph: done
 
 - An HGL candidate has a separate name in its declaring module, using its declared parameter types and declaration identity (`emit::names::placed`). Its generic instances are named below that candidate's own namespace.
 
@@ -119,7 +124,7 @@ analyser: partial
 - Candidates take "the same parameter types" where each parameter the operator declares, supplied or omitted, and each pack's element types at the bound cardinality, an empty pack included, are the same, so the phase preference above applies to them, those that each declare their own generic pack too. An option only candidates declare, one two share by name included, is no parameter of the operator and is not compared (#434).
 - Left: an argument that is itself a call only its requested output selects
 
-transpiler: done
+hgraph: done
 
 - Named and symbol calls use the selected candidate's module, declaration and instance to name its value function or temporal wiring. C++ sees the selected candidate's own name (`emit::names::placed`).
 
@@ -156,6 +161,7 @@ analyser: partial
 - A generic declaration records what it leaves to its instances: GEN-7's instance entries I1 to I6 and I8, each with its place and the instance input that makes it need a reading (`obligations`). An instance reads its body again only where a recorded obligation needs a reading with its inputs (hgl-compiler#1040).
 - A use of a result each instance's selected candidate gives is judged in the instance (I3): a struct's `requires` that the generic candidate's provisional result fails is recorded at the construction and not rejected where the declaration is written; each instance reads it with the selected type and rejects at the call that makes it (hgl-compiler#681). An `expect` line's use of such a result is left to the instances too, which read their lines again (FN-20, `values/expectations.rs`, hgl-compiler#1882). A membership trial types an operator call's result given to another call or operator as the member's instance selects it, a literal in it read as that candidate's parameter (EXPR-5, hgl-compiler#734); a use no member admits still rejects where it is declared, with no call (D2).
 - A structurally admitted fallback can prove a call in a generic body. A condition on an exact candidate can select that candidate when the instance provides the needed type.
+- I5 checks fixed-list brackets when a generic value parameter determines the size or index. An out-of-range constant reports `list.index` at the call and names the instance (GEN-7i, EXPR-7).
 - A composition loop over a generic collection records an I6 obligation. Each instance checks the count against its destination and keeps the loop bindings ordinary (EXPR-17). For a module constant passed by name the analyser follows its initializer.
 - Inline pack-key passes are checked when an instance supplies its keys. Only the branch a constant condition selects is read. A failing pass reports at the call that made the instance and names the failing body and any nested instances (FN-19, CTRL-16). A standalone `for key in arg_keys(Ps)` composes its body once per key, in the pack's order, only in the instance that supplies the pack; each pass is its own body, an outer `var` carries across passes, and the key reads as its constant there (GEN-17).
 
@@ -229,6 +235,8 @@ parser: partial
 analyser: partial
 
 - A type pack stands among type arguments, a tuple's types and the generic arguments of a struct, a call and a reference, only as an expansion, `...Ts` or a pattern that names it (GEN-30), beside fixed arguments. Its bare name there is `pack.unexpanded` at the name (GEN-28); `list<Ts>` and `value: Ts` are `type.not_a_type`. A struct applied to an expansion whose pack admits no length that fits rejects with `generic.argument_count`, and so does one whose expansions of one pack give a multiple of its length that no count it takes is (`Three<...list<Ts>, ...Ts>`, condition 4). A call's result that writes a struct application of the pack, `Row<...Ts>`, has the pack's types in place.
+- A graph can settle a tuple member or a whole tuple, including one in a struct. Tuple equations bind packs and scalars in declaration order, even when the first tuple settles after the next. Once a sibling fixes a width, a tuple containing a contextual hole can still decide a whole pack or a scalar on either side of the split. The captured width must fit the declared bounds and the count of any shared values, which supply the keys. A generic graph instance reads contextual arguments in written order once their types settle. This includes value pack entries and anonymous callbacks whose inputs come from a pack, even in a graph with no operator selections (FN-17). A literal `null`, an implied member or an empty collection supplies no tuple evidence, even inside a collection or constructor. Whole fields in nested constructors, keys, elements and the selected result payload can supply types and tuple equations once their graph expressions settle. A field waiting for context leaves the other fields’ bindings intact (TYPE-5). Without a tuple, shared values can decide the pack (GEN-2b, GEN-10c, FN-8, TYPE-7, TYPE-14, EXPR-9, #1909).
+- For a pack settled in the graph, a positive `any` uses the first matching member and can supply the type of a contextual argument. Value equalities, quantified bindings and dependent defaults are revisited until no more bind. A written constant waits for its type from an ordinary argument or a witness in a tuple or value pack. The instance fits the constant before equalities or defaults copy it, including calls with explicit generic arguments. Independent parts of a written tuple can still give sibling arguments their types. A sized constant can decide a size before a default applies. A list literal takes its size from the resolved place and is checked against it (TYPE-10). An empty collection can wait for a binding through a value equality. Membership cannot bind its unresolved subject. A default waiting for a missing type is not itself a missing argument (GEN-8, GEN-13). A failed binding `any` takes precedence over `generic.unresolved`, which still applies without a requirement (GEN-2d, GEN-3c, GEN-8, GEN-10b, ERR-9, #1909). Left: on an already typed tuple a default can preempt the binding from `any` (#1297).
 - `tuple<...Ts>` captures and expands a type pack in element order, including nested types, explicit arguments, cardinalities and repeated captures. Ordinary type parameters remain one element even when their type is itself a tuple. Tuple captures share the existing specialization path with ordinary calls and independently typed callbacks. Forwarded sequences retain their splice position among fixed tuple elements, and must prove the callee's category requirements under the wrapper's stated bounds. Every independent source pack survives specialization. A decisive existential witness or false conjunction needs a guaranteed element: declared bounds and a written cardinality can supply that minimum; an exact `tuple<...Us>` parameter admits the empty pack (EXPR-8) and supplies none, and a pack beside fixed tuple elements cannot. Ordinary value-pack forwarding remains checked in the concrete instance (GEN-7). Tuple indices select a guaranteed member by its pack key, never a sequence marker; positions whose member cannot be determined for every admitted length reject at the declaration. The same effective minimum proves call cardinality. Tuple partition equations reuse settled argument types to a fixed point, tuple operands expand in requirements, and a pack cannot stand beneath an element's `?`. When the pack is empty `tuple<...Ts>` is `tuple<>`, and passing `()` to a parameter of that type binds `Ts` to the empty pack. A pack that a function given in the call reflects (`f: const fn(...{Ps}) -> R`) and `tuple<...Ps>` are bound by the first of the two in declared parameter order, whole; the other is held to it and a mismatch is `type.mismatch` at that argument. A function first keeps its reflected pack, also against a forwarded tuple, so a one-element `tuple<...Us>` of a `Us{1}` cannot stand for two parameters; a tuple first keeps its own types, so `(2, 3)` is `tuple<i64, i64>` and a function taking `f64` rejects, while a function that matches keeps the names it gave the pack. A pack written in the call or settled by a result place comes before both. Every function argument naming the pack is held to it, and a tuple the function completes (`[]` for a `list<i64>`) reports the element that disagrees. A function type reflects an input it does not name by position. Each source of the pack, tuple or function, forwarded or not, is held to every source before it in declared order, once at its own argument: the lengths they admit (including a function type's own bound, `...{Us}{1}`) must overlap, and the types both settle at a position must agree, so two functions that disagree after a forwarded tuple reject. The first tuple that settles every type binds the pack where an earlier one left a type open, at its own place in declared order, and a tuple written beside fixed types (`tuple<bool, ...Ps>`) binds the pack from the rest. Only a pack of several widths ends the types a tuple settles, and the types after it count from the end; a pack of one width (`Vs{1}`) moves the types after it by that width, so `str` in `tuple<...Vs, str, ...Ws>` with `Vs{1}` and `Ws{1}` is the second type (#1772), and an ordinary parameter is one type. The first source that settles every type binds the pack: a function that forwards a pack settles its leading inputs and the tuple after it is fitted to them, while a concrete function after it binds the whole. Every forwarding function settles its leading inputs, the first to settle a position winning; a function whose forwarded pack must be empty (`Us{0}`) binds the pack whole with its names. Positions both sources settle, at the front or from the end, compare in place, ordinary type parameters included, and a message names the fixed suffix. Another pack's settled width is left out when a tuple is read for the pack, and a pack written in the call or given by a result place is not replaced after a mismatch. A forwarded pack bounded to no type (`Ws{0}`) is no place in a tuple, nested tuples of the pack's types and of a function's inputs included, so the tuple is read without it and keeps a matching function's names (#1771); a forwarded tuple after a function that binds the pack is held to that function's types. A function before the tuple settles the leading types the tuple is fitted to, whatever function follows, and only positions either source settles are compared. Bounds that share no length are reported as admitting none. The value pack's count keeps the reflected keys and points at the closing parenthesis, or at the first argument in excess. A declared bound the reflection reports is not reported again at the call; a function that forwards a pack of its own reflects no count, so the width the call settles, the one every source not reported admits together, is held to the generic's and the function type's bounds once, a forwarded tuple whose packs each have one width (`tuple<...Vs>` with `Vs{2}`) included (GEN-10c.2, #1774). A function argument that is not read as a function reflects no pack, so the reflected pack's `pack.cardinality` is not reported for it; a function that reads and reflects no input is still checked against the pack's bound (GEN-2, GEN-7, GEN-8, GEN-17, GEN-10, FN-8, FN-17, ERR-9). Left: a sibling parameter typed `Ps[key]` can still report a follow-on `pack.name` (#713).
 - A cardinality bounds the arguments a generic type's pack takes, and has its upper bound at least its lower. A function type's pack input keeps its written bound on the input, beside the pack (`fn(fixed: i64, ...{Ps}{1:*})`)
 - Function and operator calls check the cardinality of captured arguments against the value parameter and its generic type pack. Explicit positional type sequences also constrain the argument count. The HIR records the resolved sequence of types for each captured type pack.
@@ -247,7 +255,12 @@ analyser: partial
 - One projection (`specialized_members`) gives a struct with a pack its fields' types with the pack's in place, as `field_types(S)` has them: `Row<str, i64>`'s `tuple<str, ...Ts>` is `tuple<str, str, i64>`. A field read, a construction that writes the arguments (TYPE-5), a field left out, and a delta's construction and properties (TYPE-16) use it (#1689). A pack whose arguments a construction has not settled (`Row(cells: ...)`) has no known arity, so the fields that name it stay unknown and the others keep their types (EXPR-5); each tuple that names the pack is charged the sequence's combined weight against the type-size bound (GEN-10).
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292); graph field loops (#373).
 
-transpiler: partial
+lowering: partial
+
+- Identifies a packed instance by its captured types and keys (`hgl_lower::instances`).
+- Left: an argument given to a pack that lowering cannot wire is reported (`WIRE_PACK`).
+
+hgraph: partial
 
 - C++ uses the analysed argument order, names and types when it writes each pack's
   parameters, including an empty capture.
@@ -346,11 +359,16 @@ analyser: partial
 - A rejection whose test left a candidate out as a repeat names the candidate and the requirements from its `requires` back to it, in order (`operator.no_candidate`, `requires.unmet`, each citing GEN-16 beside its own rule): `same(P(x: 1), P(x: 1))` names `same<T>` requiring `differ(P, P)`, whose candidate requires `same(P, P)`; `show([1, 2])` names `show<T>` requiring `show(list<i64>)`; `two(1)` names the three requirements in order. One with no repeat in its test gains no note, and a repeat through a `field_types` view, which counts, is not named
 - Left: a predicate, and the arrow rejected on one; a requirement checked where it is declared
 
-transpiler: partial
+lowering: partial
 
-- Lowers a generic instance's supplied answer to a named operator requirement to its
-  resolved candidate. Instances with test-local answers are kept distinct even
-  when the generic arguments are identical (TST-1).
+- Reads each instance's body as the analyser's monomorphisation made it, each operation
+  the declaration requires already the call of the candidate that answers it
+  (`hgl_analyser::monomorphise`), and gives instances with test-local answers names of
+  their own even when the generic arguments are identical (TST-1, `hgl_lower::instances`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
+
 - Left: An operator requirement left without an executable answer is reported. Function
   law predicates are settled by the analyser (GEN-18).
 
@@ -369,7 +387,11 @@ analyser: partial
 - A standalone `for key in arg_keys(Ps)` in a body has one pass per key, in the pack's own order, composed only in the instance that supplies the pack; elsewhere the loop is left for each instance (GEN-7, CTRL-16). In a pass the key reads as its constant, a name as a `str` and a position as an `i64`; `key == c`, `key != c` and `key in arg_keys(Ps)` select the constant branch, and `Ps[key]` names the member type where a type is written. The iterable is checked where it is written: one binding name, and `arg_keys` of a single type pack name (`arg_keys` of no name or of a type parameter rejects).
 - A generic call that receives another function parameter checks its pack requirements when the caller supplies the reflected types. The receiver's fixed positions determine which original inputs its pack reflects.
 - An operator callback reflects the public declaration's parameter names and the selected candidate's types (FN-17).
-- Where no tuple captures a pack, the first function argument in declared order that reflects it binds it. A later one that disagrees reports `type.mismatch` at its own argument. A positional pack `...Ps` after it, and a named pack `...{Ps}`, each take as many arguments as it reflects, else `pack.cardinality` (FN-8, GEN-2, GEN-10). An operator candidate, and the operator's own signature, that fails either is no candidate. A function that forwards its own pack, or is not read yet, settles nothing and replaces no settled pack; once the width is settled it is held to its function type's bounds. Agreement compares types where both are whole.
+- The first callback in declared order to settle a pack supplies its keys and types. A later disagreement reports `type.mismatch` at that argument and leaves the first binding in place (GEN-2). A rejected callback supplies no type for a later value. Operators exclude a candidate whose callbacks disagree, including disagreement in the public signature, before reporting a tuple mismatch.
+- A forwarding callback fixes its leading types. The caller's pack and the callback's own bounds constrain the remaining width. An empty tail settles the whole pack. Functions and operators compare these positions and widths across callbacks and tuple captures (GEN-10, FN-17). A tuple literal after a callback takes its leading types from that callback (EXPR-5). An operator's requested result can supply the remaining places of a literal only when the whole input fits that reading with all bound packs expanded. Input tuples and concrete callbacks can determine the split between packs independently of the result width. A later input may supply a sibling pack while the result gives a literal its places (GEN-2b.1, GEN-3, GEN-5). An operator tuple and forwarding callback that disagree report `type.mismatch` at the later argument. A callback that cannot meet its own bounds rules out the candidate before the tuple is checked. Left to check at instantiation are types supplied later by a forwarded tuple (#1776) and callback names lost to tuple positions (#1976).
+- Forwarded widths must overlap the template and generic bounds even when a tuple leaves the width open (GEN-10). A function reports an impossible callback at that argument before comparing tuple inputs or counting values (ERR-9). A concrete callback and one with an empty tail report a shared generic bound once.
+- Each positional or named value pack must fit the reflected width (FN-8, GEN-10). An open callback's fixed inputs keep their declared types in the result and in `requires`, even when a fitted expression keeps its own type. The values supply the remaining types. An operator uses the leading places for contextual values before checking its public requirements and inferring its result (GEN-3, GEN-4, EXPR-5). A deferred computed spread can supply missing values at instantiation. Written values still count against the maximum (FN-19, GEN-7). A count outside the bounds reports `pack.cardinality` for a function and excludes an operator candidate.
+- Leading inputs of a forwarded callback omit empty tuple splices (GEN-10). Operator candidates admit the same checked nullable and result reads (ERR-12, ERR-15) and lifted window and atomic inputs (FN-12, TYPE-9) as for fixed inputs. A temporal candidate also takes a connection at a forwarded `signal` input (TYPE-12).
 - An inherited configuration default retains the public operator's reflected pack keys, fixed prefix and forwarding metadata, separately from the selected candidate's packs (GEN-6, TYPE-18).
 - Specializes a pack-member type written as a function call's generic argument (GEN-8), including within another type. A missing key reports `pack.name`. A positive member-type equality, including one stated for each key of a pack, can admit a constrained call under GEN-7. A call with an untold member type remains unsupported in the target.
 
@@ -404,20 +426,25 @@ analyser: partial
 
 ## GEN-21
 
-analyser: planned
+analyser: partial
 
-- Structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
+- In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
+- Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
-transpiler: partial
+lowering: partial
+
+- A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - For graph assignments to fields and tuple positions, the generated C++
   saves each parent once and writes back innermost first (GEN-21e.2–3, Core IDX-7).
   Plain assignment reads the parents after the right operand. Compound
   assignment reuses the parents saved while reading the left operand,
   even if the right operand rebinds the root (EXPR-18).
-- Writes through list and dictionary indices or atomic fields, live indices into
-  growing lists and compile-time bounds checks for fixed lists (#1275)
-  remain open.
+- Left: writes through list and dictionary indices or atomic fields, live indices into
+  growing lists (`LIVE_LIST_INDEX`: the runtime follows a live index into a fixed list only).
 
 ## GEN-22
 
@@ -504,9 +531,10 @@ analyser: done
 
 ## GEN-33
 
-analyser: planned
+analyser: partial
 
-- Proposed rule added by the Spec pin raise (#1453); its row and citations are #1356.
+- The proposed `type/list.index` points to the out-of-range constant in a fixed-list bracket read or assignment (EXPR-7, GEN-21).
+- Left: explicit calls of the indexing operators and their options.
 
 ## GEN-34
 

@@ -299,7 +299,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             argument.value.walk(&mut |part| {
-                if let ExprKind::Local(local) = &part.kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = &part.kind
                     && matches!(
                         self.flow.locals[*local].kind,
                         LocalKind::Inject(injected) if injected != Injectable::RunConfig
@@ -337,7 +337,7 @@ impl<'a> Typer<'a> {
             .is_some_and(|argument| {
                 matches!(
                     &argument.value.kind,
-                    ExprKind::Local(local)
+                    ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if self.flow.locals[*local].kind
                             == LocalKind::Inject(Injectable::GlobalState)
                 )
@@ -713,6 +713,7 @@ impl<'a> Typer<'a> {
             ty,
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         if !has_result {
             // "Its eval stands as a statement and has no value". One in
@@ -980,6 +981,7 @@ impl<'a> Typer<'a> {
             ty,
             at: target.at(),
             category: ValueCategory::Unsettled,
+            widened: false,
         };
         Some(Run {
             real_time,
@@ -1074,6 +1076,7 @@ impl<'a> Typer<'a> {
                             ty: cell.clone(),
                             at: value.at(),
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         },
                         Publication::Whole,
                     ))
@@ -1308,6 +1311,7 @@ pub(super) fn publications(value: hir::Expr) -> hir::Expr {
         ty,
         at,
         category: ValueCategory::Unsettled,
+        widened: false,
     }
 }
 

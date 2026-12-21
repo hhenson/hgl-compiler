@@ -221,7 +221,7 @@ impl<'a> ImmediateValues<'a> {
 
     /// The lexical local, following direct immutable copies to their source.
     pub(super) fn range_local(self, expression: &Expr) -> Option<LocalId> {
-        let ExprKind::Local(local) = expression.kind else {
+        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = expression.kind else {
             return None;
         };
         Some(
@@ -603,6 +603,7 @@ fn category_with_functions(
         // A default and a constant are read with no local in scope
         // (UNIT-7, UNIT-13).
         ExprKind::Local(local)
+        | ExprKind::Narrowed(local)
         | ExprKind::DeferredPresent(local)
         | ExprKind::PackEntry { pack: local, .. } => local_category(*local),
         ExprKind::DeferredPackRead | ExprKind::DeferredPackCondition => Unsettled,
@@ -1008,13 +1009,22 @@ pub(super) fn record_with(
                     if let ExprKind::DeferredPresent(local) = value.kind {
                         let binding = &locals[local];
                         if binding.category != Unsettled && whole(&binding.ty) {
+                            let narrowed = matches!(
+                                (&binding.ty, binding.category),
+                                (Type::Nullable(_), ValueCategory::Value)
+                            );
                             value.ty = match (&binding.ty, binding.category) {
                                 (Type::Nullable(payload), ValueCategory::Value) => {
                                     (**payload).clone()
                                 }
                                 (ty, _) => ty.clone(),
                             };
-                            value.kind = ExprKind::Local(local);
+                            // ERR-12: the read the test proved is not null.
+                            value.kind = if narrowed {
+                                ExprKind::Narrowed(local)
+                            } else {
+                                ExprKind::Local(local)
+                            };
                             settling = true;
                         }
                         return;
@@ -1269,12 +1279,7 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
                 })
                 .map(|entry| &entry.ty)
                 .collect();
-            // Another unsettled entry could change even the first known
-            // element's type (for instance by numeric widening).
-            if !typed.iter().all(|ty| whole(ty)) {
-                return None;
-            }
-            let inferred = sequence_element(&typed, matches!(**element, Type::Nullable(_)))?;
+            let inferred = settled_element(&typed, matches!(**element, Type::Nullable(_)))?;
             Type::List {
                 element: Box::new(inferred),
                 size: size.clone(),
@@ -1283,6 +1288,15 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
         _ => return None,
     };
     Some(inferred)
+}
+
+/// EXPR-9: join a collection's informative entries only when all
+/// are settled. A later entry can still cause numeric widening.
+pub(super) fn settled_element(typed: &[&Type], nullable: bool) -> Option<Type> {
+    if !typed.iter().all(|ty| whole(ty)) {
+        return None;
+    }
+    sequence_element(typed, nullable)
 }
 
 /// CTRL-10: nested blocks take their value and type from their tail.
@@ -1395,7 +1409,7 @@ fn settled_type(
             inferred
         }
         ExprKind::Block { .. } | ExprKind::Tuple(_) => contextual_type(value, None)?,
-        ExprKind::Local(local) => locals.get(*local)?.ty.clone(),
+        ExprKind::Local(local) | ExprKind::Narrowed(local) => locals.get(*local)?.ty.clone(),
         // ERR-12: a read keeps the operand's payload type as it settles,
         // with its original null failure still recorded on the read.
         ExprKind::NullRead { value, .. } => match &value.ty {
@@ -1408,9 +1422,9 @@ fn settled_type(
             capture,
             error: false,
         } => match &capture.kind {
-            ExprKind::Local(local) | ExprKind::DeferredPresent(local) => {
-                capture_types.get(local)?.clone()
-            }
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::DeferredPresent(local) => capture_types.get(local)?.clone(),
             ExprKind::Capture(call) => match captured_output(program, call) {
                 CapturedOutput::Of(ty) => ty,
                 CapturedOutput::None => return None,

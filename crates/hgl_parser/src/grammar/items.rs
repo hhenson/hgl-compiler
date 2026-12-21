@@ -29,6 +29,16 @@ enum Item {
     /// A statement that sets an application's store: `inject ...`, or
     /// a call.
     Store,
+    /// `feed`, `subscribe`, `request` or `channel` and a name: an
+    /// interface (SVC-2).
+    Interface,
+    /// `adaptor` and a name (SVC-10).
+    Adaptor,
+    /// `native adaptor` and a name (SVC-30).
+    NativeAdaptor,
+    /// `bind` and what it binds (SVC-11): an application's statement,
+    /// and read as one in a module for the analyser to reject.
+    Bind,
     /// `export` before something that is no declaration.
     StrayExport,
 }
@@ -94,10 +104,12 @@ impl Parser<'_> {
     /// `in_test`:
     ///
     /// ```text
-    /// top_level_item = use_decl | declaration ;
+    /// top_level_item = use_decl | declaration | store_statement | bind_statement
+    ///                | run_statement ;
     /// declaration = function_decl | struct_decl | enum_decl | operator_decl
     ///             | instantiate_decl | native_type_decl | native_function_decl
-    ///             | test_decl | test_context ;
+    ///             | test_decl | test_context
+    ///             | interface_decl | adaptor_decl | native_adaptor_decl ;
     /// test_item = function_decl | struct_decl | enum_decl | test_decl ;
     /// ```
     fn items(&mut self, in_test: bool) {
@@ -126,6 +138,10 @@ impl Parser<'_> {
                 Item::Run if !in_test => {}
                 // UNIT-14: so is a statement that sets the run's store.
                 Item::Store if !in_test => {}
+                // SVC-11 item 3: a `bind` among a file's items is read
+                // as one; the analyser says whether the file is an
+                // application's (`application.statement`).
+                Item::Bind if !in_test => {}
                 Item::Function | Item::Struct | Item::Enum | Item::Test | Item::StrayExport => {}
                 // TST-1: an unnamed test context holds helper functions,
                 // types and named tests. The item is parsed all the same.
@@ -182,6 +198,10 @@ impl Parser<'_> {
             Ident if self.nth_word(0, "errors") && self.nth(1) == LBrace => {
                 return Some(Item::ErrorCodes);
             }
+            // LEX-10, SVC-11: `bind` begins a `bind` where a top-level
+            // item begins and a name follows it, at once or after its
+            // own braces. `export` is never written on one.
+            Ident if self.at_bind() => return Some(Item::Bind),
             _ => {}
         }
         // `export` may come first; the declaration is named by what
@@ -206,6 +226,19 @@ impl Parser<'_> {
             // UNIT-13: before a name, `const` begins a constant.
             Ident if self.nth_word(n, "const") && self.nth(n + 1) == Ident => Item::Constant,
             Ident if self.nth_word(n, "native") && self.nth_word(n + 1, "type") => Item::NativeType,
+            // SVC-2 item 7, LEX-10: `feed`, `subscribe`, `request`,
+            // `channel` and `adaptor` begin a declaration where a
+            // top-level item begins, after `export` too, and a name
+            // follows the word; `adaptor` after `native` as well.
+            // Elsewhere each is a name: `fn feed()` declares a function,
+            // and `feed(1)` is a call (a store statement, above).
+            // The word, and the name after it, stand on one line; no
+            // blank line parts the word from an `export` (LEX-5).
+            Ident if !(exported && self.cut_at(n)) && self.at_interface_word(n) => Item::Interface,
+            Ident if !(exported && self.cut_at(n)) && self.at_adaptor_word(n) => Item::Adaptor,
+            Ident if !(exported && self.cut_at(n)) && self.at_native_adaptor_words(n) => {
+                Item::NativeAdaptor
+            }
             // `native impl` begins a native candidate of an operator:
             // `impl` is a reserved word, so nothing else follows `native`
             // with it.
@@ -241,6 +274,10 @@ impl Parser<'_> {
             Item::TestContext => self.test_context(),
             Item::Run => self.run_statement(),
             Item::Store => self.store_statement(),
+            Item::Interface => self.interface_decl(),
+            Item::Adaptor => self.adaptor_decl(),
+            Item::NativeAdaptor => self.native_adaptor_decl(),
+            Item::Bind => self.bind_statement(),
             Item::StrayExport => {
                 self.leaf(Error);
                 self.expected("a declaration");
@@ -588,32 +625,40 @@ impl Parser<'_> {
         self.finish();
     }
 
-    /// The part of a declaration shared by functions, operators and native
-    /// functions: `[ generic_parameters ], [ configuration_parameters ], function_signature,
-    /// [ requires_clause ]`.
-    fn callable_header(&mut self) {
+    /// The part of a declaration shared by functions, operators, native
+    /// functions and interfaces: `[ generic_parameters ], [ configuration_parameters ],
+    /// function_signature, [ requires_clause ]`.
+    pub(super) fn callable_header(&mut self) {
         if self.at(Lt) && !self.nl() {
             self.generic_params();
         }
         // FN-18: a declaration puts its configuration parameters before the parentheses.
         if self.at(LBrace) && !self.cut() {
-            self.start(ConfigParamList);
-            self.bump();
-            self.nested(Context::PLAIN, |parser| {
-                if parser.at(RBrace) {
-                    parser.expected_rule("a configuration parameter", "FN-18");
-                }
-                parser.list(RBrace, "a configuration parameter", true, |parser| {
-                    parser.parameter();
-                });
-            });
-            self.finish();
+            self.configuration_params();
         }
         self.signature();
         // A `requires` clause may stand on its own line.
         if self.at(KwRequires) && !self.nl() {
             self.requires_clause();
         }
+    }
+
+    /// `configuration_parameters = "{", parameter, { ",", parameter }, [ "," ], "}" ;`
+    ///
+    /// FN-18: a declaration's braced configuration parameters. The
+    /// cursor is on the `{`.
+    pub(super) fn configuration_params(&mut self) {
+        self.start(ConfigParamList);
+        self.bump();
+        self.nested(Context::PLAIN, |parser| {
+            if parser.at(RBrace) {
+                parser.expected_rule("a configuration parameter", "FN-18");
+            }
+            parser.list(RBrace, "a configuration parameter", true, |parser| {
+                parser.parameter();
+            });
+        });
+        self.finish();
     }
 
     /// ```text
@@ -1202,7 +1247,7 @@ impl Parser<'_> {
     /// native_contract_body = "{", [ NL ], { ( inject_decl, [ ";" ] | native_hook ), [ NL ] }, "}" ;
     /// native_hook = ( "start" | "when" | "stop" ), ";" ;
     /// ```
-    fn native_contract_body(&mut self) {
+    pub(super) fn native_contract_body(&mut self) {
         self.start(NativeContractBody);
         self.bump();
         self.nested(Context::BLOCK, |parser| {
@@ -1293,8 +1338,37 @@ impl Parser<'_> {
                 self.expected_rule(expected, "TST-1");
             }
         }
+        // TST-3, SVC-11 item 2: a test's `bind` statements stand after
+        // its declarations and before its other statements. LEX-10: a
+        // `bind` is read as one wherever a statement of the test begins,
+        // so one written later is read, and reported.
+        let mut statements = false;
+        // LEX-5: a leading `.member` is read as an expression without the
+        // closure below; a cursor moved past `begin` at its first call
+        // says a statement came first.
+        let begin = self.position;
+        let mut first = true;
         self.block_statements(|parser| {
-            if let Some(item) = parser.test_declaration_kind() {
+            if std::mem::take(&mut first) && parser.position != begin {
+                statements = true;
+            }
+            if parser.at_bind() {
+                let start = parser.position;
+                let errors = parser.errors;
+                parser.bind_statement();
+                // `{ bind_statement, NL }`: a line break follows every
+                // `bind`, the last too, so the `}` cannot follow at once.
+                if parser.errors == errors && parser.at(RBrace) && !parser.at_line_start() {
+                    parser.expected_rule("a line break after a test's `bind`", "TST-3");
+                }
+                if statements {
+                    parser.error_behind(
+                        start,
+                        "a test's `bind` statements precede its other statements",
+                        "TST-3",
+                    );
+                }
+            } else if let Some(item) = parser.test_declaration_kind() {
                 let message = if item == Item::Function {
                     "a test helper must precede the test's statements"
                 } else {
@@ -1307,6 +1381,7 @@ impl Parser<'_> {
                 parser.item(item);
                 parser.finish();
             } else {
+                statements = true;
                 parser.statement();
             }
         });
@@ -1317,13 +1392,17 @@ impl Parser<'_> {
     fn test_declaration_kind(&self) -> Option<Item> {
         match self.item_kind()? {
             Item::Function if self.at_named_test_function() => Some(Item::Function),
+            // TST-1, LEX-10: `adaptor` begins a declaration of a test,
+            // after `export` too; `native adaptor` is read for recovery.
             item @ (Item::Constant
             | Item::Struct
             | Item::Enum
             | Item::Operator
+            | Item::Adaptor
             | Item::Use
             | Item::NativeType
-            | Item::NativeFunction) => Some(item),
+            | Item::NativeFunction
+            | Item::NativeAdaptor) => Some(item),
             _ => None,
         }
     }
@@ -1345,7 +1424,7 @@ impl Parser<'_> {
     fn test_declaration(&mut self, item: Item) {
         match item {
             Item::Function => self.function_decl(true),
-            Item::Use | Item::NativeType | Item::NativeFunction => {
+            Item::Use | Item::NativeType | Item::NativeFunction | Item::NativeAdaptor => {
                 self.error(
                     "a named test admits no imports or native declarations",
                     "TST-1",

@@ -6,18 +6,20 @@
 //! ```text
 //! hgl tokens <file>     source text --[lex]--> tokens, printed one per line
 //! hgl tree <file>       tokens --[parse]--> syntax tree, printed as an outline
-//! hgl check <roots>     syntax trees --[analyse]--> program; its errors reported, each
+//! hgl check [roots]     syntax trees --[analyse]--> program; its errors reported, each
 //!                       rejection case left out and checked
-//! hgl doc <roots>       program --[document]--> JSON API model
-//! hgl test <roots>      the program's cases, each checked; the outcome of each
-//! hgl emit <roots>      program --[transpile]--> files for a target, written
-//! hgl build <roots>     program --[transpile and build]--> native artifacts
-//! hgl run <roots>       an application of the program, run on a target
+//! hgl doc [roots]       program --[document]--> JSON API model
+//! hgl test [roots]      the program's cases, each checked; the outcome of each
+//! hgl emit [roots]      program --[transpile]--> files for a target, written
+//! hgl build [roots]     program --[transpile and build]--> native artifacts
+//! hgl run [roots]       an application of the program, run on a target
+//! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
+//! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
 //! ```
 //!
-//! `tokens` and `tree` read one file. `check`, `doc`, `test`, `emit` and `run`
-//! read a program: every `.hgl` file under the source roots they are
-//! given. `test --target` also runs the program's tests on that target.
+//! `tokens` and `tree` read one file. Program commands read every `.hgl`
+//! file under the roots given or found through `hgl.toml` (LIB-12).
+//! `test --target` also runs the program's tests on that target.
 //!
 //! This file contains no compiler logic. It reads arguments, finds and
 //! reads files, calls the stage crates, and prints. Argument parsing is delegated to the `clap`
@@ -33,6 +35,10 @@
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
 //! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
 //!
+//! `hgl fetch`, `hgl add` and `hgl update` exit with status 1 where a manifest, a library or the lock
+//! is refused, and with status 2 where git fails, `--offline` would fetch,
+//! or no `hgl.toml` is found.
+//!
 //! A real-time application run that stops cleanly after an interrupt exits
 //! with status 0 and prints the publications recorded before it stopped.
 //!
@@ -41,7 +47,9 @@
 
 mod check_json;
 mod doc;
+mod fetch;
 mod progress;
+mod project;
 mod test_paths;
 
 use std::path::{Path, PathBuf};
@@ -132,10 +140,22 @@ enum Command {
     /// Run an application of a program on a target, and print its
     /// output.
     Run(RunArgs),
+    /// Bring the libraries of `hgl.toml` into the cache and write
+    /// `hgl.lock` beside it.
+    Fetch(fetch::FetchArgs),
+    /// Add a library at the newest release this compiler supports and fetch.
+    Add(fetch::AddArgs),
+    /// Raise library releases to the newest this compiler supports and fetch.
+    Update(fetch::UpdateArgs),
     /// Test instrumentation (#1437): print the analyser's typed bodies,
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
     DumpTypedBodies(DumpArgs),
+    /// Test instrumentation (#1949): print what lowering gives a target,
+    /// its instances and reader variants, for `diff -u` between two
+    /// compiler revisions.
+    #[command(hide = true)]
+    DumpLowered(DumpArgs),
     /// Test instrumentation (#1437): print the analyser's body tree, the
     /// untyped core of each source owner with its origins.
     #[command(hide = true)]
@@ -181,12 +201,8 @@ struct TreeArgs {
 /// Arguments of `hgl check`.
 #[derive(Args)]
 struct CheckArgs {
-    /// Source roots. A directory is searched for `.hgl` files, its
-    /// subdirectories included; a file is taken as it is. File and
-    /// directory names carry no meaning: a file belongs to the module its
-    /// `module` line names.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    project: project::ProjectArgs,
 
     /// Also print each module found: its files, imports, declarations
     /// and tests.
@@ -235,9 +251,8 @@ struct BodyTreeArgs {
 /// Arguments of `hgl test`.
 #[derive(Args)]
 struct TestArgs {
-    /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    project: project::ProjectArgs,
 
     /// Run the test with this name only, given as `name` or
     /// `module.path::name`. May be repeated. Declaration and import
@@ -287,9 +302,8 @@ struct TestArgs {
 /// Arguments of `hgl emit`.
 #[derive(Args)]
 struct EmitArgs {
-    /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    project: project::ProjectArgs,
 
     /// The target to write for.
     #[arg(long, value_enum, default_value_t)]
@@ -307,9 +321,8 @@ struct EmitArgs {
 /// Arguments of `hgl build`.
 #[derive(Args)]
 struct BuildArgs {
-    /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    project: project::ProjectArgs,
 
     /// The target to build for.
     #[arg(long, value_enum, default_value_t)]
@@ -365,9 +378,8 @@ enum BuildFormat {
 /// Arguments of `hgl run`.
 #[derive(Args)]
 struct RunArgs {
-    /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[command(flatten)]
+    project: project::ProjectArgs,
 
     /// The application to run, by its path: `examples.entry.backtest`.
     /// It may be left out where the program has one application.
@@ -453,7 +465,10 @@ enum Fragment {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if let Err(status) = project::resolve(&mut cli.command) {
+        return status;
+    }
     if let Some(json) = cli.command.progress_json() {
         match progress::chosen(cli.progress) {
             Ok(mode) => progress::install(mode, cli.quiet, json),
@@ -482,6 +497,10 @@ fn main() -> ExitCode {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || dump_typed_bodies(&arguments))
         }
+        Command::DumpLowered(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || dump_lowered(&arguments))
+        }
         Command::DumpBodyTree(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || dump_body_tree(&arguments))
@@ -503,7 +522,7 @@ fn main() -> ExitCode {
             on_stack_of(stack, move || {
                 let driver = arguments.target.driver();
                 let request = TargetBuildArgs {
-                    roots: arguments.roots,
+                    roots: arguments.project.roots,
                     tests: arguments.tests,
                     compile_commands: arguments.compile_commands,
                     out: arguments.out,
@@ -528,7 +547,7 @@ fn main() -> ExitCode {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || {
                 let request = TargetRunArgs {
-                    roots: arguments.roots,
+                    roots: arguments.project.roots,
                     application: arguments.application,
                     arguments: arguments.arguments,
                     config: arguments.config,
@@ -539,6 +558,9 @@ fn main() -> ExitCode {
                 arguments.target.driver().run(&request)
             })
         }
+        Command::Fetch(arguments) => fetch::run(arguments),
+        Command::Add(arguments) => fetch::add(arguments),
+        Command::Update(arguments) => fetch::update(arguments),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,
@@ -719,7 +741,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         diagnostics: front_end,
         example_diagnostics,
         supplied,
-    } = match parse_program(&arguments.roots, arguments.limits.limits(), true) {
+    } = match parse_program(&arguments.project.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -844,6 +866,37 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
+/// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
+/// under the default target's limits (FN-17), and prints
+/// [`hgl_lower::print::lowered`] to standard output, the diagnostics to
+/// standard error, and exits as `check` does. A program with errors is
+/// not lowered, and one lowering rejects (GEN-7) prints nothing. Graph
+/// bodies are not printed until lowering gives a whole graph (#1657).
+fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
+    let Parsed {
+        sources,
+        files: parsed,
+        mut diagnostics,
+        ..
+    } = match parse_program_as_written(&arguments.roots, arguments.limits.limits(), true) {
+        Ok(program) => program,
+        Err(status) => return status,
+    };
+    let program = if arguments.production {
+        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+    } else {
+        hgl_analyser::analyse(&parsed, &mut diagnostics)
+    };
+    if !diagnostics.has_errors() {
+        let limits = Target::default().driver().callable_limits();
+        let lowered = hgl_lower::lower(&program, limits, &mut diagnostics);
+        if !diagnostics.has_errors() {
+            print!("{}", hgl_lower::print::lowered(&lowered));
+        }
+    }
+    report(&sources, diagnostics)
+}
+
 /// `hgl dump-body-tree`: reads the program as `hgl check` does and
 /// prints [`hgl_analyser::dump_body_tree`] to standard output and the
 /// parser's diagnostics to standard error.
@@ -861,23 +914,15 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
-/// The resource limits the C++ target gives the monomorphisation pass
-/// for static function arguments (FN-17), so the instances printed are
-/// the ones it writes.
-const DUMP_CALLABLE_LIMITS: hgl_analyser::CallableLimits = hgl_analyser::CallableLimits {
-    size: 200_000,
-    depth: 512,
-    growth: 64,
-};
-
 /// Every concrete instance the monomorphisation pass makes for the
-/// target, as lowering names them (GEN-2, GEN-8): by module, then
+/// default target, as lowering names them (GEN-2, GEN-8): by module, then
 /// declaration, then the instance's name suffix, which is unique within
 /// its declaration. Then any report the pass gave.
 fn concrete_instances(program: &Program) -> String {
     let mut reports = Diagnostics::new();
-    let made = hgl_analyser::monomorphise(program, DUMP_CALLABLE_LIMITS, &mut reports);
-    let instances = hgl_lower::instances::Instances::of(program, made);
+    let limits = Target::default().driver().callable_limits();
+    let lowered = hgl_lower::lower(program, limits, &mut reports);
+    let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
         let mut number = 0;
@@ -930,7 +975,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         diagnostics: front_end,
         example_diagnostics,
         ..
-    } = match parse_program_examples_apart(&arguments.roots, arguments.limits.limits()) {
+    } = match parse_program_examples_apart(&arguments.project.roots, arguments.limits.limits()) {
         Ok(program) => program,
         Err(status) => return status,
     };
@@ -984,11 +1029,12 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
 /// executable cases: 1 not run: no target was given to run a test on
 /// ```
 fn test(arguments: TestArgs) -> ExitCode {
-    let (paths, source_files) = match test_paths::sources(&arguments.roots, &arguments.test_paths) {
-        Ok(Some(selected)) => (Some(selected.paths), Some(selected.names)),
-        Ok(None) => (None, None),
-        Err(status) => return status,
-    };
+    let (paths, source_files) =
+        match test_paths::sources(&arguments.project.roots, &arguments.test_paths) {
+            Ok(Some(selected)) => (Some(selected.paths), Some(selected.names)),
+            Ok(None) => (None, None),
+            Err(status) => return status,
+        };
     let selection = Selection {
         tests: arguments.tests,
         rejections_only: arguments.rejections_only,
@@ -998,7 +1044,7 @@ fn test(arguments: TestArgs) -> ExitCode {
     };
     if let Some(target) = arguments.target {
         let request = TargetTestArgs {
-            roots: arguments.roots,
+            roots: arguments.project.roots,
             debug_build: arguments.debug_build,
             keep: arguments.keep,
             limits: arguments.limits.into(),
@@ -1008,7 +1054,7 @@ fn test(arguments: TestArgs) -> ExitCode {
     let parsed = match paths {
         Some(paths) => ProgramSources::read_paths(&paths)
             .and_then(|inputs| parse_sources(&inputs, arguments.limits.limits(), None, true)),
-        None => parse_program(&arguments.roots, arguments.limits.limits(), true),
+        None => parse_program(&arguments.project.roots, arguments.limits.limits(), true),
     };
     let Parsed {
         sources,

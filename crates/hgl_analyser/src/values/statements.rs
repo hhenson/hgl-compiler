@@ -535,6 +535,7 @@ impl<'a> Typer<'a> {
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }
             } else {
                 value
@@ -768,6 +769,7 @@ impl<'a> Typer<'a> {
                     ty: result,
                     at: value.at(),
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 let mut given = self.fit(given, &target, "the type of the `var`");
                 given.at = at;
@@ -1004,6 +1006,7 @@ impl<'a> Typer<'a> {
                     ty: result,
                     at: value.at(),
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
                 let mut given = self.fit(given, &target.ty, "the type of the place");
                 given.at = at;
@@ -1245,7 +1248,7 @@ pub(super) fn child_loop_return(at: Location) -> Diagnostic {
 /// declared with, and not of the type a hook reads it as: an atomic's
 /// V (TYPE-9), or the type under a `?` that marks omission (TYPE-14).
 fn root_as_declared(place: &mut Expr, locals: &[Local]) {
-    if let ExprKind::Local(local) = place.kind {
+    if let ExprKind::Local(local) | ExprKind::Narrowed(local) = place.kind {
         place.ty = locals[local].ty.clone();
         return;
     }

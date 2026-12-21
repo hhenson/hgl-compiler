@@ -180,12 +180,12 @@ Run run(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulat
 /// The recording that the run `ran` put under `"run.output"`, of a result
 /// whose type is `T` (CEVAL-4). CEVAL-6: "A failed run or a missing
 /// recording makes eval fail."
-template <class T>
-Recording<T> recording(const Run& ran) {
+template <class T, class D = delta_t<T>>
+Recording<T, D> recording(const Run& ran) {
     if (!ran.has(run_output)) {
         fail_uncoded("the run stopped with no recording");
     }
-    return Recording<T>{ran.start(), ran.get<Recorded<delta_t<T>>>(run_output)};
+    return Recording<T, D>{ran.start(), ran.get<Recorded<D>>(run_output)};
 }
 
 namespace detail {
@@ -225,14 +225,14 @@ void hold(datetime at, std::optional<T> value) {
 /// `eval(...)` (CEVAL-1) of a target whose result is a T: the run of the
 /// entry `entry` within `bounds`, and the trace it recorded, with the values
 /// the result held where the entry gave them (`hold`).
-template <class T>
-Recording<T> evaluate(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulation) {
+template <class T, class D = delta_t<T>>
+Recording<T, D> evaluate(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulation) {
     Held<T> held;
-    Recording<T> out;
+    Recording<T, D> out;
     {
         const detail::Holding<T> keeping(held);
         const Run ran = run(entry, bounds, mode);
-        out = recording<T>(ran);
+        out = recording<T, D>(ran);
     }
     if (!held.empty()) {
         out.held = std::move(held);

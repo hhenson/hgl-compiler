@@ -97,6 +97,9 @@ pub struct TestArgs {
 /// The target operations used by the CLI. Each driver reports its command's
 /// result and returns the exit status.
 pub trait TargetDriver {
+    /// Returns the target's limits for instancing static function arguments (FN-17).
+    fn callable_limits(&self) -> hgl_analyser::CallableLimits;
+
     /// Transpiles the checked program and writes the emitted files.
     fn emit(
         &self,

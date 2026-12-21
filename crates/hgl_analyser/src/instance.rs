@@ -448,6 +448,7 @@ impl Program {
         let recheck = graph
             && (inputs.test_candidates.is_some()
                 || !declared.selecting[declaration].is_empty()
+                || self.has_contextual_pack((module, declaration))
                 || !requirements.is_empty()
                 || pending_forwards.is_some());
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
@@ -611,6 +612,18 @@ impl Program {
             &|call| call.walk_mut(&mut |inner| self.place(inner, instance, functions)),
         );
         instance.changed_results.borrow_mut().extend(changed);
+        // ERR-12: a read a test proved not null is the payload of its
+        // local's type. Where the instance's types make the two one, as a
+        // `V?` of a `V` that is itself `i64?` is, the test narrowed
+        // nothing and the read is the local's.
+        let locals = &body.locals;
+        walk_statements_mut(&mut body.statements, &mut |expression| {
+            if let ExprKind::Narrowed(local) = expression.kind
+                && !matches!(&locals[local].ty, Type::Nullable(payload) if **payload == expression.ty)
+            {
+                expression.kind = ExprKind::Local(local);
+            }
+        });
     }
 
     /// FN-20: a declaration's `expect` `lines` as one instance reads
@@ -652,6 +665,11 @@ impl Program {
         functions: &[(usize, Callee)],
     ) {
         expression.ty = instance.project(&expression.ty);
+        // TYPE-14: a `T` marked widened to a `T?` is no `T` where this
+        // instance makes `T` a nullable itself.
+        if matches!(expression.ty, Type::Nullable(_)) {
+            expression.widened = false;
+        }
         // TYPE-18: a generic query holds the instance's operand type,
         // even though the literal's own type is always `Type`.
         if let ExprKind::Literal(Value::Type(ty)) = &mut expression.kind {
@@ -950,6 +968,7 @@ impl Program {
                 ty: ty.clone(),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             })
         };
         match value {
@@ -1006,6 +1025,7 @@ impl Program {
                             ty: (**element).clone(),
                             at,
                             category: ValueCategory::Unsettled,
+                            widened: false,
                         })
                         .collect(),
                 ))

@@ -20,7 +20,8 @@ pub use mapping::{Binding, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
 pub use anonymous::{anonymous_arguments, anonymous_signature};
-pub use inputs::{Reading, reader_inner, reader_operand, widened_from};
+pub(crate) use calls::default_operand;
+pub use inputs::{Reading, reader_inner, reader_operand};
 
 use std::borrow::Cow;
 
@@ -298,40 +299,55 @@ pub struct Held<'a> {
 /// A connection used without any further conversion.
 pub fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.port(expr)?;
-    Ok(Run {
+    let run = builder.port(expr).map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, 0);
+    run
 }
 
 /// A value or connection taken as a connection of the requested type (FN-3).
 pub fn connection(site: &Site, expr: &Expr, ty: &Type) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
-    let result = builder.connection(expr, ty)?;
-    Ok(Run {
+    let run = builder.connection(expr, ty).map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, 0);
+    run
 }
 
 /// A call made by a harness or by a child with inputs held already.
 pub fn held_call(site: &Site, expr: &Expr, held: Held) -> Result<Run, Unwritten> {
     let mut builder = Builder::new(site);
+    let inputs = held.given.len() + held.defaults.len();
     let result = if let Some(result) = builder.mapping(expr, &held) {
-        result?
+        result
     } else {
-        builder.call(expr, held)?
+        builder.call(expr, held)
     };
-    Ok(Run {
+    let run = result.map(|result| Run {
         steps: builder.steps,
         result,
-    })
+    });
+    crate::check::debug_run(&run, site, inputs);
+    run
 }
 
 /// CTRL-14, EXPR-15, FN-7: lower a binding, assignment, composition return
 /// or call statement. Returns inside an ordinary expression belong to it.
 pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Statement>, Unwritten> {
+    let lowered = lower_statement(site, stmt, in_value);
+    crate::check::debug_statement(&lowered, site);
+    lowered
+}
+
+fn lower_statement(
+    site: &Site,
+    stmt: &Stmt,
+    in_value: bool,
+) -> Result<Option<Statement>, Unwritten> {
     let mut builder = Builder::new(site);
     let mut declares = None;
     let mut discarded = false;
@@ -366,7 +382,8 @@ pub fn statement(site: &Site, stmt: &Stmt, in_value: bool) -> Result<Option<Stat
             value,
             at,
         } => {
-            let ExprKind::Local(local) = place.place_root().kind else {
+            let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = place.place_root().kind
+            else {
                 return Ok(None);
             };
             if !(site.is_connection)(local) {
@@ -481,8 +498,11 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
-        if let Some(inner) = widened_from(&expr.ty, ty) {
-            let of = self.connection(expr, inner);
+        // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
+        // A caller that asks for the `T` itself (a keyed map's key set) takes
+        // it as it is.
+        if expr.widened && matches!(ty, Type::Nullable(_)) {
+            let of = self.connection_value(expr, &expr.ty);
             // CTRL-5, TYPE-14: a refused selection has no result to widen.
             // Keep capture refusals deferred until the target checks the view.
             if let Err(error) = &of
@@ -492,9 +512,14 @@ impl<'a, 'p> Builder<'a, 'p> {
             }
             return Ok(self.push(expr.at, Wired::View { of, ty: ty.clone() }, ty, false));
         }
+        self.connection_value(expr, ty)
+    }
+
+    /// [`Builder::connection`] of the value itself, with no widening.
+    fn connection_value(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // CTRL-15: a child can take a loop key as a connection.
         if expr.is_connection()
-            || matches!(expr.kind, ExprKind::Local(local) if (self.site.is_connection)(local))
+            || matches!(expr.kind, ExprKind::Local(local) | ExprKind::Narrowed(local) if (self.site.is_connection)(local))
         {
             return self.port(expr);
         }
@@ -535,10 +560,10 @@ impl<'a, 'p> Builder<'a, 'p> {
             return result;
         }
         match &expr.kind {
-            ExprKind::Local(local) if (site.is_connection)(*local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) if (site.is_connection)(*local) => {
                 // ERR-12: a refined local still holds its declared connection.
                 let declared = &site.locals[*local].ty;
-                if matches!(declared, Type::Nullable(inner) if **inner == expr.ty) {
+                if expr.is_narrowed() {
                     return Ok(self.refined(expr, *local, declared));
                 }
                 Ok(Operand::Local { local: *local })
@@ -562,7 +587,9 @@ impl<'a, 'p> Builder<'a, 'p> {
             ExprKind::Capture(call) => self.capture(expr, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
-                    ExprKind::Local(id) if (site.is_connection)(id) => Operand::Local { local: id },
+                    ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {
+                        Operand::Local { local: id }
+                    }
                     ExprKind::Capture(_) => self.port(capture)?,
                     _ => return Err(Unwritten::new(capture.at, &reasons::CAPTURE_READ)),
                 };

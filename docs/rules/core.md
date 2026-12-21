@@ -1,7 +1,7 @@
 # Core
 
 `spec/hgl_core/spec`. Required constants are evaluated by the analyser under
-the same numeric rules the transpiler entries give.
+the same numeric rules the hgraph entries give.
 
 ## CORE-1
 
@@ -59,28 +59,28 @@ analyser: done
 
 - Selects core's numeric arithmetic and unary negation candidates in value functions, node hooks and graph composition.
 
-transpiler: done
+hgraph: done
 
 - Lowers numeric arithmetic to the selected core candidate, retaining result type, floor
   division, modulo and floating-point special cases.
 
 ## NUM-2
 
-transpiler: done
+hgraph: done
 
 - Uses checked signed arithmetic and the runtime's exact mixed comparison. Floating
   payloads use the SDK binary64 type.
 
 ## NUM-3
 
-transpiler: done
+hgraph: done
 
 - Names the selected zero policy as a native template argument. The provider supplies
   signed infinities, NaNs, error data or escaping failures as selected.
 
 ## NUM-4
 
-transpiler: done
+hgraph: done
 
 - Passes absolute and relative tolerances to the selected numeric equality native, which
   applies the exact and configured comparisons.
@@ -89,7 +89,7 @@ transpiler: done
 
 ## NUM-5
 
-transpiler: done
+hgraph: done
 
 - Numeric equality uses the native's special-value comparisons and overflow-safe finite
   tolerance test.
@@ -100,7 +100,7 @@ analyser: done
 
 - A full comparison yields `CmpResult` in value functions, node hooks and graph composition. A bool result place rejects.
 
-transpiler: done
+hgraph: done
 
 - Routes numeric full comparison to the selected candidate and preserves the distinct
   `CmpResult` enum, including unordered.
@@ -125,7 +125,7 @@ optimiser: planned
 
 - Folding alters no default or outcome
 
-transpiler: done
+hgraph: done
 
 - Uses the same resolved native identity and policy for a symbol, named call, and lifted
   value helper. The runtime publishes nonfinite values as payloads.
@@ -136,14 +136,14 @@ analyser: done
 
 - Resolves configured division by name or by symbol in value functions, node hooks and graph composition. A compile-time `zero: .error` selects a tagged result.
 
-transpiler: done
+hgraph: done
 
 - Specializes division by its zero policy and retains the selected numeric or tagged
   result type and error code.
 
 ## NUM-10
 
-transpiler: done
+hgraph: done
 
 - Keeps an error from checked division as tagged data. A lifted division publishes that
   data whole, and an explicit result read propagates the error in its own phase.
@@ -155,7 +155,7 @@ analyser: done
 - Numeric `eq_` and `ne_` declare `abs` and `rel` in braces. `eq_{abs: ...}(a, b)` and `a =={abs: ...} b` bind the same option. A tolerance named in parentheses rejects (`argument.unknown`).
 - Graph construction accepts scalar tolerances and rejects connected ones. Value functions and hooks evaluate them in the current invocation (EXPR-14).
 
-transpiler: done
+hgraph: done
 
 - Passes comparison tolerances as ordinary arguments in value code and as scalar
   configuration of a lifted comparison.
@@ -166,7 +166,7 @@ analyser: done
 
 - The result type determines the admitted policies in value functions, node hooks and graph composition. In each, `f64` admits every policy, `i64` and `duration` admit `.error` and `.fail`, and `.error` selects a tagged result.
 
-transpiler: done
+hgraph: done
 
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
@@ -180,7 +180,7 @@ analyser: partial
 - Numeric arithmetic and text concatenation use the same candidate selection in node hooks and graph composition.
 - Left: a calendar given as a connection to a date symbol (#493).
 
-transpiler: done
+hgraph: done
 
 - Writes the selected arithmetic, text, instant, duration and tenor operations through
   core candidates for supported value and temporal forms.
@@ -196,11 +196,16 @@ analyser: partial
 - Two zoned datetimes, in a value function, a hook and a graph: `==` and `!=` select core's candidates for them. The ordinary `utc` parameter can be a lifted input (EXPR-14). A zoned type has no ordering.
 - A tuple written out beside a `T?` operand of `==` or `!=` is read as its `T`, so its entries are fitted to `T`'s positions, a `null` among them; a sequence written out there stays #1756 (TYPE-14, EXPR-5, #1742)
 - `==` or `!=` with a nullable operand, where a program declares a candidate of the operator, `eq_` or `compare_`, is first selected as any call is, tentatively; a selection that reaches a declared candidate taking a `T?` as a `T?`, or a result whole, stands with what its call reports (GEN-16), as does a tie (`operator.ambiguous`, GEN-6), with contextual operands read as its parameters (OPS-12, GEN-5, ERR-15). Otherwise it is recorded as written, with its test candidates (TST-1). Judged with a result operand's payload read (ERR-15), a pair that is no values of one type (an unrelated type, a tuple of another length, or one written out whose entries do not read as the other's positions, a nullable of another payload, two numbers of different types, a nested result) is selected as any call is, its operands as written: with no candidate it is `operator.no_candidate` (#1749). A test against `null` stays one.
-- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, and once at its site however many readings reach it, each distinct type reported, a same-named one of another module included, the report naming the declaration of each named type in the part and, where two of them are shown alike, noting the part's type with their modules, three parts shown alike told apart (UNIT-4), as a field loop's for fields of one or two types, one reading's rejection by its own `requires` or by its call's packs, at the callback, at another input or at the call's close, leaving another's checked (CTRL-12, GEN-3, GEN-10, GEN-17, #1786, #1789), not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a Type-valued generic argument's included (#1787), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack, one that spells the pack, `eq_(tuple<Ps>, tuple<Ps>)`, read with its types, and one the `requires` states of every member, `each T in types(Ps) { eq_(T, T) -> bool }`, over `arg_keys(Ps)` or in a nested `each` too, not one under a `!`, an `||` or an `any` (GEN-15, GEN-17), at a callback, at a direct call, once a graph settles the call, and for an operator candidate, its callback and a candidate answering a requirement at any depth, a declared equality reached as a part included, only where the call's `requires` holds with its packs settled and nothing else was reported of it, no part its answers reach reported beside a rejection (GEN-3, GEN-10, GEN-13, ERR-9, #1779). A direct call or comparison read in a lambda while an enclosing call's candidates are ranked is checked on the selected reading, a kept lambda's included, and does not drop a candidate (GEN-5, FN-17). A field loop's folded `if` guard holding a `type(...)` query is checked before it folds, its operand typed and not evaluated, so a bare `eq_` or `ne_` callback in it is checked with no enclosing callback (CTRL-16, TYPE-18, #1788). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. A declared equality whose requirements reach a new type at each step, `Box<T>` requiring a comparison of a `Box<list<T>>`, is followed no more than the requirement bound deep and then reported once at the comparison, `generic.instance_limit` (GEN-13d). Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
+- Where core's structural `eq_<T>` is answered, and where a `T?` is compared with a `T`, records what `==` selects for each part's type, a tuple's positions, a nullable's payload, a result's value and error, a list's element, a dictionary's value and a concrete struct's fields, at every depth, per test-candidate view (`Program::equality`, #1748). A part whose `==` selects no one candidate is `operator.no_candidate` at the comparison, `!=` included through core's `ne_<T>`, and at a call whose requirement a structural `==` answers, at any depth of a declared candidate's answers, where the call settles late too, and at a callback specialized where its types are known: a generic function whose requirement a structural `==` answers, or a bare `eq_` or `ne_`, given for a function parameter (GEN-16, #1773): only for one that fits its template and whose `requires` holds, each failed part once per call however many requirements or compared types reach it, and once at its site however many readings reach it, each distinct type reported, a same-named one of another module included, the report naming the declaration of each named type in the part and, where two of them are shown alike, noting the part's type with their modules, three parts shown alike told apart (UNIT-4), as a field loop's for fields of one or two types, one reading's rejection by its own `requires` or by its call's packs, at the callback, at another input or at the call's close, leaving another's checked (CTRL-12, GEN-3, GEN-10, GEN-17, #1786, #1789), not while an enclosing call's candidates are ranked, a lambda's body included, but on the selected candidate's callback, and in the body of a lambda kept against a reflected template once that holds, a direct anonymous call's body in it included, each typed reading of it, as a field loop's (FN-10, FN-17, CTRL-12), and a `type(...)` query's operand, which its type replaces (TYPE-18), a Type-valued generic argument's included (#1787), a folded `if` guard's included (CTRL-16), all kept within the lambda wherever their own site went, but none an enclosing call's discarded candidate made (GEN-5), a kept reflected one included (GEN-5, FN-17), after its `requires` is tested where its open result left it untested (GEN-3), after the call's shared packs settle and its inputs take their places for one read against a reflected template, unless an input naming its pack, or the call, is rejected (GEN-17), and once its own reflected pack holds and a candidate is selected for one read against a reflected public template, a fitting sibling still checked beside another callback's pack fault unless an input whose type names its bound pack, `Ps[key]` included, does not fit it in context, names a member that pack has not (each such pack, the known members still fitted), or, as an entry of a value pack of it, does not fit its own entry type, or where that value pack's entries, none included, are not as many as its types (GEN-10, GEN-17, EXPR-5), and for a scalar requirement beside a type pack, one that spells the pack, `eq_(tuple<Ps>, tuple<Ps>)`, read with its types, and one the `requires` states of every member, `each T in types(Ps) { eq_(T, T) -> bool }`, over `arg_keys(Ps)` or in a nested `each` too, not one under a `!`, an `||` or an `any` (GEN-15, GEN-17), at a callback, at a direct call, once a graph settles the call, a type pack a tuple parameter captures included, `tuple<...Ps>`, when a member or the whole tuple settles late. The part check waits for tuple splits (including those inside contextual arguments), the typing of nested constructors, literals, value pack entries and anonymous callbacks, equalities and defaults that use the fitted generic values, and requirements on the settled pack (GEN-2b, GEN-2d, GEN-3c, GEN-10b, GEN-13, FN-17, #1909). The check also applies for an operator candidate, its callback and a candidate answering a requirement at any depth, a declared equality reached as a part included, only where the call's `requires` holds with its packs settled and nothing else was reported of it, no part its answers reach reported beside a rejection (GEN-3, GEN-10, GEN-13, ERR-9, #1779). A direct call or comparison read in a lambda while an enclosing call's candidates are ranked is checked on the selected reading, a kept lambda's included, and does not drop a candidate (GEN-5, FN-17). A field loop's folded `if` guard holding a `type(...)` query is checked before it folds, its operand typed and not evaluated, so a bare `eq_` or `ne_` callback in it is checked with no enclosing callback (CTRL-16, TYPE-18, #1788). A part naming a generic parameter is judged where its instance is read (GEN-7, GEN-16): a generic body where a structural `==` answers a requirement or callback over such a part, `tuple<T, i64>`, is read again in each instance, which records and checks the parts it then has, and does not report again a part the declaration reported (#1783). Each type is judged once however many parts hold it. A declared equality whose requirements reach a new type at each step, `Box<T>` requiring a comparison of a `Box<list<T>>`, is followed no more than the requirement bound deep and then reported once at the comparison, `generic.instance_limit` (GEN-13d). Monomorphisation makes the instance of each part's declared candidate in the comparison's view; a test against `null` asks for none.
 - A part whose type depends on a generic value argument, such as `Tag<N>` or `Tag<N + 1>` in a tuple, has its equality selected in each instance. A direct call and a callback both use the concrete candidate or report `operator.no_candidate` once when candidates tie (GEN-7 I1, GEN-13, #1795).
-- Left: other types in temporal bodies; a type-pack loop's folded `if` guard holding a `type(...)` query is not typed before it folds, as a field loop's is, and its callbacks' part checks are not examined there (CTRL-16, TYPE-18); a type pack member that settles late in a graph is never judged (#1909).
+- Left: other types in temporal bodies; a type-pack loop's folded `if` guard holding a `type(...)` query is not typed before it folds, as a field loop's is, and its callbacks' part checks are not examined there (CTRL-16, TYPE-18).
 
-transpiler: partial
+lowering: partial
+
+- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Writes core's ordered comparison and value equality, including zoned equality and the
   `utc` option.
@@ -227,7 +232,7 @@ analyser: done
 - Resolves declared conversions in value functions, node hooks and graph composition. A list of concrete structs converts to a list of their abstract parent (OPS-6).
 - Selects the enum candidates for a written enum destination or an enum operand. Other pairings are rejected at the operator.
 
-transpiler: done
+hgraph: done
 
 - Emits the selected core conversion with its result type and native template arguments.
   An admitted integer literal can be written directly as an f64.
@@ -238,7 +243,7 @@ analyser: done
 
 - Boolean forms take bools. Composition selects `and_`, `or_` or `not_`, and an unparenthesized chain of three or more operands selects `all_` or `any_` over the whole chain.
 
-transpiler: done
+hgraph: done
 
 - Value code and hooks preserve short-circuiting. Composed Boolean calls use ordinary lifting and give each connected operand its own input.
 
@@ -248,7 +253,7 @@ analyser: done
 
 - The type each conversion yields; `convert<list<B>>(values)` of a `list<A>`, `A` inheriting from the abstract `B`, is `list<B>` with no option
 
-transpiler: done
+hgraph: done
 
 - Uses the runtime conversion natives and the generated conversion of a list of concrete
   structs to a list of their abstract parent.
@@ -260,7 +265,7 @@ analyser: done
 
 - A conversion's options, and the `result` its checked error policy returns
 
-transpiler: done
+hgraph: done
 
 - Emits rounding, NaN and invalid-input policies through the selected conversion. The
   checked conversion preserves its ordinary tagged result.
@@ -273,7 +278,7 @@ analyser: done
 
 - In value functions, node hooks and graph composition, the compile-time `invalid` option selects T or `result<T, error>`. The candidate declares which options it admits.
 
-transpiler: done
+hgraph: done
 
 - Passes `rounding` and `nan` as arguments and instantiates the selected native using
   the analysed `invalid` policy.
@@ -284,15 +289,13 @@ analyser: done
 
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
 - Core's two candidates are nodes, and are read as any node is
-
-transpiler: done
-
-- Emits the HGL temporal identity candidate with its value operations specialized,
-  including alternate admission when one input is invalid.
+- The hgraph target writes the selected candidate as it writes any node, alternate admission
+  when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
+  `hgraph` entry yet (#1988).
 
 ## OPS-10
 
-transpiler: done
+hgraph: done
 
 - Uses the duration and instant natives with microsecond rounding and checked ranges for
   the selected arithmetic.
@@ -302,10 +305,8 @@ transpiler: done
 analyser: done
 
 - Selects `join` for one list of strings or for a positional pack of strings. Its `separator` configuration defaults to one space. A connection as the separator rejects (FN-18, EXPR-14).
-
-transpiler: done
-
-- Writes Core's HGL loops using the list or fitted pack entries in order.
+- The hgraph target writes core's HGL loops over the list or the fitted pack's entries in
+  order. No hgraph code or test cites OPS-11, so it has no `hgraph` entry yet (#1988).
 
 ## OPS-12
 
@@ -316,14 +317,14 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - Left: full comparison-default conformance and native outcome-reader execution (#1050).
 
-transpiler: partial
+hgraph: partial
 
 - Emits core's compiled default candidates for the six Boolean comparisons, which read the outcome through the runtime's native `fn_cmp_outcome_number` (the member's declared number, 0–3), and nothing assumes core's removed native `lt_`, `le_`, `gt_`, `ge_` or `ne_`. The C++ goldens call `::hgl::core::…::lt_…::of_i64` instead of the removed natives, and a module that compares includes core's header.
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
 ## OPS-13
 
-transpiler: done
+hgraph: done
 
 - `a % b` and `mod_(a, b)` of two durations call the runtime's `mod__duration_duration`. It
   takes the floor remainder of the exact microsecond counts: a nonzero result has the divisor's
@@ -333,7 +334,7 @@ transpiler: done
 
 ## OPS-14
 
-transpiler: partial
+hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
@@ -344,7 +345,7 @@ analyser: done
 
 - `append` is core's native function, typed as any call; its list is a `var` parameter (FN-15)
 
-transpiler: done
+hgraph: done
 
 - Passes the list place to native `append` and preserves earlier retained values.
 
@@ -354,13 +355,13 @@ analyser: done
 
 - `extend` is core's native function, typed as any call; its list is a `var` parameter (FN-15)
 
-transpiler: done
+hgraph: done
 
 - Passes the place and ordered update values to native `extend`.
 
 ## LIST-3
 
-transpiler: done
+hgraph: done
 
 - Uses a mutable place for list natives and uses retained copies where needed to
   preserve their earlier values (FN-13).
@@ -369,19 +370,19 @@ transpiler: done
 
 analyser: unscheduled
 
-transpiler: unscheduled
+hgraph: unscheduled
 
 ## IDX-2
 
 analyser: unscheduled
 
-transpiler: unscheduled
+hgraph: unscheduled
 
 ## IDX-3
 
 analyser: unscheduled
 
-transpiler: unscheduled
+hgraph: unscheduled
 
 ## IDX-4
 
@@ -390,7 +391,7 @@ analyser: partial
 - Checks a supplied fallback against the dictionary's exact value type (`lookup.default_type`). The supplied form gives that type directly. A written `null` selects the plain two-argument read.
 - Left: Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283). Pinned Core lacks that candidate and still calls `get<T>(store, key)` in the fallback body until hgl_core#498 is pinned.
 
-transpiler: partial
+hgraph: partial
 
 - Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null.
 - Left: Emit the dictionary `getitem_` call for brackets (#1283). The three-argument `get` will use `_dict_get` once hgl_core#498 is pinned.
@@ -402,19 +403,24 @@ analyser: partial
 - An assignment to a field of an `error` rejects with `binding.immutable` (GEN-20), however the error is held.
 - Left: core's value candidate of `getattr_` for a struct or an `error` is not selected by reads yet.
 
-transpiler: unscheduled
+hgraph: unscheduled
 
 ## IDX-6
 
 analyser: unscheduled
 
-transpiler: unscheduled
+hgraph: unscheduled
 
 ## IDX-7
 
 analyser: unscheduled
 
-transpiler: unscheduled
+lowering: partial
+
+- A graph assignment to a struct field or a tuple position, at any depth, saves each parent at the read and writes back innermost first (GEN-21e.2, `hgl_lower::wire::children`).
+- Left: dictionary and list element writes, atomic member writes and the list-write option.
+
+hgraph: unscheduled
 
 - Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
 
@@ -425,27 +431,27 @@ analyser: done
 - The pairings are core's candidates, found as any operator's are: `date ± tenor`, `tenor ± tenor`, scaling in either order, negation, the order and `<=>`
 - A tenor on the left of a date, an instant that is no date, and a division are `operator.no_candidate`
 
-transpiler: done
+hgraph: done
 
 - Writes tenor arithmetic, comparison and date movement through the selected native or
   HGL candidate.
 
 ## TEN-2
 
-transpiler: done
+hgraph: done
 
 - Uses the native count arithmetic, including mixed-unit and range errors.
 
 ## TEN-3
 
-transpiler: done
+hgraph: done
 
 - Uses count-wise tenor comparison, preserving the unordered result for incompatible
   counts or forms.
 
 ## TEN-4
 
-transpiler: done
+hgraph: done
 
 - Calls core's calendar movement candidate and its month-then-day native with checked
   final dates.
@@ -457,14 +463,14 @@ analyser: done
 - `calendar` is an option of `+` and `-`, an argument of the candidate that takes it (EXPR-10); a calendar is a value `business_day` has a candidate for, and one that has none finds no candidate
 - A connected calendar is an input of the selected value candidate in either spelling (EXPR-14 and FN-6).
 
-transpiler: done
+hgraph: done
 
 - Binds the calendar argument or core's default and specializes the generic calls of the
   calendar predicate.
 
 ## TEN-6
 
-transpiler: done
+hgraph: done
 
 - Emits core's calendar candidate for movement by business days, including the starting
   business-day choice.
@@ -475,34 +481,34 @@ analyser: done
 
 - `rolling_rule` is an option of `+` and `-`, with `calendar` or alone; a rolling rule is a value `roll` has a candidate for
 
-transpiler: done
+hgraph: done
 
 - Emits core's movement and rolling calls with the selected calendar and rolling rule.
 
 ## TEN-8
 
-transpiler: done
+hgraph: done
 
 - Emits core's rolling candidates and the calendar primitives on which they depend.
 - Core's private `rolling_number(value: Rolling) -> i64` reads the declared member number directly from enum metadata (TYPE-7).
 
 ## TEN-9
 
-transpiler: done
+hgraph: done
 
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
 
 ## END-1
 
-transpiler: done
+hgraph: done
 
 - Retains validity and payload across silence and publishes present scalar values,
   including null and nonfinite values.
 
 ## END-2
 
-transpiler: done
+hgraph: done
 
 - Reports scalar ticks even when values repeat. A newly selected temporal child sees
   pre-existing valid data on startup.
@@ -518,7 +524,7 @@ analyser: partial
 - A direct input's delta read needs its validity admission (TIME-1, TIME-4), as a child's does. This reads no whole collection payload, so it does not require every child to be valid.
 - An admitted result or nullable form needs no static proof of a tick; it handles a cycle with no delta (ERR-14, ERR-15).
 
-transpiler: partial
+hgraph: partial
 
 - Reads current scalar, nullable, collection and window deltas, with checked result
   and nullable forms where selected.
@@ -531,7 +537,7 @@ analyser: done
 
 - `invalidate` takes only the node's own `out`; a direct value or reference input is `endpoint.argument`.
 
-transpiler: partial
+hgraph: partial
 
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
@@ -545,7 +551,7 @@ analyser: partial
 
 - `activate` and `passivate` in `stop` reject as `input.lifecycle` (TIME-5); the input binding is passive there.
 
-transpiler: partial
+hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
 - Left: unsupported temporal shapes follow TYPE-9.
@@ -556,7 +562,7 @@ analyser: done
 
 - `last_modified` on an input or the node's output has type `datetime?`
 
-transpiler: done
+hgraph: done
 
 - Reads the last valid publication timestamp of a supported endpoint. Null payload
   publications retain a timestamp, invalidated endpoints do not.
@@ -567,7 +573,7 @@ analyser: done
 
 - `all_valid` takes a list, tuple, struct, dictionary or window. A set rejects with `endpoint.argument` (TIME-9).
 
-transpiler: partial
+hgraph: partial
 
 - Uses published-empty collection validity and one-level `all_valid`, excluding optional
   children in supported bundle forms.
@@ -583,7 +589,7 @@ analyser: partial
 - A statically known struct, tuple or fixed list read whole still requires its own
   `all_valid` (TIME-1), as core's `quote_without_admission` rejection checks.
 
-transpiler: partial
+hgraph: partial
 
 - Emits child reads and endpoint observations for supported list, tuple, struct and
   dictionary projections. Reads and observes nested dictionary entries, including
@@ -601,7 +607,7 @@ analyser: partial
 - `delta_value(x)` of a window is the V that arrived, read before it is all valid as after. A duration window's delta takes a result or nullable place, and a plain read is `payload.unguarded` (TYPE-11).
 - `removed_value(x)` is core's declaration, given a window, read where a `result<V, error>` is taken, and a plain read is `payload.unguarded` for every window
 
-transpiler: partial
+hgraph: partial
 
 - Maps rolling windows to the SDK, writes their arrival publication and reads validity,
   deltas and removed values in supported contexts.
@@ -620,7 +626,7 @@ analyser: done
 - A `ref` parameter of T is given a connection of T, and a `ref` result designates what its `return` names, a child of an input valid or not, read as `EndpointOf` or `ChildEndpointOf` with no payload read (FN-16)
 - An assignment to a part of a `ref` result's `out` is `binding.immutable`, and `ref` on a `signal` parameter `ref.position` (FN-16, TYPE-12)
 
-transpiler: partial
+hgraph: partial
 
 - A reader observes the designated input, fixed-list or growing-list child, tuple or struct
   field, or dictionary entry, of an input that is a `ref` parameter or not, through the
@@ -683,7 +689,7 @@ analyser: done
 
 - `inject` binds each capability but `out` to a local of the native type core declares for it; a property is read with its type and not assigned, and no call constructs the type (with TIME-8 and NATIVE-6)
 
-transpiler: done
+hgraph: done
 
 - Uses the declared native capability type and emits its properties as ordinary reads in
   their admitted scopes.
@@ -694,7 +700,7 @@ analyser: done
 
 - `log` and `log_debug`, `log_info`, `log_warning`, `log_error` are core's declarations, typed as any call; `logger.level` is a `LogLevel`
 
-transpiler: done
+hgraph: done
 
 - Supplies the run logger and emits its property read, the native log call and the
   standard HGL message helpers.
@@ -705,7 +711,7 @@ analyser: done
 
 - A clock's four properties, each with its type
 
-transpiler: done
+hgraph: done
 
 - Supplies the evaluation clock and its four distinct observations, including the cycle
   interval.
@@ -716,7 +722,11 @@ analyser: done
 
 - A scheduler's three properties, `is_scheduled_now` among them; `schedule` with a `duration` or a `datetime`, a `tag` and `on_wall_clock`; `un_schedule`, with a tag or without, and `reset`
 
-transpiler: done
+lowering: done
+
+- An `inject scheduler` gives the node a timer: `scheduled()` holds where a wake it asked for is due (`hgl_lower::nodes::Timer`).
+
+hgraph: done
 
 - Supplies scheduler state and writes schedule, cancellation and reset using the SDK
   adapter. Distinguishes due scheduler wakes from input ticks.
@@ -732,7 +742,11 @@ analyser: done
 - An alarm has no property, and a node injects it or `scheduler` (TIME-8)
 - `schedule` on it takes a `duration` or a `datetime`, and neither a tag nor a clock
 
-transpiler: done
+lowering: done
+
+- An `inject alarm` gives the node a timer: `scheduled()` holds at an alarm wake no active input caused (`hgl_lower::nodes::Timer`, TIME-11).
+
+hgraph: done
 
 - Supplies the alarm adapter and emits duration or datetime scheduling, retaining the
   earliest outstanding wake.
@@ -753,9 +767,9 @@ analyser: done
   parameter in any function of the cycle, or given anew by a literal or a
   default. A cycle closed through an operator's candidates is one. No
   instance is made to check each key such a cycle reaches; an instance
-  another check needs still leaves the key to the run (TIME-8).
+  another check needs still leaves the key to the run (TIME-12).
 - A known key is used with one type in a program. A `put` or a `get` of a
-  different type than an earlier use is `store.key_type` (TIME-8).
+  different type than an earlier use is `store.key_type` (TIME-12).
 - Core's private `_store_put` participates in the same key and type checks as `put`.
 - A helper outside the cycle given a changing key is the run's on that
   route, even where it formats its key and an instance is made for each
@@ -773,7 +787,12 @@ analyser: done
   stay distinct; computing a key again on a recursive edge still leaves its
   check to the operation.
 
-transpiler: partial
+lowering: partial
+
+- A selected child's plan lists the outer names of the run store it binds when it activates (`hgl_lower::selection`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Reads a store entry as a whole result before applying the recorded form, and writes
   supported ordinary payloads before a run, at graph build and in hooks.
@@ -793,6 +812,7 @@ transpiler: partial
   that can differ between the calls of a cycle is left to the operation.
 - Selected branches and mapping children use the live run store at
   composition, including reads that determine their wiring (FN-9, CRUN-7).
+- Left: not itemised; the target reports each form it does not write.
 
 ## CAP-7
 
@@ -800,14 +820,14 @@ analyser: done
 
 - `run_config` binds a local of core's native `RunConfig`, whose `start`, `end` and `length` are read with their types; no call constructs it (RUN-6)
 
-transpiler: done
+hgraph: done
 
 - Exposes the supplied start, end and length as nullable properties, distinct from the
   bounds resolved for execution.
 
 ## CAP-8
 
-transpiler: planned
+hgraph: planned
 
 - The meanings of the clock's, the scheduler's and the logger's members are the engine's, reached
   through the SDK as CAP-2 to CAP-5 write them. Nothing here cites or checks them yet: the
@@ -843,7 +863,13 @@ runner: planned
 
 - Eval uses core's designated replay and record
 
-transpiler: partial
+lowering: partial
+
+- Plans each eval's run once: a core `replay` of each trace, its instance, the inputs held, the target's call over them and core's `record` of its result (`hgl_lower::runs::RunPlan`, #1950). The call takes those inputs as held (`hgl_lower::wire::Held`).
+- Refusals, each defensive: `EVAL_TARGET`, `EVAL_TRACE`, `EVAL_CORE`, `REPLAY_INSTANCE`, `RECORD_INSTANCE`.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Creates an eval entry wired to core's replay and record and binds ordinary const
   arguments for the run. Replay of a recorded trace uses its timestamps and deltas
@@ -856,14 +882,19 @@ runner: planned
 
 - Typed replay entries for present publications; a dense placeholder adds no entry and no run bound
 
-transpiler: done
+lowering: partial
+
+- An eval's trace is its cells written out, each with its publication, or a recording read as it is, an eval's among them (`hgl_lower::runs::Trace`).
+- Left: a trace given to a `signal` input is replayed as the declared signal type, where the pin asks for `replay<bool>` of its ticks (#1286).
+
+hgraph: done
 
 - Builds timestamped replay entries from literal traces, using the run start, dense
   offsets, and silent cells with no event.
 
 ## CEVAL-3
 
-transpiler: partial
+hgraph: partial
 
 - Replays scalar publications, whole or delta collection entries, and window arrivals as
   their forms require.
@@ -874,10 +905,11 @@ transpiler: partial
 
 ## CEVAL-4
 
-transpiler: partial
+hgraph: partial
 
 - Records independent timestamp and delta pairs, including an empty recording. A cycle
-  that only ages a window adds no entry.
+  that only ages a window adds no entry for the window itself. A dictionary
+  that ticks on that exit records an empty change (TST-16).
 - Records supported concrete struct applications with generic type and value arguments
   (`i64`, `bool`, finite `f64`, enum, and `Type`).
   Remaining schema limits are under TYPE-9 and TYPE-16.
@@ -888,7 +920,7 @@ runner: planned
 
 - A fresh run, with its own node state and recording, for each eval; dense results built by TST-6
 
-transpiler: done
+hgraph: done
 
 - Each eval creates a fresh simulation with its own graph, store and recording.
 
@@ -898,14 +930,19 @@ runner: planned
 
 - A run of one entry with its `const` arguments under the configuration it is given: built, started, evaluated and stopped once
 
-transpiler: done
+hgraph: done
 
 - Each run builds a fresh graph and starts and stops it in simulation or real time,
   including when the time interval contains no cycles.
 
 ## CRUN-2
 
-transpiler: done
+lowering: done
+
+- An eval's bounds are the entries of `eval{...}` in the order written and the injected `run_config` for the fields they leave out (`hgl_lower::runs::Bounds`).
+- An application's are every field of the `run_config` it injects, or none where it injects none.
+
+hgraph: done
 
 - Resolves inclusive start and exclusive end from the supplied configuration, including
   length and defaults, and refuses simultaneous end and length before graph
@@ -913,11 +950,11 @@ transpiler: done
 
 runner: planned
 
-- `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode
+- `start` inclusive and `end` exclusive; what a null `start` and a null `end` mean in each mode.
 
 ## CRUN-3
 
-transpiler: done
+hgraph: done
 
 - Uses the runtime's microsecond cycle resolution and sentinel bounds. Dense traces use
   the same smallest step.
@@ -933,7 +970,7 @@ runner: planned
 
 - Simulation runs each cycle without waiting and ends when nothing is scheduled; the same run gives the same publications
 
-transpiler: done
+hgraph: done
 
 - The application and eval hosts use the SDK simulation clock and run until the next
   work is beyond the end or the schedule is empty.
@@ -944,7 +981,7 @@ runner: planned
 
 - Real time runs a cycle when the host clock reaches it
 
-transpiler: done
+hgraph: done
 
 - The application and integration hosts use the real-time clock to wait for scheduled
   work and run due cycles.
@@ -955,7 +992,7 @@ runner: planned
 
 - Every node that started is stopped, in reverse; a failure names its node and phase, and the run has no output
 
-transpiler: partial
+hgraph: partial
 
 - The host stops the graph on success or failure and returns no result for a failed run.
   It preserves captured failure provenance for the supported hook phases and
@@ -968,7 +1005,11 @@ runner: planned
 
 - One store for a run, which holds what its application put there when the graph is built; nothing outside the program puts a value there
 
-transpiler: done
+lowering: done
+
+- Says whether building a graph, or a graph it calls through lowered specializations, uses the live run store (`hgl_lower::graphs::composes_store`).
+
+hgraph: done
 
 - Creates one store for a run, populated by the application before graph construction,
   and executes its wiring-time store calls in order.
@@ -990,7 +1031,13 @@ analyser: done
   cycle's route; a fixed route through the same helper still rejects in
   source (CAP-6, #877).
 
-transpiler: partial
+lowering: partial
+
+- Gives the inputs an application's run has already evaluated, which its entry call takes as held (`hgl_lower::wire::Held`).
+- Plans core's `record` of the entry's result, an eval's or an application's, and its instance (`hgl_lower::runs::Record`); none for an entry with no result. A missing instance is `RECORD_INSTANCE`, defensive.
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - Adds recording to a result-bearing entry and retrieves the timestamped deltas after
   stop. Outputless entries have no recording.
@@ -1012,7 +1059,12 @@ runner: planned
 
 ## MAP-1
 
-transpiler: partial
+lowering: partial
+
+- Turns the selected callback of a result-bearing map into a child graph for each key or position (`hgl_lower::wire::mapping`).
+- Left: a keyed map passing a function argument to its child is reported (`MAP_FUNCTION`).
+
+hgraph: partial
 
 - Fixed-size list `map` runs its HGL candidates. C++ wires a result-bearing keyed map over one or more split dictionaries.
 - Core currently declares result-bearing native map candidates. Native calls with resultless callbacks reject during checking.
@@ -1027,7 +1079,12 @@ analyser: done
 - An inline list or dictionary argument takes the one type its candidate's `each` membership admits that it is a value of: whole where it is its parameter's type, split where it is a `dict<K, P>` or `list<P>`. An empty literal takes its callback parameter's type, and an integer literal can widen to an `f64` member (EXPR-5, EXPR-9, GEN-17).
 - Over lists of one fixed size, in the form with a result and the form with none (MAP-7), the body's `at_position<Ps[arg]>(args[arg], i)` is core's private selection, which the compiler reads: a whole argument, a function included, is given to every child, and a split one gives its entry at `i` (FN-17, hgl_core#322). The hgraph target declines the instance with a whole function (`target.unsupported`).
 
-transpiler: partial
+lowering: partial
+
+- Gives each map child's inputs after splitting, and the whole inputs every child takes (`hgl_lower::wire::mapping`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
@@ -1042,26 +1099,38 @@ analyser: done
 
 ## MAP-4
 
-transpiler: done
+analyser: done
 
-- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K.
+- An explicit key set supplies K. Otherwise the first split dictionary in callback parameter order supplies K, shared by the other split dictionaries. The keyed candidate requires an injected parameter to have type K. The selected result carries the key type (`call_inputs`).
+- No hgraph code or test cites MAP-4, so it has no `hgraph` entry yet (#1988).
 
 ## MAP-5
 
-transpiler: partial
+lowering: partial
+
+- Gives the supplied lifecycle keys, and the join of several splits without explicit keys (`hgl_lower::wire::mapping`).
+- Left: nullable `keys` connections, which need nullable set publications to switch the key set (#370).
+
+hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
-- Left: nullable `keys` connections, which need nullable set publications to switch the key set (#370).
+- Left: the forms the `lowering` entry reports.
 
 ## MAP-6
 
-transpiler: partial
+lowering: partial
 
-- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does. The join of lengths for several growing lists awaits #370.
+- Says whether a map's children correspond to list positions (`hgl_lower::wire::mapping`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
+
+- Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
+- Left: the join of lengths for several growing lists (#370).
 
 ## MAP-7
 
-transpiler: partial
+hgraph: partial
 
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
@@ -1069,7 +1138,7 @@ transpiler: partial
 
 ## MAP-8
 
-transpiler: partial
+hgraph: partial
 
 - A keyed map with an outer join, left join, or explicit keys leaves a split input invalid while its selected key has no entry.
 - Left: missing entries under joins of growing lists (#370).
@@ -1080,7 +1149,12 @@ analyser: partial
 
 - A keyed map, or a native map over a growing list, rejects a callback whose selected key parameter is `const`, because the child's key or position is a connection (`connection.as_constant`, FN-1).
 
-transpiler: partial
+lowering: partial
+
+- Gives the callback's slots in parameter order, the key's among them (`hgl_lower::wire::mapping`).
+- Left: a keyed map with a `const` key parameter is reported (`MAP_CONST_KEY`).
+
+hgraph: partial
 
 - A fixed-size map supplies each child's position to the default `key` parameter or the renamed parameter. The supported keyed map supplies a key connection when the child starts, regardless of the parameter's position.
 - The positional map over a growing list supplies the position as an `i64` connection when the child starts.
@@ -1088,7 +1162,7 @@ transpiler: partial
 
 ## MAP-10
 
-transpiler: partial
+hgraph: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
 - The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
@@ -1099,13 +1173,13 @@ transpiler: partial
 
 ## RED-1
 
-transpiler: partial
+hgraph: partial
 
 - Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Growing-list tree, set and dictionary reduction await #370.
 
 ## RED-2
 
-transpiler: partial
+hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
@@ -1113,7 +1187,7 @@ transpiler: partial
 
 ## RED-3
 
-transpiler: partial
+hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. An associative call on a list of size zero rejects. Native grouping awaits #370.
 
@@ -1123,13 +1197,17 @@ analyser: done
 
 - A set or dictionary candidate requires both laws. An ordered function does not admit a dictionary reduction.
 
-transpiler: planned
+hgraph: planned
 
 - #370.
 
 ## RED-5
 
-transpiler: done
+lowering: done
+
+- Turns a growing-list ordered fold's callback into a child graph that combines the accumulator and each valid member (`hgl_lower::wire::mapping`).
+
+hgraph: done
 
 - Ordered folds wait for their required zero and visit positions in order.
   An omitted zero rejects during candidate selection.
@@ -1140,19 +1218,19 @@ transpiler: done
 
 ## RED-6
 
-transpiler: partial
+hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity. Native implementations await #370.
 
 ## RED-7
 
-transpiler: planned
+hgraph: planned
 
 - #367.
 
 ## SET-1
 
-transpiler: partial
+hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
 - Core's private `_dict_keys` binds to the value candidate's provider.
@@ -1165,25 +1243,25 @@ transpiler: partial
 
 ## SET-2
 
-transpiler: planned
+hgraph: planned
 
 - #370.
 
 ## SET-3
 
-transpiler: planned
+hgraph: planned
 
 - `difference`'s value and temporal candidates on the hgraph target (#1338). Core's `examples.collections` is a pending module of the analyser corpus until core declares them (hgl_core#282).
 
 ## OUT-1
 
-transpiler: done
+hgraph: done
 
 - `write` selects standard output by default or standard error with `.err`. A value function or a node handler writes the given bytes to that stream. The run's publications remain in its independent record.
 
 ## OUT-2
 
-transpiler: done
+hgraph: done
 
 - `flush: true` flushes the selected stream before `write` returns.
 
@@ -1223,7 +1301,7 @@ analyser: partial
 - The zero flag on `bool` or `str` and the integer `c` specifier reject with `format.specifier`. Boolean width and alignment, including an explicit fill, still apply.
 - A pattern that is a module constant the first read could not work out is checked once it can be: in a body, a default, a constant, an `expect` condition (FN-20), a test, an application's store and run statements, and each reading of a directly invoked anonymous function in any of them (`values/format_calls.rs`, tested in `expectations.rs`).
 
-transpiler: partial
+hgraph: partial
 
 - The hgraph target gives primitive fields to pinned fmt with compiled specifiers. It emits checked chrono directives with fractional truncation on `%S`, `%T` and `%[S]`, duration totals and padding on the whole field.
 - Boolean width and alignment without the zero flag use the pinned fmt formatter.
@@ -1243,7 +1321,7 @@ analyser: partial
 - A nullable field checks the text conversion of its payload type. The target writes that text when present and `null` when absent.
 - Left: struct text candidates (#751).
 
-transpiler: partial
+hgraph: partial
 
 - A Type value converts to its canonical diagnostic spelling, including fixed collection sizes, generic arguments and nullable suffixes (TYPE-18). Generic-type diagnostics share that one spelling: a constant argument is written by its canonical value, `W<5m>` for `W<300s>` (a duration as FMT-5 writes it, in its largest units: `1h30m`, `1s500ms`, `-250ms`, `0s`) and `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, with the source text where no value is known (#909).
 - Enum arguments display their declared enum name, independently of their qualified identity key.
@@ -1255,7 +1333,7 @@ transpiler: partial
 
 ## FMT-6
 
-transpiler: partial
+hgraph: partial
 
 - A graph call with a temporal `i64`, `f64`, `bool` or `str` positional or named argument selects Core's HGL candidate by default, with `require_valid` true: it ticks in each cycle an argument ticks, once every argument is valid. The candidate observes input validity and tick state each cycle (GEN-5 ranks it above the value candidate where the call has a temporal argument).
 - Any other argument type lifts the native value formatter (FN-11), publishing text at every admitted evaluation, including an equal result.
@@ -1265,13 +1343,13 @@ transpiler: partial
 
 ## FMT-7
 
-transpiler: done
+hgraph: done
 
 - A `Marked<T>` renders its payload with the payload's specifier or uses `not_valid` for an absent payload.
 
 ## FMT-8
 
-transpiler: partial
+hgraph: partial
 
 - The lifted native value candidate formats a collection whole when it ticks. Explicit `Marked<T>` values retain the value formatter's existing tick-prefix support (FMT-7, FMT-9).
 - The HGL graph candidate, selected by default for scalar inputs, forwards positional and named input endpoints to the private renderer with the two text options. A wire-time scalar bound to a temporal input supplies a one-publication endpoint (FN-3).
@@ -1288,15 +1366,21 @@ analyser: partial
 - Trace cells and const arguments supplied to an eval remain value code and reject `{engine_time}` (TST-3).
 - Core's private `_format` takes the graph node's injected `Clock`. The private `_format_value` checks forwarded packs like the public value candidate, including in `debug_print` (DBG-3).
 
-transpiler: partial
+lowering: partial
+
+- A lifted native format call keeps its checked plan in value code (`hgl_lower::wire::lifting`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - `{wall_time}` reads the process clock. A marked place writes the configured tick prefix when its argument ticked.
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
 - `_format_value` uses the public value renderer. The graph formatter `_format` reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
+- Left: not itemised; the target reports each form it does not write.
 
 ## DBG-1
 
-transpiler: partial
+hgraph: partial
 
 - Core's value candidate writes and flushes one line to the program's standard output
   where it is executed. Its output stays separate from publications and test outcomes.
@@ -1304,7 +1388,7 @@ transpiler: partial
 
 ## DBG-2
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
@@ -1315,74 +1399,74 @@ analyser: done
 - The value candidate forwards the pattern and both packs through the FMT-9 checks.
   An explicit `Marked<T>` retains the mark exception.
 
-transpiler: done
+hgraph: done
 
 - Value functions and handlers execute Core's line write at the call.
 
 ## DBG-4
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
 ## DBG-5
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
 ## DBG-6
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
 ## DBG-7
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
 ## DBG-8
 
-transpiler: planned
+hgraph: planned
 
 - #434.
 
 ## DBG-9
 
-transpiler: partial
+hgraph: partial
 
 - The bundled HGL value candidate calls `format` and `write` with flushing.
 - Left: the HGL graph candidate and its options (#434).
 
 ## COLL-1
 
-transpiler: planned
+hgraph: planned
 
 - `len`'s native value candidates (#1337). Core declares none yet (hgl_core#281); `examples.collections` is a pending module of the analyser corpus.
 
 ## COLL-2
 
-transpiler: planned
+hgraph: planned
 
 - `has` of a dictionary (#1337).
 
 ## COLL-3
 
-transpiler: planned
+hgraph: planned
 
 - `has` of a set (#1337).
 
 ## COLL-4
 
-transpiler: planned
+hgraph: planned
 
 - `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
 
 ## COLL-5
 
-transpiler: planned
+hgraph: planned
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
 
@@ -1392,7 +1476,7 @@ analyser: planned
 
 - Binds `entry in values` to `in_(entry, values)` for lists, sets, dictionary keys and dictionary entries (#1339).
 
-transpiler: planned
+hgraph: planned
 
 - Emits `in_` over lists, sets and dictionaries.
 
@@ -1402,184 +1486,189 @@ analyser: planned
 
 - Evaluates `make_set_` and `make_dict_` in value code and lifts them for connection entries or keys (#1597).
 
-transpiler: planned
+hgraph: planned
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
 
 ## LIFT-1
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-2
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-3
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-4
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-5
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-6
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-7
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-8
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-9
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-10
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-11
 
-transpiler: partial
+lowering: partial
+
+- Says which inputs an `expect` line reads with their children (`hgl_lower::types::read_with_children`).
+- Left: the forms the `hgraph` entry lists.
+
+hgraph: partial
 
 - `hglrt::fn_admitted` (`hglrt/admitted.h`) holds back where an input that is a struct, a tuple, a fixed list or a window is not all valid, or a child of it however deep is one that is valid and not all valid; a position of an unsized list that holds no value does not hold it back. A node's `expect` line asks it (FN-20), tested in `hgl_cli`'s `hgraph/expect_guards.rs`.
-- Left: a lifted call still asks `fn_all_valid` one level deep (`hgl_lower::wire::lifting`, #1409).
+- Left: a lifted call still asks `fn_all_valid` one level deep: lowering gives the flag (`hgl_lower::wire::lifting`), and the emitter chooses the helper (`emit/lifting.rs`, #1409).
 
 ## LIFT-12
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-13
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-14
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-15
 
-transpiler: planned
+hgraph: planned
 
 - Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
 
 ## LIFT-16
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-17
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-18
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-19
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-20
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-21
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-22
 
-transpiler: planned
+hgraph: planned
 
 - Core's runtime pack passes on hgraph at the pin. No compiler code or test cites the rule yet (#1409).
 
 ## LIFT-23
 
-transpiler: planned
+hgraph: planned
 
 - Needs a provider fixture that core does not have yet, as LIFT-23 says. No compiler code or test cites the rule (#1409).
 
 ## TADD-1
 
-transpiler: planned
+hgraph: planned
 
 - OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
 
 ## TADD-2
 
-transpiler: planned
+hgraph: planned
 
 - OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
 
 ## TADD-3
 
-transpiler: planned
+hgraph: planned
 
 - OPS-9's entries hold the behaviour, and core's `identity_arithmetic` cases pass on hgraph. No compiler code or test cites the rule yet (#1409).
 
 ## CSVC-1
 
-transpiler: planned
+hgraph: planned
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
 
 ## CSVC-2
 
-transpiler: planned
+hgraph: planned
 
 - Native adaptor connector queue holds pending arrivals per instance bounded by `max_pending`.
 
 ## CSVC-3
 
-transpiler: planned
+hgraph: planned
 
-- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle.
+- Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
 
 ## CSVC-4
 
@@ -1587,15 +1676,15 @@ analyser: planned
 
 - Exposes `channel_status` as a connection to the adaptor calling the channel.
 
-transpiler: planned
+hgraph: planned
 
 - Publishes and maintains `channel_status` per channel instance.
 
 ## CSVC-5
 
-transpiler: planned
+hgraph: planned
 
-- Delivers a feedback publication one smallest step later and schedules that cycle.
+- Delivers a feedback publication one smallest step later and schedules that cycle. For a `rolling_window` (item 6), at its first delivery the far window is given all that the near one held, each value as having arrived one smallest step later, modified with no delta for a held value (a value arriving at the near window in the cycle before is its delta alone).
 
 ## CSVC-6
 
@@ -1603,7 +1692,7 @@ analyser: planned
 
 - Provides core native types `requestor_id` and `request_id`.
 
-transpiler: planned
+hgraph: planned
 
 - Generates unique `requestor_id` per client and `request_id` per request.
 
@@ -1613,97 +1702,97 @@ analyser: planned
 
 - Provides core struct `response<Req, Resp>`.
 
-transpiler: planned
+hgraph: planned
 
 - Answers timed-out requests with an `err` and delivers at most one response per cycle to a call.
 
 ## CSVC-8
 
-transpiler: planned
+hgraph: planned
 
 - Runs channel-free adaptors and HGL-served channels identically in simulation and real time.
 
 ## CSVC-9
 
-transpiler: planned
+hgraph: planned
 
 - Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
 
 ## CSVC-10
 
-transpiler: planned
+hgraph: planned
 
 - A native adaptor without `max_pending` defaults to a bound of `10_000` pending arrivals.
 
 ## CSVC-11
 
-transpiler: planned
+hgraph: planned
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 
 ## CSVC-12
 
-transpiler: planned
+hgraph: planned
 
 - An HGL adaptor's arrival is pending from the end of the cycle it is made in without a `max_pending` bound.
 
 ## CSVC-13
 
-transpiler: planned
+hgraph: planned
 
 - Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
 
 ## CSVC-14
 
-transpiler: planned
+hgraph: planned
 
 - Guarantees unique `requestor_id` across a run and unique `request_id` per client without reuse.
 
 ## CSVC-15
 
-transpiler: planned
+hgraph: planned
 
 - Removes an answered request from `requests` one smallest step after the cycle its response is taken.
 
 ## CSVC-16
 
-transpiler: planned
+hgraph: planned
 
 - Sets the `err` of a timed-out request to an `error` with code `request.timeout`.
 
 ## CSVC-17
 
-transpiler: planned
+hgraph: planned
 
 - Routes each response to its request, delivering at most one per cycle to a call.
 
 ## CSVC-18
 
-transpiler: planned
+hgraph: planned
 
 - Calls native adaptor `start` after graph start and `stop` before node stop on teardown.
 
 ## CSVC-19
 
-transpiler: planned
+hgraph: planned
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
 
 ## CSVC-20
 
-transpiler: planned
+hgraph: planned
 
-- Sends and delivers channel values only when the connection is readable whole.
+- A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 
 ## CSVC-21
 
-transpiler: planned
+hgraph: planned
 
 - Leaves status management to the native adaptor without run-generated status changes.
 
 ## CSVC-22
 
-transpiler: planned
+hgraph: planned
 
 - Publishes `not_connected` at graph start for a native-served channel instance.
 
@@ -1713,114 +1802,138 @@ analyser: planned
 
 - Rejects ordering or arithmetic on `requestor_id` and `request_id` while allowing `convert<str>`.
 
-transpiler: planned
+hgraph: planned
 
 - Formats `requestor_id` and `request_id` as strings consistently within a run.
 
 ## CSVC-24
 
-transpiler: planned
+hgraph: planned
 
 - Initializes `keys` and `requests` as valid empty collections at adaptor graph start.
 
 ## CSVC-25
 
-transpiler: planned
+hgraph: planned
 
 - Schedules and processes a request time-out at evaluation time plus `timeout`.
 
 ## CSVC-26
 
-transpiler: planned
+hgraph: planned
 
 - Resolves a response in the timeout cycle in favour of the response.
 
 ## CSVC-27
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: specifies the cycles in which responses taken for a call are delivered.
+- Specifies the cycles in which responses taken for a call are delivered.
 
 ## CSVC-28
 
-transpiler: planned
+hgraph: planned
 
 - Resolves a client removal in the timeout cycle in favour of the timeout.
 
 ## CSVC-29
 
-transpiler: planned
+hgraph: planned
 
 - Holds a subscriber key only while the client's argument is valid as an atomic value.
 
 ## CSVC-30
 
-transpiler: planned
+hgraph: planned
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
 
 ## CSVC-31
 
-transpiler: planned
+hgraph: planned
 
 - Tracks native-served instance open/closed lifetime between `start` and `stop` or `start` failure.
 
 ## CSVC-32
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: publishes each `requests` entry once on addition as `return` publishes to an endpoint.
+- Publishes each `requests` entry once on addition as `return` publishes to an endpoint.
 
 ## CSVC-33
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: retains one connection per parameterized channel holding the last value sent.
+- Retains a separate last-sent connection per instance of a channel with a parameter.
 
 ## CSVC-34
 
-transpiler: planned
+hgraph: planned
 
 - Bounds pending status changes by `max_status_pending` (default 100) and stops on overflow.
 
 ## CSVC-35
 
-transpiler: planned
+hgraph: planned
 
 - Marks a request answered in the cycle its response is taken, regardless of delivery cycle, so it does not time out or schedule a timeout cycle.
 
 ## CSVC-36
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: cancels outstanding non-due requests in the cycle their client is removed.
-
-## CSVC-37
-
-transpiler: planned
-
-- Proposed: defines delta offers, takes and `burst` elements for native adaptors.
+- Cancels outstanding non-due requests in the cycle their client is removed.
 
 ## CSVC-38
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+- Delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
 
 ## CSVC-39
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: drops offers and HGL assignments to an instance named by no channel call.
+- Drops offers and HGL assignments to an instance named by no channel call.
 
 ## CSVC-40
 
-transpiler: planned
+hgraph: planned
 
-- A terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
+- Two terminal `failed`s, the guard's and a native adaptor's own: a terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
 
 ## CSVC-42
 
-transpiler: planned
+hgraph: planned
 
-- Proposed: specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
+- Specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
+
+## CSVC-43
+
+hgraph: planned
+
+- Assigns each `publish` client a `requestor_id` (`CSVC-14`, `CSVC-23`) and holds no queue, bound or drop for published values; undelivered feedback values at run end are dropped.
+
+## CSVC-44
+
+hgraph: planned
+
+- Gives an adaptor serving a `publish` a `dict<requestor_id, T>` valid and empty at graph start, whose entries tick with their clients' arguments (a `rolling_window` entry ticks with no delta on exit alone or join without arrival, the dictionary modified with no entry in its delta).
+
+## CSVC-45
+
+hgraph: planned
+
+- Gives a `publish` client an entry while its argument is valid: joining with what it holds (including on build if already valid), leaving on invalidation or removal, and keeping its `requestor_id` if it rejoins.
+
+## CSVC-46
+
+hgraph: planned
+
+- Delivers joins, ticks and removals of a `publish`'s dictionary in the same cycle, or one cycle later across a feedback (`CSVC-5`) with no merging, dropping deltas past run end; a `rolling_window` crosses as `CSVC-5` item 6 says.
+
+## CSVC-47
+
+hgraph: planned
+
+- Emits only the removal, never a tick, when an entry of a `publish`'s dictionary leaves in a cycle.

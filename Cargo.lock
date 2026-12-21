@@ -407,9 +407,11 @@ dependencies = [
  "hgl_diagnostics",
  "hgl_doc",
  "hgl_driver",
+ "hgl_fetch",
  "hgl_hgraph",
  "hgl_lexer",
  "hgl_lower",
+ "hgl_manifest",
  "hgl_parser",
  "hgl_runner",
  "hgl_source",
@@ -437,6 +439,7 @@ dependencies = [
  "blake3",
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_doc",
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
@@ -457,6 +460,15 @@ dependencies = [
  "hgl_source",
  "serde",
  "walkdir",
+]
+
+[[package]]
+name = "hgl_fetch"
+version = "2026.12.7"
+dependencies = [
+ "dirs",
+ "hgl_manifest",
+ "tempfile",
 ]
 
 [[package]]
@@ -483,6 +495,7 @@ dependencies = [
  "hgl_diagnostics",
  "hgl_driver",
  "hgl_hgraph",
+ "hgl_lower",
  "hgl_runner",
  "hgl_source",
  "nix",
@@ -511,6 +524,14 @@ dependencies = [
  "hgl_lexer",
  "hgl_parser",
  "hgl_source",
+]
+
+[[package]]
+name = "hgl_manifest"
+version = "2026.12.7"
+dependencies = [
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

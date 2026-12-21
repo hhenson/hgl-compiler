@@ -525,6 +525,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     ty: self.flow.locals[local].ty.clone(),
                     at: argument.at(),
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 }
             } else {
                 continue;
@@ -739,6 +740,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     ty,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
             }
             if self.results.diagnostics.len() != reported {
@@ -747,6 +749,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     ty: Type::Unknown,
                     at,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 };
             }
         }
@@ -781,6 +784,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 ty: Type::Unknown,
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         };
         Expr {
@@ -788,6 +792,7 @@ if only.sequence() && only.view().entries().next().is_none());
             ty: Type::Endpoint(Box::new(self.flow.locals[local].ty.clone())),
             at,
             category: ValueCategory::Unsettled,
+            widened: false,
         }
     }
 
@@ -813,6 +818,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 kind: ExprKind::ChildEndpointOf(Box::new(entry)),
                 at,
                 category: ValueCategory::Unsettled,
+                widened: false,
             };
         }
         self.results.diagnostics.emit(error(
@@ -827,6 +833,7 @@ if only.sequence() && only.view().entries().next().is_none());
             ty: Type::Unknown,
             category: ValueCategory::Unsettled,
             at,
+            widened: false,
         }
     }
 
@@ -1030,7 +1037,9 @@ pub(crate) fn node_endpoint_reads(
     walk_statement_nodes(&body.statements, &mut |node| {
         if !pending && let Node::Expression(value) = node {
             pending = match &value.kind {
-                ExprKind::Local(local) => depends_on_shape(*local, false),
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                    depends_on_shape(*local, false)
+                }
                 ExprKind::Endpoint {
                     operation: EndpointOperation::DeltaValue,
                     inputs: Some(inputs),

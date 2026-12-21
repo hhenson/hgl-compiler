@@ -237,6 +237,7 @@ impl<'a> Typer<'a> {
                 ty,
                 at: link.at(),
                 category: ValueCategory::Unsettled,
+                widened: false,
             });
         }
     }
@@ -455,6 +456,7 @@ impl<'a> Typer<'a> {
                     ty: ty.clone(),
                     kind: ExprKind::Unread,
                     category: ValueCategory::Unsettled,
+                    widened: false,
                 },
             );
             let mut operands = entries.to_vec();
@@ -1845,6 +1847,7 @@ fn scalar_link(operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
         ty: BOOL,
         at,
         category: ValueCategory::Value,
+        widened: false,
     }
 }
 

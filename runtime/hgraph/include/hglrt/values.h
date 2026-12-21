@@ -504,6 +504,14 @@ std::size_t hash_of(const T& value) {
 template <class T>
 struct value_form {};
 
+/// `Type`'s name, hash and text (TYPE-18): its canonical diagnostic spelling.
+template <>
+struct value_form<type_value> {
+    static std::string name() { return "Type"; }
+    static std::size_t hash(const type_value& value) { return std::hash<str>{}(value.identity); }
+    static std::string text(const type_value& value) { return value.spelling; }
+};
+
 /// What the compiler writes beside a struct it writes and its delta, which
 /// the library names and writes through `value_form` (structs.h): `name`, the
 /// type as HGL writes it (`demo.trade::Quote`, `delta<demo.trade::Quote>`),

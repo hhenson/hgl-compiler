@@ -75,20 +75,27 @@ fn store_binding(indent: &str, name: &str) -> String {
     )
 }
 
-/// FN-9: a deferred child outlives its parent wiring call. Capture only
-/// the configurations by value and compile on the activation's live wiring.
-pub(super) fn composer(graph: &str, scalars: impl Iterator<Item = String>) -> String {
+/// FN-9, RUN-4, CRUN-6: a deferred child outlives its parent wiring call.
+/// Capture only the configurations by value, compile on the activation's live
+/// wiring, and preserve the child's identity, construction phase and selection
+/// time if composition fails.
+pub(super) fn composer(
+    graph: &str,
+    identity: &str,
+    scalars: impl Iterator<Item = String>,
+) -> String {
     let mut captures = Vec::new();
-    let mut given = vec!["live_".to_string()];
+    let mut given = vec![identity.to_string(), "live_".to_string()];
     for (index, value) in scalars.enumerate() {
         let name = names::temporary("configuration", index);
         captures.push(format!("{name} = {value}"));
         given.push(name);
     }
+    let ns = runtime::NAMESPACE;
+    let captures = captures.join(", ");
+    let given = given.join(", ");
     format!(
-        "[{}](::hgraph::Wiring& live_) mutable {{ return ::hgraph::compile_subgraph<{graph}>({}); }}",
-        captures.join(", "),
-        given.join(", ")
+        "::{ns}::deferred_composer([{captures}](::hgraph::Wiring& live_) mutable {{ return ::{ns}::compile_deferred_subgraph<{graph}>({given}); }})"
     )
 }
 
@@ -556,7 +563,7 @@ impl Emitter<'_> {
         let given = scalars.iter().map(|(local, scalar, written)| {
             super::configuration::given(program, &locals[*local].ty, written, scalar)
         });
-        let compose = composer("child_", given);
+        let compose = composer("child_", &label, given);
         let keyed = if key.is_some() {
             "::hgraph::MapKeyArg::First"
         } else {
@@ -591,6 +598,7 @@ impl Emitter<'_> {
                 ty: locals[local].ty.clone(),
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             arguments.push(self.expression(scope, &read));
         }
@@ -842,11 +850,11 @@ impl Emitter<'_> {
                 super::configuration::given(program, &locals[*local].ty, written, scalar)
             });
             let graph_call = if deferred {
-                let compose = composer(&graph, given);
                 let signature = names::string(&format!(
                     "{}:{what} on line {line}:branch {position}",
                     program.modules[self.module].path
                 ));
+                let compose = composer(&graph, &signature, given);
                 format!(
                     "{{}}, {takes_key}, ::hgraph::boundary_of<{graph}>(), {compose}, {signature}"
                 )
@@ -938,6 +946,7 @@ impl Emitter<'_> {
                 ty: locals[local].ty.clone(),
                 at,
                 category: ValueCategory::Value,
+                widened: false,
             };
             given.push(self.expression(scope, &read));
         }

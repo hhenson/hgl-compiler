@@ -55,7 +55,7 @@
 //! * `cycles` rejects a constant whose value depends on itself, read
 //!   from the typed program (UNIT-13);
 //! * `store_keys` rejects a key of the global store used with two
-//!   types in one program, read from the typed program (TIME-8).
+//!   types in one program, read from the typed program (TIME-12).
 //!
 //! The repository's `docs/rules.md` says what each pass leaves of each
 //! rule.
@@ -105,10 +105,13 @@ pub mod monomorphise;
 pub mod obligations;
 pub mod pack_slots;
 mod phases;
+mod pipeline;
 mod program;
+mod program_tables;
 mod read;
 mod resolve;
 pub mod selections;
+mod services;
 mod signals;
 mod signatures;
 mod store_keys;
@@ -121,15 +124,15 @@ pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use body::input::*;
 pub use body::written;
+pub use pipeline::{
+    RejectionChecks, analyse, analyse_for_rejections, analyse_production, analyse_with_selections,
+};
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};
 mod types;
 mod values;
 
-use std::sync::Arc;
-
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
-use hgl_source::Span;
+use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use declared::substitute_within;
 pub use program::{
@@ -368,10 +371,10 @@ pub mod codes {
     /// A temporal input read, or given to an endpoint operation, in
     /// `start`, or activated/passivated in `stop` (TIME-5).
     pub const INPUT_LIFECYCLE: &str = "input.lifecycle";
-    /// A key of the global store that is the run's own (TIME-8).
+    /// A key of the global store that is the run's own (TIME-12).
     pub const STORE_RESERVED_KEY: &str = "store.reserved_key";
     /// A key of the global store used with two types in one program
-    /// (TIME-8, core's CAP-6).
+    /// (TIME-12, core's CAP-6).
     pub const STORE_KEY_TYPE: &str = "store.key_type";
     /// A `use` line names an application (UNIT-14).
     pub const APPLICATION_IMPORT: &str = "application.import";
@@ -629,6 +632,9 @@ pub mod codes {
     /// A tuple's index is no constant, or is outside the tuple
     /// (EXPR-7).
     pub const TUPLE_INDEX: &str = "tuple.index";
+    /// A constant index is outside a fixed list or its atomic payload
+    /// (EXPR-7, GEN-33).
+    pub const LIST_INDEX: &str = "list.index";
     /// A value function that declares a result can reach its end with
     /// no value (FN-7).
     pub const RETURN_MISSING: &str = "return.missing";
@@ -686,58 +692,20 @@ pub mod codes {
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
-        /// Every local code of this stage.
-        pub const ALL: [&str; 3] = [LOOP_CARRIED, SCHEMAS_FORM, CHOICE_LIMIT];
-    }
-}
+        /// An interface, adaptor, native adaptor, `bind`, interface
+        /// reference or assignment to a qualified name (SVC-2, SVC-3a,
+        /// SVC-10, SVC-11, SVC-30): parsed, and not checked yet. See
+        /// issues #1995 and #1996.
+        pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
 
-/// The semantic passes take only builder output, including TST-13 omissions
-/// and TST-20 file-owner flags.
-fn analyse_store(
-    store: &Arc<body::BodyStore>,
-    omitted: &[&[Span]],
-    rejection_owners: &[bool],
-    diagnostics: &mut Diagnostics,
-    tests: bool,
-    reports: Option<&values::Reports>,
-) -> Program {
-    let mut program = assemble::assemble(store, rejection_owners, diagnostics);
-    for module in &mut program.modules {
-        declare::declare(module, store, omitted, diagnostics);
+        /// Every local code of this stage.
+        pub const ALL: [&str; 4] = [
+            LOOP_CARRIED,
+            SCHEMAS_FORM,
+            CHOICE_LIMIT,
+            SERVICES_UNSUPPORTED,
+        ];
     }
-    imports::resolve(&mut program, diagnostics);
-    // ERR-16: each module's registry, once the modules it imports are known.
-    error_codes::check(&mut program, diagnostics);
-    let before_bodies = diagnostics.len();
-    resolve::resolve(&mut program, store, diagnostics);
-    let selected = body::select(&mut program);
-    let store = &selected;
-    forms::check(&program, store, diagnostics);
-    phases::classify(&mut program, store);
-    read::read(&mut program, diagnostics);
-    phases::check(&program, store, diagnostics);
-    declared::check(&mut program, diagnostics);
-    signatures::check(&program, store, diagnostics, tests);
-    documentation::check(&program, store, diagnostics);
-    values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let store_key_uses = values::check(&mut program, diagnostics, reports);
-    key_types::check_instantiations(&program, diagnostics);
-    values::materialize_instantiations(&mut program, diagnostics);
-    resolve::warn_hidden_callables(&program, store, diagnostics);
-    // UNIT-13: asked of the typed program, where each call has the
-    // definition it selected.
-    cycles::check(&program, diagnostics);
-    // TIME-8: "a use of another type in one program rejects", asked of
-    // every typed body of the program at once.
-    store_keys::key_types(&program, store_key_uses, diagnostics);
-    // GEN-2: the instances analysis made; the monomorphisation pass
-    // makes the rest a target asks for ([`monomorphise`]).
-    program.close_instances();
-    diagnostics.publish_warnings();
-    if !tests {
-        test_candidates::omit_test_artifacts(&mut program);
-    }
-    program
 }
 
 /// An error with a code of the specification's catalogue. It cites the

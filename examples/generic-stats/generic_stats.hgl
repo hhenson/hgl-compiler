@@ -251,3 +251,17 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert !same_fill(first, second, 0.5, 0.25)
     assert !same_fill(first, dearer, 0.5, 0.5)
 }
+
+/** Whether two boxed values match on both exact type and value. */
+const fn same_tagged(a: any, b: any) -> bool => a == b
+
+/** Whether an optional boxed tag is absent. */
+const fn tag_missing(tag: any? = null) -> bool => tag == null
+
+test tagged_values_keep_their_exact_type_and_absence {
+    assert same_tagged(1, 1)
+    assert !same_tagged(1, 1.0)
+    assert !same_tagged(1, true)
+    assert tag_missing()
+    assert !tag_missing("desk")
+}

@@ -103,7 +103,10 @@ crates/hgl_hgraph/tests/fixtures/demo.type_values.hgl	28	compiler	baseline 2026-
 crates/hgl_hgraph/tests/fixtures/demo.unread_null_input.hgl	1	compiler	CONF-4 wording case from hgl_core#511 ruling, comment 59448
 crates/hgl_hgraph/tests/fixtures/demo.var_places.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.window_sources.hgl	1	compiler	TIME-7 a source of a struct window yields each arrival, #1944
+crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	7	compiler	Hgraph recording and store lookup of dictionary deltas with window arrivals #2034; runtime Publisher<T> replay of struct inputs with window and list fields #2041
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
+crates/hgl_lower/src/tests/fixtures/runs/app/m.hgl	0	compiler	Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)
+crates/hgl_lower/src/tests/fixtures/runs/m.hgl	5	compiler	Lowering's golden of the plan of each eval's run (CEVAL-1, TST-5, TST-8, RUN-6, #1950)

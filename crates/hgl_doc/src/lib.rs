@@ -7,6 +7,7 @@ mod extract;
 mod links;
 mod markdown;
 mod model;
+mod probe;
 mod signatures;
 mod site;
 mod view;
@@ -16,7 +17,10 @@ use std::io::{self, Write};
 use hgl_analyser::Program;
 use hgl_diagnostics::Location;
 use hgl_source::{FileId, SourceMap};
+use view::Signatures;
 
+#[cfg(feature = "probe")]
+pub use probe::{Counts, take};
 pub use site::SiteFile;
 
 /// The analysed module and source position of a comment (SDOC-8).
@@ -34,7 +38,10 @@ pub fn build_site(
     path: impl Fn(FileId) -> String,
     private: bool,
 ) -> Vec<SiteFile> {
-    site::build(program, extract::build(program, sources, &path, private))
+    site::build(
+        program,
+        extract::build(program, sources, &path, private, Signatures::Project),
+    )
 }
 
 /// Writes the API documentation of a checked program as UTF-8 JSON with LF
@@ -47,7 +54,9 @@ pub fn write_json(
     path: impl Fn(FileId) -> String,
     private: bool,
 ) -> io::Result<()> {
-    let model = extract::build(program, sources, &path, private);
+    // The JSON model has no signature field (it is `serde(skip)`), so skip
+    // the HTML-only projection of each header (#1521).
+    let model = extract::build(program, sources, &path, private, Signatures::Skip);
     serde_json::to_writer_pretty(&mut output, &model)?;
     output.write_all(b"\n")
 }

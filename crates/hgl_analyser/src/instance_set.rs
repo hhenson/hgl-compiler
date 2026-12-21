@@ -458,7 +458,7 @@ fn anonymous_key(program: &Program, target: &Callee) -> Option<FunctionKey> {
 }
 
 /// One const input of an instance: its parameter's slot, its value
-/// (GEN-13), and whether the making call's store route fixes it (TIME-8).
+/// (GEN-13), and whether the making call's store route fixes it (TIME-12).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstEntry {
     /// The parameter's position in its declaration.
@@ -862,7 +862,7 @@ impl Program {
         if let Some(found) = self.instance_set.borrow().by_key.get(&key) {
             return *found;
         }
-        // TIME-8: the making call's fixed store inputs are this
+        // TIME-12: the making call's fixed store inputs are this
         // instance's, whichever stage asks for it first.
         let made = {
             let _store_inputs = self.store_input_scope(declaration, inputs.constants);

@@ -177,7 +177,7 @@ fn a_nullable_store_read_requires_a_written_value_type() {
     );
 }
 
-/// TIME-8 and CAP-6: the written read type is the key's type even
+/// TIME-12 and CAP-6: the written read type is the key's type even
 /// where the read itself is used as a nullable value.
 #[test]
 fn an_explicit_store_read_checks_the_type_of_the_key() {
@@ -193,7 +193,7 @@ fn an_explicit_store_read_checks_the_type_of_the_key() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:27 injectable/store.key_type TIME-8"],
+        ["m.hgl:6:27 injectable/store.key_type TIME-12"],
         "{}",
         checked.report
     );
@@ -459,7 +459,7 @@ fn a_nullable_store_read_preserves_the_calls_own_diagnostic() {
         checked.summary(),
         [
             "m.hgl:2:79 type/argument.constant FN-1",
-            "m.hgl:3:70 injectable/store.reserved_key TIME-8",
+            "m.hgl:3:70 injectable/store.reserved_key TIME-12",
             "m.hgl:6:19 type/type.mismatch FN-16",
         ],
         "{}",

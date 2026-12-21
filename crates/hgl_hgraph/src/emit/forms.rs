@@ -11,7 +11,7 @@
 //!
 //! | Lookup | What it answers |
 //! | --- | --- |
-//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::read_type`], the type a read of it gives; [`Family::untraced`], whether a trace of it is not written yet; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
+//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::untraced`], whether a trace of it is not written yet; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
 //! | a type's trace cell | [`Family::cell`], one cell of a trace written out (TST-5) |
 //! | a run of statements | [`Family::statements`], a run of them, each with what follows it |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
@@ -106,12 +106,6 @@ pub(super) trait Family: Sync {
     /// ([`Emitter::trace_payload_type`]).
     fn untraced(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> bool {
         false
-    }
-
-    /// The trace writer checks whether a read gives a whole value of
-    /// `ty` (TST-5). A window reads as a `list<V>` (TYPE-11).
-    fn read_type(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> Option<Type> {
-        None
     }
 
     /// The body of the `eval` of a node whose result is of `ty`, given
@@ -331,15 +325,6 @@ impl Emitter<'_> {
             return false;
         }
         true
-    }
-
-    /// The HGL type a read of the payload of a temporal value of `ty`
-    /// gives ([`Family::read_type`]): `ty` where no family says otherwise.
-    pub(super) fn read_type(&mut self, ty: &Type) -> Type {
-        FAMILIES
-            .iter()
-            .find_map(|family| family.read_type(self, ty))
-            .unwrap_or_else(|| ty.clone())
     }
 
     /// The body of the `eval` of a node whose result is of `ty`, given

@@ -1,0 +1,100 @@
+//! Runs the hidden `hgl dump-lowered`, the printed form of what lowering
+//! gives a target (#1949).
+
+mod common;
+
+use common::{argument, hgl, scratch, text, write};
+
+/// Two runs over one program print the same text, which holds each
+/// instance lowering makes with its suffix and signature (GEN-2, GEN-8),
+/// and then the reader variants.
+#[test]
+fn the_dump_is_deterministic_and_names_each_instance() {
+    let root = scratch("lowered");
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "module app\n",
+            "const fn twice<T>(value: T) -> T => value\n",
+            "const fn four() -> i64 => twice(2) + twice(2)\n",
+            "instantiate twice<str>\n",
+        ),
+    );
+    let first = hgl(&["dump-lowered", &argument(&root)]);
+    let second = hgl(&["dump-lowered", &argument(&root)]);
+    assert_eq!(text(&first.stderr), "");
+    assert_eq!(first.status.code(), Some(0));
+    assert_eq!(first.stdout, second.stdout);
+    let dump = text(&first.stdout);
+    assert!(dump.starts_with("=== instances "), "{dump}");
+    // In suffix order: the call's instance, then `instantiate`'s.
+    let i64_at = dump.find("    \"i64\"\n").expect("the i64 instance");
+    let str_at = dump.find("    \"str\"\n").expect("the str instance");
+    assert!(i64_at < str_at, "{dump}");
+    assert!(dump.contains(" `twice` @"), "{dump}");
+    assert!(dump.contains("\n=== readers\n"), "{dump}");
+}
+
+/// A program with errors is not lowered: the dump is empty and the
+/// command exits as `hgl check` does.
+#[test]
+fn a_rejected_program_is_not_lowered() {
+    let root = scratch("lowered-rejected");
+    write(
+        &root,
+        "app.hgl",
+        "module app\nconst fn bad() -> i64 => \"no\"\n",
+    );
+    let dumped = hgl(&["dump-lowered", &argument(&root)]);
+    assert_eq!(text(&dumped.stdout), "");
+    assert_ne!(dumped.status.code(), Some(0));
+}
+
+/// GEN-7: a program the analyser accepts and lowering rejects, for an
+/// instance only the target's pass finds faulty, prints nothing.
+#[test]
+fn a_program_lowering_rejects_prints_nothing() {
+    let root = scratch("lowered-instance-rejected");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "errors { \"order.floor\" }\n",
+            "struct Money { cents: i64 }\n",
+            "struct Total { cents: i64 }\n",
+            "impl const fn add_(lhs: Money, rhs: Money) -> Total => Total(cents: lhs.cents + rhs.cents)\n",
+            "const fn summed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "    expect value + zero == value raises \"order.floor\"\n",
+            "=> value\n",
+            "const fn relayed<T>(value: T, zero: T) -> T\n",
+            "    requires add_(T, T)\n",
+            "=> summed(value, zero)\n",
+            "const fn guard(x: Money) -> Money\n",
+            "    expect relayed(x, x).cents >= 0 raises \"order.floor\"\n",
+            "=> x\n",
+            "test guards_it {\n",
+            "    assert guard(Money(cents: 1)).cents == 1\n",
+            "}\n",
+        ),
+    );
+    // The analyser accepts it, as `hgl check` and the typed dump do.
+    let typed = hgl(&["dump-typed-bodies", &argument(&root)]);
+    assert_eq!(text(&typed.stderr), "");
+    assert_eq!(typed.status.code(), Some(0));
+    // Lowering makes `summed<Money>`, whose body rejects (GEN-7, OPS-2).
+    let dumped = hgl(&["dump-lowered", &argument(&root)]);
+    let errors = text(&dumped.stderr);
+    assert!(
+        errors.contains("operator/operator.no_candidate"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("the instance's body rejects here"),
+        "{errors}"
+    );
+    assert_eq!(text(&dumped.stdout), "");
+    assert_ne!(dumped.status.code(), Some(0));
+}

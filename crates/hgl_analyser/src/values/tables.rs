@@ -9,6 +9,7 @@ use hgl_diagnostics::Location;
 use super::{PackTypes, ResolvedWritten, Selecting, dependent_packs::MemberFault};
 use crate::body::{BodyStore, OwnerId, Site, Slot, TermKey};
 use crate::program::{Binding, Module, Program};
+use crate::program_tables::{Index, InstanceSites};
 use crate::types::{Argument, CallArguments, Type};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
@@ -52,20 +53,6 @@ pub(super) fn apply_resolved_written(module: &mut Module, resolved: ResolvedWrit
         }
     }
 }
-
-/// GEN-7: stable slots in the published module tables, grouped by owner.
-/// A declaration never includes the declarations nested inside a test.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct InstanceSites {
-    annotations: Index,
-    applications: Index,
-    variables: HashMap<OwnerId, Vec<usize>>,
-}
-
-/// Entries sorted by owner and written preorder. One origin can hold
-/// several terms, so the last component keeps publication order for ties.
-#[derive(Debug, Clone, Default)]
-struct Index(Vec<(OwnerId, u32, usize)>);
 
 /// CTRL-16: faults held until the selected branch reads the type.
 pub(super) type GuardedPackFaults = HashMap<TermKey, (Location, MemberFault)>;

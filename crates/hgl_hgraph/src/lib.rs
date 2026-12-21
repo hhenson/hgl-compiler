@@ -41,8 +41,8 @@ pub mod runtime;
 
 use std::time::Duration;
 
-use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
+use hgl_lower::Lowered;
 use hgl_lower::instances::CallableLimits;
 
 /// First line of each generated C++ source and header, also used to identify older build outputs.
@@ -54,7 +54,7 @@ pub const TARGET: &str = "hgraph";
 
 /// FN-17: bound the copied callable bodies, their nesting and how many
 /// deeper requests a declaration can make along one request chain.
-const CALLABLE_LIMITS: CallableLimits = CallableLimits {
+pub const CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 200_000,
     depth: 512,
     growth: 64,
@@ -280,18 +280,19 @@ pub fn application_path(path: &str) -> String {
     format!("applications/{}.cpp", application_stem(path))
 }
 
-/// Writes `program` as C++: each module's headers and units, and an entry
+/// Writes the lowered program as C++: each module's headers and units, and an entry
 /// unit for each module with a test that can be run and for each
 /// application that can be.
 ///
-/// `program` is one the analyser accepted. A form this target does not
+/// `lowered` is [`hgl_lower::lower`]'s value for a program the analyser
+/// accepted, made under [`CALLABLE_LIMITS`]. A form this target does not
 /// write yet is reported to `diagnostics`, and the declaration or the
 /// test it is in is left out of its file, with all that reaches it. The
 /// files are then no whole program; each test says whether it can still
 /// be run. Core is written as any module is; what core holds that the
 /// target does not write is reported only where the program reaches it.
-pub fn transpile(program: &Program, file_name: FileName, diagnostics: &mut Diagnostics) -> Output {
-    transpile_for(program, &runtime::provides, Some(file_name), diagnostics)
+pub fn transpile(lowered: &Lowered, file_name: FileName, diagnostics: &mut Diagnostics) -> Output {
+    transpile_for(lowered, &runtime::provides, Some(file_name), diagnostics)
 }
 
 /// The name of the file a place of the program is in, as the driver
@@ -307,12 +308,12 @@ pub type SourcePosition<'a> = &'a dyn Fn(Location, usize) -> Option<(String, usi
 /// Writes a program with source positions supplied by the driver, including
 /// mappings back to the original HGL file after command-line replacements.
 pub fn transpile_with_positions(
-    program: &Program,
+    lowered: &Lowered,
     position: SourcePosition,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
-        program,
+        lowered,
         &runtime::provides,
         Positions {
             source: Some(position),
@@ -326,12 +327,12 @@ pub fn transpile_with_positions(
 /// Writes source positions for a native debugger, including test
 /// statements (TST-17) and the ends of HGL functions.
 pub fn transpile_for_debugger(
-    program: &Program,
+    lowered: &Lowered,
     position: SourcePosition,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
-        program,
+        lowered,
         &runtime::provides,
         Positions {
             source: Some(position),
@@ -345,13 +346,13 @@ pub fn transpile_for_debugger(
 /// Writes production units with source positions for the driver (TST-2).
 /// When debugging, also marks the ends of HGL functions.
 pub fn transpile_production(
-    program: &Program,
+    lowered: &Lowered,
     position: SourcePosition,
     debugger: bool,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
-        program,
+        lowered,
         &runtime::provides,
         Positions {
             source: Some(position),
@@ -372,14 +373,14 @@ pub fn transpile_production(
 /// target writes outside a test is preceded by a `#line` directive of its
 /// HGL file and line; with none, by nothing.
 pub fn transpile_for(
-    program: &Program,
+    lowered: &Lowered,
     provides: &dyn Fn(&str) -> bool,
     file_name: Option<FileName>,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     let position = |at, line| file_name.map(|name| (name(at), line));
     transpile_with(
-        program,
+        lowered,
         provides,
         Positions {
             source: file_name.map(|_| &position as SourcePosition),
@@ -397,43 +398,21 @@ struct Positions<'a> {
 }
 
 fn transpile_with(
-    program: &Program,
+    lowered: &Lowered,
     provides: &dyn Fn(&str) -> bool,
     positions: Positions<'_>,
     include_tests: bool,
     diagnostics: &mut Diagnostics,
 ) -> Output {
+    let program = lowered.program;
     let core = program.core();
-    // GEN-2: C++ values are typed, so every generic function is written
-    // once for each set of generic arguments it is called with. The
-    // analyser's monomorphisation pass makes them under this target's
-    // limits (FN-17) before lowering names them.
-    let made = hgl_analyser::monomorphise(program, CALLABLE_LIMITS, diagnostics);
-    let instances = hgl_lower::instances::Instances::of(program, made);
-    let readers = hgl_lower::wire::readers::Readers::of(program, &instances);
     let mut unwritten_in_core = Diagnostics::new();
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
-                emit::module(
-                    program,
-                    index,
-                    provides,
-                    positions,
-                    &instances,
-                    &readers,
-                    &mut unwritten_in_core,
-                )
+                emit::module(lowered, index, provides, positions, &mut unwritten_in_core)
             } else {
-                emit::module(
-                    program,
-                    index,
-                    provides,
-                    positions,
-                    &instances,
-                    &readers,
-                    diagnostics,
-                )
+                emit::module(lowered, index, provides, positions, diagnostics)
             }
         })
         .collect();

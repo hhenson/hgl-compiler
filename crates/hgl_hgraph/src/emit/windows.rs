@@ -15,7 +15,7 @@
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
-//! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`read_type`), and not called where the window is valid and not all valid (`lifting`) |
+//! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; a struct V's trace is of `::hglrt::atomic_trace<V>`, whose delta is the whole struct; a source's payload a V |
 //!
 //! `valid`, `modified`, `delta_value` and `last_modified` read a node's
@@ -196,7 +196,9 @@ fn selects(handler: &Handler, out: usize) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(&tested, &mut |value| {
         found |= match &value.kind {
-            ExprKind::Local(local) | ExprKind::EndpointOf(local) => *local == out,
+            ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local) => {
+                *local == out
+            }
             ExprKind::Endpoint {
                 inputs: Some(inputs),
                 ..
@@ -355,19 +357,6 @@ impl Family for Windows {
         })
     }
 
-    // TYPE-11: "A window's value, read in a hook or given to a lifted
-    // helper (FN-12), is a `list<V>` of the values held".
-    fn read_type(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<Type> {
-        window(emitter, ty)?;
-        let Type::RollingWindow { value, .. } = ty else {
-            return None;
-        };
-        Some(Type::List {
-            element: value.clone(),
-            size: None,
-        })
-    }
-
     // TST-5: a cell is "written as a `return` is": a window's is the V
     // that arrives.
     fn cell(
@@ -422,7 +411,7 @@ impl Family for Windows {
             // TYPE-11: a read of a window's value in a hook, as its
             // temporal form reads it. The read is typed as the `list<V>`
             // it gives.
-            ExprKind::Local(local) => {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 let ty = window_type(emitter, locals, *local)?;
                 scope.read = true;
                 scope.acted = true;
@@ -472,7 +461,7 @@ impl Family for Windows {
                         emitter.missing(value.at, "this read of a window into a `result`"),
                     );
                 }
-                if let ExprKind::Local(local) = read.kind
+                if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind
                     && window_type(emitter, locals, local)
                         .is_none_or(|ty| window(emitter, &ty).is_none())
                 {
@@ -481,7 +470,9 @@ impl Family for Windows {
                     );
                 }
                 let view = match read.kind {
-                    ExprKind::Local(local) => emitter.observation_view(locals, local)?,
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                        emitter.observation_view(locals, local)?
+                    }
                     _ => emitter.read_endpoint_view(scope, read)?,
                 };
                 scope.read = true;

@@ -46,6 +46,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace hglrt {
@@ -803,7 +804,12 @@ namespace detail {
 /// published whole is held as its delta too"). Which that is is the
 /// delta's property's to say: an atomic field, whose C++ value is its
 /// payload's, publishes whole, and its property holds the payload (TYPE-16:
-/// "`atomic<V>`: V").
+/// "`atomic<V>`: V"). A field whose property equals neither its held C++
+/// value nor `delta_t<member_t<I>>` (for example a `rolling_window<V, ...>`
+/// field, whose held C++ member is `list<V>` while its HGL delta is its
+/// arrival, TYPE-11, TYPE-16) keeps its property verbatim on delta cells
+/// without calling `Publisher<member_t<I>>`, and fails loudly on a whole
+/// cell because a held window has no single-arrival delta.
 template <class T>
     requires requires { hgraph::native_bundle<T>::members; }
 class Publisher<T> {
@@ -816,11 +822,18 @@ class Publisher<T> {
     using property_t = typename std::remove_cvref_t<decltype(std::declval<delta_t<T>&>().*
                                                              std::get<I>(hglrt::detail::delta_members_of<T>))>::value_type;
 
+    template <std::size_t I>
+    static constexpr bool whole_property = std::is_same_v<property_t<I>, member_t<I>>;
+
+    template <std::size_t I>
+    static constexpr bool tracks_part =
+        !whole_property<I> && std::is_same_v<property_t<I>, delta_t<member_t<I>>>;
+
     template <class Indices>
     struct parts_for;
     template <std::size_t... I>
     struct parts_for<std::index_sequence<I...>> {
-        using type = std::tuple<Publisher<member_t<I>>...>;
+        using type = std::tuple<std::conditional_t<tracks_part<I>, Publisher<member_t<I>>, std::monostate>...>;
     };
 
   public:
@@ -830,7 +843,7 @@ class Publisher<T> {
             [&]<std::size_t... I>(std::index_sequence<I...>) {
                 (
                     [&] {
-                        if constexpr (!std::is_same_v<property_t<I>, member_t<I>>) {
+                        if constexpr (tracks_part<I>) {
                             if (const auto& property = delta.*std::get<I>(hglrt::detail::delta_members_of<T>);
                                 property.has_value()) {
                                 changed_part(std::get<I>(parts_), *property);
@@ -841,17 +854,23 @@ class Publisher<T> {
             }(std::make_index_sequence<count>{});
             return delta;
         }
-        const T& value = std::get<1>(cell).value;
+        [[maybe_unused]] const T& value = std::get<1>(cell).value;
         delta_t<T> change{};
         [&]<std::size_t... I>(std::index_sequence<I...>) {
             (
                 [&] {
-                    const member_t<I>& field = value.*std::get<I>(hglrt::detail::members_of<T>);
-                    auto& property = change.*std::get<I>(hglrt::detail::delta_members_of<T>);
-                    if constexpr (std::is_same_v<property_t<I>, member_t<I>>) {
-                        property = field;
+                    if constexpr (whole_property<I>) {
+                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
+                            value.*std::get<I>(hglrt::detail::members_of<T>);
+                    } else if constexpr (tracks_part<I>) {
+                        change.*std::get<I>(hglrt::detail::delta_members_of<T>) =
+                            whole_part(std::get<I>(parts_), value.*std::get<I>(hglrt::detail::members_of<T>));
                     } else {
-                        property = whole_part(std::get<I>(parts_), field);
+                        // TYPE-11, TYPE-16: a window field (or a container
+                        // holding one) has a delta property that differs from
+                        // both its held C++ member and `delta_t<member_t<I>>`.
+                        fail_uncoded("a whole struct cell cannot supply a field whose delta differs from its "
+                                     "held form");
                     }
                 }(),
                 ...);
@@ -860,7 +879,7 @@ class Publisher<T> {
     }
 
   private:
-    typename parts_for<std::make_index_sequence<count>>::type parts_{};
+    [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
 };
 } // namespace detail
 

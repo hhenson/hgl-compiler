@@ -1152,6 +1152,37 @@ fn a_local_list_size_uses_reached_fixed_range_values() {
     }
 }
 
+/// EXPR-16, ERR-12 and TYPE-10: a copy of a fixed range binding through a
+/// nullable that a null test proved present keeps the binding's bounds, as
+/// a direct copy does, past the passes a range is walked for.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+#[test]
+fn a_local_list_size_keeps_the_bounds_of_a_range_copied_through_a_nullable() {
+    let program = |body: &str| {
+        format!(
+            "fn measured(input: i64) -> i64 {{\n\
+                 let width = (fn() -> i64 {{\n\
+                     {body}\n\
+                     return 3\n\
+                 }})()\n\
+                 var held: list<i64, width>\n\
+                 return input\n\
+             }}\n"
+        )
+    };
+    let copied = |last: i64| {
+        format!(
+            "for n in 0..<130 {{ let opt: i64? = n\nif opt != null {{ let index = opt\nif index == {last} {{ return input }} }} }}"
+        )
+    };
+    // The bound is `130`, so no pass has `index == 130`.
+    expect(&program(&copied(130)), &[]);
+    // `129` is the last pass's.
+    let body = copied(129);
+    let line = 6 + body.lines().count();
+    expect(&program(&body), &[&format!("{line} list.size")]);
+}
+
 /// EXPR-16, GEN-5, OPS-12 and TYPE-10: a program-supplied comparison candidate
 /// overrides Core's ordering, so the range proof does not assume built-in bounds.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
