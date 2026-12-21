@@ -1088,6 +1088,7 @@ hgraph: partial
 
 - A fixed-size map binds positional and named inputs, splits the fitted list inputs, and supplies whole inputs to each child. An explicitly specialized operator can supply the callback's member types (FN-17). An omitted callback input uses the callback's default (FN-8, UNIT-8).
 - The native keyed map binds the callback's checked arguments, passes the selected entry from each split dictionary, and gives each whole input to every child.
+- Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
@@ -1114,6 +1115,7 @@ lowering: partial
 hgraph: partial
 
 - When `keys` is omitted or written as `null`, an inner join uses the intersection, an outer join uses the union, and a left join uses the first split dictionary in callback parameter order. An explicit nonnullable set takes precedence and has no children before it becomes valid.
+- A change of explicit set or split dictionary reconciles membership by key, independent of insertion order (#2061).
 - Left: the forms the `lowering` entry reports.
 
 ## MAP-6
@@ -1133,6 +1135,7 @@ hgraph: partial
 hgraph: partial
 
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
+- Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
 

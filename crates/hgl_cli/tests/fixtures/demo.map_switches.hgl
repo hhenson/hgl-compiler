@@ -1,0 +1,218 @@
+module demo.map_switches
+
+fn choose_keys(flag: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn pick(flag: bool, ref a: dict<i64, i64>, ref b: dict<i64, i64>) -> ref dict<i64, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+# MAP-5, MAP-7: a key that stays present keeps its count across slot changes.
+fn visits(data: i64, tick: i64) -> i64 {
+    state count: i64 = 0
+    when modified(tick) {
+        count += 1
+        return count * 100 + data
+    }
+}
+
+fn explicit(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>, tick: i64) -> dict<i64, i64> =>
+    map{keys: choose_keys(flag, a, b)}(visits, x, tick)
+
+test overlap_and_reentry {
+    assert eval explicit(flag: [false, true, false], a: [{1, 2}], b: [{2, 3}],
+        x: [{1: 10, 2: 20, 3: 30}], tick: [0, 1, 2]) == [
+        {1: 110, 2: 120}, {2: 220, 3: 130}, {1: 110, 2: 320},
+    ]
+}
+
+test opposite_insertion_orders {
+    assert eval explicit(flag: [false, _, true, false], a: [{1,}, {1, 2}], b: [{2,}, {1, 2}],
+        x: [{1: 10, 2: 20}], tick: [0, 1, 2, 3]) == [
+        {1: 110}, {1: 210, 2: 120}, {1: 310, 2: 220}, {1: 410, 2: 320},
+    ]
+}
+
+# MAP-2, MAP-7, END-2, TIME-10: a held entry ticks once on a change of binding.
+fn samples(data: i64) -> i64 {
+    state count: i64 = 0
+    when modified(data) {
+        count += 1
+        return count * 100 + data
+    }
+}
+
+fn inferred(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map(samples, pick(flag, a, b))
+
+fn fixed(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {2,}}(samples, pick(flag, a, b))
+
+test single_split_samples_and_sparse_changes {
+    assert eval fixed(flag: [false, true, true, false], a: [{2: 20}], b: [{2: 22}]) ==
+        [{2: 120}, {2: 222}, _, {2: 320}]
+    assert eval inferred(flag: [false, true, true, _, _, false],
+        a: [{1: 10, 2: 20}, _, _, {1: 10, 2: 21}, _, delta<dict<i64, i64>>(updated: {1: 11})],
+        b: [{2: 22, 3: 30}, _, _, _, delta<dict<i64, i64>>(updated: {3: 31})]) == [
+        {1: 110, 2: 120}, {2: 222, 3: 130}, _, _,
+        delta<dict<i64, i64>>(updated: {3: 231}), {1: 111, 2: 321},
+    ]
+}
+
+# MAP-5, MAP-7, MAP-8: check membership after both switches in the same cycle.
+fn first_live(left: i64, right: i64) -> i64 {
+    state count: i64 = 0
+    when valid([]) {
+        count += 1
+        if valid(left) { return count * 100 + left }
+        if valid(right) { return count * 100 + right }
+        return count * 100
+    }
+}
+
+fn by_left(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>, other: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .left}(first_live, right: other, left: pick(flag, a, b))
+
+fn by_outer(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .outer}(first_live, pick(flag, a, b), pick(flag, b, a))
+
+fn by_inner(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{join: .inner}(first_live, pick(flag, a, b), pick(flag, b, a))
+
+test joins_keep_common_children {
+    let low: dict<i64, i64> = {1: 10, 2: 20}
+    let high: dict<i64, i64> = {2: 22, 3: 30}
+    assert eval by_left(flag: [false, true, false], a: [low], b: [high], other: [{:}]) ==
+        [{1: 110, 2: 120}, {2: 222, 3: 130}, {1: 110, 2: 320}]
+    assert eval by_outer(flag: [false, true, false], a: [low], b: [high]) == [
+        {1: 110, 2: 120, 3: 130}, {1: 210, 2: 222, 3: 230}, {1: 310, 2: 320, 3: 330},
+    ]
+    assert eval by_inner(flag: [false, true, false], a: [low], b: [high]) ==
+        [{2: 120}, {2: 222}, {2: 320}]
+}
+
+# MAP-2, TIME-10, END-2, END-5: count evaluations and encode each binding's tick.
+fn ticks(left: i64, right: i64) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        if modified(left) {
+            if modified(right) { return count * 100 + 11 }
+            return count * 100 + 10
+        }
+        if modified(right) { return count * 100 + 1 }
+        return count * 100
+    }
+}
+
+fn pair(l: bool, r: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    map{keys: {2,}}(ticks, pick(l, a, b), pick(r, a, b))
+
+test equal_held_values_tick_only_the_changed_binding {
+    assert eval pair(l: [false, true, true, _, false, _, true, true], r: [true],
+        a: [{2: 20}], b: [{2: 20}, _, _, {2: 23}, _, {2: 24}, {2: 25}]) ==
+        [{2: 111}, {2: 210}, _, {2: 311}, {2: 410}, {2: 501}, {2: 611}, _]
+    assert eval pair(l: [true], r: [false, true], a: [{2: 20}, _, {2: 21}], b: [{2: 20}]) ==
+        [{2: 111}, {2: 201}, _]
+    assert eval pair(l: [false, true], r: [false, true], a: [{2: 20}, _, {2: 21}], b: [{2: 20}]) ==
+        [{2: 111}, {2: 211}, _]
+}
+
+# MAP-7, END-5: count starts, stops and evaluations independently of output.
+fn tracked(data: i64) -> i64 {
+    inject global_state
+    state count: i64 = 0
+    start { put(global_state, "starts", get<i64>(global_state, "starts") + 1) }
+    when {
+        put(global_state, "runs", get<i64>(global_state, "runs") + 1)
+        if modified(data) {
+            count += 1
+            return (count - 1) * 1000 + data
+        }
+    }
+    stop { put(global_state, "stops", get<i64>(global_state, "stops") + 1) }
+}
+
+fn watch(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>) -> dict<i64, i64> {
+    inject global_state
+    put(global_state, "starts", 0)
+    put(global_state, "stops", 0)
+    put(global_state, "runs", 0)
+    return map{keys: choose_keys(flag, a, b)}(tracked, x)
+}
+
+# Only the observer gets the pulse. Its dependency on the map orders the reads.
+fn totals(mapped: dict<i64, i64>, pulse: i64) -> list<i64, 3> {
+    inject global_state
+    when modified(pulse) {
+        return [get<i64>(global_state, "starts"), get<i64>(global_state, "stops"), get<i64>(global_state, "runs")]
+    }
+}
+
+fn observe(flag: bool, a: set<i64>, b: set<i64>, x: dict<i64, i64>, pulse: i64) -> list<i64, 3> =>
+    totals(watch(flag, a, b, x), pulse)
+
+const fn book(n: i64) -> dict<i64, i64> {
+    var values: dict<i64, i64> = {:}
+    for k in 0..<n { values[k] = k }
+    return values
+}
+
+test only_entering_and_leaving_keys_change_lifetime {
+    assert eval observe(flag: [false, true, false], a: [{1, 2}], b: [{2, 3}],
+        x: [{1: 10, 2: 20, 3: 30}], pulse: [0, 1, 2]) == [[2, 0, 2], [3, 1, 3], [4, 2, 4]]
+}
+
+# MAP-5, MAP-7: change slot history before switching. Each sparse write runs one child.
+test a_key_set_switch_does_not_broadcast {
+    let all = book(1024)
+    let smaller = keys(book(1023))
+    assert eval watch(
+        flag: [false, _, _, _, _, true, _, false, _],
+        a: [keys(all), _, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})],
+        b: [smaller],
+        x: [all, delta<dict<i64, i64>>(updated: {3: 99}), _, _,
+            delta<dict<i64, i64>>(updated: {3: 88}), _, delta<dict<i64, i64>>(updated: {3: 77}), _,
+            delta<dict<i64, i64>>(updated: {3: 66})],
+    ) == [
+        all, delta<dict<i64, i64>>(updated: {3: 1099}),
+        delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {1: 1}),
+        delta<dict<i64, i64>>(updated: {3: 2088}), delta<dict<i64, i64>>(removed: {1023,}),
+        delta<dict<i64, i64>>(updated: {3: 3077}), delta<dict<i64, i64>>(updated: {1023: 1023}),
+        delta<dict<i64, i64>>(updated: {3: 4066}),
+    ]
+    assert eval observe(
+        flag: [false, _, _, _, _, true, _, false, _],
+        a: [keys(all), _, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})],
+        b: [smaller],
+        x: [all, delta<dict<i64, i64>>(updated: {3: 99}), _, _,
+            delta<dict<i64, i64>>(updated: {3: 88}), _, delta<dict<i64, i64>>(updated: {3: 77}), _,
+            delta<dict<i64, i64>>(updated: {3: 66})],
+        pulse: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    ) == [
+        [1024, 0, 1024], [1024, 0, 1025], [1024, 1, 1025], [1025, 1, 1026], [1025, 1, 1027],
+        [1025, 2, 1027], [1025, 2, 1028], [1026, 2, 1029], [1026, 2, 1030],
+    ]
+}
+
+# TIME-10: a second reader of the same selected set still sees equal-valued samples.
+fn ordinary(members: set<i64>, mapped: dict<i64, i64>) -> bool {
+    when modified(members) && valid([]) { return modified(mapped) }
+}
+
+fn shared(flag: bool, a: set<i64>, b: set<i64>, data: dict<i64, i64>) -> bool {
+    let members = choose_keys(flag, a, b)
+    return ordinary(members, map{keys: members}(samples, data))
+}
+
+test ordinary_set_reader_sees_the_switch {
+    assert eval shared(flag: [false, true, true, false], a: [{2,}], b: [{2,}, _, _, _, {3,}], data: [{2: 20}]) ==
+        [true, false, _, false, _]
+}

@@ -68,11 +68,17 @@ impl Emitter<'_> {
                 MapSource::Key => key_parameter = Some(parameter),
                 MapSource::Split(source) | MapSource::Whole(source) => {
                     parents.push((source, "auto".into()));
+                    let mut port = format!("{}.erased()", parent_name(source.position));
                     if matches!(input.source, MapSource::Split(_)) {
                         split.push(input_ports.len());
+                        // MAP-2, MAP-5, TIME-10: infer keys and bind children
+                        // from the same stable dictionary for each split.
+                        if !map.positional {
+                            port = format!("::hglrt::map_split({WIRING}, {port})");
+                        }
                     }
                     runtime_parameters.push(parameter);
-                    input_ports.push(format!("{}.erased()", parent_name(source.position)));
+                    input_ports.push(port);
                 }
                 MapSource::Captured(capture) => {
                     let parent = format!("{name}capture_{position}_");
@@ -125,7 +131,10 @@ impl Emitter<'_> {
         // MAP-5: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
             parents.push((keys, "auto".into()));
-            format!("{name}argument_{}_.erased()", keys.position)
+            format!(
+                "::hglrt::explicit_map_keys({WIRING}, {name}argument_{}_.erased())",
+                keys.position
+            )
         } else if split.len() == 1 {
             "::std::nullopt".to_string()
         } else {

@@ -13,6 +13,12 @@ namespace hglrt {
 /// MAP-5: select the keys of every split input, any split input, or the first.
 enum class MapKeyJoin { Inner, Outer, Left };
 
+/// MAP-2, TIME-10: sample a changed dictionary binding for its mapped readers.
+hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary);
+
+/// MAP-5, MAP-7: keep the map's lifecycle slots stable across explicit set switches.
+hgraph::WiringPortRef explicit_map_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys);
+
 /// MAP-5: derive lifecycle keys from the split ports in callback parameter order.
 hgraph::WiringPortRef joined_map_keys(
     hgraph::Wiring& wiring,
