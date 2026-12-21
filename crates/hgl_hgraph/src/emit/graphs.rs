@@ -338,8 +338,12 @@ impl Emitter<'_> {
         text: &mut String,
     ) {
         let mut printer = Printer::run(self, scope, steps, HeldInputs::default());
+        let want_ref = matches!(
+            wire.gives,
+            Some(Output::Var(local)) if scope.ref_only_locals.contains(&local)
+        );
         let port = printer
-            .wire(self, scope, &wire)
+            .wire_with_ref(self, scope, &wire, want_ref)
             .unwrap_or_else(|| "0".into());
         let indent = INDENT.repeat(depth);
         match wire.gives {
@@ -370,6 +374,8 @@ impl Emitter<'_> {
                                     "{indent}[[maybe_unused]] auto {ref_alias} = {name};\n"
                                 ));
                                 scope.ref_ports.insert(local, ref_alias);
+                            } else if want_ref {
+                                scope.ref_ports.insert(local, name);
                             }
                         }
                     }
@@ -548,22 +554,13 @@ impl<'a> Printer<'a> {
                 // EXPR-7, FN-16: value-only consumers discard the paired
                 // reference route so a parent struct's ref never leaks to a
                 // projected child.
-                Some(emitter.composed_value_with_ref(scope, value).0)
+                Some(emitter.composed_value_with_ref(scope, value, false).0)
             }
             Operand::Temp { name, .. } => self.producer(emitter, scope, name.0 as usize),
         }
     }
 
-    pub(super) fn operand_with_ref(
-        &mut self,
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        operand: &Operand,
-    ) -> (Option<String>, Option<String>) {
-        self.operand_with_ref_mode(emitter, scope, operand, false)
-    }
-
-    fn operand_with_ref_mode(
+    pub(super) fn operand_with_ref_mode(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
@@ -572,7 +569,7 @@ impl<'a> Printer<'a> {
     ) -> (Option<String>, Option<String>) {
         match operand {
             Operand::Hir { value, .. } => {
-                let (port, ref_port) = emitter.composed_value_with_ref(scope, value);
+                let (port, ref_port) = emitter.composed_value_with_ref(scope, value, want_ref);
                 (Some(port), ref_port)
             }
             Operand::Temp { name, .. } => {
@@ -808,12 +805,13 @@ impl<'a> Printer<'a> {
         for (index, input) in call.evaluation_order() {
             let is_split = split_params.contains(&input.parameter);
             let mut split_ref = None;
-            let mut text = if let Some((target, needs_ref)) = forwarding
-                && target == input.parameter
+            let mut text = if let Some(info) = forwarding
+                && info.param == input.parameter
             {
+                let arg_want_ref = !info.projected && (want_ref || info.needs_ref);
                 let (value, ref_port) =
-                    self.supply_with_ref(emitter, scope, &input.from, want_ref || needs_ref);
-                if needs_ref {
+                    self.supply_with_ref(emitter, scope, &input.from, arg_want_ref);
+                if info.needs_ref {
                     // EXPR-2, EXPR-7, TYPE-9, FN-16: execute the wrapper once
                     // with the `REF` route for its internal demand, while
                     // preserving the original value port for caller projections.
@@ -828,39 +826,24 @@ impl<'a> Printer<'a> {
                             } else {
                                 src_ref
                             };
-                        let held_val =
+                        let held_val = (!want_ref && has_value_dest).then(|| {
                             if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
                                 Self::hold(emitter, scope, "argument", "auto", value)
                             } else {
                                 value
-                            };
+                            }
+                        });
                         forwarded_ref = Some(held_ref.clone());
-                        forwarded_val = Some(held_val);
-                        held_ref
-                    } else {
-                        value
-                    }
-                } else if want_ref {
-                    if let Some(src_ref) = ref_port {
-                        let held_ref =
-                            if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
-                                let name = names::temporary("ref_temp", emitter.temporary());
-                                scope.before.push(format!(
-                                    "[[maybe_unused]] const auto {name} = {src_ref};"
-                                ));
-                                name
-                            } else {
-                                src_ref
-                            };
-                        forwarded_ref = Some(held_ref.clone());
+                        forwarded_val = held_val;
                         held_ref
                     } else {
                         value
                     }
                 } else {
                     // Keep the value route for a pure forwarding call so any
-                    // child projection on its result still binds, while carrying
-                    // the argument's reference route alongside it (CTRL-2, FN-16).
+                    // child projection inside or outside it still binds, while
+                    // carrying the argument's reference route alongside it
+                    // (CTRL-2, EXPR-7, FN-16).
                     if let Some(src_ref) = ref_port {
                         forwarded_ref = Some(
                             if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {

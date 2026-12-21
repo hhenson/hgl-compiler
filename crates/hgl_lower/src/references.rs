@@ -125,6 +125,53 @@ pub fn call_returned_ref_params(
         .collect()
 }
 
+/// Locals in `steps` that may flow to a `ref` demand (including through
+/// forwarding calls, aliases, and wiring-time `if` expressions) and are not
+/// projected in `steps` (CTRL-1, CTRL-2, TIME-10, END-10).
+pub fn step_ref_only_locals(
+    program: &Program,
+    instances: &Instances,
+    locals: &[Local],
+    steps: &[Step],
+) -> BTreeSet<usize> {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::default();
+    let scope = demand.fresh_scope();
+    analysis.collect_steps(steps, scope, locals, &[], &mut demand);
+    let refs = demand.solve_ref();
+    let projs = demand.solve_proj();
+    refs.difference(&projs).copied().collect()
+}
+
+/// Like [`step_ref_only_locals`], for the HIR statements and optional tail
+/// expression of a wiring-time `if` arm (CTRL-1, CTRL-2, CTRL-13, TIME-10).
+/// When `want_ref` is true, the tail expression is seeded with `ref` demand.
+pub fn hir_ref_only_locals(
+    program: &Program,
+    instances: &Instances,
+    locals: &[Local],
+    statements: &[Stmt],
+    tail: Option<&Expr>,
+    want_ref: bool,
+) -> BTreeSet<usize> {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::default();
+    for stmt in statements {
+        analysis.collect_hir_stmt(stmt, locals, None, false, &mut demand);
+    }
+    if let Some(expr) = tail {
+        let target = want_ref.then(|| {
+            let node = demand.fresh_node();
+            demand.seed_ref(node);
+            node
+        });
+        analysis.collect_hir_expr(expr, target, None, locals, None, false, &mut demand);
+    }
+    let refs = demand.solve_ref();
+    let projs = demand.solve_proj();
+    refs.difference(&projs).copied().collect()
+}
+
 /// Runtime parameter indices of a node whose `ref` result designates a
 /// non-whole child (`Position`, `Field`, `Element`, or `Key`) of a `ref`
 /// parameter or whole-parameter follower (FN-16, TIME-10), so the node wiring
@@ -1548,6 +1595,19 @@ impl<'a> RefUseAnalysis<'a> {
     }
 }
 
+/// Summary of a call whose body unconditionally returns one runtime parameter
+/// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
+/// EXPR-7, FN-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnchangedReturn {
+    /// Runtime parameter index returned unchanged.
+    pub param: usize,
+    /// True when `param` also has internal `ref` demand inside the callee.
+    pub needs_ref: bool,
+    /// True when `param` is projected inside the callee.
+    pub projected: bool,
+}
+
 /// Returns the single runtime parameter index that `call` returns unchanged
 /// without nullable widening or expectations (CTRL-2, TIME-10, FN-16, EXPR-2),
 /// provided that parameter itself has no internal `ref` demand. Sibling
@@ -1555,19 +1615,19 @@ impl<'a> RefUseAnalysis<'a> {
 /// different parameter), so callers must still execute `call` once.
 pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
     unchanged_return_param(program, instances, call)
-        .and_then(|(param, needs_ref)| (!needs_ref).then_some(param))
+        .and_then(|info| (!info.needs_ref).then_some(info.param))
 }
 
-/// Returns `(param, needs_ref)` when `call` returns runtime parameter `param`
+/// Returns [`UnchangedReturn`] when `call` returns one runtime parameter
 /// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
-/// EXPR-7, FN-16). `needs_ref` is true when `param` itself also has internal
-/// `ref` demand in `call`, so emitters execute `call` once with the `REF`
-/// route while keeping the original value port for projections of its result.
+/// EXPR-7, FN-16). Returns `None` if that parameter both needs `ref` and is
+/// projected inside the same callee, since one callee cannot receive both
+/// routes in a single parameter slot.
 pub fn unchanged_return_param(
     program: &Program,
     instances: &Instances,
     call: &Call,
-) -> Option<(usize, bool)> {
+) -> Option<UnchangedReturn> {
     if !call.publishes.is_empty() {
         return None;
     }
@@ -1592,7 +1652,16 @@ pub fn unchanged_return_param(
     }?;
     let mut ref_analysis = RefUseAnalysis::new(program, instances);
     let summary = ref_analysis.lowered_callee_summary(call);
-    Some((target, summary.ref_params.contains(&target)))
+    let needs_ref = summary.ref_params.contains(&target);
+    let projected = summary.projected_params.contains(&target);
+    if needs_ref && projected {
+        return None;
+    }
+    Some(UnchangedReturn {
+        param: target,
+        needs_ref,
+        projected,
+    })
 }
 
 /// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks
@@ -1717,15 +1786,17 @@ impl<'a> PureReturnAnalysis<'a> {
                     local,
                     value: Some(value),
                 } => {
-                    let declared = body.locals.get(*local)?;
-                    if declared.kind == hgl_analyser::LocalKind::Var
-                        || value.widened
-                        || is_nullable_widening(&value.ty, &declared.ty)
-                    {
+                    if crate::graphs::may_return(std::slice::from_ref(stmt)) {
                         return None;
                     }
-                    let param = self.expr_param(value, &aliases)?;
-                    aliases.insert(*local, param);
+                    let declared = body.locals.get(*local)?;
+                    if declared.kind != hgl_analyser::LocalKind::Var
+                        && !value.widened
+                        && !is_nullable_widening(&value.ty, &declared.ty)
+                        && let Some(param) = self.expr_param(value, &aliases)
+                    {
+                        aliases.insert(*local, param);
+                    }
                 }
                 Stmt::Return {
                     value: Some(value), ..
@@ -1739,7 +1810,18 @@ impl<'a> PureReturnAnalysis<'a> {
                     }
                     returned = Some(param);
                 }
-                _ => return None,
+                Stmt::Return { value: None, .. } => return None,
+                other => {
+                    // EXPR-2, FN-16: skip independent statements (such as sink
+                    // calls) that cannot return a different value or rebind an
+                    // immutable parameter alias.
+                    if crate::graphs::may_return(std::slice::from_ref(other)) {
+                        return None;
+                    }
+                    if let Stmt::Assign { local, .. } = other {
+                        aliases.remove(local);
+                    }
+                }
             }
         }
         returned

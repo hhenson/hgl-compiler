@@ -231,11 +231,13 @@ impl Emitter<'_> {
 
     /// Like [`Self::composed_value`], also carrying a paired reference-route
     /// expression when either branch of a wiring-time `if` selects a
-    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10).
+    /// dual-routed `ref` port (CTRL-1, CTRL-13, FN-16, TIME-10). When
+    /// `want_ref` is true, downstream `ref` demand propagates into each arm.
     pub(super) fn composed_value_with_ref(
         &mut self,
         scope: &mut Scope,
         value: &Expr,
+        want_ref: bool,
     ) -> (String, Option<String>) {
         match &value.kind {
             ExprKind::If {
@@ -243,9 +245,14 @@ impl Emitter<'_> {
                 then,
                 otherwise,
                 ..
-            } if !scope.ref_ports.is_empty() => {
-                self.composed_if_with_ref(scope, value, condition, then, otherwise.as_deref())
-            }
+            } if !scope.ref_ports.is_empty() => self.composed_if_with_ref(
+                scope,
+                value,
+                condition,
+                then,
+                otherwise.as_deref(),
+                want_ref,
+            ),
             _ => (self.composed_value(scope, value), None),
         }
     }
@@ -733,6 +740,7 @@ impl Emitter<'_> {
         condition: &Expr,
         then: &Expr,
         otherwise: Option<&Expr>,
+        want_ref: bool,
     ) -> (String, Option<String>) {
         let (then_statements, then_value) = parts(then);
         let other = otherwise.map(parts);
@@ -761,6 +769,28 @@ impl Emitter<'_> {
             let mut branch_scope =
                 Scope::with_names(emitter.program, scope.body, scope.local_names.clone());
             branch_scope.ref_ports = scope.ref_ports.clone();
+            branch_scope.ref_only_locals = scope.ref_only_locals.clone();
+            if !statements.is_empty() {
+                let mut declared = std::collections::BTreeSet::new();
+                hgl_analyser::hir::walk_statement_nodes(statements, &mut |node| {
+                    if let hgl_analyser::hir::Node::Statement(Stmt::Declare { local, .. }) = node {
+                        declared.insert(*local);
+                    }
+                });
+                let arm_refs = hgl_lower::references::hir_ref_only_locals(
+                    emitter.program,
+                    emitter.instances,
+                    &branch_scope.body.locals,
+                    statements,
+                    given,
+                    want_ref,
+                );
+                for local in arm_refs {
+                    if declared.contains(&local) {
+                        branch_scope.ref_only_locals.insert(local);
+                    }
+                }
+            }
             branch_scope.conditional = scope.conditional;
             let mut body = String::new();
             emitter.statements(&mut branch_scope, statements, 2, &mut body);
@@ -776,8 +806,12 @@ impl Emitter<'_> {
                             run.steps,
                             super::graphs::HeldInputs::default(),
                         );
-                        let (val, ref_port) =
-                            printer.operand_with_ref(emitter, &mut branch_scope, &run.result);
+                        let (val, ref_port) = printer.operand_with_ref_mode(
+                            emitter,
+                            &mut branch_scope,
+                            &run.result,
+                            want_ref,
+                        );
                         (val.unwrap_or_else(|| "0".into()), ref_port)
                     }
                     Err(error) => (emitter.unwritten_wire(&error), None),
@@ -1384,6 +1418,14 @@ impl Emitter<'_> {
                     at: value.at,
                     value: Some(value.clone()),
                 }));
+            }
+            if !branch_ref_ports.is_empty() {
+                branch_scope.ref_only_locals = hgl_lower::references::step_ref_only_locals(
+                    emitter.program,
+                    emitter.instances,
+                    &branch_scope.body.locals,
+                    &branch.body.steps,
+                );
             }
             emitter.write_steps(&mut branch_scope, branch.body.steps.drain(..), 3, &mut text);
             if let Some(schema) = output {

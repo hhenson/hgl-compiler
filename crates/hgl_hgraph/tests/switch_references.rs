@@ -387,12 +387,42 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { read_ord(probe, wrap_tap_pair(probe, p).left) }\n",
         "}\n",
         "\n",
+        "fn project_wrap_tap_id_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open { read_ord(probe, wrap_tap_pair(probe, id_pair(p)).left) }\n",
+        "}\n",
+        "\n",
+        "fn project_tap_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open { read_ord(probe, tap_pair(probe, p).left) }\n",
+        "}\n",
+        "\n",
+        "fn peek(p: Pair, q: Pair) -> Pair => first_pair(p, tap_pair(p.left, q))\n",
+        "\n",
+        "fn peek_in_ref_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open { presence_pair(probe, peek(p, raw)) }\n",
+        "}\n",
+        "\n",
         "fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }\n",
         "\n",
         "fn choose_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
         "    let p = pick_pair(sel, raw)\n",
         "    if open {\n",
         "        presence_pair(probe, choose_pair(use_p, p, raw)) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn choose_pair_let_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        let y = choose_pair(use_p, p, raw)\n",
+        "        presence_pair(probe, y) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn choose_pair_if_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const pick_choose: bool, const use_p: bool) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        presence_pair(probe, if pick_choose { choose_pair(use_p, p, raw) } else { p }) || read_ord(probe, p.left)\n",
         "    }\n",
         "}\n",
         "\n",
@@ -622,8 +652,8 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let wrap_other_body =
         namespace_body(&cpp, "namespace n_::wrap_tap_other_in_projecting_arm_hgl\n");
     assert!(
-        wrap_other_body.contains("wrap_tap_other_hgl(wiring_, probe_hgl, ref_")
-            && wrap_other_body.contains("presence_pair_hgl(wiring_, probe_hgl, "),
+        wrap_other_body.contains("wrap_tap_other_hgl(wiring_, probe_hgl, p_hgl, raw_hgl)")
+            && wrap_other_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_"),
         "wrap_tap_other_in_projecting_arm:\n{wrap_other_body}"
     );
     // EXPR-2, EXPR-7, TYPE-9, FN-16: `wrap_tap_pair` runs once with the `REF`
@@ -636,12 +666,56 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
             && proj_wrap_body.contains("field_port<0>("),
         "project_wrap_tap_pair:\n{proj_wrap_body}"
     );
+    // EXPR-2, EXPR-7, TYPE-9, FN-16: `id_pair(p)` keeps its value port even
+    // when an outer wrapper (`wrap_tap_pair`) demands `REF`.
+    let proj_wrap_id_body = namespace_body(&cpp, "namespace n_::project_wrap_tap_id_pair_hgl\n");
+    assert!(
+        proj_wrap_id_body.contains("id_pair_hgl(wiring_, p_hgl)")
+            && proj_wrap_id_body.contains("wrap_tap_pair_hgl(wiring_, probe_hgl, ref_temp_")
+            && proj_wrap_id_body.contains("static_cast<void>(port_")
+            && proj_wrap_id_body.contains("field_port<0>("),
+        "project_wrap_tap_id_pair:\n{proj_wrap_id_body}"
+    );
+    // EXPR-2, EXPR-7, TYPE-9, FN-16: `tap_pair` returns `p` unchanged across
+    // its standalone sink statement, so projection keeps `p_hgl`.
+    let proj_tap_body = namespace_body(&cpp, "namespace n_::project_tap_pair_hgl\n");
+    assert!(
+        proj_tap_body.contains("tap_pair_hgl(wiring_, probe_hgl, ref_")
+            && proj_tap_body.contains("static_cast<void>(port_")
+            && proj_tap_body.contains(" = p_hgl;")
+            && proj_tap_body.contains("field_port<0>("),
+        "project_tap_pair:\n{proj_tap_body}"
+    );
+    // EXPR-7, FN-16, TIME-10: `peek` projects `p.left` internally, so it keeps
+    // `p_hgl` while forwarding `p`'s `REF` route to `presence_pair`.
+    let peek_body = namespace_body(&cpp, "namespace n_::peek_in_ref_arm_hgl\n");
+    assert!(
+        peek_body.contains("peek_hgl(wiring_, p_hgl, raw_hgl)")
+            && peek_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_"),
+        "peek_in_ref_arm:\n{peek_body}"
+    );
     // CTRL-1, CTRL-2, TIME-10, END-10: caller `ref` demand propagates into
     // forwarding graph parameters that may be returned through an `if`.
     let choose_body = namespace_body(&cpp, "namespace n_::choose_pair_in_projecting_arm_hgl\n");
     assert!(
         choose_body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
         "choose_pair_in_projecting_arm:\n{choose_body}"
+    );
+    // CTRL-1, CTRL-2, TIME-10, END-10: downstream `ref` demand propagates into
+    // a ref-only `let` binding and across wiring-time `if` arms.
+    let choose_let_body = namespace_body(
+        &cpp,
+        "namespace n_::choose_pair_let_in_projecting_arm_hgl\n",
+    );
+    assert!(
+        choose_let_body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
+        "choose_pair_let_in_projecting_arm:\n{choose_let_body}"
+    );
+    let choose_if_body =
+        namespace_body(&cpp, "namespace n_::choose_pair_if_in_projecting_arm_hgl\n");
+    assert!(
+        choose_if_body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
+        "choose_pair_if_in_projecting_arm:\n{choose_if_body}"
     );
     // CTRL-14: captured `var` bound to the ref route stays mutable.
     let rebind_non_proj_body =
