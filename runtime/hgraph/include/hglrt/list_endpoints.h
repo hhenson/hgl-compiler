@@ -210,40 +210,32 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 namespace detail {
 
-/// TIME-10, TYPE-16e.1, END-3, END-10: whether the reader of a fixed list has
-/// taken a different list this cycle, rather than kept the one it had. hgraph
-/// reports a rebind of the whole list only at a position, not at the list
-/// itself (its `delta_is_sampled_rebind` is false there). A list bound as one
-/// connection (one output behind every position) is rebound as one, so a
-/// valid position that reports a rebind says the whole of it was: a reader
-/// that kept its list has no valid position sampled, one that lost a value
-/// shows it only at the position that lost it. A list assembled from separate
-/// connections (`[bid, ask]`) has no whole binding, so one switching its bid
-/// alone keeps the ask's loss. A list with no valid position has nothing to
-/// show of a rebind, and keeps what its producer removed.
-template <class V>
-bool whole_binding_sampled(const V& view) {
-    if constexpr (requires { view.base().is_bindable(); }) {
-        const auto& root = view.base();
-        if (!root.is_bindable() || !root.bound_output().bound()) {
-            return false;
+/// TIME-10, TYPE-16e.1, END-3, END-10: whether the position `child` of a
+/// reader's fixed list followed another producer this cycle. A reader that
+/// takes another list whole (a `ref` result, a temporal `if`, a projection that
+/// moves) moves each position's link to the new list's, and hgraph reports
+/// that as a sampled rebind only where the new position holds a value. A
+/// position moved onto one that holds none (or lost its value as the list was
+/// taken) has nothing the reader held to remove, so its removal is the new
+/// list's, not the reader's. A position that kept its producer (a stable list
+/// whose bid alone switched, a shared bid link of two lists, a list that lost
+/// the ask the reader held) did not move, and its removal is the reader's.
+/// The decision is each position's own link's, so it holds whatever else
+/// switched with it. A position with no link of its own (a nested one) is
+/// not moved.
+template <class P>
+bool position_retargeted(const P& child) {
+    // A typed child (a struct's, a list's) holds the untyped view as its base.
+    const auto& position = [&]() -> decltype(auto) {
+        if constexpr (requires { child.base(); }) {
+            return child.base();
+        } else {
+            return child;
         }
-        for (std::size_t index = 0; index < view.size(); ++index) {
-            const auto child = view[index];
-            // A typed child (a struct's, a list's) holds the untyped view as its base.
-            const auto& position = [&]() -> decltype(auto) {
-                if constexpr (requires { child.base(); }) {
-                    return child.base();
-                } else {
-                    return child;
-                }
-            }();
-            if (position.valid() && position.delta_is_sampled_rebind()) {
-                return true;
-            }
-        }
-    }
-    return false;
+    }();
+    const hgraph::detail::TSInputTargetLinkStorage* link =
+        hgraph::detail::target_link_storage(position.input_data_view());
+    return link != nullptr && link->structural_transition_time() == position.evaluation_time();
 }
 
 } // namespace detail
@@ -303,12 +295,7 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
         // CTRL-2, TYPE-16, END-3: output views have no input link.
         if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
-            // TIME-10: a fixed list moved to another list is sampled as one.
-            bool sampled = view.base().delta_is_sampled_rebind();
-            if constexpr (!Shape::growing) {
-                sampled = sampled || detail::whole_binding_sampled(view);
-            }
-            if (sampled) {
+            if (view.base().delta_is_sampled_rebind()) {
                 if constexpr (Shape::growing) {
                     if (const std::size_t size = view.size(); size != 0) {
                         change.size_modified = static_cast<i64>(size);
@@ -318,6 +305,13 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         for (const std::size_t index : view.removed_positions()) {
+            // TIME-10: a position moved to another producer this cycle was
+            // not held by this reader, whatever list it was moved with.
+            if constexpr (!Shape::growing && requires { view.base().delta_is_sampled_rebind(); }) {
+                if (detail::position_retargeted(view[index])) {
+                    continue;
+                }
+            }
             change.removed.insert(static_cast<i64>(index));
         }
         if constexpr (Shape::growing) {

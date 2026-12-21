@@ -292,15 +292,19 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
-- A reader of a fixed list bound as one connection that is moved to another list samples the
-  new one: its first delta holds the new values and no removal the new list made as it was
-  taken, from a `ref` result, a temporal `if` outside the branch, or a projection such as
-  `rows[-1]` that moves as a list shrinks, read by `delta_value` or recorded. hgraph reports
-  the rebind at each position, not at the list, so a valid position that reports one says the
-  whole list was taken (`list_endpoints.h`, #2169). A reader that keeps its list, and a list
-  assembled from separate connections whose bid alone switches, keep a real removal. Left: a
-  list taken with no valid position has no sample to show and keeps the producer's removals; a
-  growing list is decided by hgraph's own report at the list.
+- A removal at a position of a fixed list is the reader's own only where that position's link kept its
+  producer this cycle. A reader moved to another list (a `ref` result, a temporal `if` outside the branch,
+  a projection such as `rows[-1]` that moves as a list shrinks) has each position's link follow the new
+  list, and the new list's removal at a position it holds no value for is not one the reader held, read by
+  `delta_value` or recorded (TIME-10, TYPE-16e.1, END-3, #2169). hgraph reports that rebind as sampled only
+  where the new position holds a value, so the decision is each position's own link
+  (`position_retargeted`, from hgraph's `detail::target_link_storage`, an SDK internal), which also holds
+  where only some positions move: a stable list whose forwarding bid switches as the ask withdraws, and a
+  whole switch between lists that share a bid link onto an invalid ask. A reader that keeps its list, and a
+  list assembled from separate connections whose bid alone switches, keep a real removal. A nonempty fixed
+  list with no valid position is invalid and silent (TIME-9), and a zero-length one has no position to remove.
+  Left: a position with no link of its own (a nested position) is not seen to move, and a growing list is
+  decided by hgraph's own report at the list.
 - A keyed map samples each switched split independently. A `ref` reader observes the
   selected entry's designation. The map's membership reader leaves the selected
   set's sample visible to ordinary readers (MAP-2, MAP-5, END-10, #2061).

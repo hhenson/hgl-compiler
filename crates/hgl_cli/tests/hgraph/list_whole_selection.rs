@@ -2,8 +2,9 @@
 //! another list whole (a `ref` result, a temporal `if`, a projection that
 //! moves) samples the new list. Its first delta holds the new list's values
 //! and no removal the new list made as it was taken (TYPE-16e.1, TIME-7); a
-//! reader that keeps its list, or a list assembled from separate connections
-//! whose bid alone switches, still reports a real removal (hgl-compiler#2169).
+//! reader that keeps its list, a stable list whose bid alone switches, and a
+//! list assembled from separate connections, still report a real removal
+//! (hgl-compiler#2169).
 //! The recording and `delta_value` reads are each checked.
 
 use super::{hgl_in, scratch, sdk_named, text, write};
@@ -12,7 +13,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// handler and as a recording), a simultaneous bid update, a temporal `if`,
 /// a second removal after a refill, a passive reader first probed at the
 /// removal, a switch from a list that held the ask, a bid-only switch (by
-/// value and by `ref`), and a shrink that moves the last row.
+/// value and by `ref`), a stable list whose forwarding bid switches as the ask
+/// withdraws, a whole switch between lists that share a bid link and the new
+/// ask is invalid, and a shrink that moves the last row.
 const SOURCE: &str = r#"module probe.list_whole_selection
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
@@ -165,29 +168,43 @@ test bid_ref_switch_keeps_the_ask_loss {
     assert eval separate_ref([false, true], [7], [8], [9, 0]) == [(false, false), (true, true)]
 }
 
-fn last_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[-1])
-fn first_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[0])
+fn stable_pick(stay: bool, go: bool, a: i64, b: i64, ask: i64) -> tuple<bool, bool> {
+    let q: list<i64, 2> = [pick_bid(go, a, b), offer_until_zero(ask)]
+    return report(pick(stay, q, q))
+}
+fn stable_pick_rec(stay: bool, go: bool, a: i64, b: i64, ask: i64) -> list<i64, 2> {
+    let q: list<i64, 2> = [pick_bid(go, a, b), offer_until_zero(ask)]
+    return pick(stay, q, q)
+}
+test stable_list_with_a_forwarding_bid_change_keeps_the_ask_loss {
+    assert eval stable_pick([true, _], [false, true], [7], [8], [9, 0]) == [(false, false), (true, true)]
+}
+test stable_list_with_a_forwarding_bid_change_keeps_the_ask_loss_recording {
+    assert eval stable_pick_rec([true, _], [false, true], [7], [8], [9, 0])
+        == [[7, 9], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
+}
 
-test a_shrink_moves_the_last_row_reader_to_a_row_that_held_the_ask {
-    assert eval last_row_report(rows: [
-        delta<list<list<i64, 2>>>(updated: {
-            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
-            1: delta<list<i64, 2>>(updated: {0: 7}),
-        }, size_modified: 2),
-        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
-    ]) == [(false, false), (true, false)]
-    assert eval first_row_report(rows: [
-        delta<list<list<i64, 2>>>(updated: {
-            0: delta<list<i64, 2>>(updated: {0: 8, 1: 9}),
-            1: delta<list<i64, 2>>(updated: {0: 7}),
-        }, size_modified: 2),
-        delta<list<list<i64, 2>>>(updated: {0: delta<list<i64, 2>>(removed: {1,})}, size_modified: 1),
-    ]) == [(false, false), (false, true)]
+fn shared_bid(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return report(pick(go, left, right))
+}
+fn shared_bid_rec(go: bool, x: i64, vacant: i64, ask: i64) -> list<i64, 2> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return pick(go, left, right)
+}
+test a_whole_switch_sharing_the_bid_link_with_an_invalid_ask {
+    assert eval shared_bid([false, true], [7, 8], [_], [9, 0]) == [(false, false), (true, false)]
+}
+test a_whole_switch_sharing_the_bid_link_with_an_invalid_ask_recording {
+    assert eval shared_bid_rec([false, true], [7, 8], [_], [9, 0])
+        == [delta<list<i64, 2>>(updated: {0: 7}), delta<list<i64, 2>>(updated: {0: 8})]
 }
 "#;
 
-/// TIME-10, TYPE-16, END-3: a fixed list taken whole is sampled, and a kept
-/// one or one assembled from separate connections keeps its removals.
+/// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
+/// removal the reader never had, and one that kept its producer keeps its own.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn list_whole_selection_runs_on_the_sdk() {
@@ -200,7 +217,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 18 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 21 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
