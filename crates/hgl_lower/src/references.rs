@@ -232,6 +232,9 @@ pub struct CallReferences {
     pub split_params: BTreeSet<usize>,
     /// A parameter whose two routes can be carried through the call.
     pub unchanged: Option<UnchangedReturn>,
+    /// Graph parameters the call may return with their designation, which
+    /// its `*_refs_` form returns beside the value (EXPR-7, FN-16).
+    pub forwarded: BTreeSet<usize>,
 }
 
 /// Use one callee summary for intrinsic uses, projections and demand from
@@ -263,6 +266,7 @@ pub fn call_references(
         },
         split_params: summary.split_ref_params,
         unchanged,
+        forwarded: summary.forwarded_params,
     }
 }
 
@@ -302,8 +306,19 @@ pub struct GraphRoutes {
     /// Parameters the graph gives both to a reference input and to a
     /// projection, which a caller with both routes passes separately.
     pub split: BTreeSet<usize>,
+    /// Parameters the graph may return, other than unchanged, whose
+    /// designations the `*_refs_` form takes and returns beside the value.
+    pub forwarded: BTreeSet<usize>,
     /// Uses of the graph's locals, as a selection branch has them.
     pub uses: RouteDemands,
+}
+
+impl GraphRoutes {
+    /// The parameters whose designations the `*_refs_` form takes, in
+    /// parameter order; empty where the graph has no such form.
+    pub fn designated(&self) -> BTreeSet<usize> {
+        self.split.union(&self.forwarded).copied().collect()
+    }
 }
 
 /// The [`GraphRoutes`] of the graph of `signature` and `body`. A caller's
@@ -324,10 +339,67 @@ pub fn graph_routes(
         &mut demand,
     );
     let uses = demand.solve_uses();
+    // The same computation as a caller's summary of this graph.
+    let summary = analysis.compute_callable(signature, Some(Phase::Graph), Some(body));
     GraphRoutes {
-        split: graph_split(signature, &uses),
+        split: summary.split_ref_params,
+        forwarded: summary.forwarded_params,
         uses,
     }
+}
+
+/// CTRL-1, CTRL-13, FN-16: the parameters a graph may return with their
+/// designation, through a wiring-time choice or a call, where it returns no
+/// one parameter unchanged and its only `return` is its last statement, so
+/// that its `*_refs_` form can return both routes there.
+fn graph_forwarded(
+    program: &Program,
+    instances: &Instances,
+    signature: &Signature,
+    body: &Body,
+    returned: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    let Some(
+        [
+            earlier @ ..,
+            Stmt::Return {
+                value: Some(value), ..
+            },
+        ],
+    ) = Some(body.statements.as_slice())
+    else {
+        return BTreeSet::new();
+    };
+    if returned.is_empty()
+        || !signature.result.as_ref().is_some_and(can_wrap_ref)
+        || runtime_selection(&body.statements)
+        || crate::graphs::may_return(earlier)
+        || crate::graphs::returning(Some(value))
+        || UnchangedReturnAnalysis::new(program, instances)
+            .compute_body(signature, body)
+            .is_some()
+    {
+        return BTreeSet::new();
+    }
+    returned.clone()
+}
+
+/// CTRL-2: a selection over a connection, whose result is a new endpoint
+/// and so forwards no designation of its own.
+fn runtime_selection(statements: &[Stmt]) -> bool {
+    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    let mut found = false;
+    walk_statement_nodes(statements, &mut |node| {
+        found |= match node {
+            Node::Statement(Stmt::Switch { selector, .. }) => selector.is_connection(),
+            Node::Expression(Expr {
+                kind: ExprKind::If { condition, .. },
+                ..
+            }) => condition.is_connection(),
+            _ => false,
+        };
+    });
+    found
 }
 
 /// EXPR-7, FN-16: a graph parameter both projected and given to a reference
@@ -689,6 +761,9 @@ struct CalleeRefSummary {
     /// Node parameter indices that need both the original `REF` input and a
     /// separate value port for non-whole designation followers (FN-16, TIME-10).
     split_ref_params: BTreeSet<usize>,
+    /// Graph parameter indices its `*_refs_` form returns with their
+    /// designation (see [`GraphRoutes::forwarded`]).
+    forwarded_params: BTreeSet<usize>,
 }
 
 impl CalleeRefSummary {
@@ -701,6 +776,7 @@ impl CalleeRefSummary {
             self.returned_ref_params.len(),
             self.returned_value_params.len(),
             self.split_ref_params.len(),
+            self.forwarded_params.len(),
         );
         self.ref_params.extend(other.ref_params.iter().copied());
         self.projected_params
@@ -711,6 +787,8 @@ impl CalleeRefSummary {
             .extend(other.returned_value_params.iter().copied());
         self.split_ref_params
             .extend(other.split_ref_params.iter().copied());
+        self.forwarded_params
+            .extend(other.forwarded_params.iter().copied());
         before
             != (
                 self.ref_params.len(),
@@ -718,6 +796,7 @@ impl CalleeRefSummary {
                 self.returned_ref_params.len(),
                 self.returned_value_params.len(),
                 self.split_ref_params.len(),
+                self.forwarded_params.len(),
             )
     }
 }
@@ -869,6 +948,7 @@ impl<'a> RefUseAnalysis<'a> {
             self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body));
         // An anonymous graph has no `*_refs_` form to take both routes.
         summary.split_ref_params.clear();
+        summary.forwarded_params.clear();
         summary
     }
 
@@ -966,6 +1046,13 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
                 summary.split_ref_params = graph_split(signature, &uses);
+                summary.forwarded_params = graph_forwarded(
+                    self.program,
+                    self.instances,
+                    signature,
+                    body,
+                    &summary.returned_ref_params,
+                );
             }
             return summary;
         }
@@ -2034,13 +2121,15 @@ pub struct UnchangedReturn {
     pub param: usize,
     /// True when `param` also has internal `ref` demand inside the callee.
     pub needs_ref: bool,
+    /// True when the callee's `*_refs_` form takes `param`'s designation
+    /// separately, as it also projects it (EXPR-7).
+    pub split: bool,
 }
 
 /// Returns [`UnchangedReturn`] when `call` returns one runtime parameter
 /// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
 /// EXPR-7, FN-16). Returns `None` if that parameter both needs `ref` and is
-/// projected inside the same callee, since one callee cannot receive both
-/// routes in a single parameter slot.
+/// projected inside a callee with no `*_refs_` form to take both routes.
 fn unchanged_return_param(
     program: &Program,
     instances: &Instances,
@@ -2071,12 +2160,14 @@ fn unchanged_return_param(
     }?;
     let needs_ref = summary.ref_params.contains(&target);
     let projected = summary.projected_params.contains(&target);
-    if needs_ref && projected {
+    let split = summary.split_ref_params.contains(&target);
+    if needs_ref && projected && !split {
         return None;
     }
     Some(UnchangedReturn {
         param: target,
         needs_ref,
+        split,
     })
 }
 

@@ -149,11 +149,21 @@ namespace w_
 // sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sized_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl);
 }  // namespace w_
+namespace w_
+{
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318, with separate designations
+::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> sized_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_);
+}  // namespace w_
 
 namespace w_
 {
 // gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_by_config_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl);
+}  // namespace w_
+namespace w_
+{
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322, with separate designations
+::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> gated_by_config_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_);
 }  // namespace w_
 
 namespace w_

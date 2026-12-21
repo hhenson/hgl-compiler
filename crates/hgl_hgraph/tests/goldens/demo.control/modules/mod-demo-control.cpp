@@ -1567,6 +1567,26 @@ struct impl_
 }();
     }
 };
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318, with separate designations
+struct impl_refs_
+{
+    static ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
+    {
+        const auto choice_02_ = [&]() -> ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> {
+            if (wide_hgl)
+            {
+                const auto port_00_ = ::hgl::demo_hgl::control_hgl::m_::w_::count_publications_hgl(wiring_, price_hgl);
+                const auto selected_01_ = port_00_;
+                return {selected_01_, selected_01_};
+            }
+            else
+            {
+                return {price_hgl, ref_00_};
+            }
+        }();
+        return {choice_02_.first, choice_02_.second};
+    }
+};
 }  // namespace n_::sized_hgl
 namespace w_
 {
@@ -1574,6 +1594,14 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> sized_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl)
 {
     return ::hgl::demo_hgl::control_hgl::m_::n_::sized_hgl::impl_::compose(wiring_, price_hgl, wide_hgl);
+}
+}  // namespace w_
+namespace w_
+{
+// sized(price: i64, const wide: bool) -> i64 (graph), module demo.control, line 318, with separate designations
+::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> sized_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool wide_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::sized_hgl::impl_refs_::compose(wiring_, price_hgl, wide_hgl, ref_00_);
 }
 }  // namespace w_
 
@@ -1597,6 +1625,27 @@ struct impl_
         return chosen_hgl;
     }
 };
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322, with separate designations
+struct impl_refs_
+{
+    static ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
+    {
+        const auto choice_01_ = [&]() -> ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> {
+            if (open_hgl)
+            {
+                return {price_hgl, ref_00_};
+            }
+            else
+            {
+                const auto never_00_ = ::hglrt::never<::hgraph::TS<::hgraph::Int>>(wiring_);
+                return {never_00_, never_00_};
+            }
+        }();
+        [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> chosen_hgl = choice_01_.first;
+        [[maybe_unused]] const auto ref_alias_02_ = choice_01_.second;
+        return {chosen_hgl, ref_alias_02_};
+    }
+};
 }  // namespace n_::gated_by_config_hgl
 namespace w_
 {
@@ -1604,6 +1653,14 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> gated_by_config_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl)
 {
     return ::hgl::demo_hgl::control_hgl::m_::n_::gated_by_config_hgl::impl_::compose(wiring_, price_hgl, open_hgl);
+}
+}  // namespace w_
+namespace w_
+{
+// gated_by_config(price: i64, const open: bool) -> i64 (graph), module demo.control, line 322, with separate designations
+::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> gated_by_config_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, ::hgraph::Bool open_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
+{
+    return ::hgl::demo_hgl::control_hgl::m_::n_::gated_by_config_hgl::impl_refs_::compose(wiring_, price_hgl, open_hgl, ref_00_);
 }
 }  // namespace w_
 

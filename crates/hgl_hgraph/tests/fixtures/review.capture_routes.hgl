@@ -252,3 +252,117 @@ test plain_parent {
 test plain_parent_from_withdrawal {
     assert eval plain([_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,8,8]
 }
+
+# FN-16, EXPR-7: a graph that reads a parameter both ways and returns it
+# unchanged gives the next call its designation as well as its value.
+fn pair_presence(probe: i64, ref whole: Pair) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        return 1
+    }
+}
+
+fn feed(probe: i64, p: Pair) -> Pair {
+    let _side = read(probe, p, p.left)
+    return p
+}
+
+fn after(probe: i64, p: Pair) -> i64 => unpack(probe, feed(probe, p))
+
+fn after_presence(probe: i64, p: Pair) -> i64 => pair_presence(probe, feed(probe, p))
+
+fn caught_after(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(after, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn caught_after_presence(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(after_presence, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn switched_after(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { after(probe, x) } else { 0 }
+}
+
+fn direct_after(sel: i64, raw: Pair, probe: i64) -> i64 => after(probe, pick_pair(sel, raw))
+
+test unchanged_return {
+    assert eval caught_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test unchanged_return_from_withdrawal {
+    assert eval caught_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test unchanged_return_to_a_reference_reader {
+    assert eval caught_after_presence([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+test unchanged_return_in_a_branch {
+    assert eval switched_after([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test unchanged_return_direct {
+    assert eval direct_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+# CTRL-1, CTRL-13, FN-16: a named wiring-time choice gives the selected
+# designation beside the selected value, with or without its own reads.
+fn choose(const yes: bool, a: Pair, b: Pair) -> Pair => if yes { a } else { b }
+
+fn choose_read(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _side = unpack(probe, a)
+    return if yes { a } else { b }
+}
+
+fn chosen(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose(yes, p, q))
+
+fn chosen_read(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_read(probe, yes, p, q))
+
+fn caught_choice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+
+fn caught_choice_read(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_read, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+
+fn caught_other_choice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen, probe, raw, pick_pair(sel, raw), false)
+    return seen.value
+}
+
+fn switched_choice(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen(probe, x, raw, true) } else { 0 }
+}
+
+fn direct_choice(sel: i64, raw: Pair, probe: i64) -> i64 => chosen(probe, pick_pair(sel, raw), raw, true)
+
+test named_choice {
+    assert eval caught_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_from_withdrawal {
+    assert eval caught_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test named_choice_with_its_own_reads {
+    assert eval caught_choice_read([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_of_the_other_side {
+    assert eval caught_other_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_in_a_branch {
+    assert eval switched_choice([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_direct {
+    assert eval direct_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}

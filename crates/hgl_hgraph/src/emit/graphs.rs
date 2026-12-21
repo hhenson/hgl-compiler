@@ -50,6 +50,20 @@ pub(super) const WIRING: &str = "wiring_";
 /// (FN-16).
 const SPLIT_IMPLEMENTATION: &str = "impl_refs_";
 
+/// What a `*_refs_` form that forwards a designation returns: the value
+/// and the designation of its result, as a wiring-time choice gives them.
+pub(super) fn routes_type(schema: &str) -> String {
+    format!("::std::pair<::hgraph::Port<{schema}>, ::hgraph::Port<{schema}>>")
+}
+
+/// Both routes of `port`, returned from a form returning [`routes_type`]
+/// where the result has no separate designation.
+pub(super) fn same_routes(port: &str) -> String {
+    format!(
+        "[&] {{ const auto returned_ = {port}; return ::std::make_pair(returned_, returned_); }}()"
+    )
+}
+
 /// Inputs a caller has already evaluated or wired.
 #[derive(Clone, Copy, Default)]
 pub(super) struct HeldInputs<'a> {
@@ -95,7 +109,8 @@ impl Emitter<'_> {
         // ERR-7, EXPR-7, FN-16: a parameter both projected and given to a
         // reference input has a second form taking its designation apart.
         let routes = hgl_lower::references::graph_routes(program, self.instances, signature, body);
-        if !routes.split.is_empty() {
+        let designated = routes.designated();
+        if !designated.is_empty() {
             let Some(split) = self.guarded_definition(
                 SPLIT_IMPLEMENTATION,
                 signature,
@@ -121,9 +136,9 @@ impl Emitter<'_> {
             return;
         };
         whole.push_str(&wiring);
-        if !routes.split.is_empty() {
+        if !designated.is_empty() {
             let Some((declaration, definition)) =
-                self.split_wiring(signature, &placed, shown, body, &routes.split)
+                self.split_wiring(signature, &placed, shown, body, &routes)
             else {
                 return;
             };
@@ -135,16 +150,18 @@ impl Emitter<'_> {
     }
 
     /// The wiring function of a graph's `*_refs_` form: the ordinary
-    /// parameters, then a designation for each of `split` (FN-16).
+    /// parameters, then a designation for each it takes apart; it returns
+    /// the result's value and designation where it forwards one (FN-16).
     fn split_wiring(
         &mut self,
         signature: &Signature,
         placed: &Placed,
         shown: &str,
         body: &Body,
-        split: &std::collections::BTreeSet<usize>,
+        routes: &hgl_lower::references::GraphRoutes,
     ) -> Option<(String, String)> {
         let program = self.program;
+        let split = routes.designated();
         let local_names = names::LocalNames::of(&body.locals);
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
         let mut given = vec![WIRING.to_string()];
@@ -174,6 +191,7 @@ impl Emitter<'_> {
             None => None,
         };
         let result = match &schema {
+            Some(schema) if !routes.forwarded.is_empty() => routes_type(schema),
             Some(schema) => format!("::hgraph::Port<{schema}>"),
             None => "void".to_string(),
         };
@@ -187,11 +205,13 @@ impl Emitter<'_> {
             || qualified.clone(),
             |base| format!("{base}{SPLIT_IMPLEMENTATION}"),
         );
-        let called = self.result_port(
-            signature,
-            schema.as_deref(),
-            format!("{qualified}::compose({})", given.join(", ")),
-        );
+        let composed = format!("{qualified}::compose({})", given.join(", "));
+        // A graph has no `ref` result (FN-16), so a pair needs no view.
+        let called = if routes.forwarded.is_empty() {
+            self.result_port(signature, schema.as_deref(), composed)
+        } else {
+            composed
+        };
         let prototype = format!(
             "{result} {}({})",
             names::split_refs_name(&placed.name),
@@ -273,7 +293,7 @@ impl Emitter<'_> {
         }
         // FN-16: the `*_refs_` form's designations follow its parameters.
         let mut ref_ports = std::collections::BTreeMap::new();
-        for &local in split.iter().flat_map(|routes| &routes.split) {
+        for local in split.map(|routes| routes.designated()).unwrap_or_default() {
             let parameter = &signature.parameters[local];
             let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
             let reference = names::temporary("ref", local);
@@ -282,10 +302,17 @@ impl Emitter<'_> {
             ));
             ref_ports.insert(local, reference);
         }
+        // CTRL-1, FN-16: a form forwarding a designation returns both routes.
+        let routes_return = split.is_some_and(|routes| !routes.forwarded.is_empty());
+        context.routes_return = routes_return;
         let result = match &signature.result {
             Some(result) => {
                 let schema = self.temporal_schema(result, at)?;
-                format!("::hgraph::Port<{schema}>")
+                if routes_return {
+                    routes_type(&schema)
+                } else {
+                    format!("::hgraph::Port<{schema}>")
+                }
             }
             None => "void".to_string(),
         };
@@ -538,7 +565,20 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
-                text.push_str(&format!("{indent}return {port};\n"));
+                if self
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.routes_return)
+                {
+                    // FN-16: the value and the designation it forwards.
+                    let returned = match reference {
+                        Some(reference) => format!("{{{port}, {reference}}}"),
+                        None => same_routes(&port),
+                    };
+                    text.push_str(&format!("{indent}return {returned};\n"));
+                } else {
+                    text.push_str(&format!("{indent}return {port};\n"));
+                }
             }
             None if wire.discarded => {
                 text.push_str(&format!("{indent}static_cast<void>({port});\n"))
@@ -918,9 +958,13 @@ impl<'a> Printer<'a> {
         let mut used_split = false;
         let mut forwarded_ref = None;
         let mut forwarded_val = None;
+        // CTRL-1, EXPR-7, FN-16: a caller needing the value route of a result
+        // the callee may forward takes its designation from the `*_refs_` form.
+        let forwards = demand == Demand::Projected && !routes.forwarded.is_empty();
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
             let is_split = routes.split_params.contains(&input.parameter);
+            let is_forwarded = routes.forwarded.contains(&input.parameter);
             let mut split_ref = None;
             let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
             let argument = routes.arguments.get(input.parameter);
@@ -936,10 +980,19 @@ impl<'a> Printer<'a> {
                         port
                     }
                 });
+                if info.split {
+                    // EXPR-7, FN-16: the `*_refs_` form takes both routes, and
+                    // the result keeps the designation it returns unchanged.
+                    if forwarded_ref.is_some() {
+                        used_split = true;
+                        split_ref.clone_from(&forwarded_ref);
+                    }
+                    value
+                }
                 // EXPR-2, EXPR-7, FN-16: only the callee's own uses select its
                 // input. A caller requesting a reference can itself forward
                 // the value to a projection, at any depth of nested calls.
-                if info.needs_ref
+                else if info.needs_ref
                     && let Some(port) = &forwarded_ref
                 {
                     if has_value_dest {
@@ -955,7 +1008,7 @@ impl<'a> Printer<'a> {
                 } else {
                     value
                 }
-            } else if is_split {
+            } else if is_split || forwards && is_forwarded {
                 // FN-16, TIME-10: give the node both its child follower's
                 // value and the original reference when available.
                 if let Some(port) = reference {
@@ -996,7 +1049,7 @@ impl<'a> Printer<'a> {
                 };
                 text = Self::hold(emitter, scope, "argument", &ty, text);
             }
-            if is_split {
+            if is_split || is_forwarded {
                 let ref_text = match split_ref {
                     Some(ref_port) => ref_port,
                     None => {
@@ -1025,6 +1078,14 @@ impl<'a> Printer<'a> {
         } else {
             format!("{called}({})", written.join(", "))
         };
+        if used_split && !routes.forwarded.is_empty() {
+            // CTRL-1, FN-16: the form returns the value and the designation.
+            let held = Self::hold(emitter, scope, "routes", "auto", call_text);
+            return Some(Ports {
+                value: format!("{held}.first"),
+                reference: Some(format!("{held}.second")),
+            });
+        }
         let value = if let Some(original) = forwarded_val {
             // The call still wires its sinks exactly once (EXPR-2).
             let held = Self::hold(emitter, scope, "port", "auto", call_text);

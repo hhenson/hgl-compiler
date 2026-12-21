@@ -280,7 +280,7 @@ lowering: partial
 
 - A child of a connection is followed by its readers as its designation changes (`hgl_lower::wire::children`).
 - `hgl_lower::references` tracks captured selection inputs that may flow to a reference input or whole-parameter designation follower while tracking reference-preserving returns separately, stopping backward demand at nullable widening including widened bindings and returns (TYPE-14), and keeping a value route for child projections, fixed-list iterations (CTRL-15), nullable widenings, and non-whole node designation followers (#2051).
-- `hgl_lower::references::capture_references` finds the `capture` inputs that may flow to a reference input, and those also projected; `graph_routes` finds a graph's parameters needing both routes (#2105).
+- `hgl_lower::references::capture_references` finds the `capture` inputs that may flow to a reference input, and those also projected; `graph_routes` finds a graph's parameters needing both routes, and those it may return with their designation (#2105).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -299,7 +299,10 @@ hgraph: partial
 - A `capture` child takes such an input as `::hgraph::REF<S>`, keeping its
   designation, and also as `S` where the call projects it. A graph that projects
   a parameter and gives it to a reference input has a `*_refs_` form that takes
-  its designation separately (#2105).
+  its designation separately. Such a graph returning that parameter unchanged
+  gives its caller the designation too, and a graph returning a wiring-time
+  choice of its parameters has a `*_refs_` form returning the chosen value and
+  designation as a pair (#2105).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
   node's start cycle unless a genuine initial designation, active input tick
   (including a sampled input on branch entry), or due timer woke the node; runs before
