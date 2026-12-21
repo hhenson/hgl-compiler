@@ -1,6 +1,6 @@
 === fixture comprehension/refusals/m.hgl
 === instances 7
---- core instance 0 `join` @4:127212..127216 line 3459
+--- core instance 0 `join` @4:127721..127725 line 3470
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @4:127217..127226,
+          at: @4:127726..127735,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @4:127239..127245,
+          at: @4:127748..127754,
           configuration: false,
           constant: false,
           var: false,

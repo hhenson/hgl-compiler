@@ -111,6 +111,8 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Phase, "source.result"),
     (Category::Phase, "state.input_read"),
     (Category::Phase, "out.lifecycle"),
+    (Category::Phase, "out.tick_read"),              // TIME-9
+    (Category::Phase, "out.write_after_invalidate"), // TIME-7
     (Category::Phase, "input.lifecycle"),
     (Category::Phase, "payload.unguarded"),
     (Category::Phase, "ref.read"),
@@ -246,6 +248,8 @@ pub const EXECUTION_CODES: &[&str] = &[
     "value.null",
     "value.index_out_of_range",
     "value.unset_read",
+    "value.write_after_invalidate", // TIME-7
+    "value.no_field",               // TYPE-16i
     "enum.no_member",
     "switch.unmatched",
     "store.key_type",
