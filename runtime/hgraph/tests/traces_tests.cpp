@@ -280,6 +280,17 @@ TEST_CASE("where two traces first differ, and what each has there (TST-4)") {
                          "the two traces are the same", hglrt::testing::AssertionFailed);
 }
 
+TEST_CASE("a window dictionary records arrivals independently of held samples (TST-16, CEVAL-4)") {
+    using Windows = hglrt::dict<i64, Values>;
+    using Change = hglrt::dict_delta<i64, Values, i64>;
+    const Change arrival{{{1, 7}}, {}};
+    const Recorded<Change> entries{{start, arrival}, {start + 3us, Change{}}};
+    const Recording<Windows, Change> recorded{start, entries};
+    CHECK(hglrt::testing::publications(recorded) == entries);
+    CHECK(hglrt::testing::replay_items(recorded, start) == entries);
+    CHECK(hglrt::testing::same(recorded, Timed<Windows, Change>{{{0us, arrival}, {3us, Change{}}}}));
+}
+
 TEST_CASE("what a `const fn` is given for a trace written out (TST-16)") {
     // A dense position and a duration key are after the earliest start, and
     // an instant is itself.

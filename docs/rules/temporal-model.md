@@ -46,10 +46,12 @@ analyser: partial
   use the bounds of iteration names and their immutable aliases. Reached
   initializers and loop bindings supply the category of later reads.
 
-hgraph: done
+hgraph: partial
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
   dependency order, coalescing same-cycle work.
+- Left: feedback edges (#1999) and a `rolling_window` crossing a feedback as core's
+  `CSVC-5` says (#2012).
 
 ## TIME-3
 

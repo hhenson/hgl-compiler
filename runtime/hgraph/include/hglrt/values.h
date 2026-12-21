@@ -614,7 +614,10 @@ namespace detail {
 /// `V` itself, where that is not `V`'s own, names `atomic<V>`; and a delta
 /// that is a type of its own names the type it is the delta of, which an
 /// atomic it holds keeps in its name (`delta<atomic<list<i64>?>>` names
-/// `atomic<list<i64>?>`). A tuple's is named position by position.
+/// `atomic<list<i64>?>`). A tuple's is named position by position. A rolling
+/// window holds `list<W>` while its delta is the arriving `W` (TYPE-11,
+/// TST-4), so `list<D>` names the held `list<D>` rather than slicing `D`.
+/// Any other delta whose name is not `delta<...>` also falls back to `V`.
 template <class V, class D>
 std::string member_name() {
     if constexpr (std::is_same_v<D, delta_t<V>>) {
@@ -631,10 +634,17 @@ std::string member_name() {
              ...);
             return "tuple<" + parts + ">";
         }(std::make_index_sequence<std::tuple_size_v<V>>{});
+    } else if constexpr (std::is_same_v<V, list<D>>) {
+        // A rolling window holds `list<W>` with arriving delta `W`, even when
+        // `type_name<W>()` itself spells `delta<...>`.
+        return type_name<V>();
     } else {
         // `delta<X>`, of which this is the X.
         const std::string delta = type_name<D>();
-        return delta.substr(6, delta.size() - 7);
+        if (delta.size() > 7 && delta.starts_with("delta<") && delta.ends_with('>')) {
+            return delta.substr(6, delta.size() - 7);
+        }
+        return type_name<V>();
     }
 }
 

@@ -115,10 +115,11 @@ run_statement = run_expression | eval_expression ;
 run_expression = "run", [ operator_configuration ], run_target ;
 run_target = ( IDENTIFIER | qualified_name ), [ generic_arguments ], call_suffix ;
 # services-and-adaptors.md
-interface_decl = [ "export" ], ( feed_decl | subscribe_decl | request_decl | channel_decl ) ;
+interface_decl = [ "export" ], ( feed_decl | subscribe_decl | request_decl | publish_decl | channel_decl ) ;
 feed_decl = "feed", callable_name, [ generic_parameters ], "(", ")", "->", type, [ requires_clause ] ;
 subscribe_decl = "subscribe", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, ")", "->", type, [ requires_clause ] ;
 request_decl = "request", callable_name, [ generic_parameters ], configuration_parameters, "(", IDENTIFIER, ":", type, ")", "->", type, [ requires_clause ] ;
+publish_decl = "publish", callable_name, [ generic_parameters ], "(", IDENTIFIER, ":", type, ")", [ requires_clause ] ;
 channel_decl = "channel", callable_name, [ generic_parameters ], "(", [ IDENTIFIER, ":", type ], ")", [ "->", type ], [ requires_clause ] ;
 adaptor_decl = [ "export" ], "adaptor", callable_name, [ generic_parameters ], [ configuration_parameters ], serves_clause, [ requires_clause ], block ;
 native_adaptor_decl = [ "export" ], "native", "adaptor", callable_name, [ generic_parameters ], [ configuration_parameters ], serves_clause, [ requires_clause ] | "native", "adaptor", callable_name, [ generic_parameters ], [ configuration_parameters ], serves_clause, [ requires_clause ], native_contract_body ;

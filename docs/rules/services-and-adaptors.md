@@ -14,7 +14,7 @@ parser: partial
 
 - Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
-- Left: the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
+- Left: `publish` and item 8 (one parameter, no result; #2009); the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
 
 analyser: planned
 
@@ -77,7 +77,7 @@ hgraph: planned
 
 analyser: planned
 
-- Exposes `keys`, `requests` and channel send streams inside the serving adaptor's scope.
+- Exposes `keys`, `requests`, a `publish`'s member (under its parameter's name, with no output) and channel send streams inside the serving adaptor's scope.
 
 ## SVC-10
 
@@ -89,7 +89,7 @@ parser: partial
 
 analyser: planned
 
-- Typechecks an adaptor's body as a graph serving all named interfaces.
+- Typechecks an adaptor's body as a graph serving all named interfaces; a `publish` exposes its parameter-named member and has no output to assign.
 
 ## SVC-11
 
@@ -184,9 +184,9 @@ hgraph: planned
 
 ## SVC-23
 
-analyser: planned
+lowering: planned
 
-- Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input.
+- Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input; the result assigned for a served channel is not judged (item 2).
 
 ## SVC-24
 
@@ -283,9 +283,9 @@ analyser: planned
 
 ## SVC-39
 
-analyser: planned
+lowering: planned
 
-- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed.
+- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed. Separately, rejects any cycle of calls among adaptors containing a `feed`, `subscribe` or `publish` even when feedback breaks every connection cycle (item 4).
 
 ## SVC-40
 
@@ -339,3 +339,55 @@ parser: partial
 analyser: planned
 
 - Admits `wire.status = value` in an HGL adaptor serving channel `wire`.
+
+## SVC-50
+
+analyser: planned
+
+- Admits a `publish` as a service taking one ticking input with no output, no key and no queue.
+
+lowering: planned
+
+- Tracks `publish` instances and clients with no queue.
+
+hgraph: planned
+
+- Wires each client's stream to the serving adaptor under a `requestor_id`, with no key, no output and no queue.
+
+## SVC-51
+
+parser: planned
+
+- Parses `publish name(parameter: T)` declarations without bodies (`grammar.ebnf`).
+
+analyser: planned
+
+- Checks `publish` declarations (one plain parameter, no result type, no configuration parameter), client calls as statements and `publish` fitting a function type with no result.
+
+## SVC-52
+
+analyser: planned
+
+- Exposes a served `publish`'s member under its parameter's name as a read-only `dict<requestor_id, T>` connection inside the adaptor's body.
+
+## SVC-53
+
+lowering: planned
+
+- Treats a `publish`'s dictionary as an input of `SVC-23`'s dependence test and places a feedback where a judged service output depends on it.
+
+hgraph: planned
+
+- Delivers a `publish`'s dictionary in the cycle or across a feedback one cycle later; a `rolling_window` in it crosses the feedback as a window of the same type, given what the client's held one cycle after its entry joins (or a window at depth joins or becomes valid), and its arrivals after that (item 7).
+
+## SVC-54
+
+analyser: planned
+
+- Restricts a `publish`'s parameter to a temporal input type with no `signal` at any depth (outside a `delta` argument) and no `?` on the whole type (`list<i64?>` is allowed, `i64?` and `rolling_window<f64, 3>?` are not; `CSVC-44` item 1); a `rolling_window` is accepted.
+
+## SVC-55
+
+hgraph: planned
+
+- Keeps an entry for a `publish`'s client while its argument is valid, joining with what the argument holds and leaving on invalidation or removal with no last value and no tick in the removal cycle.
