@@ -10,6 +10,8 @@
 
 #[path = "hgraph/any_values.rs"]
 mod any_values;
+#[path = "hgraph/application_output.rs"]
+mod application_output;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]

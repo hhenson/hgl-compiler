@@ -1124,6 +1124,103 @@ fn map_and_capture_boundaries_run_on_the_sdk() {
     );
 }
 
+const MAP_SWITCHES: &str = include_str!("../fixtures/demo.map_switches.hgl");
+
+/// MAP-2, MAP-5, TIME-10: stabilize only split ports. The explicit map
+/// also has a whole pulse, and only the lifecycle reader takes stable keys.
+#[test]
+fn map_switches_wire_each_split_and_the_explicit_key_reader() {
+    let root = scratch("map-switches-emit");
+    let file = write(&root, "demo.map_switches.hgl", MAP_SWITCHES);
+    let out = root.join("cpp");
+    let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    // The emitter can split a module over several translation units.
+    let mut cpp = String::new();
+    for entry in std::fs::read_dir(out.join("modules")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "cpp") {
+            cpp.push_str(&std::fs::read_to_string(path).unwrap());
+        }
+    }
+    for (graph, splits, references, explicit) in [
+        ("explicit", 1, 0, true),
+        ("inferred", 1, 0, false),
+        ("by_designation", 0, 1, false),
+        ("by_forwarder", 0, 1, true),
+        ("by_mixed", 0, 1, false),
+        ("by_projection", 0, 1, false),
+        ("by_tuple", 0, 1, false),
+        ("by_node", 0, 1, false),
+        ("by_deep_tuple", 0, 1, false),
+        ("by_deep_node", 0, 1, false),
+        ("by_deep_mixed", 0, 1, false),
+        ("by_nested", 0, 1, false),
+        ("inner", 0, 1, false),
+        ("fixed_refs", 0, 1, true),
+        ("check_presence", 0, 1, true),
+        ("fixed_pair", 0, 1, true),
+        ("fixed_deep", 0, 1, true),
+        ("fixed_deep_presence", 0, 1, true),
+        ("outer_deep", 1, 1, false),
+        ("outer_deep_presence", 1, 1, false),
+        ("fixed_returned", 0, 1, true),
+        ("fixed_returned_count", 0, 1, true),
+        ("fixed_returned_presence", 0, 1, true),
+        ("outer_returned", 1, 1, false),
+        ("outer_returned_count", 1, 1, false),
+        ("outer_returned_presence", 1, 1, false),
+        ("by_left", 2, 0, false),
+        ("pair", 2, 0, true),
+        ("shared", 1, 0, true),
+    ] {
+        let start = format!("namespace n_::{graph}_hgl");
+        let (_, body) = cpp
+            .split_once(&start)
+            .unwrap_or_else(|| panic!("missing {graph}"));
+        let (body, _) = body.split_once("}  // namespace n_::").unwrap();
+        assert_eq!(
+            body.matches("::hglrt::map_split(").count(),
+            splits,
+            "{graph}"
+        );
+        assert_eq!(
+            body.matches("::hglrt::map_split_references(").count(),
+            references,
+            "{graph}"
+        );
+        assert_eq!(
+            body.matches("::hglrt::split_reference<").count(),
+            references,
+            "{graph}"
+        );
+        assert_eq!(
+            body.contains("::hglrt::explicit_map_keys("),
+            explicit,
+            "{graph}"
+        );
+    }
+}
+
+/// MAP-2, MAP-5, MAP-7, TIME-10: observe deferred child lifetimes,
+/// individual split ticks and the ordinary reader of a shared key set.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn map_switches_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("map-switches");
+    let file = write(&root, "demo.map_switches.hgl", MAP_SWITCHES);
+    let tested = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// FN-9, MAP-7, CRUN-7: exercise both DeferredSubGraph overloads. The
 /// legacy map_sink_ path still takes a changing-membership loop pending
 /// CTRL-7/CTRL-15 rejection in #1290.

@@ -321,7 +321,7 @@ impl Emitter<'_> {
 
     /// The held type for `hold` and the template arguments of the trace
     /// (TST-5, TST-16).
-    fn trace_types(&mut self, ty: &Type, at: Location) -> Option<(String, String)> {
+    pub(super) fn trace_types(&mut self, ty: &Type, at: Location) -> Option<(String, String)> {
         let held = self.trace_payload_type(ty, at)?;
         let types = self.held_and_delta(ty, held.clone(), at)?;
         Some((held, types))

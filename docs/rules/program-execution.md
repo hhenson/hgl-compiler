@@ -21,7 +21,7 @@ lowering: done
 hgraph: partial
 
 - Emits an application entry calling its temporal target, binding ordinary arguments and
-  recording its result.
+  recording its result, read back as test eval reads it (CRUN-8, #1346).
 - Left: An unrepresentable run target or unavailable native body is reported, along with
   unsupported omitted defaults (UNIT-8).
 
