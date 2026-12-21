@@ -933,12 +933,10 @@ fn route_body(name: &str) -> &'static str {
     namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"))
 }
 
-/// Follow the copies feeding the field projection, independent of temp numbering.
-fn projected_source(body: &str) -> &str {
-    let (before, field) = body
-        .split_once("::hglrt::field_port<0>(")
-        .expect("left projection");
-    let mut source = field.split_once(')').unwrap().0;
+/// Follow the copies feeding a child projection, independent of temp numbering.
+fn projected_source<'a>(body: &'a str, projection: &str) -> &'a str {
+    let (before, arguments) = body.split_once(projection).expect("child projection");
+    let mut source = arguments.split([',', ')']).next().unwrap();
     for line in before.lines().rev() {
         if let Some((binding, value)) = line.trim().split_once(" = ")
             && binding.split_whitespace().last() == Some(source)
@@ -954,7 +952,7 @@ fn projected_source(body: &str) -> &str {
 fn project_actual_call_result_after_nested_return() {
     let body = route_body("project_return");
     assert!(
-        projected_source(body).contains("::tap_or_return_hgl(wiring_"),
+        projected_source(body, "::hglrt::field_port<0>(").contains("::tap_or_return_hgl(wiring_"),
         "{body}"
     );
 }
@@ -964,7 +962,7 @@ fn project_actual_call_result_after_nested_return() {
 fn project_value_through_two_reference_consumers() {
     let body = route_body("project_nested");
     assert!(
-        projected_source(body) == "p_hgl"
+        projected_source(body, "::hglrt::field_port<0>(") == "p_hgl"
             && body
                 .matches("::tap_pair_hgl(wiring_, probe_hgl, ref_")
                 .count()
@@ -1018,6 +1016,27 @@ fn projection_reaches_choice_through_sink_calls() {
             "{body}"
         );
     }
+}
+
+// CTRL-2, CTRL-15, EXPR-17, TIME-10, FN-16: follow the held source of
+// element_port back to the choice; its arguments must be structural ports.
+#[test]
+fn fixed_list_iteration_projects_the_source() {
+    let failures: Vec<_> = ["project_for", "project_comprehension"]
+        .into_iter()
+        .map(|name| {
+            (
+                name,
+                projected_source(route_body(name), "::hglrt::element_port("),
+            )
+        })
+        .filter(|(_, port)| {
+            !port.contains(
+                "choose_list_hgl(wiring_, flag_hgl.value(), probe_hgl, items_hgl, other_hgl)",
+            )
+        })
+        .collect();
+    assert!(failures.is_empty(), "iteration sources: {failures:?}");
 }
 
 // FN-16, TIME-10, END-10: a projection on a sibling use of p does not

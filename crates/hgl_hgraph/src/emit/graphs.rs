@@ -375,10 +375,13 @@ impl Emitter<'_> {
         self.print_run(scope, run, HeldInputs::default())
     }
 
-    /// A connection requested by a family still walking HIR.
-    pub(super) fn wiring_form(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        let run = self.at_site(scope, |site| wire::value(site, value));
-        self.print_run(scope, run, HeldInputs::default())
+    /// CTRL-15: lower a statement loop's source and print its structural port.
+    pub(super) fn wiring_projection_parent(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        match self.at_site(scope, |site| wire::value(site, value)) {
+            Ok(run) => Printer::run(self, scope, run.steps, HeldInputs::default())
+                .projection_parent(self, scope, &Ok(run.result)),
+            Err(error) => self.unwritten_wire(&error),
+        }
     }
 
     /// TYPE-14: hgraph widens a scalar port, not a struct's or a tuple's

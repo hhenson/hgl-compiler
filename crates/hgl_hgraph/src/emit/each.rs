@@ -97,7 +97,9 @@ impl Emitter<'_> {
                 }
                 Box::new(held.into_iter())
             } else {
-                let port = self.wiring_form(scope, sequence);
+                // CTRL-2, TIME-10, FN-16: selecting children needs the
+                // structural port even when a switch also carries a reference.
+                let port = self.wiring_projection_parent(scope, sequence);
                 let held = names::temporary("each_source", self.temporary());
                 scope
                     .before
