@@ -238,13 +238,17 @@ struct endpoint_read<hgraph::TSL<C, N>> {
         }
     }
 
-    /// END-3, TYPE-16: "`updated`, each changed position with its delta;
-    /// `removed`, the positions that lost their value ... and
+    /// END-3, TYPE-16, CTRL-2: "`updated`, each changed position with its
+    /// delta; `removed`, the positions that lost their value ... and
     /// `size_modified`, set only when the size moves up or down, to the new
     /// size ... The delta read gives the new size where it moves, never a
     /// negative one, and on a shrink names the tail positions it drops in
     /// `removed`": hgraph's own delta of a `TSL`, each position's delta read
-    /// as its form reads one.
+    /// as its form reads one. On a sampled rebind (CTRL-2), the entering
+    /// reader observes the held state from nothing rather than the producer's
+    /// removals or size delta: a growing list reports its nonzero held size
+    /// (leaving an empty sample's size null), and both growing and fixed lists
+    /// report no removals.
     template <class E>
     static delta_type delta(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
@@ -255,6 +259,17 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             // TYPE-11: a window can tick with no arrival.
             if (has_delta(child)) {
                 change.updated.emplace(static_cast<i64>(index), endpoint_read<C>::delta(child));
+            }
+        }
+        // CTRL-2, TYPE-16, END-3: output views have no input link.
+        if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+            if (view.base().delta_is_sampled_rebind()) {
+                if constexpr (Shape::growing) {
+                    if (const std::size_t size = view.size(); size != 0) {
+                        change.size_modified = static_cast<i64>(size);
+                    }
+                }
+                return change;
             }
         }
         for (const std::size_t index : view.removed_positions()) {
