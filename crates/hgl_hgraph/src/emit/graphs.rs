@@ -46,6 +46,10 @@ use crate::runtime;
 /// (`names::identifier`).
 pub(super) const WIRING: &str = "wiring_";
 
+/// The struct of a graph's `*_refs_` form, beside its [`IMPLEMENTATION`]
+/// (FN-16).
+const SPLIT_IMPLEMENTATION: &str = "impl_refs_";
+
 /// Inputs a caller has already evaluated or wired.
 #[derive(Clone, Copy, Default)]
 pub(super) struct HeldInputs<'a> {
@@ -53,6 +57,9 @@ pub(super) struct HeldInputs<'a> {
     pub(super) given: &'a [(usize, String)],
     /// Supplied defaults, indexed by parameter position.
     pub(super) defaults: &'a [(usize, String)],
+    /// A separate designation for a supplied argument, by its index in
+    /// `given`, where a boundary keeps both routes (ERR-7, FN-16).
+    pub(super) references: &'a [(usize, String)],
     /// CEVAL-1, CRUN-8: a void entry ends with a call statement.
     pub(super) sink: bool,
 }
@@ -74,16 +81,37 @@ impl Emitter<'_> {
         let end = declaration.span().end;
         // FN-20: an instance's lines have its arguments in place.
         let expectations = self.expectations_of(index, instance);
-        let Some(text) =
-            self.guarded_definition(IMPLEMENTATION, signature, body, (at, end), expectations)
-        else {
+        let Some(text) = self.guarded_definition(
+            IMPLEMENTATION,
+            signature,
+            body,
+            (at, end),
+            expectations,
+            None,
+        ) else {
             return;
         };
-        let text = format!("// {shown}\n{text}");
+        let mut text = format!("// {shown}\n{text}");
+        // ERR-7, EXPR-7, FN-16: a parameter both projected and given to a
+        // reference input has a second form taking its designation apart.
+        let routes = hgl_lower::references::graph_routes(program, self.instances, signature, body);
+        if !routes.split.is_empty() {
+            let Some(split) = self.guarded_definition(
+                SPLIT_IMPLEMENTATION,
+                signature,
+                body,
+                (at, end),
+                expectations,
+                Some(&routes),
+            ) else {
+                return;
+            };
+            text.push_str(&format!("// {shown}, with separate designations\n{split}"));
+        }
         let placed = Placed::of(program, self.module, index, instance);
         let qualified = placed.qualified(program, self.module);
         let mut whole = nested(&placed.structs, &text);
-        let Some((prototype, wiring)) = self.wiring_function(
+        let Some((mut prototype, wiring)) = self.wiring_function(
             signature,
             &placed,
             shown,
@@ -93,8 +121,91 @@ impl Emitter<'_> {
             return;
         };
         whole.push_str(&wiring);
+        if !routes.split.is_empty() {
+            let Some((declaration, definition)) =
+                self.split_wiring(signature, &placed, shown, body, &routes.split)
+            else {
+                return;
+            };
+            prototype.push_str(&declaration);
+            whole.push_str(&definition);
+        }
         self.piece.declaration = prototype;
         self.piece.text = whole;
+    }
+
+    /// The wiring function of a graph's `*_refs_` form: the ordinary
+    /// parameters, then a designation for each of `split` (FN-16).
+    fn split_wiring(
+        &mut self,
+        signature: &Signature,
+        placed: &Placed,
+        shown: &str,
+        body: &Body,
+        split: &std::collections::BTreeSet<usize>,
+    ) -> Option<(String, String)> {
+        let program = self.program;
+        let local_names = names::LocalNames::of(&body.locals);
+        let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
+        let mut given = vec![WIRING.to_string()];
+        let mut designations = Vec::new();
+        for (local, parameter) in signature.parameters.iter().enumerate() {
+            let name = local_names.local(&body.locals, local);
+            if parameter.constant {
+                let ty = self.written_type(&parameter.ty, parameter.at)?;
+                let taken = super::values::parameter_type(program, &parameter.ty, false, &ty);
+                parameters.push(format!("{taken} {name}"));
+            } else {
+                let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
+                parameters.push(format!("::hgraph::Port<{schema}> {name}"));
+                if split.contains(&local) {
+                    let reference = names::temporary("ref", local);
+                    designations.push((format!("::hgraph::Port<{schema}> {reference}"), reference));
+                }
+            }
+            given.push(name);
+        }
+        for (parameter, reference) in designations {
+            parameters.push(parameter);
+            given.push(reference);
+        }
+        let schema = match &signature.result {
+            Some(result) => Some(self.temporal_schema(result, placed.at)?),
+            None => None,
+        };
+        let result = match &schema {
+            Some(schema) => format!("::hgraph::Port<{schema}>"),
+            None => "void".to_string(),
+        };
+        let gives = if signature.result.is_some() {
+            "return "
+        } else {
+            ""
+        };
+        let qualified = placed.qualified(program, self.module);
+        let qualified = qualified.strip_suffix(IMPLEMENTATION).map_or_else(
+            || qualified.clone(),
+            |base| format!("{base}{SPLIT_IMPLEMENTATION}"),
+        );
+        let called = self.result_port(
+            signature,
+            schema.as_deref(),
+            format!("{qualified}::compose({})", given.join(", ")),
+        );
+        let prototype = format!(
+            "{result} {}({})",
+            names::split_refs_name(&placed.name),
+            parameters.join(", ")
+        );
+        let declaration = format!("// {shown}, with separate designations\n{prototype};\n");
+        let definition = self.debug_stamp(
+            placed.at,
+            format!("// {shown}, with separate designations\n{prototype}\n{{\n{INDENT}{gives}{called};\n}}\n"),
+        );
+        Some((
+            nested(&placed.wiring, &declaration),
+            nested(&placed.wiring, &definition),
+        ))
     }
 
     /// The composition function and the graph-local types it wires.
@@ -107,7 +218,7 @@ impl Emitter<'_> {
         at: hgl_diagnostics::Location,
         end: u32,
     ) -> Option<String> {
-        self.guarded_definition(name, signature, body, (at, end), None)
+        self.guarded_definition(name, signature, body, (at, end), None, None)
     }
 
     /// [`Emitter::graph_definition`], with the guard of each of the
@@ -122,6 +233,7 @@ impl Emitter<'_> {
         body: &Body,
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
+        split: Option<&hgl_lower::references::GraphRoutes>,
     ) -> Option<String> {
         let program = self.program;
         // Expansion makes nested selection calls from a flat source range.
@@ -159,6 +271,17 @@ impl Emitter<'_> {
                 parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
             }
         }
+        // FN-16: the `*_refs_` form's designations follow its parameters.
+        let mut ref_ports = std::collections::BTreeMap::new();
+        for &local in split.iter().flat_map(|routes| &routes.split) {
+            let parameter = &signature.parameters[local];
+            let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
+            let reference = names::temporary("ref", local);
+            parameters.push(format!(
+                "[[maybe_unused]] ::hgraph::Port<{schema}> {reference}"
+            ));
+            ref_ports.insert(local, reference);
+        }
         let result = match &signature.result {
             Some(result) => {
                 let schema = self.temporal_schema(result, at)?;
@@ -184,6 +307,10 @@ impl Emitter<'_> {
             );
         }
         let mut scope = Scope::with_names(program, body, local_names);
+        if let Some(routes) = split {
+            scope.ref_ports = ref_ports;
+            scope.demands.clone_from(&routes.uses);
+        }
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &body.statements, 2, &mut statements);
         });
@@ -556,13 +683,23 @@ impl<'a> Printer<'a> {
                     reference: scope.ref_ports.get(local).cloned(),
                 });
             }
-            Operand::Input { index, .. } => self
-                .held
-                .given
-                .iter()
-                .chain(self.held.defaults)
-                .nth(*index)
-                .map(|(_, text)| text.clone()),
+            Operand::Input { index, .. } => {
+                return self
+                    .held
+                    .given
+                    .iter()
+                    .chain(self.held.defaults)
+                    .nth(*index)
+                    .map(|(_, text)| Ports {
+                        value: text.clone(),
+                        reference: self
+                            .held
+                            .references
+                            .iter()
+                            .find(|(given, _)| given == index)
+                            .map(|(_, port)| port.clone()),
+                    });
+            }
             Operand::Value { value, .. } => Some(emitter.expression(scope, value)),
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
@@ -595,9 +732,11 @@ impl<'a> Printer<'a> {
         steps: Vec<Step>,
         call: &Wire,
         given: &[(usize, String)],
+        references: &[(usize, String)],
     ) -> (String, String) {
         let held = HeldInputs {
             given,
+            references,
             ..HeldInputs::default()
         };
         let mut body = String::new();
@@ -742,7 +881,8 @@ impl<'a> Printer<'a> {
             .value
     }
 
-    fn supply_with_demand(
+    /// [`Printer::supply`] with the routes `demand` asks for.
+    pub(super) fn supply_with_demand(
         &mut self,
         emitter: &mut Emitter,
         scope: &mut Scope,
@@ -769,7 +909,7 @@ impl<'a> Printer<'a> {
         has_value_dest: bool,
     ) -> Option<Ports> {
         let mut written = vec![String::new(); call.inputs.len()];
-        let routes = if scope.ref_ports.is_empty() {
+        let routes = if scope.ref_ports.is_empty() && self.held.references.is_empty() {
             Default::default()
         } else {
             hgl_lower::references::call_references(emitter.program, emitter.instances, call, demand)

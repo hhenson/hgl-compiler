@@ -204,6 +204,7 @@ impl Emitter<'_> {
         let held = HeldInputs {
             given: &given,
             defaults: &[],
+            references: &[],
             sink: plan.record.is_none(),
         };
         let mut target = String::new();

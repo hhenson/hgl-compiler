@@ -1,0 +1,254 @@
+module review.capture_routes
+
+# ERR-7, TIME-10, FN-16, TIME-3, FN-20, END-4, END-10 (#2105): a `capture`
+# gives its callable the arguments of its own call, so a `ref` result passed
+# in keeps its designation across the boundary: absent before its first
+# reference, present without a payload, and cleared on withdrawal.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn pick(sel: i64, a: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+errors { "gate.closed" }
+
+# FN-20: the check runs before the handler, once per wake.
+fn checked(ref target: i64, permit: i64)
+    expect permit == 1 raises "gate.closed"
+{
+    when modified(target) && valid([]) { }
+}
+
+fn gate_error(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(checked, pick(sel, a), permit)
+    return seen.error.code
+}
+
+test check_on_first_write {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test no_check_on_payload {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [1,1,0,1,1]) == [_,_,_,_,_]
+}
+
+test check_on_loss {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# Reordered named arguments keep each argument's route.
+fn named(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(checked, permit: permit, target: pick(sel, a))
+    return seen.error.code
+}
+
+test named_check_on_first_write {
+    assert eval named([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test named_check_on_loss {
+    assert eval named([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A capture of a graph that itself captures.
+fn inner(target: i64, permit: i64) -> str {
+    let seen = capture(checked, target, permit)
+    return seen.error.code
+}
+
+fn nested(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(inner, pick(sel, a), permit)
+    return seen.value
+}
+
+test nested_check_on_first_write {
+    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test nested_check_on_loss {
+    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A branch outside the capture, and one inside the captured graph.
+fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str {
+    return if open {
+        let seen = capture(checked, pick(sel, a), permit)
+        seen.error.code
+    } else { "closed" }
+}
+
+fn gated(open: bool, target: i64, permit: i64) {
+    if open { checked(target, permit) }
+}
+
+fn inside(open: bool, sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(gated, open, pick(sel, a), permit)
+    return seen.error.code
+}
+
+test branched_check_on_first_write {
+    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test branched_check_on_loss {
+    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+test inside_check_on_first_write {
+    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test inside_check_on_loss {
+    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A probe of `valid(target)`: 0 with no reference, 1 with one.
+fn presence(probe: i64, ref target: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(target) { return 0 }
+        return 1
+    }
+}
+
+fn probed(sel: i64, a: i64, probe: i64) -> i64 {
+    let seen = capture(presence, probe, pick(sel, a))
+    return seen.value
+}
+
+fn probed_direct(sel: i64, a: i64, probe: i64) -> i64 => presence(probe, pick(sel, a))
+
+test probe_through_capture {
+    assert eval probed([0,1,_,2,1], [_,_,7,_,9], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+test probe_direct {
+    assert eval probed_direct([0,1,_,2,1], [_,_,7,_,9], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+# FN-16: a saved designation stays in force when its source clears without
+# a pulse, so the original target's 8 still reaches `seen.value`.
+fn selected(sel: i64, x: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return x }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn save(pulse: bool, ref source: i64) -> ref i64 {
+    when modified(pulse) { return source }
+}
+
+fn tick(t: i64) -> i64 {
+    when modified(t) { return t }
+}
+
+fn caught_data(sel: i64, x: i64, pulse: bool) -> i64 {
+    let p = capture(save, pulse, selected(sel, x))
+    return tick(p.value)
+}
+
+fn direct_data(sel: i64, x: i64, pulse: bool) -> i64 => tick(save(pulse, selected(sel, x)))
+
+test retained {
+    assert eval caught_data([0,1,_,2,_,1], [_,_,7,8,9,10], [_,true,_,_,true,true]) == [_,_,7,8,_,10]
+}
+
+test retained_direct {
+    assert eval direct_data([0,1,_,2,_,1], [_,_,7,8,9,10], [_,true,_,_,true,true]) == [_,_,7,8,_,10]
+}
+
+# EXPR-7: one input given whole to a `ref` reader and projected to an
+# ordinary one crosses on both routes, through graphs and a branch.
+# 0: no reference; 1: a designation with no value in `left`.
+fn read(probe: i64, ref whole: Pair, field_value: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        if !valid(field_value) { return 1 }
+        return field_value
+    }
+}
+
+fn unpack(probe: i64, p: Pair) -> i64 => read(probe, p, p.left)
+
+fn wrap(probe: i64, p: Pair) -> i64 => unpack(probe, p)
+
+fn caught(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(unpack, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn split(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    let seen = capture(read, field_value: x.left, whole: x, probe: probe)
+    return seen.value
+}
+
+fn wrapped(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(wrap, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn switched(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { unpack(probe, x) } else { 0 }
+}
+
+fn direct(sel: i64, raw: Pair, probe: i64) -> i64 => unpack(probe, pick_pair(sel, raw))
+
+fn plain(raw: Pair, probe: i64) -> i64 {
+    let seen = capture(wrap, probe, raw)
+    return seen.value
+}
+
+test single_input {
+    assert eval caught([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test single_input_from_withdrawal {
+    assert eval caught([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test separate_inputs {
+    assert eval split([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test separate_inputs_from_withdrawal {
+    assert eval split([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test forwarded_input {
+    assert eval wrapped([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test branch_input {
+    assert eval switched([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test uncaught {
+    assert eval direct([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test plain_parent {
+    assert eval plain([_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [1,1,7,8,8]
+}
+
+test plain_parent_from_withdrawal {
+    assert eval plain([_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,8,8]
+}

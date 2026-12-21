@@ -150,6 +150,79 @@ pub fn preserved_inputs(
     plan
 }
 
+/// Reference and value routes of the inputs that cross a `capture` boundary
+/// (ERR-7, TIME-10, FN-16; core's END-10), indexed like
+/// [`wire::Capture::inputs`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CaptureReferences {
+    /// Inputs that may flow to a reference input inside the captured call.
+    pub preserved: BTreeSet<usize>,
+    /// Subset of [`Self::preserved`] that the call also projects or widens,
+    /// so the boundary keeps a value route beside the reference route.
+    pub projected: BTreeSet<usize>,
+}
+
+impl CaptureReferences {
+    /// True when `input` crosses the boundary on both a value and a
+    /// reference port.
+    pub fn needs_dual_route(&self, input: usize) -> bool {
+        self.preserved.contains(&input) && self.projected.contains(&input)
+    }
+}
+
+/// ERR-7: "the callable receives the arguments of its own call". Which of
+/// `capture`'s inputs its child call may give to a reference input (a `ref`
+/// parameter or a node's whole-parameter designation follower), through
+/// graphs, nested captures and selections, so the boundary keeps the
+/// incoming designation and does not stamp a fresh endpoint (TIME-10,
+/// FN-16). `body` is the graph whose statement holds the capture.
+pub fn capture_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    capture: &wire::Capture,
+) -> CaptureReferences {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::for_body(body);
+    let nodes: Vec<_> = capture
+        .inputs
+        .iter()
+        .map(|_| Some(demand.fresh_node()))
+        .collect();
+    let scope = demand.fresh_scope();
+    analysis.collect_steps(
+        &capture.child.steps,
+        scope,
+        &body.locals,
+        &nodes,
+        &mut demand,
+    );
+    let refs = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.ref_edges),
+        DemandNode::Reader,
+    );
+    let values = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.value_edges),
+        DemandNode::Reader,
+    );
+    let mut routes = CaptureReferences::default();
+    for (index, (input, node)) in capture.inputs.iter().zip(nodes).enumerate() {
+        let node = node.expect("each input has a node");
+        // FN-1: a configuration is a value, with no designation to keep.
+        if matches!(input.source, wire::CaptureSource::Configuration(_))
+            || !can_wrap_ref(&input.ty)
+            || !refs.contains(&node)
+        {
+            continue;
+        }
+        routes.preserved.insert(index);
+        if values.contains(&node) {
+            routes.projected.insert(index);
+        }
+    }
+    routes
+}
+
 /// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
 #[derive(Default)]
 pub struct CallReferences {
@@ -219,6 +292,59 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
         }
     }
     whole.intersection(&child).copied().collect()
+}
+
+/// Routes inside a declared graph, or an instance of one, for the
+/// `*_refs_` form that takes a separate designation beside each parameter
+/// in [`Self::split`] (ERR-7, FN-16, TIME-10, EXPR-7).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GraphRoutes {
+    /// Parameters the graph gives both to a reference input and to a
+    /// projection, which a caller with both routes passes separately.
+    pub split: BTreeSet<usize>,
+    /// Uses of the graph's locals, as a selection branch has them.
+    pub uses: RouteDemands,
+}
+
+/// The [`GraphRoutes`] of the graph of `signature` and `body`. A caller's
+/// summary of the same graph names the same [`GraphRoutes::split`].
+pub fn graph_routes(
+    program: &Program,
+    instances: &Instances,
+    signature: &Signature,
+    body: &Body,
+) -> GraphRoutes {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::for_body(body);
+    analysis.collect_hir_stmts(
+        &body.statements,
+        &body.locals,
+        signature.result.as_ref(),
+        true,
+        &mut demand,
+    );
+    let uses = demand.solve_uses();
+    GraphRoutes {
+        split: graph_split(signature, &uses),
+        uses,
+    }
+}
+
+/// EXPR-7, FN-16: a graph parameter both projected and given to a reference
+/// input needs a value port and a separate designation.
+fn graph_split(signature: &Signature, uses: &RouteDemands) -> BTreeSet<usize> {
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(index, param)| {
+            !param.constant
+                && can_wrap_ref(&param.ty)
+                && uses.references.contains(index)
+                && uses.projected.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// True where `ty` admits a reference designation (FN-16 forbids `ref` on
@@ -739,7 +865,11 @@ impl<'a> RefUseAnalysis<'a> {
     fn anonymous_summary(&mut self, function: &AnonymousFunction) -> CalleeRefSummary {
         let key = CalleeKey::Anonymous(std::ptr::from_ref(function) as usize);
         let signature = anonymous_signature(function);
-        self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body))
+        let mut summary =
+            self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body));
+        // An anonymous graph has no `*_refs_` form to take both routes.
+        summary.split_ref_params.clear();
+        summary
     }
 
     /// Computes and memoizes `key`'s summary, solving recursive cycles to a
@@ -835,6 +965,7 @@ impl<'a> RefUseAnalysis<'a> {
                         summary.projected_params.insert(index);
                     }
                 }
+                summary.split_ref_params = graph_split(signature, &uses);
             }
             return summary;
         }

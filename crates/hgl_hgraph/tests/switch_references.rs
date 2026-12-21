@@ -4,7 +4,9 @@
 //! leaving plain inputs and ordinary readers unchanged, stopping backward
 //! demand at nullable widening (TYPE-14), and keeping a value route when the
 //! same input is also projected into a child (CTRL-2, TIME-10, FN-16; core's
-//! END-10; #2051).
+//! END-10; #2051), and that a `capture` keeps the designation of an input
+//! it gives to a reference input, beside a value route where it also
+//! projects one (ERR-7; #2105).
 
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
@@ -64,8 +66,18 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         .join("\n")
 }
 
-/// Returns the emitted namespace body starting at `marker` up to `}  // namespace w_`.
+/// Returns the emitted namespace body starting at `marker` up to `}  // namespace w_`,
+/// without a graph's second form, which takes designations apart (FN-16).
 fn namespace_body<'a>(cpp: &'a str, marker: &str) -> &'a str {
+    let whole = whole_namespace_body(cpp, marker);
+    whole.find(SPLIT_FORM).map_or(whole, |end| &whole[..end])
+}
+
+/// The comment above a graph's `*_refs_` form.
+const SPLIT_FORM: &str = ", with separate designations";
+
+/// [`namespace_body`] with a graph's `*_refs_` form.
+fn whole_namespace_body<'a>(cpp: &'a str, marker: &str) -> &'a str {
     let start = cpp
         .find(marker)
         .unwrap_or_else(|| panic!("missing namespace {marker} in:\n{cpp}"));
@@ -1149,4 +1161,130 @@ fn collection_passes_keep_designations_for_possible_collisions() {
         }
     }
     assert_eq!(dual, ["set_passes", "dict_passes"]);
+}
+
+/// The emitted text of the SDK fixture of #2105, shared by its tests.
+fn capture_routes() -> &'static str {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CPP.get_or_init(|| {
+        emit_modules(&[(
+            "review.capture_routes.hgl",
+            include_str!("fixtures/review.capture_routes.hgl"),
+        )])
+    })
+}
+
+/// The `compose` line of the capture child in the graph `name`.
+fn captured_compose(name: &str) -> &'static str {
+    let body = namespace_body(capture_routes(), &format!("namespace n_::{name}_hgl\n"));
+    let start = body.find("// The `capture` of").expect("a capture child");
+    let child = &body[start..];
+    let end = child.find("\n    };").expect("the child's end");
+    &child[..end]
+}
+
+const PAIR: &str = "::hgraph::NativeTSB<::hgl::review_hgl::capture_routes_hgl::m_::Pair_hgl>";
+
+// ERR-7, TIME-10, FN-16 (#2105): an input the call gives to a `ref`
+// parameter crosses as `REF<S>`; the child views it as `S` for the call.
+#[test]
+fn capture_keeps_the_designation_of_a_reference_input() {
+    for name in [
+        "gate_error",
+        "named",
+        "nested",
+        "inside",
+        "probed",
+        "caught_data",
+    ] {
+        let child = captured_compose(name);
+        assert!(
+            child.contains("::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> input_")
+                && child.contains(".as<::hgraph::TS<::hgraph::Int>>()"),
+            "{name}: {child}"
+        );
+    }
+    // An ordinary input stays an ordinary port.
+    let child = captured_compose("gate_error");
+    assert!(
+        child.contains("::hgraph::REF<::hgraph::TS<::hgraph::Int>>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_02_"),
+        "{child}"
+    );
+    let child = captured_compose("caught_data");
+    assert!(
+        child.contains("::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_"),
+        "{child}"
+    );
+}
+
+// EXPR-7, FN-16: an input also projected inside the call crosses on a
+// value port and a separate `REF` port, and reaches a graph's `*_refs_` form.
+#[test]
+fn capture_keeps_both_routes_of_a_projected_reference() {
+    for (name, callee) in [("caught", "unpack"), ("wrapped", "wrap")] {
+        let child = captured_compose(name);
+        assert!(
+            child.contains(&format!("::hgraph::Port<{PAIR}> input_"))
+                && child.contains(&format!("::hgraph::Port<::hgraph::REF<{PAIR}>> ref_"))
+                && child.contains(&format!("w_::{callee}_hgl_refs_(wiring_, input_"))
+                && child.contains(&format!(".as<{PAIR}>())")),
+            "{name}: {child}"
+        );
+    }
+    // The parent gives the same port to both.
+    let body = namespace_body(capture_routes(), "namespace n_::caught_hgl\n");
+    assert!(
+        body.contains("::hglrt::capture<captured_04_>(wiring_, probe_hgl, port_02_, port_02_)"),
+        "{body}"
+    );
+    // Separately named arguments need only the reference route.
+    let child = captured_compose("split");
+    assert!(
+        child.contains(&format!("::hgraph::Port<::hgraph::REF<{PAIR}>> input_"))
+            && !child.contains("ref_"),
+        "{child}"
+    );
+}
+
+// FN-16, EXPR-7: a graph that projects a parameter and gives it whole to a
+// `ref` reader has a second form taking the designation apart; its
+// ordinary form and its callers without a designation are unchanged.
+#[test]
+fn a_graph_with_both_uses_has_a_refs_form() {
+    let cpp = capture_routes();
+    let whole = whole_namespace_body(cpp, "namespace n_::unpack_hgl\n");
+    assert!(
+        whole.contains("struct impl_refs_")
+            && cpp.contains(&format!(
+                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_)"
+            ))
+            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_)"),
+        "{whole}"
+    );
+    // The second form gives `read` the designation and projects the value.
+    let refs = &whole[whole.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::read_hgl(wiring_, probe_hgl, ref_01_,"),
+        "{refs}"
+    );
+    let ordinary = namespace_body(cpp, "namespace n_::unpack_hgl\n");
+    assert!(
+        ordinary.contains("w_::read_hgl(wiring_, probe_hgl, p_hgl,") && !ordinary.contains("ref_"),
+        "{ordinary}"
+    );
+    // A graph with no such parameter has no second form.
+    let checked = whole_namespace_body(cpp, "namespace n_::gate_error_hgl\n");
+    assert!(!checked.contains(SPLIT_FORM), "{checked}");
+    // CTRL-2: a branch passes its separate designation to the second form.
+    let switched = whole_namespace_body(cpp, "namespace n_::switched_hgl\n");
+    assert!(
+        switched.contains("w_::unpack_hgl_refs_(wiring_, probe_hgl, x_hgl, ref_"),
+        "{switched}"
+    );
+    // The direct call keeps the ordinary form.
+    let direct = namespace_body(cpp, "namespace n_::direct_hgl\n");
+    assert!(
+        direct.contains("w_::unpack_hgl(wiring_, probe_hgl,") && !direct.contains("_refs_"),
+        "{direct}"
+    );
 }
