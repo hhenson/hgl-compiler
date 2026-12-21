@@ -964,7 +964,7 @@ fn switch_reference_designations_run_on_the_sdk() {
     );
 }
 
-/// CTRL-1/4/5/13/14, EXPR-2/7, TIME-10, END-10: check the traces behind
+/// CTRL-1/2/4/5/13/14/15, EXPR-2/7/17, TIME-10, FN-16, END-10: check the traces behind
 /// the wiring assertions in hgl_hgraph's switch_references tests.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -987,7 +987,7 @@ fn branch_local_routes_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 12 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

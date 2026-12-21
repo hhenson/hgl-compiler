@@ -277,7 +277,9 @@ impl Emitter<'_> {
             } => {
                 let name = scope.local(bindings[0]);
                 let cursor = names::temporary("comprehension_position", self.temporary());
-                let source = printer.supply(self, scope, &list);
+                // CTRL-2, TIME-10, FN-16: pull the structural route through
+                // the source before selecting its children (EXPR-17).
+                let source = printer.projection_parent(self, scope, &list);
                 let source_port = names::temporary("comprehension_source", self.temporary());
                 scope
                     .before
