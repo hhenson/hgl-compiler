@@ -300,7 +300,10 @@ hgraph: partial
   (including a sampled input on branch entry), or due timer woke the node; runs before
   input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
   and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
-  #1930, #2050).
+  #1930, #2050). A start-cycle initial designation with no payload also passes the
+  wake guards of a `ref` result's designation prologue and of failure-watched
+  inputs (ERR-12, ERR-15), and is an input wake ahead of a due alarm (TIME-11);
+  a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
   `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
