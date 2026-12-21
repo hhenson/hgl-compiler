@@ -29,6 +29,10 @@ test unselected_arms_build {
     assert eval bad_enum(open: [false], n: [1]) == [0]
 }
 
+# TYPE-7, TYPE-1: building the selected arm evaluates the omitted default.
+# A zone not in the catalogue has no catalogued code; the SDK harness checks
+# the provider's message for a selected `bad_zone`.
 test selected_arm_raises {
     assert raises("enum.no_member") { eval bad_enum(open: [false, true], n: [1]) }
+    assert raises("key.unstable") { eval bad_set(open: [false, true], n: [1]) }
 }
