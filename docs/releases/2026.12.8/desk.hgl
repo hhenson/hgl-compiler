@@ -1,0 +1,22 @@
+module notes.desk
+
+/** Whether an order's price came back as a success. */
+fn priced(quote: result<f64, error>) -> bool => is_ok(quote)
+
+test a_refused_quote_still_ticks {
+    let stale = error(message: "stale price")
+    assert eval priced(quote: [ok(101.5), err(stale), err(stale), ok(102.0)]) == [true, false, false, true]
+}
+
+/** Whether two boxed tags hold the same type and value. */
+const fn same_tag(a: any, b: any) -> bool => a == b
+
+/** The tag, or null when the order carries none. */
+const fn tag_of(tagged: bool, tag: any) -> any? => if tagged { tag }
+
+test a_boxed_tag_keeps_its_type {
+    assert same_tag(7, 7)
+    assert !same_tag(7, 7.0)
+    assert tag_of(false, "desk") == null
+    assert tag_of(true, "desk") != null
+}
