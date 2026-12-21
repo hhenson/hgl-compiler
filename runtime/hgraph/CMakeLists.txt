@@ -341,6 +341,7 @@ if(BUILD_TESTING)
 
     add_executable(hglrt_tests
         tests/main.cpp
+        tests/any_tests.cpp
         tests/application_tests.cpp
         tests/capabilities_tests.cpp
         tests/capture_tests.cpp
@@ -355,6 +356,7 @@ if(BUILD_TESTING)
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
         tests/mapped_window_tests.cpp
+        tests/ordered_reduce_tests.cpp
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp

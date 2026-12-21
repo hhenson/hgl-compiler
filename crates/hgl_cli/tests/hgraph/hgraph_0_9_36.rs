@@ -1323,3 +1323,191 @@ fn invalid_visit(member: i64) -> i64? {
         "{stdout}"
     );
 }
+
+/// RUN-4, CRUN-6, FN-9, CTRL-2: uncaught failures while building a deferred
+/// child preserve graph identity, `construction` phase, selection time, code,
+/// raise site, and no successful output across all three `composer` callers
+/// (`selection`, `keyed_map`, legacy `each`), while moving the failure into
+/// `when` still reports `evaluate` and unselected/valid controls succeed.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn deferred_child_construction_reports_phase_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("deferred-construction");
+
+    // 1. Successful controls and raising tests matching #2046.
+    let controls = write(
+        &root,
+        "audit.construction.hgl",
+        concat!(
+            "module audit.construction\n",
+            "\n",
+            "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
+            "const fn factor(d: i64) -> i64 => 6 // d\n",
+            "fn late(b: bool, n: i64, const d: i64) -> i64 {\n",
+            "    if b { scale(n, factor(d)) } else { n }\n",
+            "}\n",
+            "test unselected { assert eval late(b: [false], n: [7], d: 0) == [7] }\n",
+            "test valid { assert eval late(b: [false, true], n: [7, 8], d: 3) == [7, 16] }\n",
+            "test selected { assert raises(\"numeric.division_by_zero\") { eval late(b: [false, true], n: [7, 8], d: 0) } }\n",
+        ),
+    );
+    let tested = hgl_in(&["test", &controls, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&tested.stdout);
+    assert!(tested.status.success(), "{stdout}{}", text(&tested.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+
+    // 2. All three composer callers plus the evaluate control as applications:
+    // verify exit 1, empty stdout (no published output), phase, identity, time,
+    // code, and HGL raise site.
+    let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
+        let case_root = root.join(dir);
+        let file = write(&case_root, name, body);
+        let output = hgl_in(
+            &["run", &super::argument(&case_root), "--target", "hgraph"],
+            &[],
+            &[],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{dir}: {}{}",
+            text(&output.stdout),
+            text(&output.stderr)
+        );
+        assert!(output.stdout.is_empty(), "{dir}: {}", text(&output.stdout));
+        let stderr = text(&output.stderr);
+        let last = stderr.lines().last().unwrap_or("").to_string();
+        assert!(last.contains("numeric.division_by_zero"), "{dir}: {stderr}");
+        if let Some(line) = expect_site {
+            assert!(
+                last.ends_with(&format!(", raised at {file}:{line}")),
+                "{dir}: {stderr}"
+            );
+        }
+        last
+    };
+
+    let selected = run_case(
+        "app_selected",
+        "audit.selected.hgl",
+        concat!(
+            "application audit.selected\n",
+            "\n",
+            "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
+            "const fn factor(d: i64) -> i64 => 6 // d\n",
+            "fn late(b: bool, n: i64, const d: i64) -> i64 {\n",
+            "    if b { scale(n, factor(d)) } else { n }\n",
+            "}\n",
+            "fn flags() -> bool {\n",
+            "    yield 1us: false\n",
+            "    yield 1us: true\n",
+            "}\n",
+            "fn nums() -> i64 {\n",
+            "    yield 1us: 7\n",
+            "    yield 1us: 8\n",
+            "}\n",
+            "fn entry() -> i64 => late(flags(), nums(), 0)\n",
+            "eval entry()\n",
+        ),
+        Some(4),
+    );
+    assert!(
+        selected.contains(
+            "audit.selected:if on line 6:branch 0, construction, at 1970-01-01T00:00:00.000003)"
+        ),
+        "{selected}"
+    );
+
+    let mapped = run_case(
+        "app_map",
+        "audit.mapped.hgl",
+        concat!(
+            "application audit.mapped\n",
+            "\n",
+            "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
+            "const fn factor(d: i64) -> i64 => 6 // d\n",
+            "fn item(n: i64) -> i64 => scale(n, factor(0))\n",
+            "fn items() -> list<i64> {\n",
+            "    yield 1us: []\n",
+            "    yield 1us: [1]\n",
+            "}\n",
+            "fn entry() -> list<i64> => map(item, items())\n",
+            "eval entry()\n",
+        ),
+        Some(4),
+    );
+    assert!(
+        mapped.contains("audit.mapped:map on line 10:keyed_map_"),
+        "{mapped}"
+    );
+    assert!(
+        mapped.contains(", construction, at 1970-01-01T00:00:00.000003)"),
+        "{mapped}"
+    );
+
+    let looped = run_case(
+        "app_for",
+        "audit.looped.hgl",
+        concat!(
+            "application audit.looped\n",
+            "\n",
+            "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
+            "const fn factor(d: i64) -> i64 => 6 // d\n",
+            "fn sink(xs: list<i64>, pulse: i64, const d: i64) -> i64 {\n",
+            "    for x in xs { let n = factor(d) }\n",
+            "    return pulse\n",
+            "}\n",
+            "fn items() -> list<i64> {\n",
+            "    yield 1us: []\n",
+            "    yield 1us: [1]\n",
+            "}\n",
+            "fn pulses() -> i64 {\n",
+            "    yield 1us: 1\n",
+            "    yield 1us: 2\n",
+            "}\n",
+            "fn entry() -> i64 => sink(items(), pulses(), 0)\n",
+            "eval entry()\n",
+        ),
+        Some(4),
+    );
+    assert!(
+        looped.contains("audit.looped:for on line 6, construction, at 1970-01-01T00:00:00.000003)"),
+        "{looped}"
+    );
+
+    let evaluated = run_case(
+        "app_eval_phase",
+        "audit.eval_phase.hgl",
+        concat!(
+            "application audit.eval_phase\n",
+            "\n",
+            "fn scale(n: i64, const d: i64) -> i64 { when { return n * factor(d) } }\n",
+            "const fn factor(d: i64) -> i64 => 6 // d\n",
+            "fn late(b: bool, n: i64, const d: i64) -> i64 {\n",
+            "    if b { scale(n, d) } else { n }\n",
+            "}\n",
+            "fn flags() -> bool {\n",
+            "    yield 1us: false\n",
+            "    yield 1us: true\n",
+            "}\n",
+            "fn nums() -> i64 {\n",
+            "    yield 1us: 7\n",
+            "    yield 1us: 8\n",
+            "}\n",
+            "fn entry() -> i64 => late(flags(), nums(), 0)\n",
+            "eval entry()\n",
+        ),
+        None,
+    );
+    assert!(
+        evaluated.contains(", evaluate, at 1970-01-01T00:00:00.000003)"),
+        "{evaluated}"
+    );
+    assert!(!evaluated.contains("construction"), "{evaluated}");
+}

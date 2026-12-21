@@ -37,14 +37,15 @@ impl Emitter<'_> {
     /// integration test injects, where the plan names one; null
     /// otherwise. The entries are written in the order written (EXPR-2),
     /// each held first where the plan holds them.
-    /// `at` is the eval's.
+    /// `inherited` is the C++ name of the plan's `run_config`, where it
+    /// names one; `at` is the run's.
     pub(super) fn run_bounds(
         &mut self,
         scope: &mut Scope,
         bounds: &Bounds,
+        inherited: Option<String>,
         at: Location,
     ) -> String {
-        let inherited = bounds.inherited.map(|local| scope.local(local));
         let mut steps = String::new();
         let mut fields = Vec::new();
         for (field, value) in &bounds.given {
@@ -127,17 +128,6 @@ impl Emitter<'_> {
             fields.push((*field, written));
         }
         Some((steps, fields))
-    }
-
-    /// The bounds a run of an application is given from its
-    /// `run_config`, the C++ name `local` (RUN-6, core's CRUN-2): each
-    /// field of it.
-    pub(super) fn bounds_of(&self, local: &str) -> String {
-        let given: Vec<String> = FIELDS
-            .iter()
-            .map(|field| format!(".{field} = {local}.{field}()"))
-            .collect();
-        format!("{}{{{}}}", names::testing("Bounds"), given.join(", "))
     }
 }
 

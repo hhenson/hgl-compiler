@@ -8,7 +8,7 @@ analyser: partial
 
 - Scalar type identities
 - Source checking rejects `f64` and types holding `f64` at any depth as set elements or dictionary keys (`key.unstable`, #956).
-- Left: Key, equality and ordering capabilities, and runtime `key.unstable` checks for boxed `any` (#367).
+- Left: Key, equality and ordering capabilities. Runtime `key.unstable` checks for boxed `any` are implemented by the hgraph runtime (see hgraph below, #367).
 
 optimiser: done
 
@@ -19,8 +19,9 @@ hgraph: partial
 - Uses distinct C++ representations for bool, i64, f64, Unicode strings and byte
   sequences and the admitted ordinary collection types.
 - A declared `str` variable appends in place with `+=`, so each piece is copied amortised once as the destination grows. [Agreed TYPE-1 and EXPR-3 text](https://github.com/hhenson/hgl_spec/pull/243).
-- Left: Ordinary types without a C++ representation are reported. Boxed `any`
-  is pending under TYPE-8.
+- Runtime `key_hash` rejects an `any` holding `f64` (statically, including through cyclic `recursive` payloads, or dynamically through nested `any` and abstract structs) as a set element or dictionary key with `key.unstable` (TYPE-8).
+- Left: Ordinary types without a C++ representation are reported. Temporal
+  `any` and the remaining TYPE-8 work are pending under TYPE-8.
 
 ## TYPE-2
 
@@ -154,10 +155,39 @@ hgraph: done
 analyser: planned
 
 - Typing of `any`
+- Left: typing of `any` (`any? == any?`, `any? == any`,
+  `list<any> == list<any>`, unboxing, `NullRead` for `any? -> any`, rejecting
+  `any == null` and non-callable operations), and empty-box syntax and
+  semantics (no spec form yet).
 
-hgraph: planned
+hgraph: partial
 
-- The value representation for boxed `any` is pending.
+- Value-code `any` maps to `hglrt::any` (deep-copied owned value with its exact
+  contained HGL type; signed C++ integer literals normalize to `i64`;
+  `std::vector<bool>` bit proxies normalize to `bool`; equality across
+  contained types is false; empty and populated boxes remain distinct; `any`
+  excludes `null`, `std::optional` and `any` from its converting constructor
+  so `any?` keeps `null`, empty and populated distinct) and `any?` maps to
+  `std::optional<hglrt::any>`.
+- Value-code `==` and `!=` where an operand is `any` (and neither is `null` or
+  nullable) evaluate operands in source order (EXPR-2) and box the non-`any`
+  operand as `hglrt::any`. `may_fail` treats non-empty set/dictionary literals
+  whose keys may hold `any` as fallible so `key.unstable` preserves EXPR-2
+  order.
+- Unsupported `any` / `any?` conversions (`null`, `any?`, or `i64?` into `any`;
+  `any` into a narrower type) are diagnosed before emitting C++ (`TYPE-14`).
+- `key_hash` rejects an `any` holding `f64` (statically, including through
+  cyclic `recursive` payloads, or dynamically) as a set element or dictionary
+  key with `key.unstable` (TYPE-1). Missing equality or hash capabilities
+  inside `any` (checked recursively across container and struct parts) fail
+  only when the operation is requested instead of failing to compile.
+- `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.
+- `value_form<type_value>` supplies `Type`'s name, hash and text (TYPE-18) so
+  boxed `Type` values work with `any::text()`.
+- `by_value` excludes `any`; `configuration::direct` excludes `any`;
+  `nodes::holds_f64` treats `any` as potentially holding `f64`.
+- Left: custom `eq_` inside boxed structs, `format` of `any`, and temporal
+  `any` / `any?` / `atomic<any>` / `rolling_window<any>` / keyed `any`.
 
 ## TYPE-9
 
@@ -324,6 +354,10 @@ hgraph: partial
   and a struct that holds one, is declined as a temporal value (#1815).
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).
+  A reader given a window by what it holds (a branch's start, the join of a
+  `publish`'s entry, a feedback's first delivery) reads it as modified with no
+  delta unless a value arrives with what is held (at the last two, never at a
+  branch's start); #2012 owns the two new places.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12

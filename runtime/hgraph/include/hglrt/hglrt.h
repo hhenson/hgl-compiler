@@ -22,6 +22,7 @@
 #pragma once
 
 #include <hglrt/admitted.h>
+#include <hglrt/any.h>
 #include <hglrt/application.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/capture.h>

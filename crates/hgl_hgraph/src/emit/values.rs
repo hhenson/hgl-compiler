@@ -181,6 +181,7 @@ impl Emitter<'_> {
         text: &mut String,
     ) -> Option<()> {
         let mut scope = Scope::with_names(self.program, body, local_names.clone());
+        scope.result = result.cloned();
         let mut propagates = false;
         let mut returned = |expression: &hgl_analyser::hir::Expr| {
             propagates |= matches!(
@@ -314,6 +315,9 @@ impl Emitter<'_> {
         // UNIT-13, EXPR-5: the checked initializer has its own cold
         // locals. The ordinary block writer encloses their statements
         // in an expression, inside this constant's one static value.
+        if !self.check_any_conversion(ty, &value.value) {
+            return;
+        }
         let mut scope = Scope::cold(program, &body);
         let value = self.expression(&mut scope, &value.value);
         if !scope.before.is_empty() {

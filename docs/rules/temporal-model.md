@@ -46,10 +46,12 @@ analyser: partial
   use the bounds of iteration names and their immutable aliases. Reached
   initializers and loop bindings supply the category of later reads.
 
-hgraph: done
+hgraph: partial
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
   dependency order, coalescing same-cycle work.
+- Left: feedback edges (#1999) and a `rolling_window` crossing a feedback as core's
+  `CSVC-5` says (#2012).
 
 ## TIME-3
 
@@ -210,9 +212,6 @@ analyser: partial
 
 - `inject` names one of the listed capabilities and binds each but `out` to a local of the type core declares for it; `alarm` and `scheduler` in one node are rejected (`inject.alarm_and_scheduler`)
 - `run_config` is an application's and an integration test's, and no function's (`inject.position`, RUN-6); braces after any other capability are `inject.configuration`
-- A known global store key, including one resolved from a `const` parameter, is
-  used with one type in a program. A conflicting `put` or `get` is `store.key_type`
-  at the later use (CAP-6).
 - A capability type may be written as the whole type of a parameter of a `const fn` or native value function, or as a type listed in an operator declaration's membership (GEN-3). Other positions reject with `capability.as_value`.
 - The analyser reports `capability.as_value` for a capability held in `state`, `cache`, a tuple, list, set, dictionary or struct, returned or published, or given to a parameter written as a generic parameter or `any` (hhenson/hgl_spec#73). A `let` and an argument to a parameter of its type are uses. A property is read with its type (NATIVE-6).
 - A capability alias assigned by a discarded reading is restored through `Mark`, including where the assigned `var` predates that reading; a clean by-place reading keeps the alias with its other flow (EXPR-3, GEN-5).
@@ -307,10 +306,18 @@ hgraph: partial
 
 ## TIME-12
 
-analyser: unscheduled
+analyser: done
 
-- Added by the Spec pin raise (#1453). The analyser checks a key's type
-  across one program (`store.key_type`) and the run's own key
-  (`store.reserved_key`), but cites them as TIME-8 (#1964). The runner's
-  rejection cases of `store.key_type` cite TIME-12
-  (`crates/hgl_cli/tests/rejection_owners.rs`).
+- A known global store key, including one resolved from a `const` parameter or
+  generic value, is used with one exact ordinary type in a program. A
+  conflicting `put` or `get` is `store.key_type` at the later use (CAP-6).
+- The run's own key `"run.output"` rejects with `store.reserved_key` where the
+  text fixes it, at the call that fixes it (GEN-7); keys that can differ
+  between calls of a cycle or are computed in composition are left to the
+  target (CAP-6).
+- Target scope (separate from the analyser's part): graph-build and runtime
+  checks for computed or dynamic keys, cross-program `store.key_type`
+  failures, and runtime store semantics belong to the targets (the runner's
+  rejection cases of `store.key_type` cite TIME-12 in
+  `crates/hgl_cli/tests/rejection_owners.rs`; the hgraph target still cites
+  TIME-8 for its checks).

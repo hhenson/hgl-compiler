@@ -502,6 +502,27 @@ test wrapped_lots_compare_by_quote_and_quantity {
 }
 ```
 
+For boxed values whose types differ at runtime, `any` keeps each value's
+exact type and compares equal only when both the type and value match
+([TYPE-8][types]). `any?` adds `null` without conflating it with a boxed
+value ([TYPE-14][types]).
+
+```hgl
+/** Whether two boxed values match on both exact type and value. */
+const fn same_tagged(a: any, b: any) -> bool => a == b
+
+/** Whether an optional boxed tag is absent. */
+const fn tag_missing(tag: any? = null) -> bool => tag == null
+
+test tagged_values_keep_their_exact_type_and_absence {
+    assert same_tagged(1, 1)
+    assert !same_tagged(1, 1.0)
+    assert !same_tagged(1, true)
+    assert tag_missing()
+    assert !tag_missing("desk")
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -521,8 +542,9 @@ passed   executable  examples.generic_stats::movement_from_the_first_reading
 passed   executable  examples.generic_stats::amounts_carry_their_currency
 passed   executable  examples.generic_stats::quotes_compare_by_their_own_equality_inside_values
 passed   executable  examples.generic_stats::wrapped_lots_compare_by_quote_and_quantity
+passed   executable  examples.generic_stats::tagged_values_keep_their_exact_type_and_absence
 rejection cases: 1 passed, 0 failed
-executable cases: 12 passed, 0 failed, 0 not run
+executable cases: 13 passed, 0 failed, 0 not run
 ```
 
 `hgl check` leaves `mixed_currencies` out of the program and checks its

@@ -66,7 +66,7 @@ pub(crate) use anonymous::remap_locals;
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
 mod attribute_reads;
-// What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8).
+// What every call is held to once it is built (FN-1, FN-9, FN-15, TIME-8, TIME-12).
 mod call_checks;
 pub(crate) use call_checks::fixed_expression;
 // A call by name: of a value function, a form, or an enum's member (FN-4, EXPR-2).

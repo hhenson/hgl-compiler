@@ -25,6 +25,7 @@
 // (TYPE-3); the compiler writes its class over `held_value` and `held_as`.
 #pragma once
 
+#include <hglrt/any.h>
 #include <hglrt/checked.h>
 #include <hglrt/failure.h>
 #include <hglrt/value_text.h>
@@ -85,9 +86,14 @@ template <class A>
 concept abstract_value = requires(const A& value) { value.held_->hash_(); };
 
 /// The hash of a key, alike for keys that are `==` (`hash_of`, values.h).
+/// An `any` holding an `f64` (at any depth) is rejected with `key.unstable`
+/// (TYPE-1).
 struct key_hash {
     template <class T>
     std::size_t operator()(const T& value) const {
+        if (detail::has_unstable_any(value)) {
+            fail(codes::key_unstable, "an `any` holding an `f64` cannot be a set element or dictionary key");
+        }
         return ::hglrt::hash_of(value);
     }
 };
@@ -343,6 +349,10 @@ struct held_value {
     /// A copy of the struct held, which no other value shares. The compiler's
     /// `as_<S>` gives it.
     [[nodiscard]] virtual std::shared_ptr<held_value> copy_() const = 0;
+    /// True when the concrete struct held contains an `f64` at any depth (TYPE-1).
+    [[nodiscard]] virtual bool holds_f64_() const = 0;
+    /// True when the concrete struct held contains an `any` holding an `f64` (TYPE-1).
+    [[nodiscard]] virtual bool holds_unstable_any_() const = 0;
 };
 
 /// The struct `S` held where a value of the abstract struct whose
@@ -366,6 +376,8 @@ struct held_as : Interface {
     [[nodiscard]] std::size_t hash_() const final {
         return detail::combined(typeid(S).hash_code(), ::hglrt::hash_of(held_));
     }
+    [[nodiscard]] bool holds_f64_() const final { return detail::value_holds_f64(held_); }
+    [[nodiscard]] bool holds_unstable_any_() const final { return detail::has_unstable_any(held_); }
 };
 
 /// What `held`, the pointer of a value of an abstract struct, points to, as

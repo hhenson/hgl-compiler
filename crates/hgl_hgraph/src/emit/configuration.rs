@@ -64,7 +64,8 @@ use crate::runtime;
 /// the HGL name of its type (`hglrt::type_name`, values.h).
 pub(super) fn direct(program: &Program, ty: &Type) -> bool {
     match ty {
-        Type::Scalar(_) | Type::Error => true,
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
+        Type::Error => true,
         Type::Named { .. } => {
             is_enum(program, ty) || super::structs::bundled(program, ty).is_some()
         }

@@ -1222,6 +1222,11 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Flags_hgl>
     static constexpr bool delta = true;
 };
 template <>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Base_hgl>
+{
+    using types = ::std::tuple<::hgraph::Int>;
+};
+template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
 {
     static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl::id_hgl};
@@ -1235,6 +1240,11 @@ template <>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Base_hgl& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Shape_hgl>
+{
+    using types = ::std::tuple<::hgraph::Int, ::hgraph::Str>;
 };
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Shape_hgl>
@@ -1334,6 +1344,11 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Tagged_hgl<T_p
     static constexpr bool delta = true;
 };
 template <>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Noted_hgl>
+{
+    using types = ::std::tuple<::std::optional<::hgraph::Str>>;
+};
+template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl>
 {
     static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Noted_hgl::note_hgl};
@@ -1390,6 +1405,11 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Memo_hgl>
     static constexpr bool delta = true;
 };
 template <class T_p_>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Holder_hgl<T_p_>>
+{
+    using types = ::std::tuple<T_p_>;
+};
+template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 {
     static constexpr auto members = ::std::tuple{&::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>::value_hgl};
@@ -1403,6 +1423,11 @@ template <class T_p_>
 struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Holder_hgl<T_p_>& value_) const { return ::hglrt::hash_of(value_); }
+};
+template <::hgraph::Int n_p_>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Sized_hgl<n_p_>>
+{
+    using types = ::std::tuple<::std::array<::hgraph::Int, n_p_>>;
 };
 template <::hgraph::Int n_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Sized_hgl<n_p_>>
@@ -1561,6 +1586,11 @@ struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Shelf_hgl<T_p_
     static ::std::string name() { return "delta<" + ::hglrt::applied_struct_name<T_p_>("demo.composites::Shelf") + ">"; }
     static constexpr ::std::array<::std::string_view, 1> fields{"items"};
     static constexpr bool delta = true;
+};
+template <class T_p_>
+struct hglrt::abstract_fields<::hgl::demo_hgl::composites_hgl::m_::Slot_hgl<T_p_>>
+{
+    using types = ::std::tuple<::std::optional<T_p_>>;
 };
 template <class T_p_>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::d_::Slot_hgl<T_p_>>

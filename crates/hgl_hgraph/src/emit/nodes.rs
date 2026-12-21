@@ -1622,7 +1622,9 @@ fn holds_f64(program: &hgl_analyser::Program, ty: &Type, depth: usize) -> bool {
     }
     let inner = |ty: &Type| holds_f64(program, ty, depth + 1);
     match ty {
-        Type::Scalar(hgl_analyser::Scalar::F64) => true,
+        // TYPE-8: an `any` value may hold an `f64`, whose zero sign hgraph
+        // cannot compare through `configured<hglrt::any>`.
+        Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any) => true,
         Type::Tuple(positions) => positions.iter().any(inner),
         Type::List { element, .. } => inner(element),
         Type::Set(element) => inner(element),

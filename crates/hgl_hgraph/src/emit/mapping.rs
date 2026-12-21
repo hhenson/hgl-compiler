@@ -171,12 +171,12 @@ impl Emitter<'_> {
         // FN-9, MAP-7: a member may compose a different graph on each
         // activation. Preserve direct dictionary pass-through where the
         // result needs neither independent withdrawal nor widening.
-        let compose = super::control::composer(&name, scalars.into_iter());
         let signature = names::string(&format!(
             "{}:map on line {}:{name}",
             self.program.modules[self.module].path,
             self.line_of(map.at)
         ));
+        let compose = super::control::composer(&name, &signature, scalars.into_iter());
         let preserve = !own_terminal;
         scope.before.push(format!(
             "const ::std::array<::hgraph::WiringPortRef, {}> {name}inputs_{{{}}};\n\

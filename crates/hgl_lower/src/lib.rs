@@ -37,8 +37,9 @@
 //!   append (TYPE-1, EXPR-3);
 //! * [`pieces`]: what a piece of a program reaches, and which tests and
 //!   applications reach a form a target does not write;
-//! * [`runs`]: what an eval's run evaluates, wires and records, and its
-//!   bounds (CEVAL-1 to CEVAL-5, TST-5, TST-8, RUN-6);
+//! * [`runs`]: what an eval's run, or an application's run statement,
+//!   evaluates, wires and records, and its bounds (CEVAL-1 to CEVAL-5,
+//!   TST-5, TST-8, UNIT-14, RUN-1, RUN-6);
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
@@ -78,7 +79,7 @@ use crate::wire::readers::Readers;
 ///
 /// It holds the program, the instances the program asks for under a
 /// target's limits, the input variants its nodes are read with, and the
-/// plan of each eval's run. A
+/// plan of each eval's run and of each application's run statement. A
 /// transpiler reads them and asks the other [`hgl_lower`](crate) passes
 /// what it needs; it does not make them itself.
 ///
@@ -92,7 +93,9 @@ pub struct Lowered<'a> {
     pub instances: Instances,
     /// The input variants the program's nodes are read with (ERR-12, ERR-15).
     pub readers: Readers,
-    /// The plan of each eval's run (CEVAL-1, TST-5, TST-8).
+    /// The plan of each eval's run (CEVAL-1, TST-5, TST-8), by module,
+    /// test and place (`Runs::eval`), and of each application's run
+    /// statement, by module (`Runs::application`, UNIT-14, RUN-1).
     pub runs: Runs,
 }
 
@@ -101,7 +104,7 @@ pub struct Lowered<'a> {
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
 /// lowering then names them, collects the readers each needs, and plans
-/// each eval's run.
+/// each eval's run and each application's run statement.
 ///
 /// A request the limits decline (FN-17) is not in `diagnostics`: the
 /// instance is simply absent, and the target asks

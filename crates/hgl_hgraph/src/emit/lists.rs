@@ -191,6 +191,9 @@ impl Emitter<'_> {
         let Type::List { element, size } = &value.ty else {
             return self.missing_reason(value.at, &reasons::VALUE_LIST_COMPREHENSION);
         };
+        if !self.check_any_conversion(element, entry) {
+            return "0".to_string();
+        }
         let Some(result) = self.written_type(&value.ty, value.at) else {
             return "0".to_string();
         };

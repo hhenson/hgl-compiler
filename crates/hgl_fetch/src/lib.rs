@@ -23,9 +23,10 @@ mod choose;
 mod git;
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 
 use hgl_manifest::{
     LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree, check_in_step,
@@ -440,11 +441,51 @@ impl Options {
 }
 
 /// Resolve a directory address relative to the project once, before running git.
+/// Strip a verbatim Windows prefix (`\\?\`, which `find_manifest`'s `canonicalize`
+/// returns), because Git for Windows rejects verbatim paths (hgl-compiler#2039).
 fn locate(directory: &Path, address: &str) -> String {
     if is_remote(address) {
         address.to_owned()
     } else {
-        directory.join(address).display().to_string()
+        plain_path(&directory.join(address)).display().to_string()
+    }
+}
+
+/// Convert only a verbatim Windows disk or UNC prefix (`\\?\C:` or
+/// `\\?\UNC\server\share`) to its ordinary spelling, preserving the rest of the
+/// joined path as written so git sees `./`, trailing `/`, and `..` unchanged.
+fn plain_path(path: &Path) -> PathBuf {
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return path.to_path_buf();
+    };
+    let Some(mut plain) = plain_prefix(prefix) else {
+        return path.to_path_buf();
+    };
+    // Slice the raw text rather than `parts.as_path()`, which trims a trailing separator.
+    if let (Some(text), Some(raw_prefix)) = (path.to_str(), prefix.as_os_str().to_str())
+        && let Some(rest) = text.strip_prefix(raw_prefix)
+    {
+        plain.push(rest);
+    } else {
+        plain.push(parts.as_path());
+    }
+    PathBuf::from(plain)
+}
+
+/// The ordinary spelling of a verbatim Windows disk or UNC prefix, or `None`
+/// when `prefix` is already ordinary or has no ordinary form.
+fn plain_prefix(prefix: PrefixComponent<'_>) -> Option<OsString> {
+    match prefix.kind() {
+        Prefix::VerbatimDisk(disk) => Some(OsString::from(format!("{}:", char::from(disk)))),
+        Prefix::VerbatimUNC(server, share) => {
+            let mut unc = OsString::from(r"\\");
+            unc.push(server);
+            unc.push(r"\");
+            unc.push(share);
+            Some(unc)
+        }
+        _ => None,
     }
 }
 
@@ -681,7 +722,8 @@ fn short(commit: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::is_remote;
+    use super::{is_remote, locate};
+    use std::path::Path;
 
     #[test]
     fn urls_and_host_paths_are_remote() {
@@ -700,5 +742,54 @@ mod tests {
     fn a_colon_after_one_letter_is_a_drive_only_on_windows() {
         assert_eq!(is_remote("g:team/pricing"), !cfg!(windows));
         assert_eq!(is_remote("C:\\libs\\pricing"), !cfg!(windows));
+    }
+
+    #[test]
+    fn locate_keeps_remotes_and_resolves_local_paths() {
+        let dir = Path::new(if cfg!(windows) {
+            r"C:\work\project"
+        } else {
+            "/work/project"
+        });
+        assert_eq!(
+            locate(dir, "https://github.com/hhenson/hgl_std"),
+            "https://github.com/hhenson/hgl_std"
+        );
+        assert_eq!(
+            locate(dir, "git@example.com:team/pricing"),
+            "git@example.com:team/pricing"
+        );
+        // Compare strings, not `Path`: `Path` equality ignores `.` and trailing `/`.
+        for address in ["./pricing", "rates/"] {
+            assert_eq!(
+                locate(dir, address),
+                dir.join(address).display().to_string(),
+                "{address}"
+            );
+        }
+    }
+
+    /// hgl-compiler#2039: `find_manifest` canonicalizes to a verbatim `\\?\`
+    /// path on Windows, which Git for Windows rejects.
+    #[cfg(windows)]
+    #[test]
+    fn locate_strips_verbatim_windows_prefixes() {
+        let project = Path::new(r"\\?\C:\work\project");
+        assert_eq!(locate(project, "origin"), r"C:\work\project\origin");
+        assert_eq!(locate(project, "./rates"), r"C:\work\project\rates");
+        assert_eq!(locate(project, "../rates"), r"C:\work\rates");
+        assert_eq!(locate(project, r"\\?\C:\libs\rates"), r"C:\libs\rates");
+        assert_eq!(
+            locate(project, r"\\?\C:\libs\.\rates\"),
+            r"C:\libs\.\rates\"
+        );
+        assert_eq!(
+            locate(Path::new(r"\\?\UNC\server\share\project"), "../rates"),
+            r"\\server\share\rates"
+        );
+        assert_eq!(
+            locate(project, "git@example.com:team/pricing"),
+            "git@example.com:team/pricing"
+        );
     }
 }

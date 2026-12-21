@@ -133,14 +133,14 @@ pub struct Program {
     pub(crate) const_demands: crate::program_tables::Demands,
     /// Store keys that read a const binding changed in a recursive call:
     /// at an operation, and as an argument that hands a key to a helper
-    /// with the store (TIME-8). The run decides them.
+    /// with the store (TIME-12). The run decides them.
     pub(crate) runtime_store_keys: HashSet<TermKey>,
     /// Owners holding any key in [`Program::runtime_store_keys`], indexed by
     /// file and sorted by span with prefix-max ends for O(log K) HIR lookups.
     pub(crate) runtime_store_key_owners:
         std::sync::OnceLock<HashMap<FileId, Vec<crate::lookup::OwnerSpan>>>,
     /// The `const` slots of a cycle whose store key can differ between its
-    /// calls (TIME-8).
+    /// calls (TIME-12).
     pub(crate) changing_store_slots: crate::program_tables::ChangingSlots,
     /// Store-key demands proved for one concrete type/pack call route.
     pub(crate) selected_store_routes: crate::program_tables::StoreRoutes,
