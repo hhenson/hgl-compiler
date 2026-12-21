@@ -64,7 +64,7 @@ crates/hgl_hgraph/tests/fixtures/demo.instance_result_context.hgl	9	compiler	bas
 crates/hgl_hgraph/tests/fixtures/demo.instance_result_shapes.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.instance_selection.hgl	19	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.keyed.hgl	11	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.lifting.hgl	10	compiler	baseline 2026-12-06
+crates/hgl_hgraph/tests/fixtures/demo.lifting.hgl	11	compiler	baseline 2026-12-06; Hgraph read node of a result connection's tag test, portable cases in hgl_core#659 #2112
 crates/hgl_hgraph/tests/fixtures/demo.lists.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.logical_connections.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.nested.hgl	18	compiler	baseline 2026-12-06

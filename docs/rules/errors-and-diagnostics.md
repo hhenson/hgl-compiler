@@ -36,6 +36,8 @@ hgraph: done
 
 - Emits the result tag test and the corresponding success or error payload read after
   the analyser proves the tag.
+- A tag test of a whole result connection is a read node of its own (FN-6): an Err
+  is data, an invalid input gives no tick, and the test grants no payload fact.
 
 analyser: done
 

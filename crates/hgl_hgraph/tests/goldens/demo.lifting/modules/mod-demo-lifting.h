@@ -283,4 +283,34 @@ namespace w_
 ::hgraph::Port<::hgraph::TS<::hgraph::Str>> captured_pick_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl);
 }  // namespace w_
 
+namespace w_
+{
+// failed(value: result<i64, error>) -> bool (graph), module demo.lifting, line 323
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> failed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// passed(value: result<i64, error>) -> bool (graph), module demo.lifting, line 325
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> passed_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hglrt::result<::hgraph::Int>>> value_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// passed_text(value: result<i64?, str>) -> bool (graph), module demo.lifting, line 327
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> passed_text_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::std::expected<::std::optional<::hgraph::Int>, ::hgraph::Str>>> value_hgl);
+}  // namespace w_
+
+namespace w_
+{
+// failed_text(value: result<str, str>) -> bool (graph), module demo.lifting, line 331
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> failed_text_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl);
+}  // namespace w_
+
+namespace w_::i_::tagged_hgl
+{
+// tagged(value: result<str, str>) -> bool (graph), the instance `str`, module demo.lifting, line 329
+::hgraph::Port<::hgraph::TS<::hgraph::Bool>> of_str_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::std::expected<::hgraph::Str, ::hgraph::Str>>> value_hgl);
+}  // namespace w_::i_::tagged_hgl
+
 }  // namespace hgl::demo_hgl::lifting_hgl::m_
