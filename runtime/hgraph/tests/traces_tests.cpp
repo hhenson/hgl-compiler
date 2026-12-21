@@ -361,7 +361,7 @@ TEST_CASE("an empty collection of windows written whole replaces what was held (
     using BesideChange = std::tuple<std::optional<GrownChange>, Maybe>;
     static_assert(!std::is_same_v<BesideChange, hglrt::delta_t<Beside>>);
     CHECK(hglrt::testing::replay_items(
-              Dense<Beside, BesideChange>{BesideChange{arrived, std::nullopt}, Whole<Beside>{{{}, 3}}}, start) ==
+              Dense<Beside, BesideChange>{BesideChange{arrived, std::nullopt}, Whole<Beside>{Beside{Grown{}, 3}}}, start) ==
           Recorded<BesideChange>{{start, BesideChange{arrived, std::nullopt}},
                                  {start + 1us, BesideChange{GrownChange{.removed = {0}, .size_modified = 0}, 3}}});
     // A dictionary of windows written `{:}` removes each key it held.
