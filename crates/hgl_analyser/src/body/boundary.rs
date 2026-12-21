@@ -159,22 +159,26 @@ pub(crate) const CONVERTED: &[&str] = &[
 /// `phases.rs`, `forms.rs`, `read.rs` and `read/forms.rs`, and with them
 /// the rows of the `read/` files that asked `read.rs` what held a node.
 /// Each read that stays in those files names, in a comment, the rule that
-/// judges the written form. #1041 replaces `constant.rs`.
+/// judges the written form. #1041 replaces `constant.rs`. #2017 moved
+/// `type_position` (TYPE-1 to TYPE-3, GEN-3) from `read.rs` and
+/// `predicate_term` (GEN-18) from `laws.rs` into `resolve.rs`, and their
+/// reads with them: six into `resolve.rs`, five out of `laws.rs` and one
+/// out of `read.rs`, so the rows hold their total.
 pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 2 (#1438).
     ("assemble.rs", 1),
     ("declare.rs", 6),
     ("imports.rs", 0),
     ("documentation.rs", 1),
-    ("resolve.rs", 23),
+    ("resolve.rs", 29),
     // Slice 3 (#1439).
     ("forms.rs", 1),
     ("phases.rs", 3),
-    ("laws.rs", 5),
+    ("laws.rs", 0),
     ("signatures.rs", 3),
     ("signatures/native.rs", 1),
     // Slice 4 (#1440).
-    ("read.rs", 3),
+    ("read.rs", 2),
     ("read/applications.rs", 3),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
@@ -293,7 +297,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/declare.rs", 3),
     ("src/error_codes.rs", 1),
     ("src/forms.rs", 7),
-    ("src/laws.rs", 4),
+    ("src/laws.rs", 2),
     ("src/phases.rs", 2),
     ("src/read/applications.rs", 1),
     ("src/read/declarations.rs", 4),

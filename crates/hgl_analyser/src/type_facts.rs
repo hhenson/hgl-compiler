@@ -4,8 +4,9 @@
 //! (the model) of `docs/architecture/analyser-layers.md`, beside `types`,
 //! so that `types`, `hir` and `canonical` call no pass (hgl-compiler#2016,
 //! stage 3 of #1951). `constant` re-exports `instant`, `temporal_type`
-//! and `type_has_instance_query`, and `declared` re-exports `mentions` and
-//! `names_one_of`, for the callers that still name them there. Everything
+//! and `type_has_instance_query`, and `declared` re-exports `mentions`,
+//! `names_one_of` and `names_parameter`, for the callers that still name
+//! them there (hgl-compiler#2017, stage 4 of #1951). Everything
 //! else, `constant_spelling` and the `ConstantValue` and `Type` methods
 //! among it, is reached here.
 
@@ -541,6 +542,14 @@ pub(crate) fn names_one_of(ty: &Type, declared: &[Location]) -> bool {
             }
             _ => false,
         },
+        &|_| false,
+    )
+}
+
+/// True when `ty` names a generic parameter, itself or inside it.
+pub(crate) fn names_parameter(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|_| false,
     )
 }

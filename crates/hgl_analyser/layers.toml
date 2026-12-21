@@ -164,7 +164,7 @@ results_writers = 13
 
 [exceptions."constant"]
 "declared" = 1
-"read" = 8
+"read" = 5
 "values/type_queries" = 2
 
 [exceptions."declared"]
@@ -179,17 +179,13 @@ results_writers = 13
 "values/requirements" = 1
 
 [exceptions."laws"]
-"declared" = 5
+"declared" = 2
 
 [exceptions."layout_queries"]
 "values/type_queries" = 1
 
 [exceptions."read"]
 "values/type_queries" = 2
-
-[exceptions."resolve"]
-"laws" = 2
-"read" = 1
 
 [exceptions."signatures"]
 "values/candidate_contracts" = 1

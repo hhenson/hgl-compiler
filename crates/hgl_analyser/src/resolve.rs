@@ -36,6 +36,7 @@ use crate::body::terms::{
     Binder, CollectionMode, Head, Input, IterationKind, Match, NameKey, Operand, Policy, Predicate,
     Primitive, Role as InputRole, StaticChoice, TypeConstructor,
 };
+use crate::body::walk::{self, own};
 use crate::body::{
     BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Site, Slot, Term, TermId, TermKey,
     TokenSite, Use, WrittenForm,
@@ -423,7 +424,7 @@ fn reference_class(body: &OwnerBody, term: TermId) -> Named {
         term,
         at: body.term_site(term),
     };
-    if crate::read::type_position(body, at) {
+    if type_position(body, at) {
         return Named::Type { arguments: false };
     }
     let condition = match body
@@ -542,6 +543,169 @@ fn origin_identifiers(origin: &Origin) -> impl Iterator<Item = &TokenSite> {
         .iter()
         .map(|(_, token)| token)
         .filter(|token| token.is_identifier())
+}
+
+/// The two law predicates defined by GEN-18.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Law {
+    /// The operator permits regrouping under its declared contract.
+    Associative,
+    /// The operator declares that its operand order may be exchanged.
+    Commutative,
+}
+
+impl Law {
+    /// The word a source writes for the law.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Associative => "associative",
+            Self::Commutative => "commutative",
+        }
+    }
+}
+
+/// [`crate::laws::predicate`] of the term `term` itself: a `Recovered` gap is none.
+pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, String)> {
+    let origin = body.origin(body.term_site(term));
+    let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
+            inputs,
+        } => {
+            if inputs
+                .iter()
+                .any(|input| input.role == InputRole::Operand(Operand::Result))
+            {
+                return None;
+            }
+            let callee = inputs
+                .iter()
+                .find(|input| input.role == InputRole::Operand(Operand::Callee))?;
+            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.value.term) else {
+                return None;
+            };
+            let operands = inputs
+                .iter()
+                .filter(|input| input.role == InputRole::Positional)
+                .map(|input| input.value)
+                .collect();
+            (path, operands)
+        }
+        // GEN-18 requires a plain call, even when EXPR-10 left empty
+        // configuration braces without any input edges.
+        Term::Apply {
+            head: Head::Callable(callee),
+            inputs,
+        } if origin.form == WrittenForm::Call => {
+            if origin.has_configuration || body.origin(callee.at).form != WrittenForm::Name {
+                return None;
+            }
+            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
+                return None;
+            };
+            let operands = inputs
+                .iter()
+                .map(|input| {
+                    // GEN-18 takes an ordinary positional argument.
+                    (input.role == InputRole::Positional
+                        && body.origin(input.at).form == WrittenForm::Arg)
+                        .then_some(input.value)
+                })
+                .collect::<Option<Vec<_>>>()?;
+            (path, operands)
+        }
+        _ => return None,
+    };
+    if is_qualified(path) {
+        return None;
+    }
+    let law = match &*identifiers(path).next()?.text {
+        "associative" => Law::Associative,
+        "commutative" => Law::Commutative,
+        _ => return None,
+    };
+    let [operand] = operands.as_slice() else {
+        return None;
+    };
+    // GEN-18: a law needs a bare parameter name.
+    if !matches!(
+        body.origin(operand.at).form,
+        WrittenForm::Name | WrittenForm::NamedType
+    ) {
+        return None;
+    }
+    let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
+        return None;
+    };
+    if is_qualified(path) {
+        return None;
+    }
+    Some((law, identifiers(path).next()?.text.to_string()))
+}
+
+/// TYPE-1 to TYPE-3, GEN-3: use the slot or input mode for references.
+/// FN-17 callable signatures and FN-19 packs have their own readers.
+/// TYPE-10's unbounded operand is an extent even on a type edge.
+pub(crate) fn type_position(body: &OwnerBody, used: Use) -> bool {
+    use crate::body::terms::ReadMode;
+    use walk::{Edge, Holder};
+    let used = own(body, used);
+    let holder = body.parents.holder(walk::outer_term(body, used.term));
+    body.term_site(used.term) == used.at
+        && match body.term(used.term) {
+            Term::Ref(NameKey::Lexical(_)) => match holder {
+                Some((Holder::Root(slot), _)) => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::ConfigType(_)
+                        | Slot::ParamType(_)
+                        | Slot::Result
+                        | Slot::Base(_)
+                        | Slot::MemberType(_)
+                        | Slot::PropertyDomain(_)
+                        | Slot::Type
+                ),
+                Some((Holder::Term { parent, edge }, _)) => match edge {
+                    Edge::Annotation | Edge::ParamAnnotation(_) | Edge::Result => true,
+                    Edge::Input(i) => {
+                        matches!(body.term(parent.term), Term::Apply { inputs, .. } if inputs[i].mode == ReadMode::Type)
+                    }
+                    // GEN-10, ERR-9: a quantifier domain and recovery's
+                    // surviving children have no input mode. A bare Ts can
+                    // be written as a type or as a value on these edges.
+                    Edge::Domain | Edge::Surviving(_) => {
+                        body.origin(used.at).form == WrittenForm::NamedType
+                    }
+                    _ => false,
+                },
+                None => false,
+            },
+            // A builtin callee shares its construction's site (LEX-10).
+            Term::Ref(NameKey::Builtin(_)) => !matches!(
+                holder,
+                Some((
+                    Holder::Term {
+                        edge: Edge::Callee,
+                        ..
+                    },
+                    _
+                ))
+            ),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(constructor)),
+                ..
+            } => !matches!(
+                constructor,
+                TypeConstructor::Function(_) | TypeConstructor::Pack
+            ),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Specialize),
+                inputs,
+            } => inputs
+                .first()
+                .is_some_and(|callee| callee.mode == ReadMode::Type),
+            _ => false,
+        }
 }
 
 /// An unqualified call that keeps its language meaning in any scope
@@ -2484,10 +2648,10 @@ impl Resolver<'_> {
 
     /// A GEN-18 predicate of one bare function parameter, `associative(f)`
     /// or `commutative(f)`, the term `term` of this owner
-    /// ([`crate::laws::predicate_term`]). Other call forms retain
+    /// ([`predicate_term`]). Other call forms retain
     /// ordinary name resolution.
-    fn law_predicate(&self, term: TermId) -> Option<(crate::laws::Law, String)> {
-        crate::laws::predicate_term(self.store.owner(self.owner()), term)
+    fn law_predicate(&self, term: TermId) -> Option<(Law, String)> {
+        predicate_term(self.store.owner(self.owner()), term)
     }
 
     /// The declarations in this test's scope that bind a name (TST-1, FN-4).
