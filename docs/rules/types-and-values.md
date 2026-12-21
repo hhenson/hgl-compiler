@@ -348,6 +348,8 @@ hgraph: partial
   and the child exposes its own validity, held samples, delta and removed value (#1325).
   Windows start afresh after the enclosing output is invalidated or a
   list position is removed, including in a map child (END-4, END-9, #2140).
+  A keyed child that clears its own window restarts both count and
+  duration history at the next arrival (END-4, END-9, #2161).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).

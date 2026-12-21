@@ -307,3 +307,93 @@ fn timed_switch(open: list<bool>, x: i64, y: i64) -> bool =>
 test a_gap_does_not_expire_the_old_window {
     assert eval timed_switch(open: [[true], [false]], x: [10], y: [20, 0]) == [true, false, _, _, false]
 }
+
+# END-4, END-9, TYPE-11. A child clears its own window while its input
+# key stays live. Only arrivals since the clear can be displaced.
+fn recent(x: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn counted(xs: dict<i64, i64>) -> list<i64> => history(map(recent, xs))
+
+fn displaced(w: rolling_window<i64, 2, 1>) -> i64 {
+    when modified(w) {
+        let gone: result<i64, error> = removed_value(w)
+        if is_ok(gone) { return gone.value }
+    }
+}
+
+fn displacements(xs: dict<i64, i64>) -> i64 => displaced(map(recent, xs)[1])
+
+test count_starts_again_after_clear {
+    assert eval counted(xs: [{1: 10}, {1: 0}, {1: 30}]) == [[10], _, [30]]
+    assert eval counted(xs: [{1: 10}, {1: 20}, {1: 0}, {1: 30}, {1: 40}, {1: 50}, {1: 60}]) ==
+        [[10], [10, 20], _, [30], [30, 40], [40, 50], [50, 60]]
+    assert eval displacements(xs: [{1: 10}, {1: 20}, {1: 0}, {1: 30}, {1: 40}, {1: 50}, {1: 60}]) ==
+        [_, _, _, _, _, 30, 40]
+}
+
+fn timed(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else { return x }
+    }
+}
+
+fn values(w: rolling_window<i64, 2us, 0us>) -> list<i64> {
+    when modified(w) {
+        if all_valid(w) { return w }
+        return []
+    }
+}
+
+fn by_key(xs: dict<i64, i64>) -> list<i64> => values(map(timed, xs)[1])
+
+test clear_cancels_old_exits {
+    assert eval by_key(xs: [{1: 10}, {1: 0}]) == [[10], _, _, _]
+    assert eval by_key(xs: [{1: 10}, {1: 0}, {1: 30}]) == [[10], _, [30], _, _, []]
+    assert eval by_key(xs: [{1: 10}, {1: 0}, {1: 0}, {1: 30}]) == [[10], _, _, [30], _, _, []]
+    assert eval by_key(xs: [{1: 10}, {:}, {1: 30}]) == [[10], _, [30], _, _, []]
+}
+
+test clear_at_deadline {
+    assert eval by_key(xs: [{1: 10}, {1: 20}, _, {1: 0}, {1: 30}, _, _, _]) ==
+        [[10], [10, 20], _, _, [30], _, _, []]
+}
+
+# END-4, END-5, END-9. Observe value loss through the parent, independently
+# of the proposed MAP-10 rule for membership after invalidation.
+fn losses(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> set<i64> {
+    when modified(d) {
+        let lost = delta_value(d).removed
+        if lost != [] { return lost }
+    }
+}
+
+fn removed_keys(xs: dict<i64, i64>) -> set<i64> => losses(map(timed, xs))
+
+fn simultaneous(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> tuple<i64, i64> {
+    when modified(d) {
+        let stale: result<i64, error> = removed_value(d[1])
+        if is_ok(stale) || !valid(d[2]) { return }
+        let gone: result<i64, error> = removed_value(d[2])
+        let arrival: result<i64, error> = delta_value(d[2])
+        if is_ok(gone) && is_ok(arrival) { return (gone.value, arrival.value) }
+    }
+}
+
+fn sibling(xs: dict<i64, i64>) -> tuple<i64, i64> => simultaneous(map(timed, xs))
+
+test clear_preserves_sibling_expiry_and_arrival {
+    assert eval sibling(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
+        [_, _, _, (12, 32), (22, 42), _, _, _]
+    assert eval removed_keys(xs: [{1: 10, 2: 12}, {1: 20, 2: 22}, _, {1: 0, 2: 32}, {1: 0, 2: 42}]) ==
+        [_, _, _, [1], _, _, _, _]
+}
+
+test clear_and_key_exit_both_reach_the_parent {
+    assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30}, {1: 0, 3: 31}]) == [_, [1, 2], _, _, _]
+}

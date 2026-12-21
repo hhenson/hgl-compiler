@@ -43,8 +43,8 @@ fn temporal_window_children_run_on_the_sdk() {
     );
 }
 
-/// TYPE-11, END-3 and MAP-10. A mapped window's sample and first arrival
-/// give different dictionary deltas, including in the first cycle.
+/// TYPE-11, END-3, END-4, END-9 and MAP-10. Distinguish samples from
+/// arrivals and discard a cleared child's history and pending exits.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn mapped_windows_run_on_the_sdk() {
@@ -66,7 +66,7 @@ fn mapped_windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 23 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 28 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }
