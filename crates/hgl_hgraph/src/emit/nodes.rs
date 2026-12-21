@@ -66,6 +66,18 @@ pub(super) const STATE: &str = "state_";
 /// The name of the node's state as a hook changes it.
 const KEPT: &str = "kept_";
 
+/// The state member tracking the first evaluation after `start()` for a
+/// node with an active `ref` parameter (TIME-3, TIME-10).
+const REF_START_PENDING: &str = "ref_start_pending_";
+/// The state member holding the evaluation time of the cycle in which this
+/// node started, scoping [`REF_START_PENDING`] to that cycle so a delayed
+/// first evaluation still checks `expect` guards and handlers (TIME-3,
+/// TIME-10, FN-20).
+const REF_START_TIME: &str = "ref_start_time_";
+/// The `::hgraph::DateTime` hook parameter carrying the current cycle's
+/// evaluation time into `start()` and `eval()` for [`REF_START_TIME`].
+const REF_START_NOW: &str = "ref_start_now_";
+
 /// What the code being written is part of, where it is temporal: the
 /// emitter holds one while it writes a node's hook, a source's body, a
 /// graph, a lifted call's node or an eval's entry, and the families of
@@ -624,6 +636,13 @@ impl Emitter<'_> {
         // handler: it subscribes to no input", and "node-wide validity
         // counts the line with the handlers, by the inputs it reads".
         let active = subscribed_inputs(&inputs, &running);
+        // TIME-3, TIME-10: hgraph schedules every node with an active `REF`
+        // input on start (`static_node_core.h`). Track the first evaluation
+        // after each `start()` so an SDK-only callback returns before
+        // input-reading `expect` checks (FN-20) and handlers.
+        let filters_ref_start = inputs
+            .iter()
+            .any(|&local| signature.parameters[local].reference && active.contains(&local));
         // ERR-12 and ERR-15: a null or Err can fail this node before any
         // handler is admitted. In these variants validity stays per handler.
         let valid = if running.is_empty() || !watched.is_empty() {
@@ -702,13 +721,20 @@ impl Emitter<'_> {
             ));
         }
         members.push_str(&designated.members());
+        if filters_ref_start {
+            members.push_str(&format!(
+                "{indent}// TIME-3, TIME-10: true until the first evaluation in the start cycle.\n\
+                 {indent}bool {REF_START_PENDING}{{true}};\n\
+                 {indent}::hgraph::DateTime {REF_START_TIME}{{}};\n"
+            ));
+        }
         if tracks_drops {
             let library = runtime::NAMESPACE;
             members.push_str(&format!(
                 "{indent}::{library}::DroppedWakes {DROPPED_WAKES}{{}};\n"
             ));
         }
-        let user_state = !states.is_empty() || designated.holds();
+        let user_state = !states.is_empty() || designated.holds() || filters_ref_start;
         let held = user_state || tracks_drops;
         let mut placed = Placed::of(program, self.module, index, instance);
         if let Some((number, _)) = readers {
@@ -747,6 +773,15 @@ impl Emitter<'_> {
                 written.push_str(&format!("{INDENT}{INDENT}{STATE}.set(state_type_{{}});\n"));
             }
             written.push_str(&prologue(body, &local_names, &states));
+            if filters_ref_start {
+                hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
+                let target = if !states.is_empty() {
+                    format!("{KEPT}.{REF_START_TIME}")
+                } else {
+                    format!("{STATE}.modify().{REF_START_TIME}")
+                };
+                written.push_str(&format!("{INDENT}{INDENT}{target} = {REF_START_NOW};\n"));
+            }
             // TIME-6: "Cache is reconstructible node-local value data,
             // initialized on every start"; a `state` is given its first
             // value as the node starts too, since no state is restored.
@@ -841,6 +876,18 @@ impl Emitter<'_> {
         };
         written.push_str(&made);
         written.push_str(&super::scheduling::woken(&context, body, &inputs));
+        if filters_ref_start {
+            hook.push(format!("::hgraph::DateTime {REF_START_NOW}"));
+            written.push_str(&ref_start_filter(
+                &inputs,
+                &active,
+                signature,
+                body,
+                &local_names,
+                context.timer.is_some(),
+                !states.is_empty(),
+            ));
+        }
         written.push_str(&self.designation_prologue(
             &designated,
             body,
@@ -1043,9 +1090,14 @@ impl Emitter<'_> {
         let mut whole = nested(&placed.structs, &text);
         if held {
             let module = &program.modules[self.module];
-            let registered = if tracks_drops && module.declarations[index].test_owner.is_some() {
-                // Test-local nodes of the same name share a display name.
-                // Their emitted helper namespaces keep the timer state distinct.
+            let registered = if (tracks_drops || filters_ref_start)
+                && (module.declarations[index].test_owner.is_some()
+                    || matches!(
+                        module.declarations[index].kind,
+                        hgl_analyser::DeclarationKind::Implementation(..)
+                    )) {
+                // Test-local nodes and operator candidates share a display name.
+                // Their emitted helper namespaces keep the state distinct.
                 format!("{}::{}.state", module.path, placed.structs)
             } else {
                 match readers {
@@ -1772,6 +1824,71 @@ fn prologue(
         }
     }
     text
+}
+
+/// Guard the first evaluation in the node's start cycle for a node with an
+/// active `ref` parameter (TIME-3, TIME-10, FN-20). Preserves genuine initial
+/// designations (including ordinary connections with no payload), active input
+/// ticks (including sampled inputs on branch entry), and due timers. Passive
+/// ticks alone do not qualify. Scoping to `REF_START_TIME` keeps a delayed
+/// first evaluation (for example when node-wide validity blocked entry at
+/// start) from being suppressed, and clearing the flag immediately keeps later
+/// active withdrawals.
+fn ref_start_filter(
+    inputs: &[usize],
+    active: &[usize],
+    signature: &Signature,
+    body: &Body,
+    local_names: &names::LocalNames,
+    has_timer: bool,
+    has_kept: bool,
+) -> String {
+    let library = runtime::NAMESPACE;
+    let mut wakes = Vec::new();
+    if has_timer {
+        wakes.push(super::scheduling::TIMER_WOKE.to_string());
+    }
+    for &local in inputs {
+        if !active.contains(&local) {
+            continue;
+        }
+        let name = local_names.local(&body.locals, local);
+        let cond = if signature.parameters[local].reference {
+            format!(
+                "(::{library}::fn_is_active({name}) && (::{library}::fn_valid({name}) || ::{library}::ticked({name})))"
+            )
+        } else {
+            format!("(::{library}::fn_is_active({name}) && ::{library}::ticked({name}))")
+        };
+        wakes.push(cond);
+    }
+    let indent = INDENT.repeat(2);
+    let inner = INDENT.repeat(3);
+    let woke = wakes.join(" || ");
+    let (check, body_lines) = if has_kept {
+        (
+            format!("{KEPT}.{REF_START_PENDING}"),
+            format!(
+                "{inner}{KEPT}.{REF_START_PENDING} = false;\n\
+                 {inner}if ({REF_START_NOW} == {KEPT}.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+            ),
+        )
+    } else {
+        (
+            format!("{STATE}.ref().{REF_START_PENDING}"),
+            format!(
+                "{inner}state_type_& ref_start_ = {STATE}.modify();\n\
+                 {inner}ref_start_.{REF_START_PENDING} = false;\n\
+                 {inner}if ({REF_START_NOW} == ref_start_.{REF_START_TIME} && !({woke}))\n{inner}{{\n{inner}{INDENT}return;\n{inner}}}\n"
+            ),
+        )
+    };
+    format!(
+        "{indent}// TIME-3, TIME-10, FN-20: filter hgraph's active-REF startup callback in the start cycle.\n\
+         {indent}if ({check})\n{indent}{{\n\
+         {body_lines}\
+         {indent}}}\n"
+    )
 }
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not

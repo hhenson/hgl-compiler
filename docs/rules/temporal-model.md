@@ -295,7 +295,16 @@ hgraph: partial
   `var` bindings mutable, updating reference routes on rebinding, propagating them
   through aliases and calls returning an input unchanged, and passing both ports to a node's `*_refs_`
   helper when its `ref` result also follows a child of a `ref` parameter (#2051).
-- Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16); active `ref` startup callbacks remain in #2050; whole/captured map arguments in #2052; widening `ref T` to `ref T?` fails in hgraph; and a single forwarding graph parameter cannot carry both a value route for projections and a reference route into the same callee.
+- Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
+  node's start cycle unless a genuine initial designation, active input tick
+  (including a sampled input on branch entry), or due timer woke the node; runs before
+  input-reading `expect` checks and handlers, keeps a delayed first evaluation active,
+  and keeps later active withdrawals (verified on SDK 0.9.35; recheck on 0.9.36 under
+  #1930, #2050).
+- Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
+  Whole and captured map arguments remain open in #2052. Widening `ref T` to
+  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
+  both a value route for projections and a reference route into the same callee.
 
 ## TIME-11
 
