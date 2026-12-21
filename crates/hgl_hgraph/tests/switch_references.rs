@@ -383,6 +383,19 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    }\n",
         "}\n",
         "\n",
+        "fn project_wrap_tap_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
+        "    if open { read_ord(probe, wrap_tap_pair(probe, p).left) }\n",
+        "}\n",
+        "\n",
+        "fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }\n",
+        "\n",
+        "fn choose_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        presence_pair(probe, choose_pair(use_p, p, raw)) || read_ord(probe, p.left)\n",
+        "    }\n",
+        "}\n",
+        "\n",
         "fn wrap_tap_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64) -> bool {\n",
         "    let p = pick_pair(sel, raw)\n",
         "    if open {\n",
@@ -609,9 +622,26 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let wrap_other_body =
         namespace_body(&cpp, "namespace n_::wrap_tap_other_in_projecting_arm_hgl\n");
     assert!(
-        wrap_other_body.contains("wrap_tap_other_hgl(wiring_, probe_hgl, p_hgl, raw_hgl)")
-            && wrap_other_body.contains("presence_pair_hgl(wiring_, probe_hgl, ref_temp_"),
+        wrap_other_body.contains("wrap_tap_other_hgl(wiring_, probe_hgl, ref_")
+            && wrap_other_body.contains("presence_pair_hgl(wiring_, probe_hgl, "),
         "wrap_tap_other_in_projecting_arm:\n{wrap_other_body}"
+    );
+    // EXPR-2, EXPR-7, TYPE-9, FN-16: `wrap_tap_pair` runs once with the `REF`
+    // route while projecting its unchanged result uses the value port `p_hgl`.
+    let proj_wrap_body = namespace_body(&cpp, "namespace n_::project_wrap_tap_pair_hgl\n");
+    assert!(
+        proj_wrap_body.contains("wrap_tap_pair_hgl(wiring_, probe_hgl, ref_")
+            && proj_wrap_body.contains("static_cast<void>(port_")
+            && proj_wrap_body.contains(" = p_hgl;")
+            && proj_wrap_body.contains("field_port<0>("),
+        "project_wrap_tap_pair:\n{proj_wrap_body}"
+    );
+    // CTRL-1, CTRL-2, TIME-10, END-10: caller `ref` demand propagates into
+    // forwarding graph parameters that may be returned through an `if`.
+    let choose_body = namespace_body(&cpp, "namespace n_::choose_pair_in_projecting_arm_hgl\n");
+    assert!(
+        choose_body.contains("choose_pair_hgl(wiring_, use_p_hgl.value(), ref_"),
+        "choose_pair_in_projecting_arm:\n{choose_body}"
     );
     // CTRL-14: captured `var` bound to the ref route stays mutable.
     let rebind_non_proj_body =

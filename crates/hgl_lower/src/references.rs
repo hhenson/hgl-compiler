@@ -108,6 +108,23 @@ pub fn call_ref_params(program: &Program, instances: &Instances, call: &Call) ->
         .collect()
 }
 
+/// Runtime parameter indices of `call` that may be returned directly along
+/// non-widening reference paths and are not projected inside `call`
+/// (CTRL-1, CTRL-2, TIME-10, END-10).
+pub fn call_returned_ref_params(
+    program: &Program,
+    instances: &Instances,
+    call: &Call,
+) -> BTreeSet<usize> {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let summary = analysis.lowered_callee_summary(call);
+    summary
+        .returned_ref_params
+        .difference(&summary.projected_params)
+        .copied()
+        .collect()
+}
+
 /// Runtime parameter indices of a node whose `ref` result designates a
 /// non-whole child (`Position`, `Field`, `Element`, or `Key`) of a `ref`
 /// parameter or whole-parameter follower (FN-16, TIME-10), so the node wiring
@@ -1537,6 +1554,20 @@ impl<'a> RefUseAnalysis<'a> {
 /// arguments are not restricted (for example a wrapper may wire a sink on a
 /// different parameter), so callers must still execute `call` once.
 pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
+    unchanged_return_param(program, instances, call)
+        .and_then(|(param, needs_ref)| (!needs_ref).then_some(param))
+}
+
+/// Returns `(param, needs_ref)` when `call` returns runtime parameter `param`
+/// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
+/// EXPR-7, FN-16). `needs_ref` is true when `param` itself also has internal
+/// `ref` demand in `call`, so emitters execute `call` once with the `REF`
+/// route while keeping the original value port for projections of its result.
+pub fn unchanged_return_param(
+    program: &Program,
+    instances: &Instances,
+    call: &Call,
+) -> Option<(usize, bool)> {
     if !call.publishes.is_empty() {
         return None;
     }
@@ -1559,12 +1590,9 @@ pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) 
             _ => None,
         },
     }?;
-    // EXPR-2, TIME-10: reject the forwarding shortcut only when the returned
-    // parameter itself has internal `ref` demand; sibling parameters keep
-    // their own demand via `call_ref_params`.
     let mut ref_analysis = RefUseAnalysis::new(program, instances);
     let summary = ref_analysis.lowered_callee_summary(call);
-    (!summary.ref_params.contains(&target)).then_some(target)
+    Some((target, summary.ref_params.contains(&target)))
 }
 
 /// Memoized pure-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks

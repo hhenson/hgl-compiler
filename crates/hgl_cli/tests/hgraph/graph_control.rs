@@ -579,6 +579,19 @@ fn switch_reference_designations_run_on_the_sdk() {
             "    }\n",
             "}\n",
             "\n",
+            "fn project_wrap_tap_pair(open: bool, p: Pair, probe: i64) -> bool {\n",
+            "    if open { read_ord(probe, wrap_tap_pair(probe, p).left) }\n",
+            "}\n",
+            "\n",
+            "fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }\n",
+            "\n",
+            "fn choose_pair_in_projecting_arm(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> i64 {\n",
+            "    let p = pick_pair(sel, raw)\n",
+            "    if open {\n",
+            "        ref_and_proj(presence_pair(probe, choose_pair(use_p, p, raw)), read_ord(probe, p.left))\n",
+            "    }\n",
+            "}\n",
+            "\n",
             "fn record_init_pair(trigger: i64) {\n",
             "    inject global_state\n",
             "    when modified(trigger) { put(global_state, \"seen_pair\", true) }\n",
@@ -796,6 +809,18 @@ fn switch_reference_designations_run_on_the_sdk() {
             "    assert eval project_choice_in_branch(open: [false,true,_,_], sel: [0,0,1,2], raw: [Pair(left: 10, right: 20),_,_,_], probe: [1,2,3,4], use_p: false) ==\n",
             "        [false,true,true,true]\n",
             "}\n",
+            "\n",
+            "test project_wrap_tap_pair_uses_value_port {\n",
+            "    assert eval project_wrap_tap_pair(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4]) ==\n",
+            "        [_,false,true,true]\n",
+            "}\n",
+            "\n",
+            "test choose_pair_forwards_ref_demand {\n",
+            "    assert eval choose_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) ==\n",
+            "        [_,0,3,0,0,3]\n",
+            "    assert eval choose_pair_in_projecting_arm(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1], raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: false) ==\n",
+            "        [_,2,3,2,2,3]\n",
+            "}\n",
         ),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
@@ -807,7 +832,7 @@ fn switch_reference_designations_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 30 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
