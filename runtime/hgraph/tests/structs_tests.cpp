@@ -6,6 +6,8 @@
 // `hgraph::native_bundle` of it.
 #include "core_nodes.h"
 
+#include <hglrt/any.h>
+#include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/nullables.h>
 #include <hglrt/structs.h>
@@ -20,6 +22,7 @@
 #include <limits>
 #include <optional>
 #include <source_location>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -218,9 +221,126 @@ struct WindowDictAndList {
 };
 } // namespace d_
 
+/// `struct WindowRows { xs: list<rolling_window<i64, 3, 1>>, tag: i64 }`
+/// (#2139): a list of windows, each held as its samples.
+struct WindowRows {
+    hglrt::list<hglrt::list<i64>> xs;
+    i64 tag;
+
+    friend bool operator==(const WindowRows&, const WindowRows&) = default;
+};
+
+namespace d_ {
+/// `delta<WindowRows>`: each position of `xs` records its arrival.
+struct WindowRows {
+    std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>> xs{};
+    std::optional<i64> tag{};
+
+    friend bool operator==(const WindowRows&, const WindowRows&) = default;
+};
+} // namespace d_
+
+/// `struct WindowPair { pair: tuple<list<rolling_window<i64, 3>>, i64> }`.
+struct WindowPair {
+    std::tuple<hglrt::list<hglrt::list<i64>>, i64> pair;
+
+    friend bool operator==(const WindowPair&, const WindowPair&) = default;
+};
+
+namespace d_ {
+/// `delta<WindowPair>`.
+struct WindowPair {
+    std::optional<std::tuple<std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>>, std::optional<i64>>>
+        pair{};
+
+    friend bool operator==(const WindowPair&, const WindowPair&) = default;
+};
+} // namespace d_
+
+/// `struct AnyWindow { samples: rolling_window<any, 3> }`: a window of
+/// `any`, whose arrival, an `any`, could box the held samples.
+struct AnyWindow {
+    hglrt::list<hglrt::any> samples;
+};
+
+namespace d_ {
+/// `delta<AnyWindow>`.
+struct AnyWindow {
+    std::optional<hglrt::any> samples{};
+};
+} // namespace d_
+
+/// `struct Chain { value: i64, tail: Chain? }` (TYPE-6): a struct that holds
+/// itself through a nullable field, its payload a `recursive`.
+struct Chain {
+    i64 value;
+    hglrt::recursive<Chain> tail;
+
+    friend bool operator==(const Chain&, const Chain&) = default;
+};
+
 } // namespace hglrt_structs_test
 
 namespace t = hglrt_structs_test;
+
+template <>
+struct hglrt::delta_of<t::WindowRows> {
+    using type = t::d_::WindowRows;
+};
+template <>
+struct hglrt::fields<t::WindowRows> {
+    static constexpr auto members = std::tuple{&t::WindowRows::xs, &t::WindowRows::tag};
+};
+template <>
+struct hglrt::fields<t::d_::WindowRows> {
+    static constexpr auto members = std::tuple{&t::d_::WindowRows::xs, &t::d_::WindowRows::tag};
+};
+template <>
+struct hgraph::native_bundle<t::WindowRows> {
+    using schema = NominalBundle<"test.structs", "WindowRows", false, BundleParents<>, BundleArguments<>,
+                                 Field<"xs", hglrt::list_value<hglrt::list_value<Int, 3>>>, Field<"tag", Int>>;
+    static constexpr auto members = ::hglrt::fields<t::WindowRows>::members;
+};
+template <>
+struct hglrt::delta_of<t::WindowPair> {
+    using type = t::d_::WindowPair;
+};
+template <>
+struct hglrt::fields<t::WindowPair> {
+    static constexpr auto members = std::tuple{&t::WindowPair::pair};
+};
+template <>
+struct hglrt::fields<t::d_::WindowPair> {
+    static constexpr auto members = std::tuple{&t::d_::WindowPair::pair};
+};
+template <>
+struct hgraph::native_bundle<t::WindowPair> {
+    using schema = NominalBundle<"test.structs", "WindowPair", false, BundleParents<>, BundleArguments<>,
+                                 Field<"pair", hglrt::tuple_value<hglrt::list_value<hglrt::list_value<Int, 3>>, Int>>>;
+    static constexpr auto members = ::hglrt::fields<t::WindowPair>::members;
+};
+template <>
+struct hglrt::delta_of<t::AnyWindow> {
+    using type = t::d_::AnyWindow;
+};
+template <>
+struct hglrt::fields<t::AnyWindow> {
+    static constexpr auto members = std::tuple{&t::AnyWindow::samples};
+};
+template <>
+struct hglrt::fields<t::d_::AnyWindow> {
+    static constexpr auto members = std::tuple{&t::d_::AnyWindow::samples};
+};
+// Only what the trace's writer reads: the emitter declines a window of
+// `any` (TYPE-11), so no bundle schema is written for one.
+template <>
+struct hgraph::native_bundle<t::AnyWindow> {
+    static constexpr auto members = ::hglrt::fields<t::AnyWindow>::members;
+};
+template <>
+struct hglrt::fields<t::Chain> {
+    static constexpr auto members = std::tuple{&t::Chain::value, &t::Chain::tail};
+};
 
 template <>
 struct hglrt::delta_of<t::Envelope> {
@@ -1316,17 +1436,142 @@ TEST_CASE("a struct with a window field replays arrivals and preserves sibling l
     CHECK(hglrt::testing::replay_items(dict_and_list, start) ==
           Recorded<t::d_::WindowDictAndList>{{start, dict_step}});
 
-    // A whole cell cannot derive a single arrival from a window's held samples.
-    CHECK(hglrt_test::code_raised([&] {
-              (void)hglrt::testing::replay_items(
-                  Dense<t::WindowBox>{Cell<t::WindowBox>{Whole<t::WindowBox>{t::WindowBox{{1, 2}}}}}, start);
-          }) == "(no code)");
-    CHECK(hglrt_test::code_raised([&] {
-              (void)hglrt::testing::replay_items(
-                  Dense<t::WindowAndList>{
-                      Cell<t::WindowAndList>{Whole<t::WindowAndList>{t::WindowAndList{{10}, {1, 2}}}}},
-                  start);
-          }) == "(no code)");
+    // A whole cell cannot derive a single arrival from a window's held
+    // samples: the analyser refuses them written whole (EXPR-5), so the
+    // generated code that gives one is at fault.
+    CHECK_THROWS_AS((void)hglrt::testing::replay_items(
+                        Dense<t::WindowBox>{Cell<t::WindowBox>{Whole<t::WindowBox>{t::WindowBox{{1, 2}}}}}, start),
+                    std::logic_error);
+    CHECK_THROWS_AS((void)hglrt::testing::replay_items(
+                        Dense<t::WindowAndList>{
+                            Cell<t::WindowAndList>{Whole<t::WindowAndList>{t::WindowAndList{{10}, {1, 2}}}}},
+                        start),
+                    std::logic_error);
+}
+
+TEST_CASE("a whole struct cell keeps each window field's state from earlier cells (#2139, TST-5, TST-9, TST-16, "
+          "TIME-7, TYPE-11, TYPE-16)") {
+    using hglrt::testing::Cell;
+    using hglrt::testing::Recorded;
+    using hglrt::testing::Timed;
+    using hglrt::testing::Whole;
+    using Rows = hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>;
+    using Keyed = hglrt::dict_delta<i64, hglrt::list<i64>, i64>;
+    using D = t::d_::WindowRows;
+
+    // An arrival at a new position, then the struct whole with `xs: []`:
+    // the position is removed, the size is 0 and the tag is 3.
+    const D arrived{Rows{.updated = {{0, 7}}, .size_modified = 1}, 1};
+    const D emptied{Rows{.removed = {0}, .size_modified = 0}, 3};
+    const Dense<t::WindowRows> dense{Cell<t::WindowRows>{arrived},
+                                     Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{}, 3}}}};
+    const Recorded<D> expected{{start, arrived}, {start + 1us, emptied}};
+    CHECK(hglrt::testing::replay_items(dense, start) == expected);
+    CHECK(hglrt::testing::publications(dense) == expected);
+    const Timed<t::WindowRows> timed{
+        {{0s, Cell<t::WindowRows>{arrived}}, {2us, Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{}, 3}}}}}};
+    CHECK(hglrt::testing::replay_items(timed, start) == Recorded<D>{{start, arrived}, {start + 2us, emptied}});
+    CHECK(hglrt::testing::publications(timed) == Recorded<D>{{start, arrived}, {start + 2us, emptied}});
+    // A first whole `[]` changes no position; a delta's shrink is followed.
+    CHECK(hglrt::testing::replay_items(
+              Dense<t::WindowRows>{Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{}, 1}}}}, start) ==
+          Recorded<D>{{start, D{Rows{}, 1}}});
+    const D shrunk{Rows{.removed = {0}, .size_modified = 0}, std::nullopt};
+    CHECK(std::get<1>(hglrt::testing::replay_items(
+              Dense<t::WindowRows>{Cell<t::WindowRows>{arrived}, Cell<t::WindowRows>{shrunk},
+                                   Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{}, 4}}}},
+              start)[2]) == D{Rows{}, 4});
+
+    // A tuple field: its list of windows `[]` beside a value.
+    using P = t::d_::WindowPair;
+    using PairDelta = std::tuple<std::optional<Rows>, std::optional<i64>>;
+    const P pair_arrived{PairDelta{Rows{.updated = {{0, 7}}, .size_modified = 1}, std::nullopt}};
+    CHECK(hglrt::testing::replay_items(
+              Dense<t::WindowPair>{Cell<t::WindowPair>{pair_arrived},
+                                   Cell<t::WindowPair>{Whole<t::WindowPair>{t::WindowPair{std::tuple{hglrt::list<hglrt::list<i64>>{}, i64{3}}}}}},
+              start) == Recorded<P>{{start, pair_arrived},
+                                    {start + 1us, P{PairDelta{Rows{.removed = {0}, .size_modified = 0}, 3}}}});
+
+    // A dictionary field of windows written `{:}` removes each key held.
+    using W = t::d_::WindowDictAndList;
+    const W keyed{Keyed{{{1, 7}}, {}}, std::nullopt};
+    CHECK(hglrt::testing::replay_items(
+              Dense<t::WindowDictAndList>{
+                  Cell<t::WindowDictAndList>{keyed},
+                  Cell<t::WindowDictAndList>{Whole<t::WindowDictAndList>{t::WindowDictAndList{{}, {10}}}}},
+              start) ==
+          Recorded<W>{{start, keyed},
+                      {start + 1us, W{Keyed{{}, {1}}, hglrt::list_delta<hglrt::list<i64>>{
+                                                          .updated = {{0, 10}}, .size_modified = 1}}}});
+
+    // Each nested struct keeps its own state: a list's position, a tuple's
+    // position and a dictionary's entry (keyed.h).
+    using Listed = hglrt::list<t::WindowRows>;
+    using ListedDelta = hglrt::delta_t<Listed>;
+    CHECK(hglrt::testing::replay_items(
+              Dense<Listed>{Cell<Listed>{ListedDelta{.updated = {{0, arrived}}, .size_modified = 1}},
+                            Cell<Listed>{Whole<Listed>{Listed{t::WindowRows{{}, 3}}}}},
+              start) == Recorded<ListedDelta>{{start, ListedDelta{.updated = {{0, arrived}}, .size_modified = 1}},
+                                              {start + 1us, ListedDelta{.updated = {{0, emptied}}}}});
+    using Paired = std::tuple<t::WindowRows, i64>;
+    using PairedDelta = hglrt::delta_t<Paired>;
+    CHECK(hglrt::testing::replay_items(Dense<Paired>{Cell<Paired>{PairedDelta{arrived, std::nullopt}},
+                                                     Cell<Paired>{Whole<Paired>{Paired{t::WindowRows{{}, 3}, 5}}}},
+                                       start) ==
+          Recorded<PairedDelta>{{start, PairedDelta{arrived, std::nullopt}}, {start + 1us, PairedDelta{emptied, 5}}});
+    using ByKey = hglrt::dict<i64, t::WindowRows>;
+    using ByKeyDelta = hglrt::delta_t<ByKey>;
+    ByKey by_key;
+    by_key.insert_or_assign(1, t::WindowRows{{}, 3});
+    ByKeyDelta first_key;
+    first_key.updated.insert_or_assign(1, arrived);
+    ByKeyDelta emptied_key;
+    emptied_key.updated.insert_or_assign(1, emptied);
+    CHECK(hglrt::testing::replay_items(Dense<ByKey>{Cell<ByKey>{first_key}, Cell<ByKey>{Whole<ByKey>{by_key}}},
+                                       start) == Recorded<ByKeyDelta>{{start, first_key}, {start + 1us, emptied_key}});
+
+    // A window of `any` given whole, empty or not, names no arrival
+    // either, though an `any` could box its samples (TYPE-11).
+    using AnyCell = Cell<t::AnyWindow>;
+    for (const auto& samples : {hglrt::list<hglrt::any>{}, hglrt::list<hglrt::any>{hglrt::any{i64{7}}}}) {
+        const Dense<t::AnyWindow> whole_any{AnyCell{Whole<t::AnyWindow>{t::AnyWindow{samples}}}};
+        CHECK_THROWS_AS((void)hglrt::testing::replay_items(whole_any, start), std::logic_error);
+        CHECK_THROWS_AS((void)hglrt::testing::publications(whole_any), std::logic_error);
+    }
+    // An atomic list is its own delta and publishes whole, at a position
+    // of a list too (TYPE-9, TYPE-16): `list<atomic<list<i64>>>`.
+    using Atoms = hglrt::list<hglrt::list<i64>>;
+    using AtomsDelta = hglrt::list_delta<Atoms, hglrt::list<i64>>;
+    const Dense<Atoms, AtomsDelta> atoms{Whole<Atoms>{Atoms{{4, 5}}}, Whole<Atoms>{Atoms{{}}}};
+    const Recorded<AtomsDelta> atoms_published{
+        {start, AtomsDelta{.updated = {{0, {4, 5}}}, .size_modified = 1}},
+        {start + 1us, AtomsDelta{.updated = {{0, {}}}}}};
+    CHECK(hglrt::testing::replay_items(atoms, start) == atoms_published);
+    CHECK(hglrt::testing::publications(atoms) == atoms_published);
+    // A whole struct whose window list holds samples has no arrival.
+    CHECK_THROWS_AS((void)hglrt::testing::replay_items(
+                        Dense<t::WindowRows>{Cell<t::WindowRows>{Whole<t::WindowRows>{t::WindowRows{{{1}}, 3}}}},
+                        start),
+                    std::logic_error);
+}
+
+TEST_CASE("a recursive nullable written whole beside a window collection is no window (TYPE-6, TYPE-16, "
+          "TST-16)") {
+    using hglrt::testing::Cell;
+    using hglrt::testing::Recorded;
+    using hglrt::testing::Whole;
+    // `tuple<Chain?, list<rolling_window<i64, 3>>>`: the nullable's delta is
+    // `nullable_delta<Chain, Chain>`, which `recursive<Chain>` is not
+    // constructible into, and which is no window's arrival.
+    using Rows = hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>;
+    using Held = std::tuple<hglrt::recursive<t::Chain>, hglrt::list<hglrt::list<i64>>>;
+    using Change = std::tuple<std::optional<hglrt::nullable_delta<t::Chain, t::Chain>>, std::optional<Rows>>;
+    static_assert(!std::is_same_v<Change, hglrt::delta_t<Held>>);
+    const t::Chain two{1, t::Chain{2, std::nullopt}};
+    CHECK(hglrt::testing::replay_items(
+              Dense<Held, Change>{Whole<Held>{Held{two, {}}}, Whole<Held>{Held{std::nullopt, {}}}}, start) ==
+          Recorded<Change>{{start, Change{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}},
+                           {start + 1us, Change{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}});
 }
 
 } // namespace

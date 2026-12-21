@@ -10,6 +10,8 @@
 
 #[path = "hgraph/any_values.rs"]
 mod any_values;
+#[path = "hgraph/application_output.rs"]
+mod application_output;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
 #[path = "hgraph/atomic_field_constructors.rs"]
@@ -1605,7 +1607,9 @@ fn configurations_run_on_the_sdk() {
 /// expiry, both visible to a value helper (TYPE-16, TST-16, CEVAL-4).
 /// A list, a fixed list and a tuple of windows record, compare and replay
 /// each arrival as their delta, and one written whole empty replaces what
-/// it held (TST-5, TST-9, TIME-7, #2072).
+/// it held (TST-5, TST-9, TIME-7, #2072). A struct written whole keeps
+/// each window field's state from the cells before it, nested and mapped
+/// too (TST-16, TYPE-11, TYPE-16, #2139).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn windows_run_on_the_sdk() {
@@ -1633,6 +1637,11 @@ fn windows_run_on_the_sdk() {
         "src/demo.window_trace.hgl",
         include_str!("../../hgl_hgraph/tests/fixtures/demo.window_trace.hgl"),
     );
+    let struct_trace = write(
+        &root,
+        "src/demo.struct_window_trace.hgl",
+        include_str!("../../hgl_hgraph/tests/fixtures/demo.struct_window_trace.hgl"),
+    );
     let output = hgl_in(
         &[
             "test",
@@ -1640,6 +1649,7 @@ fn windows_run_on_the_sdk() {
             &withdrawal,
             &own_reads,
             &trace,
+            &struct_trace,
             "--target",
             "hgraph",
         ],
@@ -1654,7 +1664,7 @@ fn windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
@@ -4487,7 +4497,7 @@ fn unread_null_inputs_fail_on_the_sdk() {
 /// Lifting and capture on the SDK (`demo.lifting`): lifted calls binding
 /// defaults, a sink, an eval of a value function, captures of a node, a
 /// graph and a lifted call, a write that stands before a failure, a `?` in
-/// a `when` and an error's context.
+/// a `when`, an error's context and tag tests of result connections.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn lifting_code_runs_on_the_sdk() {
@@ -4509,7 +4519,7 @@ fn lifting_code_runs_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 10 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

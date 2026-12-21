@@ -172,6 +172,7 @@ lowering: partial
 
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
 - Building can fail at a wiring-time call, index or constant, null read (ERR-12), raised result (ERR-15), enum made from a number or name (TYPE-7), literal naming a zone (LEX-12), or non-empty set or dictionary whose keys may hold an `any` (TYPE-1, `key.unstable`); `fallible_ordinary_work_in_an_arm_defers_it` (#2070).
+- So can a call or struct construction that leaves out a parameter or field whose default may fail, including an inherited field and a generic struct's (UNIT-7, TYPE-5); `fallible_omitted_field_default_in_an_arm_defers_it`, `omitted_fallible_field_defaults_run_on_selection` (#2125).
 - An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
 - Left: the forms the `hgraph` entry lists.
 
@@ -291,6 +292,7 @@ parser: done
 
 analyser: partial
 
+- Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
 - A mark on a value function, a value candidate, a graph, an operator, or a native implementation part that is a graph (`{}`) is `ref.position`; a node, a temporal candidate that is one, and a native temporal declaration with no body take it
 - A mark on a `signal` parameter, `ref tick: signal` or one that may be left out, of any of them is `ref.position` too (with TYPE-12: "a signal has no payload to designate")

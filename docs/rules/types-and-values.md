@@ -346,6 +346,8 @@ hgraph: partial
   A dictionary entry, struct field, tuple position or fixed or growing list
   position can hold a window endpoint. Parent deltas carry the arrival,
   and the child exposes its own validity, held samples, delta and removed value (#1325).
+  Windows start afresh after the enclosing output is invalidated or a
+  list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).
@@ -359,10 +361,9 @@ hgraph: partial
   and a struct that holds one, is declined as a temporal value (#1815).
   The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
   Its C++ list type loses the window bounds and the arrival delta (#1831).
-  A reader given a window by what it holds (a branch's start, the join of a
-  `publish`'s entry, a feedback's first delivery) reads it as modified with no
-  delta unless a value arrives with what is held (at the last two, never at a
-  branch's start); #2012 owns the two new places.
+  Sampling a valid window gives no delta even on a coincident arrival.
+  A continuing selection keeps its first ordinary arrival. Service joins
+  and feedback remain under #2012 and hgl_core#636.
   Endpoint restrictions are under END-9.
 
 ## TYPE-12
@@ -518,8 +519,9 @@ analyser: partial
 - A `delta<V>` is a value where a `delta<V?>` is expected, and W where a `delta<atomic<W?>>` is expected, and null is neither (naming `delta<V?>()` or `delta<atomic<W?>>()` in the note)
 - A set's, a dictionary's or a list's delta that names one constant entry both as added or updated and as removed is `delta.overlap`, constants read by the one reader (`constant`) as values of the key's type: `-1`, an enum's member however written, `60s` and `1m`, an integer literal as an `f64` key. Two are compared by the language's `==` (`ConstantValue::equals`), as TYPE-16 has it, "and not by their sameness as constants (UNIT-13)": `0.0` and `-0.0` are one key, and two NaNs two
 - A constant position of a list's delta that is negative or past a fixed list's bounds is `delta.index_bounds`, and so is a constant `updated` position at or past the size a constant nonnegative `size_modified` of the same delta gives (TYPE-16f); a negative `size_modified` is a count to reduce by, whose new size the compiler does not see. A bound that names a generic value parameter is held in each instance, which reads the body with the parameter's argument in place (GEN-7)
-- A tuple's delta is written as a tuple of nullable entries. Even an empty
-  constructor for that delta rejects with `delta.argument_name`.
+- Left: nonempty tuple deltas still use a tuple of nullable entries.
+  Implement `updated`, the contextual tuple literal and constructor, and
+  `removed` on tuple and struct deltas (TYPE-16i).
 
 lowering: partial
 
@@ -530,6 +532,7 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
+- Left: report and apply struct and tuple child removals (TYPE-16i, END-3).
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.

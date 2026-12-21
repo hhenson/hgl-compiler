@@ -14,32 +14,17 @@ use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use crate::body::terms::{Head, NameKey, Operand, Policy, Predicate, Primitive, Role};
+use crate::body::terms::{Head, Operand, Policy, Predicate, Primitive, Role};
 use crate::body::walk::{own, through_recovery, written};
-use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, TokenSite, Use, WrittenForm};
-use crate::declared::{names_parameter, same_type};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TermId, Use};
+use crate::declared::same_type;
 use crate::hir::Callee;
 use crate::program::{Declaration, Module, Program};
+pub(crate) use crate::resolve::Law;
+use crate::resolve::predicate_term;
+use crate::type_facts::names_parameter;
 use crate::types::{ConstantValue, FunctionType, Signature, Type};
 use crate::{codes, error};
-
-/// The two law predicates defined by GEN-18.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Law {
-    /// The operator permits regrouping under its declared contract.
-    Associative,
-    /// The operator declares that its operand order may be exchanged.
-    Commutative,
-}
-
-impl Law {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Associative => "associative",
-            Self::Commutative => "commutative",
-        }
-    }
-}
 
 /// GEN-18: a law in a requirement has a predicate head.
 fn constraint_call(body: &OwnerBody, term: TermId) -> bool {
@@ -52,16 +37,6 @@ fn constraint_call(body: &OwnerBody, term: TermId) -> bool {
     )
 }
 
-/// True for a path written with a qualifier: `pc::name`.
-fn is_qualified(path: &[TokenSite]) -> bool {
-    path.iter().any(TokenSite::is_qualifier)
-}
-
-/// The first identifier of a path.
-fn first_identifier(path: &[TokenSite]) -> Option<&TokenSite> {
-    path.iter().find(|token| token.is_identifier())
-}
-
 /// A GEN-18 predicate of one bare function parameter, `associative(f)`
 /// or `commutative(f)`, in a requirement or generic default: the law and
 /// the parameter's name. It is written as a constraint call or as a plain
@@ -72,85 +47,6 @@ fn first_identifier(path: &[TokenSite]) -> Option<&TokenSite> {
 /// inner group's recovery gap stands where the outer group's term does.
 pub(crate) fn predicate(body: &OwnerBody, at: Use) -> Option<(Law, String)> {
     predicate_term(body, through_recovery(body, own(body, at).term))
-}
-
-/// [`predicate`] of the term `term` itself: a `Recovered` gap is none.
-pub(crate) fn predicate_term(body: &OwnerBody, term: TermId) -> Option<(Law, String)> {
-    let origin = body.origin(body.term_site(term));
-    let (path, operands): (&[TokenSite], Vec<Use>) = match body.term(term) {
-        Term::Apply {
-            head: Head::Primitive(Primitive::Predicate(Predicate::Call)),
-            inputs,
-        } => {
-            if inputs
-                .iter()
-                .any(|input| input.role == Role::Operand(Operand::Result))
-            {
-                return None;
-            }
-            let callee = inputs
-                .iter()
-                .find(|input| input.role == Role::Operand(Operand::Callee))?;
-            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.value.term) else {
-                return None;
-            };
-            let operands = inputs
-                .iter()
-                .filter(|input| input.role == Role::Positional)
-                .map(|input| input.value)
-                .collect();
-            (path, operands)
-        }
-        // GEN-18 requires a plain call, even when EXPR-10 left empty
-        // configuration braces without any input edges.
-        Term::Apply {
-            head: Head::Callable(callee),
-            inputs,
-        } if origin.form == WrittenForm::Call => {
-            if origin.has_configuration || body.origin(callee.at).form != WrittenForm::Name {
-                return None;
-            }
-            let Term::Ref(NameKey::Lexical(path)) = body.term(callee.term) else {
-                return None;
-            };
-            let operands = inputs
-                .iter()
-                .map(|input| {
-                    // GEN-18 takes an ordinary positional argument.
-                    (input.role == Role::Positional
-                        && body.origin(input.at).form == WrittenForm::Arg)
-                        .then_some(input.value)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            (path, operands)
-        }
-        _ => return None,
-    };
-    if is_qualified(path) {
-        return None;
-    }
-    let law = match &*first_identifier(path)?.text {
-        "associative" => Law::Associative,
-        "commutative" => Law::Commutative,
-        _ => return None,
-    };
-    let [operand] = operands.as_slice() else {
-        return None;
-    };
-    // GEN-18: a law needs a bare parameter name.
-    if !matches!(
-        body.origin(operand.at).form,
-        WrittenForm::Name | WrittenForm::NamedType
-    ) {
-        return None;
-    }
-    let Term::Ref(NameKey::Lexical(path)) = body.term(operand.term) else {
-        return None;
-    };
-    if is_qualified(path) {
-        return None;
-    }
-    Some((law, first_identifier(path)?.text.to_string()))
 }
 
 /// A GEN-18 requirement only where ordinary name resolution binds no

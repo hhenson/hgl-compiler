@@ -70,3 +70,31 @@ fn mapped_windows_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// END-4, END-9, TYPE-11. Invalidate the producer's composite output and
+/// reuse it directly, in a list position and through a keyed map slot.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn composite_window_invalidation_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window-invalidation");
+    let file = write(
+        &root,
+        "window_invalidation.hgl",
+        include_str!("../fixtures/demo.window_invalidation.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.contains("executable cases: 7 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}

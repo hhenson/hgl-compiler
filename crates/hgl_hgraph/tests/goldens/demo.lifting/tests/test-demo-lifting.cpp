@@ -13,6 +13,7 @@ void results_and_errors_are_traces_hgl();
 void direct_error_properties_hgl();
 void a_connection_of_i64_is_one_of_i64_nullable_hgl();
 void a_raised_error_keeps_its_provenance_hgl();
+void tag_tests_of_a_connection_hgl();
 }  // namespace hgl::demo_hgl::lifting_hgl::m_::t_
 
 namespace
@@ -28,6 +29,7 @@ const ::hglrt::testing::Registration test_6_{"demo.lifting::results_and_errors_a
 const ::hglrt::testing::Registration test_7_{"demo.lifting::direct_error_properties", &::hgl::demo_hgl::lifting_hgl::m_::t_::direct_error_properties_hgl};
 const ::hglrt::testing::Registration test_8_{"demo.lifting::a_connection_of_i64_is_one_of_i64_nullable", &::hgl::demo_hgl::lifting_hgl::m_::t_::a_connection_of_i64_is_one_of_i64_nullable_hgl};
 const ::hglrt::testing::Registration test_9_{"demo.lifting::a_raised_error_keeps_its_provenance", &::hgl::demo_hgl::lifting_hgl::m_::t_::a_raised_error_keeps_its_provenance_hgl};
+const ::hglrt::testing::Registration test_10_{"demo.lifting::tag_tests_of_a_connection", &::hgl::demo_hgl::lifting_hgl::m_::t_::tag_tests_of_a_connection_hgl};
 }  // namespace
 
 int main(int argc, char **argv)

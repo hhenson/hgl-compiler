@@ -24,6 +24,9 @@ pub enum ReadKind {
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
     Compare(bool),
+    /// ERR-3: `is_ok` (true) or `is_err` of a whole result. It grants no
+    /// payload fact.
+    TagTest(bool),
 }
 
 /// One operation, including both endpoint types and source positions.
@@ -123,6 +126,10 @@ impl Builder<'_, '_> {
                 payload,
             } => (&**payload, ReadKind::Tagged),
             ExprKind::NullRead { value, raise, .. } => (&**value, ReadKind::NullRead(*raise)),
+            // ERR-3, FN-6: a tag test of a connection reads its tag.
+            ExprKind::TagTest { success, value } if value.is_connection() => {
+                (&**value, ReadKind::TagTest(*success))
+            }
             ExprKind::ErrorPart { .. } if value.is_connection() => {
                 let mut reads = Vec::new();
                 let mut inner = value;

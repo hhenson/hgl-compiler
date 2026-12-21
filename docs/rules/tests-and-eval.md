@@ -100,6 +100,9 @@ hgraph: partial
   written delta replays as it is; an empty one written whole, `[]`, `{:}` or
   `([], 3)`, replays as what removes each position or key it held (TST-9,
   TIME-7, TYPE-11, TYPE-16, #2072).
+- A struct written whole keeps what each window field held from the cells
+  before it, in a list, a tuple, a struct and a mapped list too. A whole
+  `xs: []` after an arrival removes the position (TST-9, TIME-7, #2139).
 - Left: a trace of a dictionary of atomic structs, recorded, written out or
   replayed, and an application's output of one (CRUN-8), is reported,
   `a trace of ...` (TYPE-16, #1429).
@@ -248,6 +251,8 @@ hgraph: partial
   dictionary delta when a child only expires (TYPE-11, TYPE-16, CEVAL-4).
   A list, a fixed list and a tuple of windows pass each position's arrival
   (#2072).
+  A struct written whole passes each window field's change from what the
+  field held (#2139).
 - Left: A trace whose form has no value representation, or an unsupported trace read in
   ordinary code, is reported (TYPE-16, TST-9).
 

@@ -249,6 +249,10 @@ impl Emitter<'_> {
                     };
                     format!("({value}).{member}")
                 }
+                // ERR-3: the tag of the whole result; a success holding
+                // null is still a success.
+                ReadKind::TagTest(true) => format!("({value}).has_value()"),
+                ReadKind::TagTest(false) => format!("(!({value}).has_value())"),
                 ReadKind::Present | ReadKind::Compare(_) => {
                     unreachable!("a nullable projection has its own port")
                 }

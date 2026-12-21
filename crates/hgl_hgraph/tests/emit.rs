@@ -27,6 +27,8 @@ use hgl_source::SourceMap;
 
 #[path = "emit/any_values.rs"]
 mod any_values;
+#[path = "emit/application_output.rs"]
+mod application_output;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/part_equality.rs"]
@@ -1232,6 +1234,25 @@ fn a_wiring_switch_in_a_temporal_arm_is_written_through_a_mapping_child() {
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.output.tests.len(), 4);
+    for test in &emitted.output.tests {
+        assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
+    }
+}
+
+/// CTRL-2, FN-9, RUN-4, UNIT-7 (#2125): a temporal arm whose construction
+/// leaves out a field with a fallible default is written as a child built
+/// when selected, and no test is blocked.
+#[test]
+fn an_omitted_fallible_field_default_in_a_temporal_arm_is_written() {
+    let emitted = emit_with(
+        &[(
+            "audit.omitted_fallible_field_default.hgl",
+            include_str!("fixtures/audit.omitted_fallible_field_default.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    assert_eq!(emitted.output.tests.len(), 2);
     for test in &emitted.output.tests {
         assert_eq!(emitted.blocked(&test.name), None, "{}", test.name);
     }
@@ -2965,7 +2986,8 @@ fn an_application_of_a_dictionary_of_atomic_structs_is_blocked() {
 /// of a node, a graph and a lifted call with their `.value` and `.error`
 /// (ERR-7), a write that stands before a failure (ERR-8), a `?` in a
 /// `when` (ERR-5), an error's context and its direct properties on a
-/// connection (ERR-4, FN-6).
+/// connection (ERR-4, FN-6), and a tag test of a result connection
+/// (ERR-3, FN-6).
 /// Everything is written, and each test can be run, against the runtime
 /// library `hgl` carries.
 #[test]
@@ -3002,6 +3024,32 @@ fn lifting_code_is_written() {
     assert!(unit.contains(
         "out_.set((::hglrt::require_non_null<::hgraph::ErrorContext>((::hglrt::checked_value(input_)).context, ::std::source_location::current())).phase);"
     ));
+    // ERR-3, FN-6: `is_ok` and `is_err` of a result connection are a
+    // read node of their own, whose eval tests the whole result's tag.
+    assert!(unit.contains("out_.set((::hglrt::checked_value(input_)).has_value());"));
+    assert!(unit.contains("out_.set((!(::hglrt::checked_value(input_)).has_value()));"));
+}
+
+/// ERR-3: a tag test of a connection grants no payload fact, so an
+/// unguarded `.value` of that connection is still rejected in a graph.
+#[test]
+fn a_tag_test_of_a_connection_proves_no_payload() {
+    let (sources, _, diagnostics) = read_program(
+        [(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn guarded(value: result<i64, error>) -> i64 {\n",
+                "    if is_ok(value) { value.value } else { 0 }\n",
+                "}\n",
+            ),
+        )]
+        .into_iter()
+        .chain(hgl_analyser::CORE_FILES),
+    );
+    let rendered = render::to_string(&sources, &diagnostics);
+    assert!(rendered.contains("result.required_variant"), "{rendered}");
 }
 
 /// A capture whose configuration holds an `f64` is written (ERR-7): every

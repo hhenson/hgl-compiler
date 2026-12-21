@@ -317,4 +317,25 @@ test a_raised_error_keeps_its_provenance {
     assert eval provenance(value: [8, -1], repeat: [_, _, _, true]) == [_, _, _, first]
 }
 
+# ERR-3, FN-6: a tag test of a whole result connection is a read node of
+# its own. An Err is data, so equal ticks stay two; an invalid input gives
+# no tick; a success holding null is a success; E need not be `error`.
+fn failed(value: result<i64, error>) -> bool => is_err(value)
+
+fn passed(value: result<i64, error>) -> bool => is_ok(value)
+
+fn passed_text(value: result<i64?, str>) -> bool => is_ok(value)
+
+fn tagged<T>(value: result<T, str>) -> bool => is_err(value)
+
+fn failed_text(value: result<str, str>) -> bool => tagged(value)
+
+test tag_tests_of_a_connection {
+    let bad = error(message: "negative price")
+    assert eval failed([ok(5), err(bad), err(bad), _, ok(7)]) == [false, true, true, _, false]
+    assert eval passed([ok(5), err(bad), err(bad), _, ok(7)]) == [true, false, false, _, true]
+    assert eval passed_text([ok(null), err("x"), ok(1)]) == [true, false, true]
+    assert eval failed_text([ok("a"), err("x")]) == [false, true]
+}
+
 errors { "made.up" }
