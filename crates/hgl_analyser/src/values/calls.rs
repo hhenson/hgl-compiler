@@ -2640,7 +2640,8 @@ impl<'a> Typer<'a> {
         let pack_types = PackTypes::new(&signature.generics, &packs);
         // Category recording rebuilds captures from the completed callbacks.
         arguments.retain(written);
-        let deciding = deciding_arguments(signature, &undecided, (arguments, contextual));
+        let pattern = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
+        let deciding = deciding_arguments(pattern, &undecided, (arguments, contextual));
         let mut sources = sources.into_iter().peekable();
         let mut positions = vec![0; signature.parameters.len()];
         for (position, argument) in arguments.iter_mut().enumerate() {
@@ -2690,8 +2691,12 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                 };
-                let source = (source, &node, deciding[position]);
-                self.replay_argument(argument, source, &slot, Takes::Parameters);
+                let place = (&slot, Takes::Parameters);
+                if !deciding[position]
+                    || !self.report_own_constructor(argument, (source, &node), place)
+                {
+                    self.replay_argument(argument, (source, &node), &slot, Takes::Parameters);
+                }
                 continue;
             }
             if !matches!(ty, Type::Function(_))
@@ -2835,23 +2840,25 @@ impl<'a> Typer<'a> {
             self.check_settled_pack(*at, &structure.generics, applied);
         }
         self.index_instance_locals();
+        let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        let generics: Vec<_> = structure
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .collect();
+        let deciding = deciding_arguments(place, &generics, (arguments, &pending.contextual));
         for (source, node) in sources {
             let argument = &mut arguments[source.position];
             let Some(index) = argument.parameter else {
                 continue;
             };
-            let slot = Slot {
-                name: &structure.members[index].name,
-                configuration: false,
-                ty: types[index].clone(),
-                required: false,
-                pack: None,
-                pack_bounds: (0, None),
-                written_out: None,
-                type_pack: None,
-                listed: false,
-            };
-            self.replay_argument(argument, (source, &node, false), &slot, Takes::Fields);
+            let slot = field_slot(structure, index, types[index].clone());
+            let place = (&slot, Takes::Fields);
+            if !deciding[source.position]
+                || !self.report_own_constructor(argument, (source, &node), place)
+            {
+                self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
+            }
         }
         pending.contextual.clear();
         true
@@ -3072,27 +3079,43 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2, TYPE-5: a struct built in the argument that decides a parameter
+    /// has the type its own fields give it. True where that is not the one of
+    /// `slot`, which it reports. One that takes a type from its place is read
+    /// there instead.
+    fn report_own_constructor(
+        &mut self,
+        argument: &mut hir::Argument,
+        (source, node): (&hir::ContextualArgument, &SourceUse),
+        (slot, takes): (&Slot, Takes),
+    ) -> bool {
+        let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
+            return false;
+        };
+        if !self.builds_another(&slot.ty, offer)
+            || has_ordered_block(node)
+            || super::inference::contains_contextual_leaf(self.env.program, node)
+        {
+            return false;
+        }
+        let place = format!("the {} `{}`", takes.noun(), slot.name);
+        argument.value.ty.clone_from(offer);
+        self.fit_input(argument.value.clone(), &slot.ty, &place);
+        argument.value.kind = ExprKind::Unread;
+        argument.value.ty.clone_from(&slot.ty);
+        true
+    }
+
     /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
     /// One that reports is not judged again with the graph's destinations
-    /// (ERR-9). A struct built in the argument that decides a parameter has
-    /// the type its own fields give it (GEN-2, TYPE-5).
+    /// (ERR-9).
     fn replay_argument(
         &mut self,
         argument: &mut hir::Argument,
-        (source, node, decides): (&hir::ContextualArgument, &SourceUse, bool),
+        (source, node): (&hir::ContextualArgument, &SourceUse),
         slot: &Slot,
         takes: Takes,
     ) {
-        if let Some(offer) = source.offers.as_ref().filter(|_| decides)
-            && self.builds_another(&slot.ty, offer)
-        {
-            let place = format!("the parameter `{}`", slot.name);
-            argument.value.ty.clone_from(offer);
-            self.fit_input(argument.value.clone(), &slot.ty, &place);
-            argument.value.kind = ExprKind::Unread;
-            argument.value.ty.clone_from(&slot.ty);
-            return;
-        }
         let before = self.results.diagnostics.len();
         let previous = self.replay_facts(source);
         argument.value = self
@@ -3789,6 +3812,21 @@ fn contextual_inputs<'a>(
     }
 }
 
+/// The place of field `index` of `structure`, of the settled type `ty`.
+fn field_slot(structure: &crate::types::StructType, index: usize, ty: Type) -> Slot<'_> {
+    Slot {
+        name: &structure.members[index].name,
+        configuration: false,
+        ty,
+        required: false,
+        pack: None,
+        pack_bounds: (0, None),
+        written_out: None,
+        type_pack: None,
+        listed: false,
+    }
+}
+
 /// GEN-2, GEN-10: the parameters the arguments of a call still decide.
 fn undecided_parameters(
     signature: &Signature,
@@ -3812,14 +3850,14 @@ fn undecided_parameters(
 
 /// GEN-2: which arguments decide one of the `undecided` parameters of the
 /// callee: no whole argument of an earlier parameter names it.
-fn deciding_arguments(
-    signature: &Signature,
+fn deciding_arguments<'t>(
+    place: impl Fn(usize) -> Option<&'t Type>,
     undecided: &[Location],
     (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
 ) -> Vec<bool> {
     let pattern = |argument: &hir::Argument| {
         let slot = argument.parameter?;
-        Some((slot, &signature.parameters.get(slot)?.ty))
+        Some((slot, place(slot)?))
     };
     let decides = |position: usize, argument: &hir::Argument| {
         let ty = contextual

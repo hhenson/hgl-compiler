@@ -2689,7 +2689,7 @@ impl Program {
 
 /// EXPR-8, EXPR-9, TYPE-5: an aggregate or constructor may need
 /// its place only for a nested leaf. Stop at independent expressions.
-fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
+pub(super) fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
     let mut needed = false;
     node.visit(|part| {
         let part = part.ungrouped();

@@ -1289,13 +1289,25 @@ fn a_late_value_decides_the_pack() {
 }
 
 /// GEN-2, TYPE-5: a constructor in the argument that decides the pack has
-/// the type its fields give it; one after it is read in the settled type.
+/// the type its fields give it; one after it, or one that takes a type from its
+/// place, is read in the settled type.
 #[test]
 fn a_deciding_constructor_keeps_its_own_type() {
     let alone =
         "struct Box<V> { val: V }\nconst fn f<...Ps>(a: Box<tuple<...Ps>?>) -> bool => true";
     let after = "struct Box<V> { val: V }\nconst fn f<...Ps>(a: tuple<...Ps>, b: Box<tuple<...Ps>?>) -> bool => true";
-    check_both_codes(alone, &[("1", "f(Box(val: (chosen, 2)))", &[MISMATCH])]);
+    let placed = "f(Box(val: (chosen, if true { null } else { chosen })))";
+    check_both_codes(
+        alone,
+        &[
+            ("1", "f(Box(val: (chosen, 2)))", &[MISMATCH]),
+            ("1", placed, &[]),
+        ],
+    );
+    check_both_codes(
+        "struct Box<V> { val: V }\nstruct S<...Ps> { a: Box<tuple<...Ps>?> }",
+        &[("1", &constructed("a: Box(val: (chosen, 2))"), &[MISMATCH])],
+    );
     check_both_codes(
         after,
         &[
