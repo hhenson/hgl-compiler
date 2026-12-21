@@ -71,7 +71,9 @@ test same_entries {
 
 /// Each entry and what its application writes: the microsecond after the
 /// epoch of each publication and its text. The run starts at the epoch's
-/// first microsecond.
+/// first microsecond. The runtime names a dictionary of windows by the
+/// list each window holds, as its C++ type has no window's sizes
+/// (hgl-compiler#2038).
 const OUTPUTS: [(&str, &[(u32, &str)]); 7] = [
     ("pulse", &[(2, "4"), (3, "5")]),
     ("counted", &[(2, "4"), (3, "5")]),
@@ -90,12 +92,9 @@ const OUTPUTS: [(&str, &[(u32, &str)]); 7] = [
         &[
             (
                 2,
-                "delta<dict<i64, rolling_window<i64, 2us, 0s>>>(updated: [1: 7], removed: [])",
+                "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])",
             ),
-            (
-                5,
-                "delta<dict<i64, rolling_window<i64, 2us, 0s>>>(updated: [], removed: [])",
-            ),
+            (5, "delta<dict<i64, list<i64>>>(updated: [], removed: [])"),
         ],
     ),
 ];
