@@ -307,6 +307,7 @@ lowering: partial
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
+- Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -331,10 +332,17 @@ hgraph: partial
   rebinding, propagating them through aliases and calls returning an input unchanged, and passing both
   ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
   `ref` parameter (#2051).
+- Preserves a reference designation across a `capture` boundary as `::hgraph::REF<S>`,
+  with a value port beside it where the call projects the input, and gives a graph that
+  projects a parameter and passes it to a reference input a `*_refs_` form taking the
+  designation separately. A graph that may return a parameter, unchanged behind a guard,
+  through a wiring-time choice, an early return, an alias or another graph, has a
+  `*_refs_` form returning the value and designation; a caller holding the designation
+  calls it whatever its own use of the result (CTRL-1, CTRL-5, ERR-7, FN-20, #2105).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
-  both a value route for projections and a reference route into the same callee.
+  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
+  parameter cannot carry both a value route and a reference route.
 
 ## FN-17
 

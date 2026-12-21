@@ -1,0 +1,679 @@
+module review.capture_routes
+
+# ERR-7, TIME-10, FN-16, TIME-3, FN-20, END-4, END-10 (#2105): a `capture`
+# gives its callable the arguments of its own call, so a `ref` result passed
+# in keeps its designation across the boundary: absent before its first
+# reference, present without a payload, and cleared on withdrawal.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn pick(sel: i64, a: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+errors { "gate.closed" }
+
+# FN-20: the check runs before the handler, once per wake.
+fn checked(ref target: i64, permit: i64)
+    expect permit == 1 raises "gate.closed"
+{
+    when modified(target) && valid([]) { }
+}
+
+fn gate_error(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(checked, pick(sel, a), permit)
+    return seen.error.code
+}
+
+test check_on_first_write {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test no_check_on_payload {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [1,1,0,1,1]) == [_,_,_,_,_]
+}
+
+test check_on_loss {
+    assert eval gate_error([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# Reordered named arguments keep each argument's route.
+fn named(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(checked, permit: permit, target: pick(sel, a))
+    return seen.error.code
+}
+
+test named_check_on_first_write {
+    assert eval named([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test named_check_on_loss {
+    assert eval named([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A capture of a graph that itself captures.
+fn inner(target: i64, permit: i64) -> str {
+    let seen = capture(checked, target, permit)
+    return seen.error.code
+}
+
+fn nested(sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(inner, pick(sel, a), permit)
+    return seen.value
+}
+
+test nested_check_on_first_write {
+    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test nested_check_on_loss {
+    assert eval nested([0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A branch outside the capture, and one inside the captured graph.
+fn branched(open: bool, sel: i64, a: i64, permit: i64) -> str {
+    return if open {
+        let seen = capture(checked, pick(sel, a), permit)
+        seen.error.code
+    } else { "closed" }
+}
+
+fn gated(open: bool, target: i64, permit: i64) {
+    if open { checked(target, permit) }
+}
+
+fn inside(open: bool, sel: i64, a: i64, permit: i64) -> str {
+    let seen = capture(gated, open, pick(sel, a), permit)
+    return seen.error.code
+}
+
+test branched_check_on_first_write {
+    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test branched_check_on_loss {
+    assert eval branched([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+test inside_check_on_first_write {
+    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [0,0,0,1,0]) == [_,"gate.closed",_,_,"gate.closed"]
+}
+
+test inside_check_on_loss {
+    assert eval inside([true,_,_,_,_], [0,1,_,2,1], [_,_,7,_,9], [1,1,1,0,1]) == [_,_,_,"gate.closed",_]
+}
+
+# A probe of `valid(target)`: 0 with no reference, 1 with one.
+fn presence(probe: i64, ref target: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(target) { return 0 }
+        return 1
+    }
+}
+
+fn probed(sel: i64, a: i64, probe: i64) -> i64 {
+    let seen = capture(presence, probe, pick(sel, a))
+    return seen.value
+}
+
+fn probed_direct(sel: i64, a: i64, probe: i64) -> i64 => presence(probe, pick(sel, a))
+
+test probe_through_capture {
+    assert eval probed([0,1,_,2,1], [_,_,7,_,9], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+test probe_direct {
+    assert eval probed_direct([0,1,_,2,1], [_,_,7,_,9], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+# FN-16: a saved designation stays in force when its source clears without
+# a pulse, so the original target's 8 still reaches `seen.value`.
+fn selected(sel: i64, x: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return x }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn save(pulse: bool, ref source: i64) -> ref i64 {
+    when modified(pulse) { return source }
+}
+
+fn tick(t: i64) -> i64 {
+    when modified(t) { return t }
+}
+
+fn caught_data(sel: i64, x: i64, pulse: bool) -> i64 {
+    let p = capture(save, pulse, selected(sel, x))
+    return tick(p.value)
+}
+
+fn direct_data(sel: i64, x: i64, pulse: bool) -> i64 => tick(save(pulse, selected(sel, x)))
+
+test retained {
+    assert eval caught_data([0,1,_,2,_,1], [_,_,7,8,9,10], [_,true,_,_,true,true]) == [_,_,7,8,_,10]
+}
+
+test retained_direct {
+    assert eval direct_data([0,1,_,2,_,1], [_,_,7,8,9,10], [_,true,_,_,true,true]) == [_,_,7,8,_,10]
+}
+
+# EXPR-7: one input given whole to a `ref` reader and projected to an
+# ordinary one crosses on both routes, through graphs and a branch.
+# 0: no reference; 1: a designation with no value in `left`.
+fn read(probe: i64, ref whole: Pair, field_value: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        if !valid(field_value) { return 1 }
+        return field_value
+    }
+}
+
+fn unpack(probe: i64, p: Pair) -> i64 => read(probe, p, p.left)
+
+fn wrap(probe: i64, p: Pair) -> i64 => unpack(probe, p)
+
+fn caught(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(unpack, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn split(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    let seen = capture(read, field_value: x.left, whole: x, probe: probe)
+    return seen.value
+}
+
+fn wrapped(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(wrap, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn switched(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { unpack(probe, x) } else { 0 }
+}
+
+fn direct(sel: i64, raw: Pair, probe: i64) -> i64 => unpack(probe, pick_pair(sel, raw))
+
+fn plain(raw: Pair, probe: i64) -> i64 {
+    let seen = capture(wrap, probe, raw)
+    return seen.value
+}
+
+test single_input {
+    assert eval caught([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test single_input_from_withdrawal {
+    assert eval caught([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test separate_inputs {
+    assert eval split([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test separate_inputs_from_withdrawal {
+    assert eval split([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test forwarded_input {
+    assert eval wrapped([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test branch_input {
+    assert eval switched([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test uncaught {
+    assert eval direct([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test plain_parent {
+    assert eval plain([_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [1,1,7,8,8]
+}
+
+test plain_parent_from_withdrawal {
+    assert eval plain([_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,8,8]
+}
+
+# FN-16, EXPR-7: a graph that reads a parameter both ways and returns it
+# unchanged gives the next call its designation as well as its value.
+fn pair_presence(probe: i64, ref whole: Pair) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        return 1
+    }
+}
+
+fn feed(probe: i64, p: Pair) -> Pair {
+    let _side = read(probe, p, p.left)
+    return p
+}
+
+fn after(probe: i64, p: Pair) -> i64 => unpack(probe, feed(probe, p))
+
+fn after_presence(probe: i64, p: Pair) -> i64 => pair_presence(probe, feed(probe, p))
+
+fn caught_after(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(after, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn caught_after_presence(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(after_presence, probe, pick_pair(sel, raw))
+    return seen.value
+}
+
+fn switched_after(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { after(probe, x) } else { 0 }
+}
+
+fn direct_after(sel: i64, raw: Pair, probe: i64) -> i64 => after(probe, pick_pair(sel, raw))
+
+test unchanged_return {
+    assert eval caught_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test unchanged_return_from_withdrawal {
+    assert eval caught_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test unchanged_return_to_a_reference_reader {
+    assert eval caught_after_presence([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+test unchanged_return_in_a_branch {
+    assert eval switched_after([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test unchanged_return_direct {
+    assert eval direct_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+# CTRL-1, CTRL-13, FN-16: a named wiring-time choice gives the selected
+# designation beside the selected value, with or without its own reads.
+fn choose(const yes: bool, a: Pair, b: Pair) -> Pair => if yes { a } else { b }
+
+fn choose_read(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _side = unpack(probe, a)
+    return if yes { a } else { b }
+}
+
+fn chosen(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose(yes, p, q))
+
+fn chosen_read(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_read(probe, yes, p, q))
+
+fn caught_choice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+
+fn caught_choice_read(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_read, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+
+fn caught_other_choice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen, probe, raw, pick_pair(sel, raw), false)
+    return seen.value
+}
+
+fn switched_choice(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen(probe, x, raw, true) } else { 0 }
+}
+
+fn direct_choice(sel: i64, raw: Pair, probe: i64) -> i64 => chosen(probe, pick_pair(sel, raw), raw, true)
+
+test named_choice {
+    assert eval caught_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_from_withdrawal {
+    assert eval caught_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test named_choice_with_its_own_reads {
+    assert eval caught_choice_read([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_of_the_other_side {
+    assert eval caught_other_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_in_a_branch {
+    assert eval switched_choice([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test named_choice_direct {
+    assert eval direct_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+# FN-16, FN-20, CTRL-1, CTRL-5, CTRL-13, EXPR-7: a designation forwarded through a
+# guarded unchanged return, a choice through another call or alias, a
+# reference-only reader, and returns in wiring-time control flow (#2105).
+fn guarded(probe: i64, p: Pair, const allowed: bool) -> Pair
+    expect allowed raises "gate.closed"
+{
+    let _side = read(probe, p, p.left)
+    return p
+}
+fn after_guarded(probe: i64, p: Pair) -> i64 => unpack(probe, guarded(probe, p, true))
+
+fn choose_again(const yes: bool, a: Pair, b: Pair) -> Pair => choose(yes, a, b)
+fn chosen_again(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_again(yes, p, q))
+fn choose_alias(const yes: bool, a: Pair, b: Pair) -> Pair {
+    let x = choose(yes, a, b)
+    return x
+}
+fn chosen_alias(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_alias(yes, p, q))
+fn choose_ticked(const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _x = tick(a.left)
+    return if yes { a } else { b }
+}
+fn chosen_presence(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => pair_presence(probe, choose_ticked(yes, p, q))
+fn choose_early(const yes: bool, a: Pair, b: Pair) -> Pair {
+    if yes { return a }
+    return b
+}
+fn chosen_early(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_early(yes, p, q))
+fn choose_both(const yes: bool, a: Pair, b: Pair) -> Pair {
+    if yes { return a } else { return b }
+}
+fn chosen_both(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_both(yes, p, q))
+fn choose_after(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _x = if probe == 1 { a.left } else { b.left }
+    return if yes { a } else { b }
+}
+fn chosen_after(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_after(probe, yes, p, q))
+
+fn c_guarded(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(after_guarded, probe, pick_pair(sel, raw))
+    return seen.value
+}
+fn s_guarded(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { after_guarded(probe, x) } else { 0 }
+}
+test forward_guarded_start { assert eval c_guarded([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_guarded_late { assert eval c_guarded([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_guarded_switch { assert eval s_guarded([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_again(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_again, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_again(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_again(probe, x, raw, true) } else { 0 }
+}
+test forward_again_start { assert eval c_again([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_again_late { assert eval c_again([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_again_switch { assert eval s_again([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_alias(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_alias, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_alias(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_alias(probe, x, raw, true) } else { 0 }
+}
+test forward_alias_start { assert eval c_alias([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_alias_late { assert eval c_alias([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_alias_switch { assert eval s_alias([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_presence(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_presence, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_presence(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_presence(probe, x, raw, true) } else { 0 }
+}
+test forward_presence_start { assert eval c_presence([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1] }
+test forward_presence_late { assert eval c_presence([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,1] }
+test forward_presence_switch { assert eval s_presence([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1] }
+
+fn c_early(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_early, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_early(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_early(probe, x, raw, true) } else { 0 }
+}
+test forward_early_start { assert eval c_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_early_late { assert eval c_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_early_switch { assert eval s_early([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_both(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_both, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_both(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_both(probe, x, raw, true) } else { 0 }
+}
+test forward_both_start { assert eval c_both([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_both_late { assert eval c_both([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_both_switch { assert eval s_both([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_after(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_after, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_after(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_after(probe, x, raw, true) } else { 0 }
+}
+test forward_after_start { assert eval c_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_after_late { assert eval c_after([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_after_switch { assert eval s_after([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# A caller's alias, a guarded choice and a split early return (#2105).
+fn chosen_caller_alias(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 {
+    let y = choose(yes, p, q)
+    return unpack(probe, y)
+}
+fn guarded_choice(const allowed: bool, const yes: bool, a: Pair, b: Pair) -> Pair
+    expect allowed raises "gate.closed"
+{
+    return if yes { a } else { b }
+}
+fn chosen_guarded(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, guarded_choice(true, yes, p, q))
+fn split_early(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _side = read(probe, a, a.left)
+    if yes { return a }
+    return b
+}
+fn chosen_split_early(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, split_early(probe, yes, p, q))
+
+fn c_caller_alias(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_caller_alias, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_caller_alias(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_caller_alias(probe, x, raw, true) } else { 0 }
+}
+test forward_caller_alias_start { assert eval c_caller_alias([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_caller_alias_late { assert eval c_caller_alias([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_caller_alias_switch { assert eval s_caller_alias([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_guarded_choice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_guarded, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_guarded_choice(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_guarded(probe, x, raw, true) } else { 0 }
+}
+test forward_guarded_choice_start { assert eval c_guarded_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_guarded_choice_late { assert eval c_guarded_choice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_guarded_choice_switch { assert eval s_guarded_choice([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_split_early(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_split_early, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_split_early(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_split_early(probe, x, raw, true) } else { 0 }
+}
+test forward_split_early_start { assert eval c_split_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_split_early_late { assert eval c_split_early([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_split_early_switch { assert eval s_split_early([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# CTRL-1, CTRL-2, CTRL-4, CTRL-5, CTRL-14, EXPR-7: a selection over a
+# connection beside a return, or beside a wiring-time write, controls neither;
+# a returned local a reference reader also uses keeps both routes (#2105).
+fn choose_inner(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if yes {
+        let _x = if probe == 1 { a.left } else { b.left }
+        return a
+    }
+    return b
+}
+fn chosen_inner(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_inner(probe, yes, p, q))
+fn choose_written(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    var x = b
+    if yes {
+        let _x = if probe == 1 { a.left } else { b.left }
+        x = a
+    }
+    return x
+}
+fn chosen_written(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_written(probe, yes, p, q))
+fn choose_seen(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let x = choose(yes, a, b)
+    let _side = pair_presence(probe, x)
+    return x
+}
+fn chosen_seen(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_seen(probe, yes, p, q))
+
+fn c_inner(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_inner, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_inner(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_inner(probe, x, raw, true) } else { 0 }
+}
+test forward_inner_start { assert eval c_inner([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_inner_late { assert eval c_inner([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_inner_switch { assert eval s_inner([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_written(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_written, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_written(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_written(probe, x, raw, true) } else { 0 }
+}
+test forward_written_start { assert eval c_written([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_written_late { assert eval c_written([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_written_switch { assert eval s_written([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_seen(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_seen, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_seen(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_seen(probe, x, raw, true) } else { 0 }
+}
+test forward_seen_start { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_seen_late { assert eval c_seen([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_seen_switch { assert eval s_seen([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# CTRL-1, CTRL-5, EXPR-7: a return under a selection over a connection in a
+# bypassed wiring-time arm leaves the other path's return forwarding, and a
+# call a paired form returns keeps both routes (#2105).
+fn choose_bypassed(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if !yes {
+        if probe == 1 { return b }
+    }
+    return a
+}
+fn chosen_bypassed(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_bypassed(probe, yes, p, q))
+fn choose_presence(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    let _first = pair_presence(probe, a)
+    let _second = pair_presence(probe, b)
+    return if yes { a } else { b }
+}
+fn choose_relayed(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    return choose_presence(probe, yes, a, b)
+}
+fn chosen_relayed(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_relayed(probe, yes, p, q))
+
+fn c_bypassed(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_bypassed, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_bypassed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_bypassed(probe, x, raw, true) } else { 0 }
+}
+test forward_bypassed_start { assert eval c_bypassed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_bypassed_late { assert eval c_bypassed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_bypassed_switch { assert eval s_bypassed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+fn c_relayed(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_relayed, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_relayed(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_relayed(probe, x, raw, true) } else { 0 }
+}
+test forward_relayed_start { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+test forward_relayed_late { assert eval c_relayed([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8] }
+test forward_relayed_switch { assert eval s_relayed([true,_,_,_,_], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8] }
+
+# ERR-7, FN-16, CTRL-2: a parameter a callee reads by reference and returns
+# only through a selection over a connection keeps its designation when a
+# paired form returns the call (#2105).
+fn fresh(probe: i64, a: Pair, b: Pair) -> Pair {
+    return if pair_presence(probe, a) == 0 { b } else { a }
+}
+fn choose_fresh(probe: i64, const yes: bool, a: Pair, b: Pair) -> Pair {
+    if !yes { return a }
+    return fresh(probe, a, b)
+}
+fn chosen_fresh(probe: i64, p: Pair, q: Pair, const yes: bool) -> i64 => unpack(probe, choose_fresh(probe, yes, p, q))
+fn c_fresh(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(chosen_fresh, probe, pick_pair(sel, raw), raw, true)
+    return seen.value
+}
+fn s_fresh(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { chosen_fresh(probe, x, raw, true) } else { 0 }
+}
+test mixed_absent { assert eval c_fresh([0], [Pair(left: 7, right: 99)], [1]) == [7] }
+test mixed_absent_switch { assert eval s_fresh([true], [0], [Pair(left: 7, right: 99)], [1]) == [7] }
+fn fresh_read(probe: i64, p: Pair, q: Pair) -> i64 => unpack(probe, fresh(probe, p, q))
+fn c_fresh_read(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let seen = capture(fresh_read, probe, pick_pair(sel, raw), raw)
+    return seen.value
+}
+test direct_absent { assert eval c_fresh_read([0], [Pair(left: 7, right: 99)], [1]) == [7] }

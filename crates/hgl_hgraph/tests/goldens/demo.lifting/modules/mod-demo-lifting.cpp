@@ -1298,9 +1298,9 @@ struct impl_
     struct captured_03_
     {
         static constexpr auto name = "demo.lifting:capture(pick)";
-        static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_01_)
+        static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>> input_01_)
         {
-            return ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_00_, input_01_);
+            return ::hgl::demo_hgl::lifting_hgl::m_::w_::pick_hgl(wiring_, input_00_, input_01_.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
         }
     };
 

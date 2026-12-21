@@ -52,7 +52,7 @@ impl Emitter<'_> {
             given.push((position, format!("::std::get<{index}>(captures_.value())")));
         }
         let (before, call) =
-            Printer::callback(self, scope, reduction.child.steps, &combiner, &given);
+            Printer::callback(self, scope, reduction.child.steps, &combiner, &given, &[]);
         // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
         // own, and hgraph 0.9.36 checks a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner

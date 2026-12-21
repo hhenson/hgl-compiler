@@ -39,6 +39,7 @@ use hgl_analyser::hir::{ErrorPart, Expr, ExprKind, Publication};
 use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::reasons as lower;
+use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::wire::{self, Capture, Lifted, Operand, Read, ReadKind, watches_failure};
 
@@ -505,11 +506,20 @@ impl Emitter<'_> {
         let Some((Step::Wire(call), producers)) = capture.child.steps.split_last() else {
             unreachable!("capture ends in its call")
         };
+        // ERR-7, TIME-10, FN-16: an input the call may give to a reference
+        // input crosses as `REF<S>`, keeping the designation it arrives
+        // with. One the call also projects crosses on both routes.
+        let routes =
+            hgl_lower::references::capture_references(program, self.instances, scope.body, capture);
         let mut given = Vec::new();
+        let mut references = Vec::new();
+        let mut designations = Vec::new();
         for (index, input) in capture.inputs.iter().enumerate() {
             let name = names::temporary("input", self.temporary());
             let ty = &input.ty;
-            let (argument, written) =
+            // The argument, how the child reads it, and the separate
+            // designation of an input on both routes, where it has one.
+            let (argument, written, designation) =
                 if let wire::CaptureSource::Configuration(label) = &input.source {
                     let cpp = self.written_type(ty, input.at)?;
                     let label = names::string(label);
@@ -524,27 +534,47 @@ impl Emitter<'_> {
                         &cpp,
                         &format!("static_cast<{cpp}>({configured})"),
                     );
-                    (argument, super::configuration::read(program, ty, &name))
-                } else {
-                    // FN-3: an ordinary argument forms its constant in the
-                    // parent before the child asks for the port schema.
-                    let constant = matches!(input.source, wire::CaptureSource::Constant)
-                        .then(|| printer.supply(self, scope, &input.from));
-                    let schema = self.temporal_schema(ty, input.at)?;
-                    parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
                     (
-                        constant.unwrap_or_else(|| printer.supply(self, scope, &input.from)),
-                        name,
+                        argument,
+                        super::configuration::read(program, ty, &name),
+                        None,
                     )
-                };
-            outer.push(
-                if sequenced && !matches!(input.from, Ok(Operand::Temp { .. })) {
-                    Printer::hold(self, scope, "argument", "auto", argument)
                 } else {
-                    argument
-                },
-            );
+                    let port = self.capture_port(
+                        scope,
+                        printer,
+                        &routes,
+                        index,
+                        input,
+                        &name,
+                        &mut parameters,
+                        &mut references,
+                    )?;
+                    (port.argument, port.written, port.designation)
+                };
+            let snapshot = sequenced && !matches!(input.from, Ok(Operand::Temp { .. }));
+            let argument = if snapshot {
+                Printer::hold(self, scope, "argument", "auto", argument)
+            } else {
+                argument
+            };
+            if let Some((parameter, reference)) = designation {
+                // EXPR-2: a designation with no port of its own is the
+                // argument as it was evaluated.
+                let reference = match reference {
+                    Some(port) if snapshot => Printer::hold(self, scope, "argument", "auto", port),
+                    Some(port) => port,
+                    None => argument.clone(),
+                };
+                designations.push((parameter, reference));
+            }
+            outer.push(argument);
             given.push((index, written));
+        }
+        // The designations of inputs on both routes follow every other input.
+        for (parameter, argument) in designations {
+            parameters.push(parameter);
+            outer.push(argument);
         }
         let result = if let [Output::Returned(ty)] = capture.child.gives.as_slice() {
             let schema = self.temporal_schema(ty, capture.at)?;
@@ -552,7 +582,8 @@ impl Emitter<'_> {
         } else {
             "void".to_string()
         };
-        let (before, inner) = Printer::callback(self, scope, producers.to_vec(), call, &given);
+        let (before, inner) =
+            Printer::callback(self, scope, producers.to_vec(), call, &given, &references);
         let statement = if call.gives.is_some() {
             format!("return {inner};")
         } else {
@@ -577,6 +608,95 @@ impl Emitter<'_> {
         let captured = format!("::{}::capture<{name}>", runtime::NAMESPACE);
         Some(format!("{captured}({})", outer.join(", ")))
     }
+
+    /// A connection crossing a `capture` boundary (ERR-7): the argument,
+    /// what the child gives the call, and, for an input on both routes,
+    /// the child's designation parameter and its separate port, if the
+    /// parent has one. An input the call may give to a reference input
+    /// crosses as `REF<S>`, keeping its designation (TIME-10, FN-16); one
+    /// the call also projects crosses as `S` and again as `REF<S>` (EXPR-7).
+    #[allow(clippy::too_many_arguments)]
+    fn capture_port(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        routes: &hgl_lower::references::CaptureReferences,
+        index: usize,
+        input: &wire::CaptureInput,
+        name: &str,
+        parameters: &mut Vec<String>,
+        references: &mut Vec<(usize, String)>,
+    ) -> Option<CapturePort> {
+        let preserved = routes.preserved.contains(&index);
+        let dual = routes.needs_dual_route(index);
+        let demand = if preserved && !dual {
+            Demand::Reference
+        } else {
+            Demand::Projected
+        };
+        // FN-3: an ordinary argument forms its constant in the parent
+        // before the child asks for the port schema.
+        let constant = matches!(input.source, wire::CaptureSource::Constant)
+            .then(|| printer.supply_with_demand(self, scope, &input.from, demand));
+        let schema = self.temporal_schema(&input.ty, input.at)?;
+        let mut ports = constant
+            .unwrap_or_else(|| printer.supply_with_demand(self, scope, &input.from, demand));
+        let refs = format!("::hgraph::REF<{schema}>");
+        if dual {
+            if ports.reference.is_none()
+                && !matches!(input.from, Ok(Operand::Temp { .. } | Operand::Local { .. }))
+            {
+                // EXPR-2: evaluate the argument once for both routes.
+                ports.value = Printer::hold(self, scope, "argument", "auto", ports.value);
+            }
+            let reference = names::temporary("ref", self.temporary());
+            parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
+            references.push((index, format!("{reference}.as<{schema}>()")));
+            let parameter = format!("[[maybe_unused]] ::hgraph::Port<{refs}> {reference}");
+            return Some(CapturePort {
+                argument: ports.value,
+                written: name.to_string(),
+                designation: Some((parameter, ports.reference)),
+            });
+        }
+        if !preserved {
+            parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
+            return Some(CapturePort {
+                argument: ports.value,
+                written: name.to_string(),
+                designation: None,
+            });
+        }
+        parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{refs}> {name}"));
+        let argument = match ports.reference {
+            Some(reference) => {
+                // The value half is still evaluated once (EXPR-2).
+                if !matches!(input.from, Ok(Operand::Local { .. })) {
+                    scope
+                        .before
+                        .push(format!("static_cast<void>({});", ports.value));
+                }
+                reference
+            }
+            None => ports.value,
+        };
+        Some(CapturePort {
+            argument,
+            written: format!("{name}.as<{schema}>()"),
+            designation: None,
+        })
+    }
+}
+
+/// How one connection crosses a `capture` boundary (ERR-7).
+struct CapturePort {
+    /// What the parent gives the boundary.
+    argument: String,
+    /// What the child gives the call.
+    written: String,
+    /// For an input on both routes, the child's designation parameter and
+    /// the parent's separate port of it, if the parent has one.
+    designation: Option<(String, Option<String>)>,
 }
 
 /// The C++ type of `ty` where it is a type whose temporal form this

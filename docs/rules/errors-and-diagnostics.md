@@ -128,6 +128,8 @@ analyser: partial
 lowering: partial
 
 - Wires a temporal error boundary and its two connections (`hgl_lower::wire`).
+- Finds the inputs the call may give to a reference input, so the boundary keeps
+  their designations, and those it also projects (`hgl_lower::references`, #2105).
 - Left: a `capture` of a call with no wiring, of an instance that is not written or of another form, and a read of a capture, are reported (`CAPTURE_CALL`, `CAPTURE_INSTANCE`, `CAPTURE_FORM`, `CAPTURE_READ`).
 
 hgraph: partial
@@ -139,6 +141,11 @@ hgraph: partial
   direct `capture(keys, rows)` and an HGL graph returning `keys(rows)` (SET-1, #897).
 - Captures calls with fixed packs or inferred heterogeneous packs, and emits
   direct reads of the capture's fields.
+- The callable receives the arguments of its own call: an input it may give to a
+  reference input crosses as `::hgraph::REF<S>`, with its designation, and also as
+  `S` where the call projects it. A `ref` result passed in is absent before its
+  first reference and cleared on withdrawal inside the boundary too (TIME-10,
+  FN-16, #2105).
 - Left: Capturing an unsupported target or unemitted callable instance (for
   example, direct capture of temporal `reduce` or `map`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
