@@ -506,3 +506,107 @@ fn round_four_optional_any_delta_and_null_reads() {
         "expected optional has_value() checks, type \"any?\", and direct any -> delta<any?>? return:\n{unit}"
     );
 }
+
+/// TYPE-8, TYPE-14, LIST-1, CAP-6 (#2074): generic native functions and
+/// candidates (`append`, `get`, `put`) substitute `Type::Parameter` before
+/// checking `any` / `any?` conversions, accepting `any` arguments and
+/// refusing `i64?`, `any?`, `null` into `any` and `any` into `i64`.
+#[test]
+fn generic_native_calls_substitute_type_parameters_for_any_checks() {
+    let accepted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn append_any(p: any) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, p)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn append_opt_any(p: any) -> list<any?> {\n",
+                "    var xs: list<any?> = []\n",
+                "    append(xs, p)\n",
+                "    append(xs, null)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn extend_any(ys: list<any>) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    extend(xs, ys)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn get_boxed_key(d: dict<any, i64>, k: i64) -> result<i64, error> => get(d, k)\n",
+                "const fn put_i64(store: GlobalState, v: i64) {\n",
+                "    put(store, \"k\", v)\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(accepted.reported, Vec::<String>::new());
+    let unit = &accepted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hglrt::fn_append<::hglrt::any>(xs_hgl, p_hgl);")
+            && unit.contains("::hglrt::fn_append<::std::optional<::hglrt::any>>(xs_hgl, p_hgl);")
+            && unit.contains("::hglrt::fn_extend<::hglrt::any>(xs_hgl, ys_hgl);")
+            && unit.contains("::hglrt::get_dict_result<::hglrt::any, ::hgraph::Int>(d_hgl, k_hgl)")
+            && unit.contains("::hglrt::put_GlobalState_str_V<::hgraph::Int>"),
+        "expected substituted generic native calls to emit cleanly:\n{unit}"
+    );
+
+    let refused = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "const fn bad_append_opt_i64(opt_i64: i64?) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, opt_i64)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_opt_any(opt_any: any?) -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, opt_any)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_null() -> list<any> {\n",
+                "    var xs: list<any> = []\n",
+                "    append(xs, null)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_append_i64(p: any) -> list<i64> {\n",
+                "    var xs: list<i64> = []\n",
+                "    append(xs, p)\n",
+                "    return xs\n",
+                "}\n",
+                "const fn bad_get_opt_i64(d: dict<any, i64>, opt_i64: i64?) -> result<i64, error> => get(d, opt_i64)\n",
+                "const fn bad_get_opt_any(d: dict<any, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+                "const fn bad_get_null(d: dict<any, i64>) -> result<i64, error> => get(d, null)\n",
+                "const fn bad_get_i64_opt_any(d: dict<i64, i64>, opt_any: any?) -> result<i64, error> => get(d, opt_any)\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    for (needle, count) in [
+        ("a conversion from `i64?` to `any`", 2),
+        ("a conversion from `any?` to `any`", 2),
+        ("a conversion from `null` to `any`", 2),
+        ("a conversion from `any` to `i64`", 2),
+    ] {
+        let actual = refused
+            .reported
+            .iter()
+            .filter(|message| message.contains(needle))
+            .count();
+        assert!(
+            actual == count,
+            "expected {count} diagnostics matching `{needle}`, got {actual}:\n{:?}",
+            refused.reported
+        );
+    }
+}
