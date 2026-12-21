@@ -535,9 +535,10 @@ impl<'a> Printer<'a> {
             Operand::Default { value, .. } => emitter.write_default(&DefaultValue::Declared(value)),
             Operand::Null { .. } => Some("::std::nullopt".into()),
             Operand::Hir { value, .. } => {
-                let (port, ref_port) = emitter.composed_value_with_ref(scope, value);
-                self.last_ref = ref_port;
-                Some(port)
+                // EXPR-7, FN-16: value-only consumers discard the paired
+                // reference route so a parent struct's ref never leaks to a
+                // projected child.
+                Some(emitter.composed_value_with_ref(scope, value).0)
             }
             Operand::Temp { name, .. } => self.producer(emitter, scope, name.0 as usize),
         }
@@ -549,10 +550,17 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         operand: &Operand,
     ) -> (Option<String>, Option<String>) {
-        self.last_ref = None;
-        let port = self.operand(emitter, scope, operand);
-        let ref_port = self.last_ref.take().or_else(|| self.ref_of(scope, operand));
-        (port, ref_port)
+        match operand {
+            Operand::Hir { value, .. } => {
+                let (port, ref_port) = emitter.composed_value_with_ref(scope, value);
+                (Some(port), ref_port)
+            }
+            _ => {
+                let port = self.operand(emitter, scope, operand);
+                let ref_port = self.ref_of(scope, operand);
+                (port, ref_port)
+            }
+        }
     }
 
     /// EXPR-17: each pass has its own run and result.
@@ -600,9 +608,9 @@ impl<'a> Printer<'a> {
         match &wire.what {
             Wired::Alias { of, .. } => match of {
                 Ok(from) => {
-                    let port = self.operand(emitter, scope, from);
-                    if port.is_some() && self.last_ref.is_none() {
-                        self.last_ref = self.ref_of(scope, from);
+                    let (port, ref_port) = self.operand_with_ref(emitter, scope, from);
+                    if port.is_some() {
+                        self.last_ref = ref_port;
                     }
                     port
                 }
@@ -699,13 +707,13 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         from: &Result<Operand, wire::Unwritten>,
     ) -> (String, Option<String>) {
-        self.last_ref = None;
-        let value = self.supply(emitter, scope, from);
-        let ref_port = self
-            .last_ref
-            .take()
-            .or_else(|| from.as_ref().ok().and_then(|op| self.ref_of(scope, op)));
-        (value, ref_port)
+        match from {
+            Ok(op) => {
+                let (port, ref_port) = self.operand_with_ref(emitter, scope, op);
+                (port.unwrap_or_else(|| "0".into()), ref_port)
+            }
+            Err(error) => (emitter.unwritten_wire(error), None),
+        }
     }
 
     fn arguments(

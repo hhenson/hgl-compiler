@@ -415,6 +415,15 @@ fn switch_reference_designations_run_on_the_sdk() {
             "    if open { route_pair(probe, if use_p { p } else { raw }, fallback) }\n",
             "}\n",
             "\n",
+            "fn project_choice_in_branch(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
+            "    let p = pick_pair(sel, raw)\n",
+            "    if open {\n",
+            "        presence(probe, (if use_p { p } else { raw }).left)\n",
+            "    } else {\n",
+            "        presence_pair(probe, p)\n",
+            "    }\n",
+            "}\n",
+            "\n",
             "fn route2(probe: i64, ref a: Pair, ref b: Pair) -> ref i64 {\n",
             "    when modified(probe) {\n",
             "        if valid(a) { return a.left }\n",
@@ -777,8 +786,15 @@ fn switch_reference_designations_run_on_the_sdk() {
             "}\n",
             "\n",
             "test route2_visit_runs_once {\n",
-            "    assert eval route2_visit_branch(open: [false,true,_], sel: [0,0,1], raw: [Pair(left: 10, right: 20),_,_], probe: [1,2,3], tick: [_,1,2], flag: true) ==\n",
-            "        [_,1,1]\n",
+            "    assert eval route2_visit_branch(open: [false,true,_], sel: [0,0,1], raw: [Pair(left: 10, right: 20),_,_], probe: [1,2,3], tick: [_,_,1], flag: true) ==\n",
+            "        [_,_,1]\n",
+            "}\n",
+            "\n",
+            "test project_choice_discards_parent_ref {\n",
+            "    assert eval project_choice_in_branch(open: [false,true,_,_], sel: [0,0,1,2], raw: [Pair(left: 10, right: 20),_,_,_], probe: [1,2,3,4], use_p: true) ==\n",
+            "        [false,true,true,true]\n",
+            "    assert eval project_choice_in_branch(open: [false,true,_,_], sel: [0,0,1,2], raw: [Pair(left: 10, right: 20),_,_,_], probe: [1,2,3,4], use_p: false) ==\n",
+            "        [false,true,true,true]\n",
             "}\n",
         ),
     );
@@ -791,7 +807,7 @@ fn switch_reference_designations_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 27 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 28 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

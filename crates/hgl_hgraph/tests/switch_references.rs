@@ -221,6 +221,15 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "    if open { route_pair(probe, if use_p { p } else { raw }, fallback) }\n",
         "}\n",
         "\n",
+        "fn project_choice_in_branch(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> bool {\n",
+        "    let p = pick_pair(sel, raw)\n",
+        "    if open {\n",
+        "        presence(probe, (if use_p { p } else { raw }).left)\n",
+        "    } else {\n",
+        "        presence_pair(probe, p)\n",
+        "    }\n",
+        "}\n",
+        "\n",
         "fn route2(probe: i64, ref a: Pair, ref b: Pair) -> ref i64 {\n",
         "    when modified(probe) {\n",
         "        if valid(a) { return a.left }\n",
@@ -573,6 +582,16 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
             && route_choice_body.contains(".first, fallback_hgl, ")
             && route_choice_body.contains(".second"),
         "route_pair_choice:\n{route_choice_body}"
+    );
+    // EXPR-7, FN-16: projecting a wiring-time `Pair` choice discards the
+    // choice's `Pair` reference port so `presence` receives the `i64` field.
+    let proj_choice_body = namespace_body(&cpp, "namespace n_::project_choice_in_branch_hgl\n");
+    assert!(
+        proj_choice_body.contains("field_port<0>(choice_")
+            && proj_choice_body.contains(".first)")
+            && !proj_choice_body.contains("ref_temp_")
+            && !proj_choice_body.contains("presence_hgl(wiring_, probe_hgl, choice_"),
+        "project_choice_in_branch:\n{proj_choice_body}"
     );
     // EXPR-2, FN-9: non-trivial split argument is held once (`choice_` or
     // `argument_`) so `visit_pair_hgl` is never evaluated twice.

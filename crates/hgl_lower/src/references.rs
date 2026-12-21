@@ -1532,10 +1532,10 @@ impl<'a> RefUseAnalysis<'a> {
 }
 
 /// Returns the single runtime parameter index that `call` returns unchanged
-/// without side effects, nodes, expectations, or nullable widening (CTRL-2,
-/// TIME-10, FN-16), so emitters can propagate a dual-routed argument's
-/// reference route through pure forwarding calls without changing the value
-/// call itself.
+/// without nullable widening or expectations (CTRL-2, TIME-10, FN-16, EXPR-2),
+/// provided that parameter itself has no internal `ref` demand. Sibling
+/// arguments are not restricted (for example a wrapper may wire a sink on a
+/// different parameter), so callers must still execute `call` once.
 pub fn pure_return_param(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
     if !call.publishes.is_empty() {
         return None;
