@@ -972,6 +972,10 @@ template <class K, class V>
 struct publisher<hgraph::TSD<K, V>> : keyed_detail::KeyedPublisher<hgraph::TSD<K, V>> {};
 
 namespace keyed_detail {
+/// MAP-10, TYPE-11: keep an owned map result in step with its source
+/// across withdrawals, republications and changes of binding.
+void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
 // An explicit lifecycle key can outlive a split entry. A compiled child
 // that gives its boundary port needs a node to publish that withdrawal.
 template <class V>
@@ -985,13 +989,13 @@ struct MapChildForward {
                 return out.base();
             }
         }();
-        if (source.valid()) {
-            hgraph::forward_delta(output, source.base());
-        } else if (output.valid()) {
-            static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());
-        }
+        forward_map_entry(output, source.base());
     }
 };
+
+/// MAP-10, TYPE-11: copy the first publication of a child into a fresh
+/// entry, preserving the distinction between window samples and arrivals.
+void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
 /// Observe the live children of a keyed map through a dictionary of publications.
 template <class K, class V>
@@ -1044,18 +1048,9 @@ struct PublishedMapEntries {
                 const bool published = result.contains(key);
                 hgraph::TSOutputView entry{endpoint.output(), mutation.at(key), now};
                 if (published) {
-                    hgraph::forward_delta(entry, source);
+                    forward_map_entry(entry, source);
                 } else {
-                    hgraph::reconcile_current_state(entry, source, {
-                        .scope = hgraph::TSCurrentReconcileScope::Sample,
-                        .sample_all = true,
-                        .membership = true,
-                    });
-                    // An empty dictionary has no child delta to make it
-                    // valid but is itself a publication (MAP-10, TIME-7).
-                    if (source.schema()->kind == hgraph::TSTypeKind::TSD && !entry.valid()) {
-                        entry.as_dict().begin_mutation(now).touch();
-                    }
+                    publish_map_entry(entry, source);
                 }
             }
         }
