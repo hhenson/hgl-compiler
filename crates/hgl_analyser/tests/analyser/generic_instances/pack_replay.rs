@@ -999,6 +999,93 @@ fn a_nullable_waits_for_the_type_of_its_place() {
     }
 }
 
+/// EXPR-5, EXPR-9, CTRL-10: an argument read before the pack that gives it a
+/// type settles is read again in that type, so every part of it is judged.
+#[test]
+fn a_placed_argument_is_read_in_its_settled_type() {
+    for (chosen, first, second, codes) in [
+        ("1", "[chosen]", "if true { [1, true] }", &[MISMATCH][..]),
+        ("1", "[chosen]", "[1, true]", &[MISMATCH]),
+        ("1", "{chosen,}", "if true { {1, true} }", &[MISMATCH]),
+        ("1", "{chosen,}", "{1, true}", &[MISMATCH]),
+        (
+            "1",
+            "{1: chosen}",
+            "if true { {1: 1, 2: true} }",
+            &[MISMATCH],
+        ),
+        ("1", "{1: chosen}", "{1: 1, 2: 1, 3: true}", &[MISMATCH]),
+        (
+            "1",
+            "([chosen], 1)",
+            "if true { ([1, true], 1) }",
+            &[MISMATCH],
+        ),
+        (
+            "1",
+            "[chosen]",
+            "if true { if true { [1] } else { [true] } }",
+            &[MISMATCH],
+        ),
+        (
+            "1",
+            "[chosen]",
+            "if true { if true { [\"x\"] } else { [1] } }",
+            &[MISMATCH],
+        ),
+        (
+            "1",
+            "{chosen,}",
+            "if true { if true { {1,} } else { {true,} } }",
+            &[MISMATCH],
+        ),
+        (
+            "1",
+            "(chosen, 1)",
+            "if true { if true { (1, 1) } else { (true, 1) } }",
+            &[MISMATCH],
+        ),
+        (
+            "1",
+            "[chosen]",
+            "if true { if true { [1] } else { [2] } }",
+            &[],
+        ),
+        ("1.5", "[[chosen]]", "[[chosen], [1]]", &[]),
+        // GEN-2: the first tuple decides the pack, and is read on its own.
+        ("1.5", "[[chosen], [1]]", "[[1]]", &[MISMATCH]),
+    ] {
+        let call = format!("f((1, {first}), (1, {second}))");
+        let fields = constructed(&format!("a: (1, {first}), b: (1, {second})"));
+        check_both_codes(TWO_TUPLES, &[(chosen, &call, codes)]);
+        check_both_codes(TWO_FIELDS, &[(chosen, &fields, codes)]);
+    }
+    // One whose entries conflict has no type, and says so.
+    for entry in ["[1, true]", "if true { [1, true] }", "{1, true}"] {
+        let call = format!("f(({entry}, chosen))");
+        check_both_codes(ONE_TUPLE, &[("1", &call, &[MISMATCH])]);
+    }
+}
+
+/// GEN-3, CTRL-10: the `requires` is judged where the branches of such an
+/// argument have no type but their place's.
+#[test]
+fn a_placed_branch_is_held_to_the_requirement() {
+    let function = "const fn f<...Ps>(a: tuple<...Ps>, b: tuple<...Ps>) -> bool requires each A in types(Ps) { A == str } => true";
+    for (first, second) in [
+        ("[chosen]", "if true { if true { [1] } else { [2] } }"),
+        ("{chosen,}", "if true { if true { {1,} } else { {2,} } }"),
+        (
+            "(chosen, 1)",
+            "if true { if true { (1, 1) } else { (2, 1) } }",
+        ),
+        ("[chosen]", "if true { [1] }"),
+    ] {
+        let call = format!("f((1, {first}), (1, {second}))");
+        check_both_codes(function, &[("1", &call, &["constraint/requires.unmet"])]);
+    }
+}
+
 /// GEN-3: so a collection that settles late is held to the `requires`.
 #[test]
 fn a_settled_collection_is_held_to_the_requirement() {

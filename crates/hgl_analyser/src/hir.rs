@@ -1441,6 +1441,10 @@ pub struct ContextualArgument {
     /// unknown whatever the graph settles, so that it decides none of them
     /// even where another argument gave that part a type (GEN-2b.4).
     pub partial: Vec<usize>,
+    /// True where it gives a pack its types and takes none from another
+    /// argument: it is read again only if it has no type of its own once
+    /// the graph settles (GEN-2, EXPR-9).
+    pub decides: bool,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be

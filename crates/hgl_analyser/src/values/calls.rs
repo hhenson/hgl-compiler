@@ -2642,7 +2642,10 @@ impl<'a> Typer<'a> {
             let parameter = &signature.parameters[slot];
             // EXPR-2, FN-8: consume each contextual source in written
             // order, including entries of a heterogeneous value pack.
-            let source = sources.next_if(|(source, _)| source.position == position);
+            // One that decided a pack by its own type is fitted instead.
+            let source = sources
+                .next_if(|(source, _)| source.position == position)
+                .filter(|(source, _)| !(source.decides && whole(&argument.value.ty)));
             let ty = if let Some(index) = type_pack(parameter, &signature.generics) {
                 let at = positions[slot];
                 positions[slot] += 1;
@@ -2684,16 +2687,7 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                 };
-                let previous = self.replay_facts(source);
-                argument.value = self
-                    .argument(
-                        argument.parameter,
-                        &node,
-                        Some((&slot, false)),
-                        Takes::Parameters,
-                    )
-                    .value;
-                self.flow.present = previous;
+                self.replay_argument(argument, (source, &node), &slot, Takes::Parameters);
                 continue;
             }
             if !matches!(ty, Type::Function(_))
@@ -2837,6 +2831,9 @@ impl<'a> Typer<'a> {
             let Some(index) = argument.parameter else {
                 continue;
             };
+            if source.decides && whole(&argument.value.ty) {
+                continue;
+            }
             let slot = Slot {
                 name: &structure.members[index].name,
                 configuration: false,
@@ -2848,11 +2845,7 @@ impl<'a> Typer<'a> {
                 type_pack: None,
                 listed: false,
             };
-            let previous = self.replay_facts(source);
-            argument.value = self
-                .argument(Some(index), &node, Some((&slot, false)), Takes::Fields)
-                .value;
-            self.flow.present = previous;
+            self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
         }
         pending.contextual.clear();
         true
@@ -2988,6 +2981,32 @@ impl<'a> Typer<'a> {
                 }
             }));
         previous
+    }
+
+    /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
+    /// One that reports is not judged again with the graph's destinations
+    /// (ERR-9).
+    fn replay_argument(
+        &mut self,
+        argument: &mut hir::Argument,
+        (source, node): (&hir::ContextualArgument, &SourceUse),
+        slot: &Slot,
+        takes: Takes,
+    ) {
+        let before = self.results.diagnostics.len();
+        let previous = self.replay_facts(source);
+        argument.value = self
+            .argument(argument.parameter, node, Some((slot, false)), takes)
+            .value;
+        self.flow.present = previous;
+        let reports = &self.results.diagnostics.as_slice()[before..];
+        if reports
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            argument.value.kind = ExprKind::Unread;
+            argument.value.ty.clone_from(&slot.ty);
+        }
     }
 
     /// GEN-2b (item 4), GEN-8, ERR-9: every input has settled and the

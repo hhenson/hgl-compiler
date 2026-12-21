@@ -2077,24 +2077,25 @@ impl<'a> Typer<'a> {
                 .collect()
         };
         // Where the call's sources disagree, that is the report (ERR-9).
-        let (open_packs, undecided) = if self.results.diagnostics.len() == before_packs {
-            let given = PartialGiven {
-                at: Location::new(self.env.file, name.span),
-                generics,
-                slots,
-                patterns,
-                assigned: &assigned,
-                values: &values,
-                named: written_pack.map(|(parameter, _)| parameter),
-                takes,
-                evidence: &tuple_evidence,
-                evidence_slots: &tuple_slots,
-                found: &found,
+        let (open_packs, undecided, pending_slots) =
+            if self.results.diagnostics.len() == before_packs {
+                let given = PartialGiven {
+                    at: Location::new(self.env.file, name.span),
+                    generics,
+                    slots,
+                    patterns,
+                    assigned: &assigned,
+                    values: &values,
+                    named: written_pack.map(|(parameter, _)| parameter),
+                    takes,
+                    evidence: &tuple_evidence,
+                    evidence_slots: &tuple_slots,
+                    found: &found,
+                };
+                self.settle_partial_packs(&given, &mut type_packs, &mut late, &mut pending)
+            } else {
+                Default::default()
             };
-            self.settle_partial_packs(&given, &mut type_packs, &mut late, &mut pending)
-        } else {
-            Default::default()
-        };
         for index in undecided {
             found[index] = None;
         }
@@ -2326,11 +2327,19 @@ impl<'a> Typer<'a> {
                 // GEN-2b, item 4: a field of a pack still to settle is read
                 // again with it, or reports what it lacks where nothing
                 // decides the pack.
-                let depends_on_pack = takes == Takes::Fields
-                    && generic_body
-                    && pending.iter().any(|at| mentions(pattern, &[*at]))
-                    && contains_contextual_leaf(program, node);
-                let facts = (depends_on_instance || depends_on_pack).then(|| self.argument_facts());
+                let depends_on_pack = depends_on_instance
+                    || takes == Takes::Fields
+                        && generic_body
+                        && pending.iter().any(|at| mentions(pattern, &[*at]))
+                        && contains_contextual_leaf(program, node);
+                // EXPR-5, EXPR-9: so is one read before the pack that gives
+                // it a type settles, which left its parts unjudged.
+                let decides = (generic_body && !traced && assigned.forwarded.is_none())
+                    .then(|| decides_its_packs(&pending_slots, index, node))
+                    .flatten();
+                let on_its_own = !depends_on_pack && decides == Some(true);
+                let facts = (depends_on_pack || decides.is_some())
+                    .then(|| (self.argument_facts(), on_its_own));
                 let mut argument = match values[position].take() {
                     Some(value) if assigned.forwarded.is_some() => hir::Argument {
                         parameter: Some(index),
@@ -2635,9 +2644,9 @@ impl Typer<'_> {
         node: &SourceUse,
         (pattern, generics): (&Type, &[GenericParameter]),
         (position, value): (usize, &Expr),
-        facts: Option<Vec<hir::ArgumentFact>>,
+        facts: Option<(Vec<hir::ArgumentFact>, bool)>,
     ) -> Option<hir::ContextualArgument> {
-        let facts = facts?;
+        let (facts, decides) = facts?;
         let partial = partial_packs(node, pattern, generics);
         if whole(&value.ty) && partial.is_empty() {
             return None;
@@ -2648,6 +2657,7 @@ impl Typer<'_> {
             at: node.at(),
             facts,
             partial,
+            decides,
         })
     }
 }
@@ -2815,6 +2825,25 @@ fn pack_bindings(
 fn needs_argument_place(node: &SourceUse) -> bool {
     let node = node.ungrouped();
     takes_its_type(&node) || node.empty_collection()
+}
+
+/// Whether `node`, given to `slot`, decides every pack still to settle that
+/// the slot names. `None` where it names none, or where `node` has no parts
+/// that a place known only in part leaves unjudged (EXPR-9, CTRL-10).
+fn decides_its_packs(
+    pending_slots: &[(usize, bool)],
+    slot: usize,
+    node: &SourceUse,
+) -> Option<bool> {
+    let node = node.ungrouped();
+    if node.view().aggregate().is_none() && !node.block() && !node.conditional() {
+        return None;
+    }
+    pending_slots
+        .iter()
+        .filter(|(pending, _)| *pending == slot)
+        .map(|(_, decides)| *decides)
+        .reduce(|one, other| one && other)
 }
 
 /// CTRL-10: a constructor supplies a block's tail with its field type.

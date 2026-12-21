@@ -1378,6 +1378,15 @@ impl PartialGiven<'_> {
     /// its graph values settle, says of the pack at `index`: the types it has
     /// now, nothing where even its width is to come. `None` for no such tuple.
     fn deciding_tuple(&self, index: usize) -> Option<Option<TypePackArgument>> {
+        let (_, (pattern, actual)) = self.deciding_evidence(index)?;
+        let mut found = vec![None; self.generics.len()];
+        infer(pattern, actual, self.generics, &mut found);
+        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
+        Some(captured.into_iter().find(|pack| pack.parameter == index))
+    }
+
+    /// The equation of that tuple, and the slot it is given to.
+    fn deciding_evidence(&self, index: usize) -> Option<(usize, &(Type, Type))> {
         let at = self.generics[index].at;
         let supplies = |slot: usize| {
             self.assigned
@@ -1385,15 +1394,35 @@ impl PartialGiven<'_> {
                 .filter(|entry| entry.slot == Some(slot))
                 .all(|entry| !never_supplies(&entry.value, self.patterns[slot], self.generics, at))
         };
-        let ((pattern, actual), _) = self
-            .evidence
-            .iter()
-            .zip(self.evidence_slots)
-            .find(|((pattern, _), slot)| mentions(pattern, &[at]) && supplies(**slot))?;
-        let mut found = vec![None; self.generics.len()];
-        infer(pattern, actual, self.generics, &mut found);
-        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
-        Some(captured.into_iter().find(|pack| pack.parameter == index))
+        let slots = self.evidence_slots.iter().copied();
+        slots
+            .zip(self.evidence)
+            .find(|(slot, (pattern, _))| mentions(pattern, &[at]) && supplies(*slot))
+    }
+
+    /// GEN-2, GEN-7, EXPR-5: the slots of a `pending` pack, and whether each
+    /// decides it, as a value does where no tuple does. One that decides it is
+    /// read on its own, and the others take a type from it.
+    fn pending_slots(&self, pending: &HashSet<Location>) -> Vec<(usize, bool)> {
+        let mut slots = Vec::new();
+        for (index, generic) in self.generics.iter().enumerate() {
+            if !is_pack(generic) || !pending.contains(&generic.at) {
+                continue;
+            }
+            let decides = self.deciding_evidence(index).map(|(slot, _)| slot);
+            slots.extend(
+                (0..self.slots.len())
+                    .filter(|&slot| mentions(self.patterns[slot], &[generic.at]))
+                    .map(|slot| {
+                        let own = match decides {
+                            Some(decides) => slot == decides,
+                            None => self.slots[slot].type_pack == Some(index),
+                        };
+                        (slot, own)
+                    }),
+            );
+        }
+        slots
     }
 }
 
@@ -1852,14 +1881,15 @@ impl Typer<'_> {
     /// GEN-2b, GEN-10, FN-8: gives each partial pack the types of the values
     /// that share it, where those are whole, and tells which packs are left
     /// with a type that nothing will give. The second answer is of those whose
-    /// width is still to come, which are then `late` and without an entry.
+    /// width is still to come, which are then `late` and without an entry, and
+    /// the third of [`PartialGiven::pending_slots`].
     pub(super) fn settle_partial_packs(
         &mut self,
         given: &PartialGiven<'_>,
         packs: &mut Vec<TypePackArgument>,
         late: &mut HashSet<Location>,
         pending: &mut HashSet<Location>,
-    ) -> (Vec<Location>, Vec<usize>) {
+    ) -> (Vec<Location>, Vec<usize>, Vec<(usize, bool)>) {
         let mut open = Vec::new();
         let mut undecided = Vec::new();
         for pack in packs.iter_mut() {
@@ -1904,7 +1934,7 @@ impl Typer<'_> {
         }
         packs.retain(|pack| !undecided.contains(&pack.parameter));
         open.extend(uncaptured_packs(given, (late, pending)));
-        (open, undecided)
+        (open, undecided, given.pending_slots(pending))
     }
 
     /// GEN-2b, EXPR-8, EXPR-9: fits a settled value to a type found only
