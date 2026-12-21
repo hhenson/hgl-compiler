@@ -1348,3 +1348,52 @@ fn a_named_choice_returns_both_routes() {
         "{ordinary}"
     );
 }
+
+// FN-16, FN-20: a guarded graph returning a parameter unchanged forwards its
+// designation through its `*_refs_` form, which checks the guard once.
+#[test]
+fn a_guarded_unchanged_return_forwards_its_designation() {
+    let cpp = capture_routes();
+    let guarded = whole_namespace_body(cpp, "namespace n_::guarded_hgl\n");
+    let refs = &guarded[guarded.find("struct impl_refs_").unwrap()..];
+    let refs = &refs[..refs.find("}  // namespace n_::guarded_hgl").unwrap()];
+    assert!(
+        refs.contains("return {p_hgl, ref_01_};") && refs.matches("\"gate.closed\"").count() == 1,
+        "{refs}"
+    );
+    let after = whole_namespace_body(cpp, "namespace n_::after_guarded_hgl\n");
+    let refs = &after[after.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::guarded_hgl_refs_(wiring_, probe_hgl, p_hgl, true, ref_01_);")
+            && refs.contains(".second;"),
+        "{refs}"
+    );
+}
+
+// CTRL-1, CTRL-5, CTRL-13, FN-16: every return of a `*_refs_` form gives
+// both routes, including an early return, a return of another graph's
+// choice, and a choice a reference-only reader takes.
+#[test]
+fn every_return_of_a_refs_form_forwards_both_routes() {
+    let cpp = capture_routes();
+    let early = whole_namespace_body(cpp, "namespace n_::choose_early_hgl\n");
+    let refs = &early[early.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("return {a_hgl, ref_01_};") && refs.contains("return {b_hgl, ref_02_};"),
+        "{refs}"
+    );
+    let again = whole_namespace_body(cpp, "namespace n_::choose_again_hgl\n");
+    let refs = &again[again.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::choose_hgl_refs_(wiring_, yes_hgl, a_hgl, b_hgl, ref_01_, ref_02_);")
+            && refs.contains(".first, routes_"),
+        "{refs}"
+    );
+    let presence = whole_namespace_body(cpp, "namespace n_::chosen_presence_hgl\n");
+    let refs = &presence[presence.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::choose_ticked_hgl_refs_(wiring_, yes_hgl, p_hgl, q_hgl, ref_01_")
+            && refs.contains("w_::pair_presence_hgl(wiring_, probe_hgl, ref_temp_"),
+        "{refs}"
+    );
+}

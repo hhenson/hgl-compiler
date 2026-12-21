@@ -299,10 +299,10 @@ hgraph: partial
 - A `capture` child takes such an input as `::hgraph::REF<S>`, keeping its
   designation, and also as `S` where the call projects it. A graph that projects
   a parameter and gives it to a reference input has a `*_refs_` form that takes
-  its designation separately. Such a graph returning that parameter unchanged
-  gives its caller the designation too, and a graph returning a wiring-time
-  choice of its parameters has a `*_refs_` form returning the chosen value and
-  designation as a pair (#2105).
+  its designation separately. A graph that may return a parameter, through any
+  return other than a selection over a connection, has a `*_refs_` form
+  returning the value and designation as a pair, which a caller holding the
+  designation calls (#2105).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
   node's start cycle unless a genuine initial designation, active input tick
   (including a sampled input on branch entry), or due timer woke the node; runs before

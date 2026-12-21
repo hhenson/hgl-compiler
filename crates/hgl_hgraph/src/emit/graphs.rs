@@ -108,7 +108,13 @@ impl Emitter<'_> {
         let mut text = format!("// {shown}\n{text}");
         // ERR-7, EXPR-7, FN-16: a parameter both projected and given to a
         // reference input has a second form taking its designation apart.
-        let routes = hgl_lower::references::graph_routes(program, self.instances, signature, body);
+        let routes = hgl_lower::references::graph_routes(
+            program,
+            self.instances,
+            signature,
+            body,
+            expectations.is_some(),
+        );
         let designated = routes.designated();
         if !designated.is_empty() {
             let Some(split) = self.guarded_definition(
@@ -958,9 +964,11 @@ impl<'a> Printer<'a> {
         let mut used_split = false;
         let mut forwarded_ref = None;
         let mut forwarded_val = None;
-        // CTRL-1, EXPR-7, FN-16: a caller needing the value route of a result
-        // the callee may forward takes its designation from the `*_refs_` form.
-        let forwards = demand == Demand::Projected && !routes.forwarded.is_empty();
+        // CTRL-1, EXPR-7, FN-16: a caller with a separate designation for a
+        // parameter the callee may return calls the `*_refs_` form, whatever
+        // its own demand, and takes the result's designation from it. A
+        // parameter given its designation alone forwards it through either.
+        let forwards = !routes.forwarded.is_empty();
         // EXPR-2: evaluate in written order, then call in parameter order.
         for (index, input) in call.evaluation_order() {
             let is_split = routes.split_params.contains(&input.parameter);
@@ -980,19 +988,10 @@ impl<'a> Printer<'a> {
                         port
                     }
                 });
-                if info.split {
-                    // EXPR-7, FN-16: the `*_refs_` form takes both routes, and
-                    // the result keeps the designation it returns unchanged.
-                    if forwarded_ref.is_some() {
-                        used_split = true;
-                        split_ref.clone_from(&forwarded_ref);
-                    }
-                    value
-                }
                 // EXPR-2, EXPR-7, FN-16: only the callee's own uses select its
                 // input. A caller requesting a reference can itself forward
                 // the value to a projection, at any depth of nested calls.
-                else if info.needs_ref
+                if info.needs_ref
                     && let Some(port) = &forwarded_ref
                 {
                     if has_value_dest {
@@ -1008,7 +1007,7 @@ impl<'a> Printer<'a> {
                 } else {
                     value
                 }
-            } else if is_split || forwards && is_forwarded {
+            } else if is_split || forwards && is_forwarded && argument != Demand::Reference {
                 // FN-16, TIME-10: give the node both its child follower's
                 // value and the original reference when available.
                 if let Some(port) = reference {
