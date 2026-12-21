@@ -11,7 +11,10 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// passive sibling inputs, branch entry sampling, branch restart, due and
 /// deferred timers, and designation prologues. A start-cycle initial
 /// designation with no payload also passes the designation prologue's and
-/// the failure-watched inputs' wake guards (hgl-compiler#2098).
+/// the failure-watched inputs' wake guards, ahead of a due alarm
+/// (hgl-compiler#2098). hgraph samples an ordinary-to-REF edge at start, so
+/// these cases also tick; `emit::ref_start` checks the guards on a view
+/// where the designation has not ticked.
 ///
 /// Note: a `designated` node's withdrawal `expect` check is not included here
 /// because `designation_prologue` (`references.rs`) still uses
@@ -210,6 +213,16 @@ fn watched_present(ref x: i64, r: i64) -> bool {
 fn watched_present_ordinary(s: i64, r: i64?) -> bool =>
     watched_present(never_publishes(s), r)
 
+fn watched_alarm(ref x: i64, r: i64, const delay: duration) -> i64 {
+    inject alarm
+    start { schedule(alarm, delay) }
+    when scheduled() && modified([]) && valid([]) { return 200 }
+    when valid([]) { if valid(x) { return 1 } }
+}
+
+fn watched_alarm_ordinary(s: i64, const delay: duration, r: i64?) -> i64 =>
+    watched_alarm(never_publishes(s), r, delay)
+
 operator read_ref<T>(value: T) -> i64
 impl fn read_ref(ref value: i64) -> i64 { when valid([]) { return 1 } }
 impl fn read_ref(ref value: bool) -> i64 { when valid([]) { return 2 } }
@@ -345,13 +358,15 @@ test designated_ordinary_handler_runs_at_start {
     assert eval designated_ordinary_handler(s: [0,_], y: [_,66], z: [_,1]) == [_,66]
 }
 
-# hgl-compiler#2098: after the start cycle, a wake of the followed input's
-# `REF` alone still leaves before `expect`.
+# hgl-compiler#2098: hgraph samples the ordinary-to-REF edge at start, so
+# the handler designates `y` and the reader sees 7 (FN-16, TIME-10); after
+# the start cycle, a wake of the followed input's `REF` alone still leaves
+# before `expect`.
 test designated_rebound_later_silent {
-    assert eval observed_designated_rebound(s: [0,_], sel: [1,2], a: [7,_], permit: [1,0]) == [_,_]
+    assert eval observed_designated_rebound(s: [0,_], sel: [1,2], a: [7,_], permit: [1,0]) == [7,_]
 }
 
-# hgl-compiler#2098: the failure-watched wake guard (ERR-15) keeps it too.
+# hgl-compiler#2098: the failure-watched wake guard (ERR-12) keeps it too.
 test watched_ordinary_raises_at_start {
     assert raises("review.closed") {
         eval watched_ordinary(s: [0], permit: [0], r: [_])
@@ -360,6 +375,12 @@ test watched_ordinary_raises_at_start {
 
 test watched_ordinary_handler_runs_at_start {
     assert eval watched_present_ordinary(s: [0,1], r: [_,_]) == [true,_]
+}
+
+# hgl-compiler#2098, TIME-11: the start cycle's designation is an input
+# wake, so a coincident due alarm does not take its handler.
+test watched_alarm_designation_wins_at_start {
+    assert eval watched_alarm_ordinary(s: [0,_], delay: 0s, r: [_,_]) == [1,_]
 }
 
 test operator_candidates_register_distinct_state {
@@ -382,7 +403,7 @@ fn active_ref_startup_callback_is_filtered_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 31 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
