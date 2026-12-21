@@ -77,9 +77,10 @@ fn last_line(stderr: &str) -> Option<&str> {
 
 /// LIB-10, LIB-12: give git ordinary paths for cache and temporary directories.
 fn text(path: &Path) -> Result<Cow<'_, str>, String> {
-    path.to_str()
-        .map(crate::plain_path)
-        .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    let path = path
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
+    crate::plain_path(path)
 }
 
 /// Makes a new bare repository at `git_dir`, whose object ids are as long

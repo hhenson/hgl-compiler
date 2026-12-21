@@ -790,6 +790,95 @@ fn a_directory_address_is_not_taken_for_a_remote() {
     assert_eq!(locked_commit(&world.lock(), "pricing"), wanted);
 }
 
+/// LIB-7, LIB-10, LIB-12: list the tags and fetch from a drive, even when the
+/// root looks like a URL. Only the arguments passed to git may change.
+#[cfg(windows)]
+#[test]
+fn add_keeps_a_verbatim_address_with_a_doubled_drive_separator() {
+    let world = World::new();
+    let (repo, commit) = world.repository("pricing", &library("pricing"));
+    world.git(&repo, &["tag", "2026.12.1"]);
+    world.manifest("source = ['src']\n");
+    let canonical = repo.canonicalize().unwrap();
+    let disk = canonical.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let address = format!(r"\\?\{}", disk.replace('\\', "/").replacen(":/", "://", 1));
+    assert!(address.contains("://"), "expected a drive path: {address}");
+
+    assert_status(&world.run("add", &["--git", &address]), 0);
+    let project = hgl_manifest::Manifest::read_project(&world.project().join("hgl.toml"))
+        .unwrap()
+        .manifest;
+    assert_eq!(
+        project.dependencies["pricing"].address("pricing"),
+        Some(address.as_str())
+    );
+    let lock = world.lock();
+    assert_eq!(locked_commit(&lock, "pricing"), commit);
+    assert!(matches!(&lock.libraries[0].source, Source::Release { git, .. } if git == &address));
+}
+
+/// LIB-7, LIB-10, LIB-12: an incomplete UNC must never select a repository
+/// on the project's drive or publish its commit under the UNC address.
+#[cfg(windows)]
+#[test]
+fn add_refuses_a_shareless_unc_even_with_a_local_repository() {
+    let world = World::new();
+    let (decoy, commit) = world.repository("decoy", &library("rates"));
+    world.git(&decoy, &["tag", "2026.12.1"]);
+    let original = "source = ['src']\n";
+    world.manifest(original);
+
+    // Redirect the mistaken drive-root path to a fixture without writing at the drive root.
+    let project = world.project().canonicalize().unwrap();
+    let ordinary = project.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let local = Path::new(ordinary).join(r"\\rates");
+    let local = local.to_str().unwrap();
+    world.git(
+        &world.project(),
+        &[
+            "config",
+            "--file",
+            world.git_config().to_str().unwrap(),
+            &format!("url.{}.insteadOf", decoy.display()),
+            local,
+        ],
+    );
+    let tags = world.git(&world.project(), &["ls-remote", "--tags", "--", local]);
+    assert!(tags.contains(&commit), "{tags}");
+
+    let output = world.run("add", &["--git", r"\\?\UNC\rates"]);
+    assert_status(&output, 1);
+    assert!(stderr(&output).contains("a server and a share"));
+    assert_eq!(world.manifest_text(), original);
+    assert!(world.lock_text().is_none());
+    assert!(world.trees("rates").is_empty());
+}
+
+/// LIB-10, LIB-12: git init and checkout use a canonical cache directory
+/// containing spaces. Verify the installed file and the commit in the lock.
+#[cfg(windows)]
+#[test]
+fn fetch_checks_out_into_a_verbatim_cache_with_spaces() {
+    let world = World::new();
+    let (repo, commit) = world.repository("pricing", &library("pricing"));
+    world.git(&repo, &["tag", "2026.12.1"]);
+    world.manifest("[dependencies]\npricing = { git = '../pricing', release = '2026.12.1' }\n");
+    let cache = world.path("library cache");
+    fs::create_dir(&cache).unwrap();
+    let cache = cache.canonicalize().unwrap();
+    assert!(cache.to_str().unwrap().starts_with(r"\\?\"));
+
+    let output = world
+        .fetch_command(&[])
+        .env(hgl_fetch::CACHE, &cache)
+        .output()
+        .unwrap();
+    assert_status(&output, 0);
+    assert_eq!(locked_commit(&world.lock(), "pricing"), commit);
+    let file = cache.join("pricing").join(commit).join("README.md");
+    assert_eq!(fs::read_to_string(file).unwrap(), "A library.\n");
+}
+
 /// Round 1 finding 5 and round 2 finding 1 (LIB-10): a fetch of a project
 /// waits for another fetch of it, whatever cache each uses, and reads the
 /// manifests only once it has the project. The test holds the project's

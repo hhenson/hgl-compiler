@@ -442,45 +442,69 @@ impl Options {
 
 /// LIB-7, LIB-10, LIB-12: resolve a directory for git without changing the
 /// address recorded in the manifest and lock.
-fn locate(directory: &Path, address: &str) -> String {
-    // Strip a verbatim drive even if repeated slashes look like a URL.
-    let address = plain_path(address);
+fn locate(directory: &Path, address: &str) -> Result<String, Failure> {
+    let address = plain_path(address).map_err(Failure::Refused)?;
     if is_remote(&address) {
-        return address.into_owned();
+        return Ok(address.into_owned());
     }
     // On a verbatim base, Path::join folds `..` even across junctions and
     // drops `.` and trailing separators.
     let directory = directory.to_string_lossy();
-    let directory = plain_path(&directory);
-    Path::new(directory.as_ref())
+    let directory = plain_path(&directory).map_err(Failure::Refused)?;
+    Ok(Path::new(directory.as_ref())
         .join(address.as_ref())
         .display()
-        .to_string()
+        .to_string())
 }
 
 /// Git for Windows rejects verbatim paths (#2039). Change only the disk
 /// or UNC prefix so git sees the exact spelling of the remaining path.
 /// `Cow` borrows the original text unless we need to build a new prefix or root.
-fn plain_path(path: &str) -> Cow<'_, str> {
-    if cfg!(windows)
-        && let Some(rest) = path.strip_prefix(r"\\?\")
-    {
-        if let Some(unc) = rest.strip_prefix(r"UNC\") {
-            return Cow::Owned(format!(r"\\{unc}"));
+fn plain_path(path: &str) -> Result<Cow<'_, str>, String> {
+    if !cfg!(windows) {
+        return Ok(Cow::Borrowed(path));
+    }
+    let verbatim = path.strip_prefix(r"\\?\");
+    let unc = match verbatim {
+        Some("UNC") => Some(""),
+        Some(rest) => rest.strip_prefix(r"UNC\"),
+        None => path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")),
+    };
+    if let Some(unc) = unc {
+        // LIB-7: without both names, join can attach the project drive to
+        // the server name and select an unrelated local repository.
+        let mut names = unc.split(['\\', '/']);
+        let server = names.next().unwrap_or_default();
+        let share = names.next().unwrap_or_default();
+        if server.is_empty() || share.is_empty() {
+            return Err(format!("{path}: a UNC path needs a server and a share"));
         }
-        // Rust can classify `\\?\C:/...` as a generic verbatim prefix.
-        // A bare verbatim drive is rooted, whereas ordinary `C:` is relative.
-        match rest.as_bytes() {
-            [drive, b':'] if drive.is_ascii_alphabetic() => {
-                return Cow::Owned(format!(r"{rest}\"));
-            }
-            [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => {
-                return Cow::Borrowed(rest);
-            }
-            _ => {}
+        if verbatim.is_some() {
+            return Ok(Cow::Owned(format!(r"\\{unc}")));
         }
     }
-    Cow::Borrowed(path)
+    let disk = verbatim.unwrap_or(path);
+    if let [drive, b':', ..] = disk.as_bytes()
+        && drive.is_ascii_alphabetic()
+    {
+        // The first two bytes are ASCII, so this split is on a character boundary.
+        let (root, suffix) = disk.split_at(2);
+        if suffix.starts_with("//") {
+            // Git treats D:// as a transport. Collapse only slashes at the drive root.
+            return Ok(Cow::Owned(format!(
+                "{root}/{}",
+                suffix.trim_start_matches('/')
+            )));
+        }
+        if suffix.is_empty() && verbatim.is_some() {
+            // A bare verbatim drive is rooted, whereas ordinary `C:` is relative.
+            return Ok(Cow::Owned(format!(r"{root}\")));
+        }
+        if suffix.starts_with(['/', '\\']) {
+            return Ok(Cow::Borrowed(disk));
+        }
+    }
+    Ok(Cow::Borrowed(path))
 }
 
 /// What one fetch keeps while [`resolve`] asks for each library's tree.
@@ -518,7 +542,7 @@ impl Fetcher<'_> {
         let (directory, commit, line) = match requirement {
             Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
             Requirement::Rev { git, rev } => {
-                let from = locate(&self.directory, git);
+                let from = locate(&self.directory, git)?;
                 let state = self.obtain(name, &from, Want::Commit(rev), rev)?;
                 let line = format!("{name} rev {}  {state}", short(rev));
                 (self.options.cache.tree(name, rev), Some(rev.clone()), line)
@@ -566,7 +590,7 @@ impl Fetcher<'_> {
         let from = locate(
             &self.directory,
             self.options.source_address(name, requirement, address),
-        );
+        )?;
         // A lock in step fixes the commit; a missing tree is fetched at it.
         // It may be a later release than the manifest's minimum (LIB-3),
         // and the line names the release the lock holds.
@@ -747,17 +771,17 @@ mod tests {
             "/work/project"
         });
         assert_eq!(
-            locate(dir, "https://github.com/hhenson/hgl_std"),
+            locate(dir, "https://github.com/hhenson/hgl_std").unwrap(),
             "https://github.com/hhenson/hgl_std"
         );
         assert_eq!(
-            locate(dir, "git@example.com:team/pricing"),
+            locate(dir, "git@example.com:team/pricing").unwrap(),
             "git@example.com:team/pricing"
         );
         // Compare strings, not `Path`: `Path` equality ignores `.` and trailing `/`.
         for address in ["./pricing", "rates/", "junction/../rates/", r"rates\.\"] {
             assert_eq!(
-                locate(dir, address),
+                locate(dir, address).unwrap(),
                 dir.join(address).display().to_string(),
                 "{address}"
             );
@@ -780,13 +804,34 @@ mod tests {
             ),
             (r"\\?\Volume{abc}\rates", r"\\?\Volume{abc}\rates"),
             (r"\\?\C:rates", r"\\?\C:rates"),
+            ("C://libs//rates/", "C:/libs//rates/"),
+            (r"\\?\C:///libs//rates/", "C:/libs//rates/"),
             ("C:", "C:"),
             ("C:rates", "C:rates"),
             (r"C:\libs\..\rates\", r"C:\libs\..\rates\"),
             (r"\\server\share\rates", r"\\server\share\rates"),
         ] {
             let expected = if cfg!(windows) { windows } else { path };
-            assert_eq!(plain_path(path), expected, "{path}");
+            assert_eq!(plain_path(path).unwrap(), expected, "{path}");
+        }
+    }
+
+    /// LIB-7: a missing server or share must never resolve on the project drive.
+    #[test]
+    fn incomplete_unc_addresses_are_refused_only_on_windows() {
+        for path in [
+            r"\\?\UNC",
+            r"\\?\UNC\",
+            r"\\?\UNC\rates",
+            r"\\?\UNC\rates\",
+            r"\\?\UNC\\rates",
+            r"\\rates",
+        ] {
+            assert_eq!(
+                locate(Path::new(r"C:\work"), path).is_err(),
+                cfg!(windows),
+                "{path}"
+            );
         }
     }
 
@@ -809,26 +854,32 @@ mod tests {
                 r".\rates\",
             ] {
                 assert_eq!(
-                    locate(Path::new(directory), address),
+                    locate(Path::new(directory), address).unwrap(),
                     Path::new(ordinary).join(address).to_str().unwrap(),
                     "{directory} and {address}"
                 );
             }
         }
         let project = Path::new(r"\\?\C:\work\project");
-        assert_eq!(locate(project, r"\\?\D:"), r"D:\");
-        assert_eq!(locate(project, r"\\?\D://libs//rates/"), "D://libs//rates/");
+        assert_eq!(locate(project, r"\\?\D:").unwrap(), r"D:\");
         assert_eq!(
-            locate(project, r"\\?\UNC\host\share\.\rates/"),
+            locate(project, r"\\?\D://libs//rates/").unwrap(),
+            "D:/libs//rates/"
+        );
+        assert_eq!(
+            locate(project, r"\\?\UNC\host\share\.\rates/").unwrap(),
             r"\\host\share\.\rates/"
         );
-        assert_eq!(locate(project, r"\\?\D:/libs/./rates/"), "D:/libs/./rates/");
         assert_eq!(
-            locate(project, r"\\?\C:\libs\.\rates\"),
+            locate(project, r"\\?\D:/libs/./rates/").unwrap(),
+            "D:/libs/./rates/"
+        );
+        assert_eq!(
+            locate(project, r"\\?\C:\libs\.\rates\").unwrap(),
             r"C:\libs\.\rates\"
         );
         assert_eq!(
-            locate(project, "git@example.com:team/pricing"),
+            locate(project, "git@example.com:team/pricing").unwrap(),
             "git@example.com:team/pricing"
         );
     }
@@ -839,7 +890,7 @@ mod tests {
     fn locate_preserves_backslashes_on_other_platforms() {
         let project = Path::new(r"/work/\\?\C:\project");
         assert_eq!(
-            locate(project, r"\\?\D:/libs/../rates/"),
+            locate(project, r"\\?\D:/libs/../rates/").unwrap(),
             r"/work/\\?\C:\project/\\?\D:/libs/../rates/"
         );
     }
