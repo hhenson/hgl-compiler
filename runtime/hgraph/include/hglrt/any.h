@@ -198,7 +198,15 @@ struct is_trait_compound<std::expected<V, E>> : std::true_type {};
 
 template <class T>
 struct trait_base<eq_tag, T> {
-    static constexpr bool value = is_trait_compound<T>::value || std::equality_comparable<T>;
+    static constexpr bool value = [] {
+        // TYPE-8: checking a compound's defaulted equality can instantiate
+        // an invalid comparison before the graph reaches its children.
+        if constexpr (is_trait_compound<T>::value) {
+            return true;
+        } else {
+            return std::equality_comparable<T>;
+        }
+    }();
 };
 
 template <class T>
