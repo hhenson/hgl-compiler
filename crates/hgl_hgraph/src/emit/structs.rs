@@ -897,7 +897,7 @@ impl Emitter<'_> {
         save_parent: bool,
     ) -> Option<String> {
         let form = form(self, parent)?;
-        let port = printer.supply(self, scope, of);
+        let port = printer.projection_parent(self, scope, of);
         let ns = runtime::NAMESPACE;
         Some(match form {
             Form::Atomic(_) => {

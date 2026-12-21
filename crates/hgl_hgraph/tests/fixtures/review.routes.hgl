@@ -1,0 +1,486 @@
+module review.routes
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn read_ord(probe: i64, x: i64) -> bool {
+    when modified(probe) && valid([]) { return valid(x) }
+}
+
+fn presence_pair(probe: i64, ref p: Pair) -> bool {
+    when modified(probe) { return valid(p) }
+}
+
+fn record_pair_presence(probe: i64, ref p: Pair) {
+    inject global_state
+    when modified(probe) { put(global_state, "seen_pair", valid(p)) }
+}
+
+fn first_pair(a: Pair, b: Pair) -> Pair => a
+
+fn tap_pair(probe: i64, p: Pair) -> Pair {
+    record_pair_presence(probe, p)
+    return p
+}
+
+fn wrap_tap_pair(probe: i64, p: Pair) -> Pair => first_pair(p, tap_pair(probe, p))
+
+fn choose_pair(const flag: bool, a: Pair, b: Pair) -> Pair => if flag { a } else { b }
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+const fn ref_and_proj(a: bool, b: bool) -> i64 => (if a { 2 } else { 0 }) + (if b { 1 } else { 0 })
+
+fn tap_or_return(probe: i64, p: Pair, flag: bool, q: Pair) -> Pair {
+    record_pair_presence(probe, p)
+    return first_pair(p, if flag { return q } else { q })
+}
+
+fn project_return(open: bool, p: Pair, flag: bool, q: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, tap_or_return(probe, p, flag, q).left) }
+}
+
+test sibling_argument_can_return {
+    assert eval project_return(open: [false,true,_,_], p: [_,_,_,_], flag: [true,_,_,_],
+        q: [Pair(left: 1, right: 2),_,_,_], probe: [1,2,3,4]) == [_,true,true,true]
+}
+
+fn project_nested(open: bool, p: Pair, probe: i64) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, tap_pair(probe, p)).left) }
+}
+
+test nested_calls_keep_value {
+    assert eval project_nested(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        probe: [1,2,3,4]) == [_,false,true,true]
+}
+
+fn project_choice(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open {
+        let z = if flag {
+            let y = choose_pair(flag, p, q)
+            record_pair_presence(probe, y)
+            y
+        } else { q }
+        read_ord(probe, z.left)
+    }
+}
+
+test enclosing_projection_reaches_local {
+    assert eval project_choice(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        q: [Pair(left: 3, right: 4),_,_,_], probe: [1,2,3,4], flag: true) == [_,false,true,true]
+}
+
+fn two_outputs(open: bool, sel: i64, raw: Pair, probe: i64, const use_p: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    var t = probe
+    let score = if open {
+        let y = choose_pair(use_p, p, raw)
+        t = probe + 1
+        ref_and_proj(presence_pair(probe, y), read_ord(probe, p.left))
+    }
+    return score + (t - t)
+}
+
+test output_reads_reference {
+    assert eval two_outputs(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], use_p: true) == [_,0,3,0,0,3]
+}
+
+fn project_tapped_choice(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open {
+        let z = if flag {
+            tap_pair(probe, choose_pair(flag, p, q))
+        } else { q }
+        read_ord(probe, z.left)
+    }
+}
+
+fn project_direct(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> bool {
+    if open { read_ord(probe, wrap_tap_pair(probe, tap_pair(probe, choose_pair(flag, p, q))).left) }
+}
+
+test enclosing_projection_reaches_temporary {
+    assert eval project_tapped_choice(open: [false,true,_,_], p: [_,_,Pair(left: 1, right: 2),_],
+        q: [Pair(left: 3, right: 4),_,_,_], probe: [1,2,3,4], flag: true) == [_,false,true,true]
+    assert eval project_direct(open: [false,true,_,_], p: [Pair(left: 3, right: 4),_,_,_],
+        q: [_,_,Pair(left: 1, right: 2),_], probe: [1,2,3,4], flag: false) == [_,false,true,true]
+}
+
+fn read_tapped_choice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        let z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+}
+
+fn tap_only(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> bool {
+    let p = pick_pair(sel, raw)
+    if open {
+        let _unused = tap_pair(probe, choose_pair(flag, p, raw))
+        read_ord(probe, p.left)
+    }
+}
+
+test reference_only_temporary_keeps_designation {
+    assert eval read_tapped_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+}
+
+# EXPR-3, CTRL-14, TIME-10, END-10. A later assignment cannot change
+# the designation observed through an earlier binding of the same variable.
+fn read_before_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        z = p
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn project_before_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        let left = read_ord(probe, z.left)
+        z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(presence_pair(probe, z), left)
+    }
+}
+
+fn rebind_twice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        z = choose_pair(flag, z, raw)
+        let seen = presence_pair(probe, z)
+        z = tap_pair(probe, choose_pair(flag, p, raw))
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn maybe_rebind(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool, const replace: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = choose_pair(flag, p, raw)
+        if replace { z = choose_pair(flag, raw, p) }
+        let seen = presence_pair(probe, z)
+        z = p
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+test reads_follow_each_binding {
+    assert eval read_before_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval project_before_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval rebind_twice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: false) == [_,0,3,0,0,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true, replace: true) == [_,2,3,2,2,3]
+    assert eval maybe_rebind(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false, replace: true) == [_,0,3,0,0,3]
+}
+
+# CTRL-14/15, EXPR-3/6/7/16/17, TYPE-9. The projected binding can
+# survive a skipped expression or come from the final condition.
+fn while_exit(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = q
+        var more = flag
+        while ({
+            z = p
+            more
+        }) {
+            z = q
+            more = false
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn empty_comprehension(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _xs = [for i in 0..<0: {
+            z = q
+            i
+        }]
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn carried_comprehension(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = q
+        var next = q
+        let _xs = [for i in 0..<2: {
+            z = next
+            next = p
+            i
+        }]
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn skipped_rhs(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _ok = flag && {
+            z = q
+            true
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn skipped_or(open: bool, p: Pair, q: Pair, probe: i64, const flag: bool) -> i64 {
+    if open {
+        let seen = presence_pair(probe, p)
+        var z = p
+        let _ok = flag || {
+            z = q
+            false
+        }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+test projection_after_control_flow {
+    assert eval while_exit(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval empty_comprehension(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval carried_comprehension(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval skipped_rhs(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: false) == [_,3,3,3]
+    assert eval skipped_rhs(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,2,2,2]
+    assert eval skipped_or(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,3,3,3]
+    assert eval while_exit(open: [false,true,_,_], p: [Pair(left: 1, right: 2),_,_,_],
+        q: [_,_,_,_], probe: [1,2,3,4], flag: true) == [_,3,3,3]
+}
+
+# CTRL-6/15, UNIT-12, TIME-10, END-10. Only continuing paths reach the read.
+fn single_pass(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<1 { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn several_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<2 { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn switch_write(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        switch flag { case true: z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn hoisted_choice(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        switch flag {
+            case true: var z = choose_pair(flag, p, raw)
+            default: return 0
+        }
+        return ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+    return 0
+}
+
+test reads_after_continuing_paths {
+    assert eval single_pass(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval several_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval switch_write(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval hoisted_choice(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
+}
+
+# EXPR-3/6/16/17, CTRL-5/6/14/15, UNIT-12, TIME-10, END-10.
+# Only the final copy reaches the projection. Earlier reads see the
+# selection's original designation, including when it is unwritten.
+fn local_extent(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        let n = 1
+        for i in 0..<n { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn outer_extent(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    let one = 1
+    let n = one
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        for i in 0..<n { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn last_copy(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        var last = raw
+        for i in 0..<2 {
+            last = z
+            z = p
+        }
+        ref_and_proj(seen, read_ord(probe, last.left))
+    }
+}
+
+fn condition_writes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        if (flag || {
+            z = p
+            false
+        }) { z = p }
+        ref_and_proj(seen, read_ord(probe, z.left))
+    }
+}
+
+fn return_or_fail(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = tap_pair(probe, choose_pair(flag, p, raw))
+        let seen = presence_pair(probe, z)
+        z = p
+        if !flag {
+            switch flag { case false: return 0 }
+        }
+        return ref_and_proj(seen, read_ord(probe, z.left))
+    }
+    return 0
+}
+
+fn hoisted_alias(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        switch flag {
+            case true: let z = p
+            default: return 0
+        }
+        return ref_and_proj(presence_pair(probe, z), read_ord(probe, p.left))
+    }
+    return 0
+}
+
+test only_reaching_copies_supply_the_projection {
+    assert eval local_extent(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval outer_extent(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval last_copy(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval condition_writes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval return_or_fail(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
+    assert eval hoisted_alias(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [0,0,3,0,0,3]
+    assert eval condition_writes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+}
+
+# EXPR-9, CTRL-15/17, TIME-10, END-10. With flag true, the two
+# members or keys coincide. Only one pass runs, so last designates p.
+fn set_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for i in ({flag, true}) {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+fn dict_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for k, v in ({flag: 1, true: 2}) {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+fn list_passes(open: bool, sel: i64, raw: Pair, probe: i64, const flag: bool) -> i64 {
+    let p = pick_pair(sel, raw)
+    if open {
+        var z = p
+        var last = raw
+        for i in [flag, true] {
+            last = z
+            z = raw
+        }
+        ref_and_proj(presence_pair(probe, last), read_ord(probe, p.left))
+    }
+}
+
+test collection_passes_follow_membership {
+    assert eval set_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval set_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+    assert eval dict_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,0,3,0,0,3]
+    assert eval dict_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+    assert eval list_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: true) == [_,2,3,2,2,3]
+    assert eval list_passes(open: [false,true,_,_,_,_], sel: [0,0,1,2,0,1],
+        raw: [Pair(left: 1, right: 2),_,_,_,_,_], probe: [1,2,3,4,5,6], flag: false) == [_,2,3,2,2,3]
+}

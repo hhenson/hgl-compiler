@@ -24,6 +24,8 @@ pub struct Each {
     pub names: Vec<LocalId>,
     /// The pass body shares the enclosing graph's locals (CTRL-7).
     pub pass: Vec<Step>,
+    /// CTRL-15: outer bindings the next pass can read after a write.
+    pub(crate) rebound: Vec<LocalId>,
     /// EXPR-17: only a comprehension collects the pass results.
     pub entry: Option<Entry>,
 }
@@ -79,6 +81,7 @@ pub(crate) fn lower(
         over,
         names: names.to_vec(),
         entry: None,
+        rebound: crate::graphs::assigned_outside(body, None),
         pass: body.iter().cloned().map(Step::Hir).collect(),
     }))
 }

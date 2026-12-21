@@ -624,11 +624,11 @@ impl<'a> Typer<'a> {
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !open(expected));
         let from_other = |first: &Outcome, second: &SourceUse| match first {
-            Outcome::Value(ty) if !open(ty) => Some(if branch_is_null(second) {
-                nullable(ty.clone())
-            } else {
-                ty.clone()
-            }),
+            // TYPE-14: a null beside an `any` is an `any?`'s.
+            Outcome::Value(ty) if *ty != Type::Unknown && branch_is_null(second) => {
+                Some(nullable(ty.clone()))
+            }
+            Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
             _ => None,
         };
         let by_place = |branch: &SourceUse| branch_takes_its_type(branch);
@@ -811,6 +811,17 @@ impl<'a> Typer<'a> {
     /// widened (EXPR-5). Two types are reported at the second branch.
     pub(super) fn one_type(&mut self, then: &mut Expr, other: &mut Expr) -> Type {
         let (first, second) = (then.ty.clone(), other.ty.clone());
+        // TYPE-14: `any?` is the wider of `any` and `any?`, though what
+        // else an `any` is beside is open (TYPE-8).
+        let any = Type::Scalar(Scalar::Any);
+        if first == any && second == nullable(any.clone()) {
+            widen_tail(then, &second);
+            return second;
+        }
+        if second == any && first == nullable(any) {
+            widen_tail(other, &first);
+            return first;
+        }
         if open(&first) || open(&second) {
             return Type::Unknown;
         }
