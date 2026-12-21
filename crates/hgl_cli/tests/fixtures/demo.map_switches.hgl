@@ -206,6 +206,79 @@ test node_projection {
         [{"a": 1}, {"a": 2}, _, {"a": 3}]
 }
 
+# MAP-2, EXPR-7, FN-16: follow both positions from the selected entry.
+# The intermediate tuple changes endpoint even when its values are equal.
+fn choose_nested_pairs(flag: bool, ref a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    ref b: dict<str, tuple<tuple<i64, i64>, i64>>) -> ref dict<str, tuple<tuple<i64, i64>, i64>> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn deep(items: tuple<tuple<i64, i64>, i64>) -> i64 => designations(items[0][1])
+
+fn deep_elem(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> ref i64 {
+    when modified(tick) { return items[0][1] }
+}
+
+fn deep_via_node(items: tuple<tuple<i64, i64>, i64>, tick: i64) -> i64 =>
+    designations(deep_elem(items, tick))
+
+fn deep_mixed(items: tuple<tuple<i64, i64>, i64>) -> i64 =>
+    100 * deep(items) + read_entry(items[0][1])
+
+fn by_deep_tuple(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map(deep, choose_nested_pairs(flag, a, b))
+
+fn by_deep_node(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>, tick: i64) -> dict<str, i64> =>
+    map(deep_via_node, choose_nested_pairs(flag, a, b), tick)
+
+fn by_deep_mixed(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
+    b: dict<str, tuple<tuple<i64, i64>, i64>>) -> dict<str, i64> =>
+    map(deep_mixed, choose_nested_pairs(flag, a, b))
+
+# TIME-10, END-10: reselection with a write changes just the value.
+test nested_tuple_projection {
+    assert eval by_deep_tuple(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+    assert eval by_deep_tuple(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((10, 20), 0)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test nested_node_projection {
+    assert eval by_deep_node(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}], tick: [0, 1, 2, 3]) ==
+        [{"a": 1}, {"a": 2}, _, {"a": 3}]
+}
+
+test nested_mixed_projection {
+    assert eval by_deep_mixed(flag: [false, true, true, false], a: [{"a": ((10, 20), 0)}],
+        b: [{"a": ((11, 22), 1)}, _, {"a": ((10, 21), 0)}]) ==
+        [{"a": 120}, {"a": 222}, {"a": 221}, {"a": 320}]
+}
+
+# EXPR-7, FN-16, END-10: the same path through a direct ref result.
+fn choose_tuple(flag: bool, ref a: tuple<tuple<i64, i64>, i64>,
+    ref b: tuple<tuple<i64, i64>, i64>) -> ref tuple<tuple<i64, i64>, i64> {
+    when modified(flag) {
+        if flag { return b }
+        return a
+    }
+}
+
+fn direct(flag: bool, a: tuple<tuple<i64, i64>, i64>, b: tuple<tuple<i64, i64>, i64>) -> i64 =>
+    deep(choose_tuple(flag, a, b))
+
+test direct_nested_projection {
+    assert eval direct(flag: [false, true, true, false], a: [((10, 20), 0)],
+        b: [((11, 22), 1), _, ((10, 21), 0)]) == [1, 2, _, 3]
+}
+
 # MAP-8, TIME-10, END-10: a missing input has no designation. An explicit
 # key keeps the child's state through the interval without an entry.
 fn fixed_refs(items: dict<i64, i64>) -> dict<i64, i64> =>
