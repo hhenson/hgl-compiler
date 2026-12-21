@@ -250,6 +250,7 @@ add_library(hglrt SHARED
     src/testing.cpp
     src/text.cpp
     src/value_text.cpp
+    src/windows.cpp
 )
 add_library(hglrt::hglrt ALIAS hglrt)
 target_include_directories(hglrt PUBLIC

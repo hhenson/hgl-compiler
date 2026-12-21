@@ -617,6 +617,9 @@ hgraph: partial
   deltas and removed values in supported contexts.
 - Uses the same reads for a window child of a dictionary, struct, tuple or
   list. The parent's delta only includes a child arrival when one is present (#1325).
+- Invalidating a struct, tuple or fixed list clears its windows before
+  subscribers observe the withdrawal. No old sample can expire or return
+  on republication (END-4, TYPE-11, #2140).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
 - Left: Reports a handler selecting on its own window result, a native

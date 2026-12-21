@@ -346,6 +346,8 @@ hgraph: partial
   A dictionary entry, struct field, tuple position or fixed or growing list
   position can hold a window endpoint. Parent deltas carry the arrival,
   and the child exposes its own validity, held samples, delta and removed value (#1325).
+  Windows start afresh after the enclosing output is invalidated or a
+  list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).
