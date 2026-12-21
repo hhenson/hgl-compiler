@@ -1216,6 +1216,34 @@ pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
             }
             changed
         }
+        // GEN-10d, GEN-2b: a struct whose type pack was read in part takes
+        // the width that decides the pack too.
+        (
+            current @ Type::Named { .. },
+            Type::Named {
+                name,
+                module,
+                declaration,
+                arguments,
+                kind,
+            },
+        ) if matches!(&*current, Type::Named { module: known, declaration: own, arguments: given, .. }
+                if (*known, *own) == (module, declaration) && given.len() != arguments.len())
+            && !whole(current) =>
+        {
+            let inferred = Type::Named {
+                name,
+                module,
+                declaration,
+                arguments,
+                kind,
+            };
+            let decided = whole(&inferred);
+            if decided {
+                *current = inferred;
+            }
+            decided
+        }
         (
             Type::Named {
                 module,

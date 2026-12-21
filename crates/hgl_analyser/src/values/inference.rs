@@ -18,7 +18,8 @@ use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
-    OpenPacks, PartialGiven, Reflections, SharedPack, open_callback_inputs, open_pack, reopen,
+    PartialGiven, Reflections, SharedPack, decides_partial_packs, open_callback_inputs, open_pack,
+    reopen, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
@@ -140,6 +141,65 @@ impl<'a> Typer<'a> {
             self.take_back(mark, false);
             None
         }
+    }
+
+    /// ERR-2, FN-17: what is known where a retained argument is written, for
+    /// its replay in the instance (GEN-7).
+    fn argument_facts(&self) -> Vec<hir::ArgumentFact> {
+        self.flow
+            .present
+            .iter()
+            .filter_map(|fact| match fact {
+                Fact::Present(local) => {
+                    Some(hir::ArgumentFact::Present(self.flow.locals[*local].at))
+                }
+                Fact::Valid(local) => Some(hir::ArgumentFact::Valid(self.flow.locals[*local].at)),
+                Fact::Success(local) => {
+                    Some(hir::ArgumentFact::Success(self.flow.locals[*local].at))
+                }
+                Fact::Failure(local) => {
+                    Some(hir::ArgumentFact::Failure(self.flow.locals[*local].at))
+                }
+                // Child reads consume these only in hooks
+                // (TIME-1); replay is graph composition.
+                Fact::AllValid(_)
+                | Fact::ChildValid(_)
+                | Fact::DeferredChildGuard { .. }
+                | Fact::DeferredPackGuard { .. } => None,
+            })
+            .collect()
+    }
+
+    /// GEN-2b (item 4), GEN-17: a partial tuple before a callback decided
+    /// nothing, so the callback has its own turn at each pack that tuple
+    /// left open. True where it decides them, which `found` then holds.
+    fn callback_decides_packs(
+        &mut self,
+        node: &SourceUse,
+        pattern: &Type,
+        (generics, found): (&[GenericParameter], &mut Vec<Option<Argument>>),
+        pending: &std::collections::HashSet<Location>,
+        widenable_by_later: &[bool],
+    ) -> bool {
+        let Some(mut trial) = without_partial_packs(pattern, generics, found, pending) else {
+            return false;
+        };
+        if !self.may_reread() {
+            return false;
+        }
+        self.infer_function_argument(
+            node,
+            pattern,
+            generics,
+            &mut trial,
+            false,
+            widenable_by_later,
+        );
+        let decided = decides_partial_packs(found, &trial);
+        if decided {
+            *found = trial;
+        }
+        decided
     }
 
     /// FN-17 and GEN-2: a later argument may supply an unwritten input.
@@ -1473,6 +1533,10 @@ impl<'a> Typer<'a> {
                 .map(|(generic, _)| generic.at)
                 .collect();
             if let Type::Function(_) = pattern {
+                let places = (*generics, &mut found);
+                if self.callback_decides_packs(node, pattern, places, &pending, &by_argument) {
+                    continue;
+                }
                 if !mentions(pattern, &unfound) {
                     continue;
                 }
@@ -1599,7 +1663,7 @@ impl<'a> Typer<'a> {
                 {
                     return;
                 }
-                pending.extend(this.pending_packs(value, pattern, generics));
+                pending.extend(this.pending_packs((node, value), pattern, generics));
                 let before: Vec<bool> = found.iter().map(Option::is_some).collect();
                 infer(pattern, actual, generics, found);
                 for (index, was) in before.into_iter().enumerate() {
@@ -1919,14 +1983,19 @@ impl<'a> Typer<'a> {
         for (mut pack, bound_reported) in shared_packs {
             // GEN-2, GEN-17 and GEN-10: the first source of the pack in
             // declared order binds it whole, and the others are held to it.
-            if !bound_reported {
+            // GEN-2b, GEN-10: the width of a tuple that is not whole stands
+            // until the instance settles what decides the pack.
+            let provisional =
+                pending.contains(&generics[pack.parameter].at) && !pack.types.iter().all(whole);
+            if !bound_reported && !provisional {
                 self.check_tuple_pack(
                     Location::new(self.env.file, name.span),
                     &generics[pack.parameter],
                     &pack,
                 );
             }
-            if written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter) {
+            if !provisional && written_pack.is_none_or(|(parameter, _)| parameter != pack.parameter)
+            {
                 // A pack that holds the caller's holds as many as that one
                 // may (GEN-29a, GEN-32); another, as many as it captured.
                 let forwarded = pack.forwarded_from.is_some().then(|| {
@@ -2017,10 +2086,12 @@ impl<'a> Typer<'a> {
                 values: &values,
                 named: written_pack.map(|(parameter, _)| parameter),
                 takes,
+                evidence: &tuple_evidence,
+                found: &found,
             };
             self.settle_partial_packs(&given, &mut type_packs, &late, &mut pending)
         } else {
-            OpenPacks::default()
+            Vec::new()
         };
         let pack_types = PackTypes::new(generics, &type_packs);
         // Each argument now takes its place with the resolved parameters.
@@ -2054,7 +2125,7 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let from_tuple = late.contains(&generic.at)
-                    || !open_packs.settled.contains(&generic.at)
+                    || !open_packs.contains(&generic.at)
                         && type_packs
                             .iter()
                             .any(|pack| pack.parameter == index && !pack.types.iter().all(whole));
@@ -2190,19 +2261,19 @@ impl<'a> Typer<'a> {
                             .iter()
                             .filter(|at| mentions(pattern, &[**at]))
                             .peekable();
-                        let needs_place = match takes {
-                            Takes::Parameters => {
-                                needs_argument_place(node)
-                                    || generic_body
-                                        && generics
-                                            .iter()
-                                            .any(|g| matches!(g.kind, GenericKind::Pack { .. }))
-                                        && contains_contextual_leaf(program, node)
-                                    || matches!(slot.ty, Type::Function(_))
-                                        && node.ungrouped().lambda()
-                            }
-                            Takes::Fields => field_needs_argument_place(node),
-                        };
+                        let needs_place = generic_body
+                            && generics
+                                .iter()
+                                .any(|g| matches!(g.kind, GenericKind::Pack { .. }))
+                            && contains_contextual_leaf(program, node)
+                            || match takes {
+                                Takes::Parameters => {
+                                    needs_argument_place(node)
+                                        || matches!(slot.ty, Type::Function(_))
+                                            && node.ungrouped().lambda()
+                                }
+                                Takes::Fields => field_needs_argument_place(node),
+                            };
                         needs_place
                             && missing.peek().is_some()
                             && missing.all(|at| late.contains(at))
@@ -2235,14 +2306,10 @@ impl<'a> Typer<'a> {
                 // have no reading of their own. An unwritten type pack
                 // learns each argument's type separately (GEN-8). A
                 // captured or reflected eval input stays a trace while
-                // its cells' type is settled (TST-5). A tuple with an
-                // entry nothing gives a type leaves its pack open: read
-                // so, the entry reports what it lacks (GEN-2b, item 4).
+                // its cells' type is settled (TST-5).
                 let unfound_type = match slot.type_pack {
                     Some(_) => written_type.is_none(),
-                    None => [&unfound, &open_packs.settled, &open_packs.lone]
-                        .iter()
-                        .any(|packs| mentions(pattern, packs)),
+                    None => mentions(pattern, &unfound) || traced && mentions(pattern, &open_packs),
                 };
                 let placeless = *settled
                     && !matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
@@ -2251,32 +2318,7 @@ impl<'a> Typer<'a> {
                     && !depends_on_instance
                     && unfound_type;
                 let reported = self.results.diagnostics.len();
-                let facts = depends_on_instance.then(|| {
-                    self.flow
-                        .present
-                        .iter()
-                        .filter_map(|fact| match fact {
-                            Fact::Present(local) => {
-                                Some(hir::ArgumentFact::Present(self.flow.locals[*local].at))
-                            }
-                            Fact::Valid(local) => {
-                                Some(hir::ArgumentFact::Valid(self.flow.locals[*local].at))
-                            }
-                            Fact::Success(local) => {
-                                Some(hir::ArgumentFact::Success(self.flow.locals[*local].at))
-                            }
-                            Fact::Failure(local) => {
-                                Some(hir::ArgumentFact::Failure(self.flow.locals[*local].at))
-                            }
-                            // Child reads consume these only in hooks
-                            // (TIME-1); replay is graph composition.
-                            Fact::AllValid(_)
-                            | Fact::ChildValid(_)
-                            | Fact::DeferredChildGuard { .. }
-                            | Fact::DeferredPackGuard { .. } => None,
-                        })
-                        .collect()
-                });
+                let facts = depends_on_instance.then(|| self.argument_facts());
                 let mut argument = match values[position].take() {
                     Some(value) if assigned.forwarded.is_some() => hir::Argument {
                         parameter: Some(index),
@@ -2330,6 +2372,12 @@ impl<'a> Typer<'a> {
                     }
                     None => self.argument(Some(index), node, Some((&slot, traced)), takes),
                 };
+                if *settled && assigned.forwarded.is_none() {
+                    let decided = (&pack_types, map.as_slice(), unfound.as_slice());
+                    let open = (*generics, open_packs.as_slice());
+                    let from = (reported, placeless);
+                    self.report_open_argument(node, (pattern, &slot), decided, open, from);
+                }
                 argument.pack = pack.as_ref().map(|(_, key)| key.clone());
                 if let Some(parameter) = slot.type_pack
                     && !whole(&argument.value.ty)
@@ -2347,6 +2395,15 @@ impl<'a> Typer<'a> {
                         at: node.at(),
                         facts,
                     });
+                } else if takes == Takes::Fields
+                    && generic_body
+                    && !whole(&argument.value.ty)
+                    && pending.iter().any(|at| mentions(pattern, &[*at]))
+                    && contains_contextual_leaf(program, node)
+                {
+                    // GEN-2b, item 4: where no field decides the pack, the
+                    // instance reports what this one lacks.
+                    self.retain_read(super::Read::Contextual, argument.value.at, node.view());
                 }
                 argument
             })
@@ -2608,6 +2665,13 @@ fn contains_contextual_leaf(program: &Program, node: &SourceUse) -> bool {
         if needed || part.view().aggregate().is_some() {
             return !needed;
         }
+        // CTRL-10: a block and an `if` pass their place to their values.
+        let values = [part.tail().filter(|_| part.block())]
+            .into_iter()
+            .chain([true, false].map(|yes| part.branch(yes).filter(|_| part.conditional())));
+        needed |= values
+            .flatten()
+            .any(|value| contains_contextual_leaf(program, &value));
         let Some(callee) = part.callee() else {
             return false;
         };

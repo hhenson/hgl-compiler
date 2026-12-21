@@ -13,7 +13,10 @@ use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
-use super::inference::{Inferred, Places, infer_complete, mentions, placed};
+use super::inference::{
+    Inferred, Places, has_tuple_equation, infer_complete, mentions, placed, revisit_tuple_inputs,
+};
+use super::shared_packs::{is_pack, waiting_for_input};
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
@@ -365,10 +368,24 @@ impl<'a> Typer<'a> {
     /// included an unsettled value. As with source inference, the first
     /// eligible field in written order decides each argument.
     pub(super) fn infer_settled_fields(&self, ty: Type, fields: &[hir::Argument]) -> Option<Type> {
+        let named = ty.clone();
         // A later field must wait if this one can still decide the slot.
         self.infer_fields_with(ty, fields, |field| {
-            whole(&field.ty).then(|| field.ty.clone())
+            if whole(&field.ty) {
+                return Some(field.ty.clone());
+            }
+            // GEN-2b, item 4: a field of a pack whose graph values have all
+            // settled says no more, and a later whole one decides it.
+            (self.holds_a_pack(&named) && !waiting_for_input(self, field))
+                .then(|| self.contextual_input_type(field))
         })
+    }
+
+    /// GEN-10: true for a struct that declares a type pack.
+    fn holds_a_pack(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if structure.generics.iter().any(is_pack)))
     }
 
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
@@ -394,17 +411,43 @@ impl<'a> Typer<'a> {
             return None;
         };
         let generics = &structure.generics;
+        // GEN-10d: the types of a pack stand in its place among the
+        // struct's arguments, as many as its neighbours leave.
+        let pack = generics.iter().position(is_pack);
+        let width = match pack {
+            Some(pack) if generics[pack + 1..].iter().any(is_pack) => return None,
+            Some(_) => (arguments.len() + 1).checked_sub(generics.len())?,
+            None if arguments.len() == generics.len() => 1,
+            None => return None,
+        };
+        let taken = |index: usize| match pack {
+            Some(pack) if index == pack => index..index + width,
+            Some(pack) if index > pack => index + width - 1..index + width,
+            _ => index..index + 1,
+        };
         let mut found: Vec<_> = generics
             .iter()
-            .zip(arguments.iter())
-            .map(|(generic, argument)| match argument {
-                Argument::Type(ty) if generic.kind == GenericKind::Type && !whole(ty) => None,
-                _ => Some(argument.clone()),
+            .enumerate()
+            .map(|(index, generic)| {
+                let given = &arguments[taken(index)];
+                if is_pack(generic) {
+                    let types: Vec<_> = given
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            Argument::Type(ty) if whole(ty) => Some(ty.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    return (types.len() == given.len())
+                        .then_some(Argument::Type(Type::Tuple(types)));
+                }
+                match &given[0] {
+                    Argument::Type(ty) if generic.kind == GenericKind::Type && !whole(ty) => None,
+                    argument => Some(argument.clone()),
+                }
             })
             .collect();
-        if found.len() != generics.len() {
-            return None;
-        }
+        let mut tuples = Vec::new();
         for field in fields {
             let Some(pattern) = field
                 .parameter
@@ -435,12 +478,23 @@ impl<'a> Typer<'a> {
             let pattern = field_pattern.as_ref().unwrap_or(pattern);
             let actual = self.inference_input(pattern, &ty, generics, &found, None);
             infer_complete(pattern, actual, generics, &mut found);
-        }
-        for (argument, inferred) in arguments.iter_mut().zip(found) {
-            if let Some(inferred) = inferred {
-                *argument = inferred;
+            if pack.is_some() && has_tuple_equation(pattern, generics) {
+                tuples.push((pattern.clone(), actual.clone()));
             }
         }
+        let tuples: Vec<_> = tuples.iter().map(|(ty, actual)| (ty, actual)).collect();
+        revisit_tuple_inputs(&tuples, generics, &mut found, infer_complete);
+        *arguments = found
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, inferred)| match inferred {
+                Some(Argument::Type(Type::Tuple(types))) if Some(index) == pack => {
+                    types.into_iter().map(Argument::Type).collect()
+                }
+                Some(inferred) => vec![inferred],
+                None => arguments[taken(index)].to_vec(),
+            })
+            .collect();
         Some(ty)
     }
 

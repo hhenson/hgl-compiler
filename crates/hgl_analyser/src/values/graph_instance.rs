@@ -24,6 +24,7 @@ use super::lifting::{
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
+use super::shared_packs::{is_pack, waiting_for_input};
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
 };
@@ -784,6 +785,52 @@ impl GraphDestinations {
         }
     }
 
+    /// GEN-2b (item 4), TYPE-5: every field of a construction of `ty` has
+    /// settled and none decides its type pack. Each field kept for this
+    /// reports the context it lacks, as where no graph settles first.
+    fn report_open_fields(&self, typer: &mut Typer<'_>, ty: &Type, fields: &[hir::Argument]) {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        let program = typer.env.program;
+        let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
+            return;
+        };
+        let open: Vec<_> = structure
+            .generics
+            .iter()
+            .filter(|generic| is_pack(generic))
+            .map(|generic| generic.at)
+            .collect();
+        if open.is_empty()
+            || fields
+                .iter()
+                .any(|field| waiting_for_input(typer, &field.value))
+        {
+            return;
+        }
+        for field in fields {
+            let Some(member) = field.parameter.and_then(|slot| structure.members.get(slot)) else {
+                continue;
+            };
+            if let Some(node) = typer.contextual_source(field.value.at) {
+                let from = typer.results.diagnostics.len();
+                typer.index_instance_locals();
+                typer.report_missing_context(
+                    &node,
+                    &member.ty,
+                    (&structure.generics, &open),
+                    (from, false),
+                );
+            }
+        }
+    }
+
     /// TYPE-5: the selected struct type supplies each constructor field's type.
     fn fit_fields(
         &self,
@@ -794,6 +841,9 @@ impl GraphDestinations {
         at: Location,
     ) {
         let completed = self.expressions.contains(&at) && whole(ty);
+        if infer_types && self.expressions.contains(&at) && !completed {
+            self.report_open_fields(typer, ty, arguments);
+        }
         if !completed && !arguments.iter().any(|argument| self.known(&argument.value)) {
             return;
         }
@@ -832,14 +882,15 @@ impl GraphDestinations {
             };
             let place = format!("the field `{}`", field.name);
             if completed
-                && let Some(read) = contextual_field_tail(typer, block_tail(value), &field_expected)
+                && let Some(read) =
+                    self.contextual_field_tail(typer, block_tail(value), &field_expected)
             {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                *value = typer.fit(value.clone(), &field_expected, &place);
+                *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
             }
@@ -849,6 +900,155 @@ impl GraphDestinations {
         if completed && infer_types && typer.results.diagnostics.len() == before {
             typer.requires_met(at, (*module, *declaration), generic_arguments);
         }
+    }
+
+    /// GEN-2 and CTRL-10: complete a field's contextual leaf without
+    /// rereading statements that already have their own scope and flow.
+    fn contextual_field_tail(
+        &self,
+        typer: &mut Typer<'_>,
+        tail: &Expr,
+        expected: &Type,
+    ) -> Option<Expr> {
+        if whole(&tail.ty) {
+            return None;
+        }
+        if let ExprKind::Tagged { success, payload } = &tail.kind
+            && let Some(result @ Type::Result { value, error }) = not_null(Some(expected))
+        {
+            // ERR-2: fit the original payload to its side. Only a contextual
+            // leaf can be read again, so its surrounding statements stay put.
+            let (side, place) = tagged_side(*success, value, error);
+            let mut value = (**payload).clone();
+            if let Some(read) = self.contextual_field_tail(typer, block_tail(&value), side) {
+                resolve_contextual_tail(&mut value, (read.kind, read.ty));
+            }
+            let payload = Box::new(typer.fit(value, side, place));
+            return Some(Expr {
+                at: tail.at,
+                ty: result.clone(),
+                kind: ExprKind::Tagged {
+                    success: *success,
+                    payload,
+                },
+                category: tail.category,
+                widened: false,
+            });
+        }
+        // EXPR-8, CTRL-10: the same for the entries of a tuple, and for the
+        // branches of an `if` that waited for their place.
+        let shape = not_null(Some(expected)).unwrap_or(expected);
+        let kind = match (&tail.kind, shape) {
+            (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() == types.len() => {
+                ExprKind::Tuple(
+                    entries
+                        .iter()
+                        .zip(types)
+                        .map(|(entry, ty)| {
+                            self.complete_part(typer, entry, ty, "this element of the tuple")
+                        })
+                        .collect(),
+                )
+            }
+            // EXPR-9: the walk fits the entries that have a type.
+            (ExprKind::Sequence(entries), Type::List { element, .. } | Type::Set(element))
+                if !entries.is_empty() =>
+            {
+                ExprKind::Sequence(
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            if whole(&entry.ty) {
+                                entry.clone()
+                            } else {
+                                self.complete_part(typer, entry, element, "an element")
+                            }
+                        })
+                        .collect(),
+                )
+            }
+            // GEN-10: another width is the tuple's own mismatch.
+            (ExprKind::Tuple(entries), Type::Tuple(_)) => ExprKind::Tuple(entries.clone()),
+            (
+                ExprKind::If {
+                    condition,
+                    then,
+                    otherwise: Some(otherwise),
+                    inference: IfInference::Both,
+                },
+                _,
+            ) => {
+                let mut branch = |part| {
+                    Box::new(self.complete_part(typer, part, expected, "the value of this block"))
+                };
+                ExprKind::If {
+                    condition: condition.clone(),
+                    then: branch(then),
+                    otherwise: Some(branch(otherwise)),
+                    inference: IfInference::None,
+                }
+            }
+            _ => ExprKind::Unread,
+        };
+        if !matches!(kind, ExprKind::Unread) {
+            let ty = match (&kind, shape) {
+                (ExprKind::If { .. }, _) => expected,
+                (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() != types.len() => {
+                    &tail.ty
+                }
+                _ => shape,
+            };
+            return Some(Expr {
+                at: tail.at,
+                ty: ty.clone(),
+                kind,
+                category: tail.category,
+                widened: false,
+            });
+        }
+        let node = ungrouped(contextual_tail_use(typer, tail)?);
+        // TYPE-7, TYPE-14 and EXPR-9: the leaves themselves are contextual.
+        let contextual = match () {
+            _ if node.direct() && node.implied() => matches!(tail.kind, ExprKind::Unread),
+            _ if node.empty_collection() => true,
+            _ => matches!(tail.kind, ExprKind::Literal(Value::Null)),
+        };
+        contextual.then(|| {
+            let mut read = typer.expression(&node, Some(expected));
+            read.at = tail.at;
+            read
+        })
+    }
+
+    /// One part of a value completed by [`Self::contextual_field_tail`]. A
+    /// part that settled with the graph is fitted where the walk meets it.
+    fn complete_part(
+        &self,
+        typer: &mut Typer<'_>,
+        part: &Expr,
+        expected: &Type,
+        place: &str,
+    ) -> Expr {
+        let mut part = part.clone();
+        if let Some(read) = self.contextual_field_tail(typer, block_tail(&part), expected) {
+            let fitted = typer.fit(read, expected, place);
+            resolve_contextual_tail(&mut part, (fitted.kind, fitted.ty));
+        } else if whole(&part.ty) && part.ty != *expected && !self.known(&part) {
+            part = typer.fit_parts(part, expected, place);
+        } else if !whole(&part.ty) {
+            // EXPR-8, EXPR-9: the shape alone can be another type.
+            let unread = Type::list(Type::Unknown, None);
+            let given = match (&part.kind, &part.ty) {
+                (ExprKind::Sequence(_), Type::Unknown)
+                    if !matches!(not_null(Some(expected)), Some(Type::Dict { .. })) =>
+                {
+                    &unread
+                }
+                (_, ty) => ty,
+            };
+            typer.conforms(given, expected, part.at, place);
+        }
+        part
     }
 
     fn fit_arguments(
@@ -966,48 +1166,6 @@ impl GraphReturnCheck {
         });
         !pending.is_empty()
     }
-}
-
-/// GEN-2 and CTRL-10: complete a field's contextual leaf without
-/// rereading statements that already have their own scope and flow.
-fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
-    if whole(&tail.ty) {
-        return None;
-    }
-    if let ExprKind::Tagged { success, payload } = &tail.kind
-        && let Some(result @ Type::Result { value, error }) = not_null(Some(expected))
-    {
-        // ERR-2: fit the original payload to its side. Only a contextual
-        // leaf can be read again, so its surrounding statements stay put.
-        let (side, place) = tagged_side(*success, value, error);
-        let mut value = (**payload).clone();
-        if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
-            resolve_contextual_tail(&mut value, (read.kind, read.ty));
-        }
-        let payload = Box::new(typer.fit(value, side, place));
-        return Some(Expr {
-            at: tail.at,
-            ty: result.clone(),
-            kind: ExprKind::Tagged {
-                success: *success,
-                payload,
-            },
-            category: tail.category,
-            widened: false,
-        });
-    }
-    let node = ungrouped(contextual_tail_use(typer, tail)?);
-    // TYPE-7, TYPE-14 and EXPR-9: the leaves themselves are contextual.
-    let contextual = match () {
-        _ if node.direct() && node.implied() => matches!(tail.kind, ExprKind::Unread),
-        _ if node.empty_collection() => true,
-        _ => matches!(tail.kind, ExprKind::Literal(Value::Null)),
-    };
-    contextual.then(|| {
-        let mut read = typer.expression(&node, Some(expected));
-        read.at = tail.at;
-        read
-    })
 }
 
 /// CTRL-6: the cases cover every member when all the distinct
