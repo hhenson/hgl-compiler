@@ -714,6 +714,88 @@ fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
     }
 }
 
+/// CTRL-2, FN-9, RUN-4, UNIT-7, TYPE-5 (#2125): a construction in an arm
+/// that leaves out a field whose default may fail (a literal naming a zone,
+/// LEX-12; a non-empty `set<any>`, TYPE-1; an enum made from a number,
+/// TYPE-7) defers the arm, including where the field is inherited or its
+/// struct is generic. A field given, or a default that cannot fail, leaves
+/// the arm precompiled.
+#[test]
+fn fallible_omitted_field_default_in_an_arm_defers_it() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+enum Mode { on, off }
+struct BadZone { zone: timezone = @[Nowhere/Atlantis] }
+abstract struct Zoned { zone: timezone = @[Nowhere/Atlantis] }
+const fn nine() -> i64 => 9
+struct BadSet { keys: set<any> = {1.5,} }
+struct BadEnum { mode: Mode = Mode(nine()) }
+struct Inherited: Zoned { n: i64 = 0 }
+struct Generic<T> {
+    value: T? = null
+    zone: timezone = @[Nowhere/Atlantis]
+}
+struct Plain {
+    n: i64 = 1
+    mode: Mode = Mode.on
+}
+fn zoned(value: i64, const at: BadZone) -> i64 { when { return value } }
+fn held(value: i64, const at: BadSet) -> i64 { when { return value } }
+fn moded(value: i64, const at: BadEnum) -> i64 { when { return value } }
+fn inherited(value: i64, const at: Inherited) -> i64 { when { return value } }
+fn generic(value: i64, const at: Generic<i64>) -> i64 { when { return value } }
+fn plain(value: i64, const at: Plain) -> i64 { when { return value } }
+fn bad_zone(open: bool, n: i64) -> i64 {
+    if open { return zoned(n, BadZone()) }
+    return n
+}
+fn bad_set(open: bool, n: i64) -> i64 {
+    if open { return held(n, BadSet()) }
+    return n
+}
+fn bad_enum(open: bool, n: i64) -> i64 {
+    if open { return moded(n, BadEnum()) }
+    return n
+}
+fn bad_inherited(open: bool, n: i64) -> i64 {
+    if open { return inherited(n, Inherited(n: 2)) }
+    return n
+}
+fn bad_generic(open: bool, n: i64) -> i64 {
+    if open { return generic(n, Generic<i64>(value: 1)) }
+    return n
+}
+fn given_zone(open: bool, n: i64, const z: timezone) -> i64 {
+    if open { return zoned(n, BadZone(zone: z)) }
+    return n
+}
+fn plain_defaults(open: bool, n: i64) -> i64 {
+    if open { return plain(n, Plain()) }
+    return n
+}
+"#,
+    )]);
+    for (name, deferred) in [
+        ("bad_zone", true),
+        ("bad_set", true),
+        ("bad_enum", true),
+        ("bad_inherited", true),
+        ("bad_generic", true),
+        ("given_zone", false),
+        ("plain_defaults", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let (selection, _) = selection(at.lower(0));
+        assert_eq!(
+            selection.branches[0].body.built.on_activation(),
+            deferred,
+            "{name}"
+        );
+        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
+    }
+}
+
 /// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
 /// condition or selector now and defers fallible work within its arms.
 #[test]
