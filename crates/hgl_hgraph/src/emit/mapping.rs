@@ -126,10 +126,12 @@ impl Emitter<'_> {
         // TYPE-14: a nullable result may be a widened view of a boundary
         // input or a local field, even through another graph. hgraph checks
         // the physical source at entry, so publish the declared type.
+        // SET-1: a child's dictionary can change its keys without a tick. It
+        // tells the map's result of that through the entry it writes itself.
         let own_terminal = map.keys.is_some()
             || split.len() > 1
             || map.positional
-            || matches!(ty.omission_removed(), Type::Nullable(_));
+            || matches!(ty.omission_removed(), Type::Nullable(_) | Type::Dict { .. });
         let call = format!("::hglrt::keyed_map_child_result<{own_terminal}>({WIRING}, {call})");
         let key_policy = if key_parameter.is_some() {
             "First"
