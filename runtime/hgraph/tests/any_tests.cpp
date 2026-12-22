@@ -97,6 +97,16 @@ struct IndirectChecked {
     }
 };
 
+struct MissingAncestor {
+    hglrt::recursive<IndirectChecked<MissingAncestor>> next;
+};
+
+struct ComparableAncestor {
+    hglrt::recursive<IndirectChecked<ComparableAncestor>> next;
+
+    friend bool operator==(const ComparableAncestor&, const ComparableAncestor&) = default;
+};
+
 class Shape {
   public:
     struct of_ : hglrt::held_value {
@@ -371,6 +381,16 @@ struct hglrt::fields<Checked<T>> {
 template <class T>
 struct hglrt::fields<IndirectChecked<T>> {
     static constexpr auto members = std::tuple{&IndirectChecked<T>::value};
+};
+
+template <>
+struct hglrt::fields<MissingAncestor> {
+    static constexpr auto members = std::tuple{&MissingAncestor::next};
+};
+
+template <>
+struct hglrt::fields<ComparableAncestor> {
+    static constexpr auto members = std::tuple{&ComparableAncestor::next};
 };
 
 template <>
@@ -730,6 +750,15 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     CHECK(any{IndirectChecked<i64>{1}} == any{IndirectChecked<i64>{1}});
     const any cycle = IndirectChecked<StableCyclicA>{StableCyclicA{}};
     CHECK(cycle == any{cycle});
+
+    // TYPE-6, TYPE-8: the missing operator can be on the active ancestor.
+    // Entering through a nullable places the back edge on the wrapper.
+    check_missing_equality(MissingAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<MissingAncestor>>{MissingAncestor{}});
+    check_missing_equality(IndirectChecked<MissingAncestor>{MissingAncestor{}});
+    const any ancestor = ComparableAncestor{IndirectChecked<ComparableAncestor>{ComparableAncestor{}}};
+    CHECK(ancestor == any{ancestor});
+    CHECK(ancestor != any{ComparableAncestor{}});
 
     using Comparable = Wrap<hglrt::list<i64>>;
     static_assert(hglrt::detail::can_equal<Comparable>::value);

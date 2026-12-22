@@ -450,13 +450,44 @@ struct equality_operators {
     }();
 };
 
-// Cut the edge before instantiating an ancestor's unfinished comparison.
+// TYPE-6, TYPE-8: a child can need the active ancestor's operator in
+// its noexcept. Check for a declaration without selecting that operator.
+// For `lhs == probe` the fallback converts lhs, while T's own operator
+// converts probe. Neither wins, so a declaration makes the call ambiguous
+// and leaves its exception specification uninstantiated.
+template <class T>
+struct equality_probe {
+    struct fallback {
+        fallback(const T&);
+    };
+    operator const T&() const;
+    friend bool operator==(fallback, equality_probe) { return false; }
+};
+
+struct eq_declaration_tag {};
+
+template <class T>
+struct trait_base<eq_declaration_tag, T> {
+    static constexpr bool value = [] {
+        if constexpr (is_trait_compound<T>::value || !requires { fields<T>::members; }) {
+            return true;
+        } else if constexpr (requires(const T& lhs, equality_probe<T> probe) { lhs == probe; }) {
+            // A free operator template can require two T operands for deduction.
+            return std::equality_comparable<T>;
+        } else {
+            return true;
+        }
+    }();
+};
+
+// A back edge can end at a wrapper, so check declarations through the
+// cycle. The child-first walk still checks the actual comparisons.
 template <class Root, class Parent, class T>
 struct trait_node_holder<eq_operator_tag<Root, Parent>, T> {
     static constexpr bool ready = [] {
         constexpr equality_edge edge{trait_type_id<Parent>(), trait_type_id<T>()};
         if constexpr (std::ranges::contains(equality_back_edges<Root>, edge)) {
-            return true;
+            return trait_reach<false>(&trait_node_holder<eq_declaration_tag, T>::value);
         } else {
             return equality_operators<Root, T>::value;
         }
