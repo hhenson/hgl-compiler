@@ -860,11 +860,12 @@ impl GraphDestinations {
                     (from, false),
                 );
                 // GEN-10d: where one tuple spreads two packs, no position is
-                // known, and the field says what it lacks on its own.
+                // known, and the parts there say what they lack on their own.
                 if typer.results.diagnostics.len() == from
                     && spreads_two_packs(&member.ty, &structure.generics)
                 {
-                    typer.read_alone(&node, from);
+                    let given = (structure.generics.as_slice(), open.as_slice());
+                    typer.read_unplaced(&node, &member.ty, given, from);
                 }
             }
         }

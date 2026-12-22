@@ -32,7 +32,8 @@ use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
 use super::shared_packs::{
-    bind_packs, contextual_inputs, is_pack, waiting_for_part, without_packs,
+    bind_packs, contextual_inputs, is_pack, spreads_two_packs, supplies_pack, waiting_for_part,
+    without_packs,
 };
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
@@ -2643,7 +2644,8 @@ impl<'a> Typer<'a> {
         // Category recording rebuilds captures from the completed callbacks.
         arguments.retain(written);
         let pattern = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
-        let deciding = deciding_arguments(pattern, &undecided, (arguments, contextual));
+        let undecided = (undecided.as_slice(), signature.generics.as_slice());
+        let deciding = deciding_arguments(pattern, undecided, (arguments, contextual));
         let mut sources = sources.into_iter().peekable();
         let mut positions = vec![0; signature.parameters.len()];
         for (position, argument) in arguments.iter_mut().enumerate() {
@@ -3121,8 +3123,8 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
         let generics = structure.generics.iter().map(|generic| generic.at);
-        let deciding =
-            deciding_arguments(place, &generics.collect::<Vec<_>>(), (fields, contextual));
+        let undecided = (&generics.collect::<Vec<_>>()[..], &structure.generics[..]);
+        let deciding = deciding_arguments(place, undecided, (fields, contextual));
         self.index_instance_locals();
         let before = self.results.diagnostics.len();
         for source in contextual {
@@ -3828,23 +3830,25 @@ fn bind_settled_packs(
 }
 
 /// GEN-2: which arguments decide one of the `undecided` parameters of the
-/// callee, and which of them each does: no whole argument of an earlier
-/// parameter names it, nor any other where the argument is not whole itself.
-fn deciding_arguments<'t>(
+/// callee, and which of them each does: no argument of an earlier parameter
+/// supplies it whole, nor any other where the argument is not whole itself.
+/// A pack that a tuple of the argument spreads alone and supplies whole is
+/// the place of the argument's other parts that spread it beside another.
+fn deciding_arguments<'t, 'a>(
     place: impl Fn(usize) -> Option<&'t Type>,
-    undecided: &[Location],
-    (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+    (undecided, generics): (&[Location], &[GenericParameter]),
+    (arguments, contextual): (&'a [hir::Argument], &'a [hir::ContextualArgument]),
 ) -> Vec<Vec<Location>> {
     let pattern = |argument: &hir::Argument| {
         let slot = argument.parameter?;
         Some((slot, place(slot)?))
     };
-    let decides = |position: usize, argument: &hir::Argument| {
+    let offer = |position: usize, argument: &'a hir::Argument| {
         let ty = contextual
             .binary_search_by_key(&position, |source| source.position)
             .ok()
             .and_then(|index| contextual[index].offers.as_ref());
-        whole(ty.unwrap_or(&argument.value.ty))
+        ty.unwrap_or(&argument.value.ty)
     };
     arguments
         .iter()
@@ -3853,19 +3857,24 @@ fn deciding_arguments<'t>(
             let Some((slot, own)) = pattern(argument) else {
                 return Vec::new();
             };
-            let partial = !decides(position, argument);
+            let partial = !whole(offer(position, argument));
             let decided = |at: Location| {
                 arguments.iter().enumerate().any(|(position, given)| {
-                    let names = pattern(given).is_some_and(|(other, ty)| {
-                        (other < slot || partial && other != slot) && mentions(ty, &[at])
-                    });
-                    names && decides(position, given)
+                    pattern(given).is_some_and(|(other, ty)| {
+                        (other < slot || partial && other != slot)
+                            && mentions(ty, &[at])
+                            && supplies_pack(ty, offer(position, given), at, generics).whole
+                    })
                 })
+            };
+            let alone = |at: Location| {
+                spreads_two_packs(own, generics)
+                    && supplies_pack(own, offer(position, argument), at, generics).alone
             };
             undecided
                 .iter()
                 .copied()
-                .filter(|&at| mentions(own, &[at]) && !decided(at))
+                .filter(|&at| mentions(own, &[at]) && !decided(at) && !alone(at))
                 .collect()
         })
         .collect()

@@ -1478,6 +1478,37 @@ fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
     }
 }
 
+/// GEN-2, EXPR-9: a tuple that spreads one pack alone settles it, though a
+/// part beside it has no type of its own, and a list that spreads it beside
+/// another pack takes its place from it, in two arguments or in one.
+#[test]
+fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
+    let apart = "const fn f<...As, ...Ps>(left: tuple<i64?, tuple<...As>>, a: list<tuple<...As, ...Ps>>) -> bool => true";
+    let one = "const fn f<...As, ...Ps>(a: tuple<tuple<...As>, list<tuple<...As, ...Ps>>>) -> bool => true";
+    for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
+        let list = format!("[(chosen, chosen, 1.5), (chosen, chosen, {last})]");
+        check_both_codes(
+            apart,
+            &[("1", &format!("f((null, (chosen,)), {list})"), codes)],
+        );
+        check_both_codes(one, &[("1", &format!("f(((chosen,), {list}))"), codes)]);
+    }
+}
+
+/// GEN-10d, TYPE-14: where a field spreads two packs in one tuple, only the
+/// parts with no place say what they lack; a written `i64?` keeps its own.
+#[test]
+fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
+    let structure =
+        "struct S<...As, ...Ps> { left: tuple<...As>\n a: tuple<i64?, list<tuple<...As, ...Ps>>> }";
+    for (entry, codes) in [("1.5", &[][..]), ("[]", &[EMPTY]), ("null", &[NULL])] {
+        let built = constructed(&format!(
+            "left: (true,), a: (null, [(true, chosen, {entry})])"
+        ));
+        check_both_codes(structure, &[("1", &built, codes)]);
+    }
+}
+
 /// CTRL-10, TYPE-14, GEN-2b: the branches of an `if` that is not whole decide
 /// the pack beside a part written for its own place.
 #[test]

@@ -1427,6 +1427,8 @@ struct OwnParts {
     entries: Vec<Location>,
     /// Entries of a list that give a pack another type than the first does.
     conflicts: Vec<Location>,
+    /// Tuples that spread two open packs, so no entry has a known place.
+    unplaced: Vec<Location>,
 }
 
 /// Whether `report` is about something written inside a location.
@@ -1451,6 +1453,75 @@ pub(super) fn spreads_two_packs(pattern: &Type, generics: &[GenericParameter]) -
         },
         &|_| false,
     )
+}
+
+/// GEN-2: how an argument offering `offer` for `pattern` supplies the pack
+/// at `at`. `whole` where every part that names the pack has a whole type,
+/// though another part has none; `alone` where one part that spreads it
+/// and no other pack in a tuple has a whole type, so its width is known.
+#[derive(Clone, Copy)]
+pub(super) struct Supply {
+    /// Every part that names the pack is whole.
+    pub(super) whole: bool,
+    /// A tuple that spreads the pack beside no other is whole.
+    pub(super) alone: bool,
+}
+
+/// GEN-2: the [`Supply`] of the pack at `at` in `offer`.
+pub(super) fn supplies_pack(
+    pattern: &Type,
+    offer: &Type,
+    at: Location,
+    generics: &[GenericParameter],
+) -> Supply {
+    let mut parts = Vec::new();
+    pack_parts(pattern, offer, (at, generics), &mut parts);
+    Supply {
+        whole: parts.iter().all(|(part, _)| whole(part)),
+        alone: parts.iter().any(|(part, alone)| *alone && whole(part)),
+    }
+}
+
+/// The parts of `offer` that settle the pack at `at` in `pattern`, each
+/// with whether it is a tuple that spreads that pack beside no other.
+fn pack_parts<'t>(
+    pattern: &Type,
+    offer: &'t Type,
+    (at, generics): (Location, &[GenericParameter]),
+    parts: &mut Vec<(&'t Type, bool)>,
+) {
+    if !mentions(pattern, &[at]) {
+        return;
+    }
+    let given = (at, generics);
+    match (pattern, offer) {
+        (Type::Tuple(types), Type::Tuple(offers)) => {
+            let spreads: Vec<_> = (types.iter())
+                .filter_map(|ty| expanded_pack(ty, generics))
+                .collect();
+            if spreads.iter().any(|&pack| generics[pack].at == at) {
+                parts.push((offer, spreads.len() == 1));
+            } else if spreads.is_empty() && types.len() == offers.len() {
+                for (pattern, offer) in types.iter().zip(offers) {
+                    pack_parts(pattern, offer, given, parts);
+                }
+            } else {
+                parts.push((offer, false));
+            }
+        }
+        (Type::Nullable(inner), _) => {
+            let offer = not_null(Some(offer)).unwrap_or(offer);
+            pack_parts(inner, offer, given, parts);
+        }
+        (
+            Type::List { element, .. },
+            Type::List {
+                element: offered, ..
+            },
+        )
+        | (Type::Set(element), Type::Set(offered)) => pack_parts(element, offered, given, parts),
+        _ => parts.push((offer, false)),
+    }
 }
 
 /// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the
@@ -2445,6 +2516,24 @@ impl Typer<'_> {
         self.report_alone(node, from, |_| true);
     }
 
+    /// GEN-10d, TYPE-14: the same for the parts of `node` that `place` gives
+    /// no type, where it spreads two packs in one tuple. A part whose type
+    /// `place` writes keeps that place.
+    pub(super) fn read_unplaced(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        from: usize,
+    ) {
+        let own = self.own_parts_of(node, place, given);
+        self.report_alone(node, from, |report| {
+            let parts = (own.structs.iter().chain(&own.entries))
+                .chain(own.conflicts.iter().chain(&own.unplaced));
+            { parts }.any(within(report))
+        });
+    }
+
     /// EXPR-9: the same for the entries of one list that have two types of
     /// their own (EXPR-5), where the type is not one that `place` writes.
     fn report_two_types(
@@ -2537,7 +2626,10 @@ impl Typer<'_> {
             }
             (Type::Nullable(inner), _) => self.own_parts(value, inner, given, own),
             (Type::Tuple(types), ExprKind::Tuple(entries)) => {
-                let places = entry_places(types, entries.len(), given).unwrap_or_default();
+                let Some(places) = entry_places(types, entries.len(), given) else {
+                    own.unplaced.push(value.at);
+                    return;
+                };
                 for (entry, place) in entries.iter().zip(places) {
                     self.own_parts(entry, place, given, own);
                 }
