@@ -5372,32 +5372,7 @@ fn instance<'s>(
     }
     let mut resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     if let Some(callback) = &wanted.callback {
-        let map: Vec<_> = own.iter().copied().zip(&resolved).collect();
-        let mut fitted = Vec::new();
-        for (index, generic) in generics.iter().enumerate() {
-            let GenericKind::Value(ty) = &generic.kind else {
-                continue;
-            };
-            let Some(option) = callback
-                .values
-                .iter()
-                .find(|option| option.name == generic.name)
-            else {
-                continue;
-            };
-            let expected = placed(substitute_within(ty, &map), &own);
-            let value = option.fit(typer, &expected).ok()?;
-            fitted.push((
-                index,
-                Constant {
-                    text: option.value.text.clone(),
-                    value,
-                },
-            ));
-        }
-        for (index, value) in fitted {
-            resolved[index] = Argument::Constant(value);
-        }
+        fit_callback_values(typer, generics, &own, callback, &mut resolved)?;
     }
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -5459,6 +5434,45 @@ fn instance<'s>(
         defaulted,
         nullable_result_fallback,
     ))
+}
+
+/// Puts the value a callback request names for a generic value parameter in
+/// its place, fitted against the type the candidate gives that parameter.
+/// `None` when one does not fit.
+fn fit_callback_values(
+    typer: &Typer<'_>,
+    generics: &[GenericParameter],
+    own: &[Location],
+    callback: &CallbackRequest<'_>,
+    resolved: &mut [Argument],
+) -> Option<()> {
+    let map: Vec<_> = own.iter().copied().zip(&*resolved).collect();
+    let mut fitted = Vec::new();
+    for (index, generic) in generics.iter().enumerate() {
+        let GenericKind::Value(ty) = &generic.kind else {
+            continue;
+        };
+        let Some(option) = callback
+            .values
+            .iter()
+            .find(|option| option.name == generic.name)
+        else {
+            continue;
+        };
+        let expected = placed(substitute_within(ty, &map), own);
+        let value = option.fit(typer, &expected).ok()?;
+        fitted.push((
+            index,
+            Constant {
+                text: option.value.text.clone(),
+                value,
+            },
+        ));
+    }
+    for (index, value) in fitted {
+        resolved[index] = Argument::Constant(value);
+    }
+    Some(())
 }
 
 /// The one destination that core's two permitted enum results share.
