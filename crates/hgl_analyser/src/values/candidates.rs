@@ -2015,6 +2015,9 @@ impl<'a> Typer<'a> {
                     let right = (right, right_place, right_type);
                     callback_match(left, right, given)
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
+                    // TYPE-14: a parameter's `?` that marks omission is
+                    // no part of what it takes.
+                    let (left, right) = (left.omission_removed(), right.omission_removed());
                     // FN-3: a candidate that takes an ordinary value as it
                     // is outranks one that has it wired into an atomic; two
                     // that wire it rank by what their atomics hold.
@@ -2056,13 +2059,16 @@ impl<'a> Typer<'a> {
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
     /// widenings. Nullable widening includes `delta<V>` to `delta<V?>`
-    /// (TYPE-16). Literal precision is settled before admission.
+    /// (TYPE-16). Literal precision is settled before admission. A `?`
+    /// that marks omission, on the argument or the parameter, is no part
+    /// of either type (TYPE-14), so what is under it is compared.
     pub(super) fn argument_widening(
         &self,
         argument: &Given,
         expected: &Type,
         widening: bool,
     ) -> Option<bool> {
+        let expected = expected.omission_removed();
         if !whole(expected) {
             return None;
         }
@@ -2094,7 +2100,7 @@ impl<'a> Typer<'a> {
         {
             &floated
         } else {
-            argument.ty()
+            argument.ty().omission_removed()
         };
         if !whole(actual) {
             return None;

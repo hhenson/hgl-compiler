@@ -138,6 +138,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.apps::seeded"};
+        return body_(wiring_, limit_hgl, values_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Int limit_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"}), limit_hgl);
         [[maybe_unused]] const ::hgraph::Int seen_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"limit"})), ::std::source_location::current());
@@ -163,6 +168,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.apps::bounded"};
+        return body_(wiring_, values_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000});
         return ::hgl::demo_hgl::apps_hgl::m_::w_::limited_hgl(wiring_, port_00_);
     }
@@ -211,6 +221,11 @@ struct impl_
     static void compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.apps::quiet"};
+        return body_(wiring_, values_hgl);
+    }
+
+    [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::apps_hgl::m_::w_::ticks_hgl(wiring_, values_hgl, ::hgraph::TimeDelta{1000000});
         ::hgl::demo_hgl::apps_hgl::m_::w_::kept_hgl(wiring_, port_00_);
     }

@@ -204,6 +204,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_validity"};
+        return body_(wiring_, probe_hgl, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::validity_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -226,6 +231,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_readiness"};
+        return body_(wiring_, probe_hgl, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::readiness_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -301,6 +311,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::ready_total"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::total_when_ready_hgl(wiring_, port_00_);
     }
@@ -323,6 +338,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::early_total"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::total_when_valid_hgl(wiring_, port_00_);
     }
@@ -372,6 +392,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_checked"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::checked_total_hgl(wiring_, port_00_);
     }
@@ -409,6 +434,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::lifted_total"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
     }
@@ -485,6 +515,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_arrival"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::arrival_hgl(wiring_, port_00_);
     }
@@ -507,6 +542,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_departure"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::departure_hgl(wiring_, port_00_);
     }
@@ -610,6 +650,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_recent_readiness"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_recent_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::recent_readiness_hgl(wiring_, port_00_);
     }
@@ -632,6 +677,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_recent_arrival"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_recent_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::recent_arrival_hgl(wiring_, port_00_);
     }
@@ -654,6 +704,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_recent_departure"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_recent_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::recent_departure_hgl(wiring_, port_00_);
     }
@@ -762,6 +817,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_spanned"};
+        return body_(wiring_, probe_hgl, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_spanned_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::spanned_readiness_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -784,6 +844,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_recent_validity"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_recent_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::recent_validity_hgl(wiring_, port_00_);
     }
@@ -838,6 +903,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::observe_total"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::collect_any_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::total_at_tick_hgl(wiring_, port_00_);
     }
@@ -1010,6 +1080,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::held_twice"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::written_twice_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::pair_held_hgl(wiring_, port_00_);
     }
@@ -1032,6 +1107,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::arrived_twice"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::written_twice_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::pair_arrival_hgl(wiring_, port_00_);
     }
@@ -1054,6 +1134,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::departed_twice"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::written_twice_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::pair_departure_hgl(wiring_, port_00_);
     }
@@ -1076,6 +1161,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::held_by_two"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::written_by_two_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::pair_held_hgl(wiring_, port_00_);
     }
@@ -1098,6 +1188,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.windows::departed_by_two"};
+        return body_(wiring_, reading_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
+    {
         const auto port_00_ = ::hgl::demo_hgl::windows_hgl::m_::w_::written_by_two_hgl(wiring_, reading_hgl);
         return ::hgl::demo_hgl::windows_hgl::m_::w_::pair_departure_hgl(wiring_, port_00_);
     }

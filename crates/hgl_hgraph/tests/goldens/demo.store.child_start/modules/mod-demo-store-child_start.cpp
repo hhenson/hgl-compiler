@@ -138,6 +138,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_if"};
+        return body_(wiring_, enabled_hgl, pulse_hgl, step_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int step_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_07_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl, step_hgl);
@@ -197,6 +202,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch"};
+        return body_(wiring_, choice_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return switch_00_::wire_(wiring_, choice_hgl, pulse_hgl);
@@ -254,6 +264,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_sink"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         switch_00_::wire_(wiring_, enabled_hgl);
@@ -315,6 +330,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_failure"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
@@ -374,6 +394,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_logger_alias"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& logger_hgl = global_state_hgl;
@@ -435,6 +460,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_kept_alias"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& kept_hgl = global_state_hgl;
@@ -510,6 +540,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_switch_aliases"};
+        return body_(wiring_, choice_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> choice_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& first_hgl = global_state_hgl;
@@ -573,6 +608,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_read_and_write_aliases"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         [[maybe_unused]] const ::hglrt::GlobalState& kept_hgl = global_state_hgl;
@@ -670,6 +710,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wiring_from_store"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_04_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
@@ -694,6 +739,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::increment_when_composed"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int visits_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current());
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"visits"}; const ::hgraph::Int argument_02_ = ::hglrt::add__i64_i64(visits_hgl, 1); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
@@ -752,6 +802,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_graph_call"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
@@ -776,6 +831,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::touch"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, value_hgl);
     }
 };
@@ -859,6 +919,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_callbacks"};
+        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    {
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
         return port_01_;
     }
@@ -881,6 +946,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded_callbacks"};
+        return body_(wiring_, enabled_hgl, pulse_hgl, which_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Int which_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::selected_callbacks_hgl(wiring_, enabled_hgl, pulse_hgl, which_hgl);
@@ -904,6 +974,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::failing_graph"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hgraph::Int n_hgl = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::add_configured_hgl(wiring_, pulse_hgl, n_hgl);
     }
@@ -960,6 +1035,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected_fallible_callback"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
     }
@@ -1016,6 +1096,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::selected"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, pulse_hgl);
         return port_01_;
     }
@@ -1038,6 +1123,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::seeded"};
+        return body_(wiring_, enabled_hgl, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         ::hglrt::put_GlobalState_str_V<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"}), 0);
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::t_::helpers_011_::selected_hgl(wiring_, enabled_hgl, pulse_hgl);
@@ -1061,6 +1151,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1082,6 +1177,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1101,6 +1201,11 @@ struct anonymous_00_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::fn on line 201"};
+        return body_(wiring_, x_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
+    {
         [[maybe_unused]] const ::hglrt::GlobalState global_state_hgl{wiring_.global_state()};
         [[maybe_unused]] const ::hgraph::Int visits_hgl = ::hglrt::require_result(::hglrt::get_store_result<::hgraph::Int>(global_state_hgl, ::hglrt::checked_store_key(::hgraph::Str{"visits"})), ::std::source_location::current());
         [&] { const ::hglrt::GlobalState& argument_00_ = global_state_hgl; const ::hgraph::Str argument_01_ = ::hgraph::Str{"visits"}; const ::hgraph::Int argument_02_ = ::hglrt::add__i64_i64(visits_hgl, 1); return ::hglrt::put_GlobalState_str_V<::hgraph::Int>(argument_00_, ::hglrt::checked_store_key(argument_01_), argument_02_); }();
@@ -1117,6 +1222,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         return anonymous_00_::compose(wiring_, pulse_hgl);
     }
 };
@@ -1138,6 +1248,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::apply_graph"};
+        return body_(wiring_, pulse_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::failing_graph_hgl(wiring_, pulse_hgl);
     }
 };
@@ -1159,6 +1274,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::packed_graph"};
+        return body_(wiring_, pack_0_0_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pack_0_0_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, pack_0_0_hgl);
     }
 };
@@ -1180,6 +1300,11 @@ struct impl_
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
         const ::hglrt::ComposedGraph composed_{"demo.store.child_start::wrap_generic"};
+        return body_(wiring_, value_hgl);
+    }
+
+    [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
+    {
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::c_::touch_i64_hgl_d17_(wiring_, value_hgl);
     }
 };

@@ -8,6 +8,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <source_location>
 #include <string_view>
 #include <vector>
@@ -22,12 +24,14 @@ namespace hglrt {
 inline constexpr std::size_t graph_depth_limit = 512;
 
 /// A graph being wired: the first statement of each generated `compose`,
-/// which counts the graph until the `compose` ends.
+/// which counts the graph until the `compose` ends. The `compose` then calls
+/// the graph's body, a function of its own that is never inlined: a function
+/// takes its whole frame as it is entered, so a large body that checked the
+/// stack itself would do so too late.
 class ComposedGraph {
   public:
-    /// Counts `graph`, its name a literal. A call of a graph inside another
-    /// that passes the bound fails with `graph.depth_limit`, raised at
-    /// `where`.
+    /// Counts `graph`, its name a literal. A call that passes the bound, the
+    /// outermost among them, fails with `graph.depth_limit`, raised at `where`.
     explicit ComposedGraph(std::string_view graph,
                            std::source_location where = std::source_location::current());
     ~ComposedGraph();
@@ -51,6 +55,30 @@ class WiredWithin {
 
   private:
     std::vector<std::string_view> before_;
+};
+
+/// The addresses a thread's stack lies between. It grows down, from `high`.
+struct Stack {
+    std::uintptr_t low = 0;
+    std::uintptr_t high = 0;
+};
+
+/// The size, in bytes, taken for a thread's stack where the platform does not
+/// say what it is, counted from the thread's first graph. No platform's
+/// default for a program's main thread is smaller.
+inline constexpr std::uintptr_t assumed_stack_size = 1024 * 1024;
+
+/// Holds this thread's graphs to the stack `found`, as if the platform had
+/// said it; none is a platform that does not say. For the unit tests.
+class WithinStack {
+  public:
+    explicit WithinStack(std::optional<Stack> found);
+    ~WithinStack();
+    WithinStack(const WithinStack&) = delete;
+    WithinStack& operator=(const WithinStack&) = delete;
+
+  private:
+    std::optional<Stack> before_;
 };
 } // namespace detail
 
