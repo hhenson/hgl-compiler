@@ -578,7 +578,7 @@ impl Reader<'_> {
             };
         }
         let count = Type::Scalar(Scalar::I64);
-        let read = self.typed_constant(used, Some(&count));
+        let read = self.typed_list_size(used);
         // Operator expressions (`date + tenor`, `duration // i64`) whose
         // fallback type is not `i64` may resolve to a user candidate in the
         // expected count context during `values`.
