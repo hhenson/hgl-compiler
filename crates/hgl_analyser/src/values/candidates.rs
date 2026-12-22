@@ -2963,7 +2963,7 @@ impl<'a> Typer<'a> {
                 )
             },
             type_of: &type_of,
-            annotation: &written,
+            annotation: &supplied,
             callable: &callable,
             category: &|node, category| {
                 let ty = node

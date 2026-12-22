@@ -4234,16 +4234,12 @@ fn holds_with_packs(
             // of the value the call gives it, and says nothing of what
             // that value is. A declaration-time trial can supply just
             // its type (GEN-7c).
-            if let Some(ty) = option(left)
-                .and_then(|name| (of.type_of)(name))
-                .or_else(|| queried_type(left, of, scope))
-                .or_else(|| (scope?.annotation)(left, keys))
-            {
-                return if matches!(
+            let judged = |ty: &Type| -> Option<bool> {
+                if matches!(
                     node.predicate(),
                     Some(Predicate::Equal | Predicate::NotEqual)
                 ) {
-                    typed_alike(&written(right)?, &ty, of)
+                    typed_alike(&written(right)?, ty, of)
                         .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
                 } else if within && right.constraint_set() {
                     let mut found = Some(false);
@@ -4270,7 +4266,7 @@ fn holds_with_packs(
                             return None;
                         };
                         remaining = true;
-                        match typed_alike(&member_ty, &ty, of) {
+                        match typed_alike(&member_ty, ty, of) {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,
@@ -4282,7 +4278,14 @@ fn holds_with_packs(
                     found
                 } else {
                     None
-                };
+                }
+            };
+            if let Some(ty) = option(left)
+                .and_then(|name| (of.type_of)(name))
+                .or_else(|| queried_type(left, of, scope))
+                .or_else(|| (scope?.annotation)(left, keys))
+            {
+                return judged(&ty);
             }
             if (matches!(
                 node.predicate(),
@@ -4294,6 +4297,11 @@ fn holds_with_packs(
             {
                 return typed_alike(&written(left)?, &ty, of)
                     .map(|same| same == (node.predicate() == Some(Predicate::Equal)));
+            }
+            // GEN-3: a type written with the parameters in it, `list<T>` or
+            // `tuple<...Ts>`, is the one it means with the call's in place.
+            if let Some(ty) = (of.annotation)(left) {
+                return judged(&ty);
             }
             // What an operand that is a constant comes to as a value of
             // the option `name`'s type: the value another option has at
