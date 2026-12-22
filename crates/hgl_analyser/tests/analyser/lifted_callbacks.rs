@@ -77,3 +77,28 @@ fn only_a_value_function_of_the_payload_is_lifted() {
         );
     }
 }
+
+/// GEN-16c: a requirement takes the type supplied whole. A window is no
+/// list there, though a value function given for a function type reads it
+/// as one.
+#[test]
+fn a_requirement_does_not_take_a_window_as_its_list() {
+    let requirement = concat!(
+        "operator measure<X>(x: X) -> i64\n",
+        "impl const fn measure(x: list<i64>) -> i64 => 1\n",
+        "fn need<T>(x: T) -> T requires measure(T) -> i64 => x\n",
+    );
+    let checked = module(&format!(
+        "{requirement}fn refused(o: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> => need(o)\n"
+    ));
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].contains("requires.unmet"),
+        "{}",
+        checked.report
+    );
+    let checked = module(&format!(
+        "{requirement}fn taken(o: list<i64>) -> list<i64> => need(o)\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

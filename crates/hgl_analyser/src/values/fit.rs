@@ -22,6 +22,15 @@ use crate::program::{DeclarationKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
 use crate::{codes, error};
 
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
+
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
 pub(super) fn checked_child_result(value: &Expr) -> Option<Expr> {
@@ -309,10 +318,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            // FN-17a: an input a function type writes, `fn(rolling_window<V,
-            // N>)`, has no expression: it is the connection the function
-            // is to be given.
-            && (self.composes(value) || matches!(value.kind, ExprKind::Unread))
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
