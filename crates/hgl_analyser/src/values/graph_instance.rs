@@ -724,12 +724,12 @@ impl GraphDestinations {
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.received(base.clone(), index_collection);
         }
-        if let Some((expected, place)) = index_operand(&base.ty)
+        if let Some((expected, _)) = index_operand(&base.ty)
             && whole(&index.ty)
             && (base_settled || self.known(index))
             && index.ty != *expected
         {
-            *index = typer.fit(index.clone(), expected, place);
+            *index = typer.fit_index_operand(index.clone(), &base.ty);
         }
         if (base_kind_pending || category_pending)
             && whole(&index.ty)

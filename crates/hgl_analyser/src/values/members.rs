@@ -801,8 +801,7 @@ impl<'a> Typer<'a> {
         // result's, and a nullable list's, tuple's or dictionary's.
         let base = self.received(base, index_collection);
         self.check_index_base(&base.ty, base.at);
-        let operand = index_operand(&base.ty);
-        let expected = operand.map_or(&Type::Unknown, |(ty, _)| ty);
+        let expected = index_operand(&base.ty).map_or(&Type::Unknown, |(ty, _)| ty);
         let (mut value, source) = self.expression_with_fit(
             &index.retain(),
             Some(expected),
@@ -811,9 +810,7 @@ impl<'a> Typer<'a> {
         );
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
-        if let Some((expected, place)) = operand {
-            value = self.fit(value, expected, place);
-        }
+        value = self.fit_index_operand(value, &base.ty);
         let ty = if matches!(base.ty, Type::Tuple(_)) {
             self.tuple_index(&base.ty, &mut value, Some(index), true)
         } else {
@@ -828,6 +825,30 @@ impl<'a> Typer<'a> {
             index: Box::new(value),
         };
         (kind, ty)
+    }
+
+    /// EXPR-7: the index `value` as `collection` takes it.
+    ///
+    /// GEN-21a: "A key or an index may itself be a connection". A
+    /// dictionary's key is one whole value, which is what a connection of
+    /// `atomic<K>` carries: in composition it is a key of a
+    /// `dict<K, V>`, and stays the connection it is. The `?` of an input
+    /// that may be left out is no part of it (TYPE-14), and a result is
+    /// read as its value first (ERR-15).
+    pub(super) fn fit_index_operand(&mut self, value: Expr, collection: &Type) -> Expr {
+        let Some((expected, place)) = index_operand(collection) else {
+            return value;
+        };
+        let received = received_type(&value.ty, |_| false);
+        if matches!(collection, Type::Dict { .. })
+            && self.modes.graph
+            && self.modes.hook.is_none()
+            && matches!(received.omission_removed(), Type::Atomic(payload)
+                if self.admits(expected, payload))
+        {
+            return self.received(value, |_| false);
+        }
+        self.fit(value, expected, place)
     }
 
     /// FN-19 and GEN-17: read an entry under a compile-time key. A
