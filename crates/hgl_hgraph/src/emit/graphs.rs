@@ -95,8 +95,13 @@ impl Emitter<'_> {
         let end = declaration.span().end;
         // FN-20: an instance's lines have its arguments in place.
         let expectations = self.expectations_of(index, instance);
+        // The graph as a failure to wire it names it.
+        let called = format!(
+            "{}::{}",
+            program.modules[self.module].path, declaration.name
+        );
         let Some(text) = self.guarded_definition(
-            IMPLEMENTATION,
+            (IMPLEMENTATION, &called),
             signature,
             body,
             (at, end),
@@ -118,7 +123,7 @@ impl Emitter<'_> {
         let designated = routes.designated();
         if !designated.is_empty() {
             let Some(split) = self.guarded_definition(
-                SPLIT_IMPLEMENTATION,
+                (SPLIT_IMPLEMENTATION, &called),
                 signature,
                 body,
                 (at, end),
@@ -244,17 +249,30 @@ impl Emitter<'_> {
         at: hgl_diagnostics::Location,
         end: u32,
     ) -> Option<String> {
-        self.guarded_definition(name, signature, body, (at, end), None, None)
+        // The module it is written in: core's `map` instantiated with a
+        // program's function is written in core's unit.
+        let program = self.program;
+        let module = program
+            .modules
+            .iter()
+            .find(|module| module.files.iter().any(|file| file.file == at.file))
+            .map_or(&program.modules[self.module], |module| module);
+        let called = match program.line_of(at) {
+            Some(line) => format!("{}::fn on line {line}", module.path),
+            None => format!("{}::fn", module.path),
+        };
+        self.guarded_definition((name, &called), signature, body, (at, end), None, None)
     }
 
-    /// [`Emitter::graph_definition`], with the guard of each of the
+    /// [`Emitter::graph_definition`] as the struct `name`, of the graph a
+    /// failure to wire it names `called`, with the guard of each of the
     /// graph's `expect` lines, `expectations`, at the top of `compose`
     /// (FN-20): "A graph's are checked where the graph is built", a
     /// failure of its building. A condition reads only what is fixed
     /// then (FN-1), so it is written as value code, before the wiring.
     fn guarded_definition(
         &mut self,
-        name: &str,
+        (name, called): (&str, &str),
         signature: &Signature,
         body: &Body,
         (at, end): (hgl_diagnostics::Location, u32),
@@ -323,6 +341,13 @@ impl Emitter<'_> {
             None => "void".to_string(),
         };
         let mut statements = String::new();
+        // FN-3, RUN-4: the graph counts itself as it is wired, before
+        // anything it wires, and at the line of its declaration.
+        let counted = format!(
+            "{INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\"}};\n",
+            runtime::NAMESPACE
+        );
+        statements.push_str(&self.debug_stamp(at, counted));
         if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
             let names = names::LocalNames::with_parameters(
                 &local_names,

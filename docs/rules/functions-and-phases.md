@@ -48,6 +48,10 @@ hgraph: partial
   or returned from a graph.
 - A nonempty tuple with supported member forms publishes all its positions together
   at graph start (TIME-7).
+- A graph may call itself where a value ends the calls. Wiring counts the graphs wired one
+  inside another, a child composed later as deep as the graph around it, and fails with
+  `graph.depth_limit` past 512 calls, or where half of the thread's stack is used
+  (#2383). The pinned catalogue has no row for the code yet.
 - Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
   constant connections. Empty tuple endpoints and fieldless structs are under #1173.
 

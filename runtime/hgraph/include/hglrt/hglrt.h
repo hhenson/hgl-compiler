@@ -4,7 +4,8 @@
 // The library holds what the generated code calls and hgraph does not have:
 // core's native declarations written in C++ (scalar.h, temporal.h, text.h,
 // conversions.h, tenors.h, lists.h, endpoints.h, capabilities.h, output.h), HGL's failures
-// (failure.h), a child graph given a connection assembled from others
+// (failure.h), the bound on graph calls wired one inside another
+// (composing.h), a child graph given a connection assembled from others
 // (boundary.h), a capture and the temporal values of errors and results
 // (capture.h), sets, dictionaries and what a struct tells the library
 // (collections.h), the order of two values of an abstract struct
@@ -30,6 +31,7 @@
 #include <hglrt/capture.h>
 #include <hglrt/checked.h>
 #include <hglrt/collections.h>
+#include <hglrt/composing.h>
 #include <hglrt/control.h>
 #include <hglrt/conversions.h>
 #include <hglrt/endpoints.h>

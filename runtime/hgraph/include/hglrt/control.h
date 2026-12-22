@@ -13,6 +13,7 @@
 // result a child-owned terminal where hgraph requires one (FN-9).
 #pragma once
 
+#include <hglrt/composing.h>
 #include <hglrt/failure.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
@@ -117,7 +118,11 @@ void mark_deferred_composition() noexcept;
 template <class Compose>
 std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose) {
     detail::mark_deferred_composition();
-    return std::forward<Compose>(compose);
+    return [within = detail::graphs_being_wired(),
+            compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
+        const detail::WiredWithin resumed(within);
+        return compose(live);
+    };
 }
 
 /// Compiles a deferred child graph `G` identified by `graph` on `wiring`,
