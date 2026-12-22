@@ -127,13 +127,23 @@ impl Slots {
     /// (GEN-10d, condition 4). For arguments with parameters after the pack.
     fn placed(&self, list: &[Written], kinds: bool) -> bool {
         let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
-        let fixed = self.parameters.len() as u64 - 1;
-        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
-        let whole = spread.stretch(0..list.len(), (fixed.saturating_add(self.holds.0), most));
+        let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
         if !kinds {
             return some_lengths_fit(&spread.lengths, &[whole]);
         }
         self.matched(list, &spread, (0, 0), &mut vec![whole])
+    }
+
+    /// How many arguments the parameters in `places` take: one each, and
+    /// the pack among them what it holds.
+    fn takes(&self, places: std::ops::Range<usize>) -> Beside {
+        let count = places.len() as u64;
+        if !self.pack.is_some_and(|pack| places.contains(&pack)) {
+            return (count, Some(count));
+        }
+        let fixed = count - 1;
+        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
+        (fixed.saturating_add(self.holds.0), most)
     }
 
     /// True where the values of `list` from the first of `next` on can be
@@ -141,8 +151,11 @@ impl Slots {
     /// for lengths that also fit `stretches`.
     ///
     /// Every value goes to a value parameter and every value parameter has
-    /// one, so the two match one to one, and what is before a value, or
-    /// behind it, has exactly the arguments that its parameter has there.
+    /// one, so the two match one to one, and the arguments before a value
+    /// and those behind it are as many as the parameters there take. The
+    /// two sides and the whole say the same twice, but each is narrowed by
+    /// itself: only the side of the pack shows that what is spread there
+    /// twice cannot be an odd number.
     /// An argument or a parameter whose kind nothing tells may be either.
     fn matched(
         &self,
@@ -181,15 +194,12 @@ impl Slots {
                 if !may_be_value(kind) || (kind, list[at].0) == (Kind::Unknown, Kind::Unknown) {
                     continue;
                 }
-                let (beside, count) = if self.pack.is_some_and(|pack| to > pack) {
-                    (at + 1..list.len(), self.parameters.len() - 1 - to)
-                } else {
-                    (0..at, to)
-                };
-                let count = count as u64;
-                stretches.push(spread.stretch(beside, (count, Some(count))));
+                let behind = self.takes(to + 1..self.parameters.len());
+                let known = stretches.len();
+                stretches.push(spread.stretch(0..at, self.takes(0..to)));
+                stretches.push(spread.stretch(at + 1..list.len(), behind));
                 let fits = self.matched(list, spread, (at + 1, to + 1), stretches);
-                stretches.pop();
+                stretches.truncate(known);
                 if fits {
                     return true;
                 }

@@ -1281,6 +1281,34 @@ fn many_packs_spread_twice_are_still_judged() {
     );
 }
 
+/// GEN-10d, GEN-14: what is spread before the first value is counted by
+/// itself too. Each `Y` is there twice and `Z` is empty, so no lengths give
+/// the struct's pack the 81 types it takes, though they may give it 80.
+#[test]
+fn what_is_before_the_first_value_is_counted_by_itself() {
+    let each_of = |text: &str| -> String {
+        let one = |at: usize| text.replace('#', &at.to_string());
+        (1..=80).map(one).collect()
+    };
+    let (parameters, types) = (each_of("const n#: i64, A#, "), each_of("A#, "));
+    let bounded = each_of("...X#{0:1}, ...Y#{0:1}, ");
+    let (twice, beside) = (each_of("...Y#, ...Y#, "), each_of("1, ...X#, ...Y#, "));
+    let declared = |held: u64| {
+        format!(
+            "struct R<...Ts{{{held}}}, {parameters}const last: i64> {{ x: tuple<{types}i64> }}\n"
+        )
+    };
+    let given = format!(
+        "const fn f<{bounded}...Z{{0:1}}>(t: R<{twice}...Z, {beside}1, ...Z>) -> i64 => 1\n"
+    );
+    each(&declared(80), &[&given], &[]);
+    each(
+        &declared(81),
+        &[],
+        &[(&given, "type/generic.argument_kind Y1")],
+    );
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]
