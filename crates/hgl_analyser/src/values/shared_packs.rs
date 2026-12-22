@@ -1554,8 +1554,9 @@ fn pack_parts(
     }
 }
 
-/// GEN-2, GEN-30: the types that `offer` captures for the pack at `at` in a
-/// tuple of `pattern` that spreads it beside no other, where they are whole.
+/// GEN-2, GEN-30: the types that `offer` captures for the pack at `at` in the
+/// first tuple of `pattern` that spreads it beside no other, where they are
+/// whole. A later tuple gives the first nothing (GEN-2b, item 4).
 fn captured_pack(
     pattern: &Type,
     offer: &Type,
@@ -1564,10 +1565,11 @@ fn captured_pack(
 ) -> Option<Vec<Type>> {
     let mut parts = Vec::new();
     pack_parts(pattern, offer, (at, generics), &mut parts);
-    parts.into_iter().find_map(|(part, alone)| match part {
-        Type::Tuple(types) if alone && types.iter().all(whole) => Some(types),
+    let first = parts.into_iter().find_map(|(part, alone)| match part {
+        Type::Tuple(types) if alone => Some(types),
         _ => None,
-    })
+    });
+    first.filter(|types| types.iter().all(whole))
 }
 
 /// GEN-2b.1, GEN-2b.2: the types that `inputs`, each a pattern and what is
@@ -1761,6 +1763,17 @@ fn lacks_type(node: &SourceUse) -> bool {
     }
 }
 
+/// EXPR-9, TYPE-14: true where `node` says nothing of a pack its place names,
+/// not even how many types it has: `null`, `[]`, or a sequence of those.
+fn says_nothing(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    let entries = written_entries(&node);
+    match node.view().aggregate() {
+        Some(Aggregate::Sequence | Aggregate::Braces) => entries.iter().all(says_nothing),
+        _ => lacks_type(&node) && entries.is_empty(),
+    }
+}
+
 /// CTRL-10, CTRL-13: true where `holds` is true of each branch that gives the
 /// `if` its value, one at least. A branch that returns gives none.
 fn every_branch_value(node: &SourceUse, holds: impl Fn(&SourceUse) -> bool) -> bool {
@@ -1791,7 +1804,8 @@ fn written_entries(node: &SourceUse) -> Vec<SourceUse> {
 /// GEN-2b, item 4: true where `node`, given to a place of type `pattern`,
 /// leaves a type of the pack at `at` unknown whatever the graph settles, so
 /// that it can never decide that pack. Where two parts of the pattern name
-/// it, neither takes from the other what it lacks: each has to lack a type.
+/// it, the first that says anything of it decides, and takes nothing from a
+/// later one.
 fn never_supplies(
     node: &SourceUse,
     pattern: &Type,
@@ -1851,20 +1865,24 @@ fn never_supplies(
             let Some(given) = given else {
                 return false;
             };
+            let part = |entry: &SourceUse, ty| (says_nothing(entry), supplies_nothing(entry, ty));
+            let mut parts = types
+                .iter()
+                .enumerate()
+                .filter(|(_, ty)| mentions(ty, &[at]))
+                .map(|(index, ty)| match spread {
+                    Some(spread) if index == spread => {
+                        (false, entries[given.clone()].iter().any(lacks_type))
+                    }
+                    Some(spread) if index > spread => {
+                        part(&entries[given.end + index - spread - 1], ty)
+                    }
+                    _ => part(&entries[index], ty),
+                });
             mentions(pattern, &[at])
-                && types
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, ty)| mentions(ty, &[at]))
-                    .all(|(index, ty)| match spread {
-                        Some(spread) if index == spread => {
-                            entries[given.clone()].iter().any(lacks_type)
-                        }
-                        Some(spread) if index > spread => {
-                            supplies_nothing(&entries[given.end + index - spread - 1], ty)
-                        }
-                        _ => supplies_nothing(&entries[index], ty),
-                    })
+                && parts
+                    .find_map(|(silent, lacks)| (!silent).then_some(lacks))
+                    .unwrap_or(true)
         }
         _ => false,
     }
@@ -1987,6 +2005,22 @@ fn expansion(
         .enumerate()
         .any(|(other, ty)| other != index && expanded_pack(ty, generics).is_some());
     (!shared && index + after <= count).then(|| index..count - after)
+}
+
+/// GEN-2b, item 4: `actual`, the type of `node`, without the packs it never
+/// decides, where it is still `unsettled`. A later part gives an earlier one
+/// nothing, though the graph value it waits for hides that it lacks a type.
+pub(super) fn without_later_parts(
+    actual: Type,
+    unsettled: bool,
+    (node, pattern): (&SourceUse, &Type),
+    generics: &[GenericParameter],
+) -> Type {
+    if !unsettled {
+        return actual;
+    }
+    let partial = partial_packs(node, pattern, generics);
+    without_packs(pattern, actual, generics, &partial)
 }
 
 /// GEN-2b, item 4: takes back what a partial tuple said of a pack, so that

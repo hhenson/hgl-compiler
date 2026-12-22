@@ -19,7 +19,7 @@ use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
 use super::shared_packs::{
     PartialGiven, Reflections, SharedPack, adopt_decided_packs, may_supply, open_callback_inputs,
-    open_pack, partial_packs, reopen, without_partial_packs,
+    open_pack, partial_packs, reopen, without_later_parts, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
 use crate::constant::Fault;
@@ -1626,6 +1626,7 @@ impl<'a> Typer<'a> {
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = this.inferred_from(listed, value, takes);
+                let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
                 let field_pattern =
                     (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
                         .then(|| field_value_type(pattern));

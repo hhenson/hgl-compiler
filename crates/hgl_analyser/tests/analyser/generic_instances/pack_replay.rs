@@ -813,7 +813,8 @@ fn partial_pack_reports_where_it_is_declared() {
             "f(((chosen, null), 1, (chosen, [])))",
             &[NULL, EMPTY],
         ),
-        (parts, "f(((chosen, null), 1, (chosen, 1)))", &[]),
+        (parts, "f(((chosen, null), 1, (chosen, 1)))", &[NULL]),
+        (parts, "f(((chosen, [1]), 1, (chosen, [])))", &[]),
     ] {
         let checked = uninstantiated(declaration, call);
         let found: Vec<_> = checked
@@ -1844,6 +1845,55 @@ fn a_list_entry_gives_those_after_it_their_type() {
         let built = constructed(&format!("a: {argument}"));
         check_both_codes(&function, &[("1", &format!("f({argument})"), codes)]);
         check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+}
+
+/// GEN-2b (item 4): in one argument, the first part that says anything of a
+/// pack decides it. What that part lacks comes neither from a later part nor
+/// from another argument that is not whole, whichever of them a graph value
+/// still has to settle.
+#[test]
+fn a_later_part_gives_an_earlier_one_nothing() {
+    let nested = "tuple<list<tuple<...Ps>>, tuple<...Ps>>";
+    let alone = format!("const fn f<...Ps>(a: {nested}) -> bool => true");
+    let field = format!("struct S<...Ps> {{ a: {nested} }}");
+    let values = format!("const fn f<...Ps>(a: {nested}, xs: ...Ps) -> bool => true");
+    let before = format!("const fn f<...Ps>(b: tuple<...Ps>, a: {nested}) -> bool => true");
+    let fields = format!("struct S<...Ps> {{ a: {nested}\n b: tuple<...Ps> }}");
+    for (part, codes) in [
+        ("([(chosen, [])], (1, [2]))", &[EMPTY][..]),
+        ("([(chosen, [])], (chosen, [2]))", &[EMPTY]),
+        ("([(1, [])], (chosen, [2]))", &[EMPTY]),
+        ("([(chosen, null)], (1, [2]))", &[NULL]),
+        ("([(1, [2])], (chosen, []))", &[]),
+        ("([(chosen, [2])], (1, []))", &[]),
+    ] {
+        let built = constructed(&format!("a: {part}"));
+        check_both_codes(&alone, &[("1", &format!("f({part})"), codes)]);
+        check_both_codes(&field, &[("1", &built, codes)]);
+        // Another argument that is not whole takes nothing from it either.
+        let other = if codes.is_empty() { &[][..] } else { &[EMPTY] };
+        let (first, last) = ([other, codes].concat(), [codes, other].concat());
+        let open = constructed(&format!("a: {part}, b: (1, [])"));
+        check_both_codes(&values, &[("1", &format!("f({part}, 1, [])"), &last)]);
+        check_both_codes(
+            &before,
+            &[("1", &format!("f((chosen, []), {part})"), &first)],
+        );
+        check_both_codes(&fields, &[("1", &open, &last)]);
+        // One that is whole decides the pack for every part, which no `null` fits.
+        let held = if codes == [NULL] {
+            &[MISMATCH][..]
+        } else {
+            &[]
+        };
+        let given = constructed(&format!("a: {part}, b: (1, [2])"));
+        check_both_codes(&values, &[("1", &format!("f({part}, 1, [2])"), held)]);
+        check_both_codes(
+            &before,
+            &[("1", &format!("f((chosen, [2]), {part})"), held)],
+        );
+        check_both_codes(&fields, &[("1", &given, held)]);
     }
 }
 
