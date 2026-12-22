@@ -1917,6 +1917,7 @@ impl<'a> Typer<'a> {
             type_packs: reflected,
             value_prefixes,
             rejected_dependent,
+            reopened: _,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body

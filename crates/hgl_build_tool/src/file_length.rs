@@ -15,7 +15,7 @@ pub(crate) const MAX_SOURCE_LINES: usize = 7045;
 
 /// Longest Rust test file (a path under a `tests` directory) under `crates/` when the
 /// limit was last set (hgl-compiler#1658). It holds itself down like [`MAX_SOURCE_LINES`].
-pub(crate) const MAX_TEST_LINES: usize = 7820;
+pub(crate) const MAX_TEST_LINES: usize = 7686;
 
 /// How far a limit may sit above the longest file it measures before the workspace
 /// test asks for it to be lowered. Only the workspace test applies it: a scan of a

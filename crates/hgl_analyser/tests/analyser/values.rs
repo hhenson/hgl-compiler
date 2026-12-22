@@ -993,8 +993,9 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         "const fn pairs(a: i64) {\n",
         "    let same = Pair(first: 1, second: a)\n",
         "    let mixed = Pair(first: 1, second: \"x\")\n",
-        // The fields are read in the order written, not declared.
-        "    let widened = Pair(second: 1.5, first: 1)\n",
+        // The first field declared decides `T`, whatever order they are
+        // written in (GEN-2e, #2384).
+        "    let narrow = Pair(second: 1.5, first: 1)\n",
         "    let second = mixed.second\n",
         "    let empty: Box<i64?> = Box()\n",
         "    let typed = Box<i64?>()\n",
@@ -1039,6 +1040,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         checked.summary(),
         [
             "m.hgl:9:40 type/type.mismatch EXPR-5",
+            "m.hgl:10:31 type/type.mismatch EXPR-5",
             "m.hgl:14:28 type/argument.missing EXPR-2",
             "m.hgl:15:31 type/type.mismatch TYPE-14",
             "m.hgl:19:24 type/type.mismatch EXPR-5",
@@ -1052,6 +1054,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
         messages(&checked),
         [
             "this is `str`, and the field `second` is `i64`",
+            "this is `f64`, and the field `second` is `i64`",
             "`Box` is given no `value`, a field with no default",
             "`null` is no value of `i64`: write `i64?`",
             "this is `i64`, and the type written for it is `str`",
@@ -1076,7 +1079,7 @@ fn a_generic_struct_is_checked_with_its_arguments_in_place() {
             "a: i64",
             "same: Pair<i64>",
             "mixed: Pair<i64>",
-            "widened: Pair<f64>",
+            "narrow: Pair<i64>",
             "second: i64",
             "empty: Box<i64?>",
             "typed: Box<i64?>",
