@@ -58,7 +58,8 @@ hgraph: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
   Construction, start, evaluation and stop failures retain their phase, and
-  the run cleans up after failure.
+  the run cleans up after failure. An entry argument, held or written in the
+  call, is evaluated in construction (#2078).
 
 ## RUN-5
 

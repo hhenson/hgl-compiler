@@ -82,6 +82,8 @@ mod recursive_nullable;
 mod ref_start;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
+#[path = "hgraph/run_entry_order.rs"]
+mod run_entry_order;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]

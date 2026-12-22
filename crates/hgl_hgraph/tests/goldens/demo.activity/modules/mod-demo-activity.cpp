@@ -158,10 +158,9 @@ void a_passive_input_wakes_no_node_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_07_ = [&]() {
+        const auto left_07_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>{::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl, ::std::nullopt, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::ignore_hgl, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 2, 3, ::std::nullopt, 4};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1demo_1activity_1_1Mode_1hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const auto argument_04_ = input_01_;
@@ -169,7 +168,6 @@ void a_passive_input_wakes_no_node_hgl()
         const auto port_06_ = ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, argument_04_, argument_05_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_06_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::hglrt::neg__i64(3), ::std::nullopt, 4};
         ::hglrt::testing::expect_same(left_07_, right_08_);
     }();

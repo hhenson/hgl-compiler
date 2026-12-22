@@ -934,11 +934,10 @@ void a_reader_observes_the_input_designated_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, ::std::nullopt, true, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, 3, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{10, ::std::nullopt, ::std::nullopt, 11};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -948,7 +947,6 @@ void a_reader_observes_the_input_designated_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::picked_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, 10, 11};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -958,11 +956,10 @@ void an_eval_records_a_ref_result_as_a_reader_does_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{3, ::std::nullopt};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -972,7 +969,6 @@ void an_eval_records_a_ref_result_as_a_reader_does_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{3, ::std::nullopt};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -982,10 +978,9 @@ void a_ref_parameter_is_present_and_wakes_once_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_07_ = [&]() {
+        const auto left_07_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, true, true};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 7, 8};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const auto argument_04_ = input_01_;
@@ -993,7 +988,6 @@ void a_ref_parameter_is_present_and_wakes_once_hgl()
         const auto port_06_ = ::hgl::demo_hgl::references_hgl::m_::w_::present_hgl(wiring_, argument_04_, argument_05_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_06_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 1, 1};
         ::hglrt::testing::expect_same(left_07_, right_08_);
     }();
@@ -1003,12 +997,11 @@ void a_relay_keeps_what_it_sampled_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_013_ = [&]() {
+        const auto left_013_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, ::std::nullopt, true};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, true, ::std::nullopt, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, 3, ::std::nullopt};
         const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Int>{10, ::std::nullopt, 11, ::std::nullopt};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1020,7 +1013,6 @@ void a_relay_keeps_what_it_sampled_hgl()
         const auto port_012_ = ::hgl::demo_hgl::references_hgl::m_::w_::sample_picked_hgl(wiring_, argument_08_, argument_09_, argument_010_, argument_011_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_012_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_014_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, 3, 11};
         ::hglrt::testing::expect_same(left_013_, right_014_);
     }();
@@ -1030,13 +1022,12 @@ void a_designated_input_is_followed_through_its_rebinding_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_016_ = [&]() {
+        const auto left_016_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt, 2, ::std::nullopt, 0, ::std::nullopt, 1};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, ::std::nullopt, true, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::std::nullopt, false, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, ::std::nullopt, 3, ::std::nullopt, ::std::nullopt, ::std::nullopt, 4, ::std::nullopt};
         const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Int>{10, ::std::nullopt, ::std::nullopt, 11, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::std::nullopt};
         const auto trace_08_ = ::hglrt::testing::Dense<::hgraph::Int>{100, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::std::nullopt, 101, ::std::nullopt, 102, ::std::nullopt};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1050,7 +1041,6 @@ void a_designated_input_is_followed_through_its_rebinding_hgl()
         const auto port_015_ = ::hgl::demo_hgl::references_hgl::m_::w_::chosen_hgl(wiring_, argument_010_, argument_011_, argument_012_, argument_013_, argument_014_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_015_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_017_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 2, 10, 11, 100, 101, ::std::nullopt, ::std::nullopt, 4};
         ::hglrt::testing::expect_same(left_016_, right_017_);
     }();
@@ -1060,14 +1050,13 @@ void a_designated_position_is_followed_through_its_rebinding_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_019_ = [&]() {
+        const auto left_019_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, 0, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{false, ::std::nullopt, true, ::std::nullopt, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, 0, ::std::nullopt, ::std::nullopt, 0};
         const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Int>{10, 11, ::std::nullopt, ::std::nullopt, 12};
         const auto trace_08_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, 0, ::std::nullopt, ::std::nullopt};
         const auto trace_010_ = ::hglrt::testing::Dense<::hgraph::Int>{20, ::std::nullopt, 21, ::std::nullopt, ::std::nullopt};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1083,7 +1072,6 @@ void a_designated_position_is_followed_through_its_rebinding_hgl()
         const auto port_018_ = ::hgl::demo_hgl::references_hgl::m_::w_::routed_hgl(wiring_, argument_012_, argument_013_, argument_014_, argument_015_, argument_016_, argument_017_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_018_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_020_ = ::hglrt::testing::Dense<::hgraph::Int>{10, ::std::nullopt, 20, 21, ::std::nullopt};
         ::hglrt::testing::expect_same(left_019_, right_020_);
     }();
@@ -1093,18 +1081,16 @@ void a_designated_position_outside_the_list_fails_hgl()
 {
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        static_cast<void>([&]() {
+        static_cast<void>(::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Int>{2};
         const auto trace_02_ = ::hglrt::testing::Dense<::std::array<::hgraph::Int, 2>>{::hglrt::testing::Cell<::std::array<::hgraph::Int, 2>>{::hglrt::testing::Whole<::std::array<::hgraph::Int, 2>>{::std::array<::hgraph::Int, 2>{1, 2}}}};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1list_1i64_1_12_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const auto argument_04_ = input_01_;
         const auto argument_05_ = input_03_;
         const auto port_06_ = ::hgl::demo_hgl::references_hgl::m_::w_::route_hgl(wiring_, argument_04_, argument_05_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_06_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-    }());
+    }));
     });
 }
 
@@ -1112,11 +1098,10 @@ void a_selected_entry_is_followed_through_its_key_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::std::nullopt, ::hgraph::Str{"B"}, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::hgraph::Str{"C"}, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::hgraph::Str{"B"}, ::std::nullopt, ::hgraph::Str{"A"}, ::hgraph::Str{"B"}, ::hgraph::Str{"B"}, ::std::nullopt, ::hgraph::Str{"C"}};
         const auto trace_04_ = ::hglrt::testing::Dense<::std::optional<::hgraph::Int>>{::std::optional<::hgraph::Int>{7}, ::std::optional<::hgraph::Int>{20}, ::std::nullopt, ::std::optional<::hgraph::Int>{8}, ::std::optional<::hgraph::Int>{::std::nullopt}, ::std::optional<::hgraph::Int>{22}, ::std::nullopt, ::std::optional<::hgraph::Int>{30}};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1126,7 +1111,6 @@ void a_selected_entry_is_followed_through_its_key_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::selected_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{7, ::std::nullopt, 20, ::std::nullopt, ::std::nullopt, 22, ::std::nullopt, 30};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -1136,12 +1120,11 @@ void a_selected_entry_the_dictionary_lacks_is_not_valid_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_013_ = [&]() {
+        const auto left_013_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, true, true, true};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::std::nullopt, ::hgraph::Str{"C"}, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"A"}, ::hgraph::Str{"A"}, ::std::nullopt, ::hgraph::Str{"C"}};
         const auto trace_06_ = ::hglrt::testing::Dense<::std::optional<::hgraph::Int>>{::std::optional<::hgraph::Int>{1}, ::std::optional<::hgraph::Int>{::std::nullopt}, ::std::nullopt, ::std::optional<::hgraph::Int>{3}};
-        return ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1153,7 +1136,6 @@ void a_selected_entry_the_dictionary_lacks_is_not_valid_hgl()
         const auto port_012_ = ::hgl::demo_hgl::references_hgl::m_::w_::selected_present_hgl(wiring_, argument_08_, argument_09_, argument_010_, argument_011_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_012_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_014_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, false, false, true};
         ::hglrt::testing::expect_same(left_013_, right_014_);
     }();
@@ -1163,10 +1145,9 @@ void an_entry_at_a_value_key_is_followed_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_07_ = [&]() {
+        const auto left_07_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Str>{::hgraph::Str{"B"}, ::hgraph::Str{"A"}, ::hgraph::Str{"A"}};
         const auto trace_02_ = ::hglrt::testing::Dense<::std::optional<::hgraph::Int>>{::std::optional<::hgraph::Int>{1}, ::std::optional<::hgraph::Int>{2}, ::std::optional<::hgraph::Int>{3}};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Str>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_str_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_1i64_1_1hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const auto argument_04_ = input_01_;
@@ -1174,7 +1155,6 @@ void an_entry_at_a_value_key_is_followed_hgl()
         const auto port_06_ = ::hgl::demo_hgl::references_hgl::m_::w_::entry_a_hgl(wiring_, argument_04_, argument_05_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_06_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_08_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 2, 3};
         ::hglrt::testing::expect_same(left_07_, right_08_);
     }();
@@ -1184,11 +1164,10 @@ void an_empty_reference_is_handed_on_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, true, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, ::std::nullopt, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt, 5};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1198,7 +1177,6 @@ void an_empty_reference_is_handed_on_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_on_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 1, ::std::nullopt, ::std::nullopt, ::std::nullopt};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -1208,11 +1186,10 @@ void a_header_that_asks_valid_runs_no_handler_for_an_empty_reference_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, true, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, ::std::nullopt, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt, 5};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1222,7 +1199,6 @@ void a_header_that_asks_valid_runs_no_handler_for_an_empty_reference_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_on_if_valid_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 1, ::std::nullopt, ::std::nullopt, 5};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -1232,11 +1208,10 @@ void valid_of_a_ref_parameter_that_holds_no_reference_is_false_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, true};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt};
-        return ::hglrt::testing::evaluate<::hgraph::Bool>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1246,7 +1221,6 @@ void valid_of_a_ref_parameter_that_holds_no_reference_is_false_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::holds_withdrawn_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_bool_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, false};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -1256,11 +1230,10 @@ void a_lifted_call_of_an_empty_reference_is_silent_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_010_ = [&]() {
+        const auto left_010_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, true, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, ::std::nullopt, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt, 5};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_i64_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1270,7 +1243,6 @@ void a_lifted_call_of_an_empty_reference_is_silent_hgl()
         const auto port_09_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_doubled_hgl(wiring_, argument_06_, argument_07_, argument_08_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_09_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_011_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 2, ::std::nullopt, ::std::nullopt, ::std::nullopt};
         ::hglrt::testing::expect_same(left_010_, right_011_);
     }();
@@ -1280,12 +1252,11 @@ void a_branch_given_an_empty_reference_is_silent_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_013_ = [&]() {
+        const auto left_013_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto trace_00_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, ::std::nullopt, ::std::nullopt, ::std::nullopt};
         const auto trace_02_ = ::hglrt::testing::Dense<::hgraph::Bool>{::std::nullopt, true, ::std::nullopt, true, ::std::nullopt};
         const auto trace_04_ = ::hglrt::testing::Dense<::hgraph::Bool>{true, ::std::nullopt, false, ::std::nullopt, ::std::nullopt};
         const auto trace_06_ = ::hglrt::testing::Dense<::hgraph::Int>{1, ::std::nullopt, ::std::nullopt, ::std::nullopt, 5};
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_01_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_00_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_03_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_02_, start_));
         const ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_05_ = ::hgl::core_hgl::m_::w_::i_::replay_hgl::of_bool_hgl(wiring_, ::hglrt::testing::replay_items(trace_04_, start_));
@@ -1297,7 +1268,6 @@ void a_branch_given_an_empty_reference_is_silent_hgl()
         const auto port_012_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_or_low_hgl(wiring_, argument_08_, argument_09_, argument_010_, argument_011_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_012_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_014_ = ::hglrt::testing::Dense<::hgraph::Int>{::std::nullopt, 1, ::std::nullopt, ::std::nullopt, ::std::nullopt};
         ::hglrt::testing::expect_same(left_013_, right_014_);
     }();
