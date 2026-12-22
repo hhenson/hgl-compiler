@@ -1,48 +1,152 @@
-//! TST-1 makes the candidates of all named tests visible within their module's test runs.
+//! Which operator candidates a call sees (GEN-5, TST-1, UNIT-14).
+//!
+//! Selection is program-wide, but some candidates are private to one use
+//! of the program. The candidates of all named tests are visible within
+//! their module's test runs alone (TST-1). An application's "declarations
+//! are private" (UNIT-14): each application is a program of its own, made
+//! of the modules and that application.
 
-use std::num::NonZeroUsize;
+use crate::program::{Declaration, Module, Program};
 
-use crate::program::{Module, Program};
-
-/// The module whose testing run makes its test-declared candidates visible.
+/// The view a body is read in, where it is not the ordinary one: a
+/// module's testing run, or one application of several.
+///
+/// The ordinary view, written `None`, has the candidates of the modules
+/// and those of the program's first application. A program with one
+/// application, or whose applications declare no candidate, needs no
+/// other view for them.
 ///
 /// It records candidate visibility only. An operator, type or helper that
 /// a named test declares still belongs to that lexical test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TestCandidateScope(NonZeroUsize);
+pub struct TestCandidateScope {
+    module: usize,
+    view: View,
+}
+
+/// What a scope's module is read for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum View {
+    /// Its tests: the candidates they declare are visible (TST-1).
+    Tests,
+    /// Its run, for an application (UNIT-14).
+    Application,
+}
 
 impl TestCandidateScope {
-    pub(crate) fn of(program: &Program, module: &Module) -> Option<Self> {
-        if !has_candidates(module) {
+    /// The view of a declaration of `module`: of its tests where `test`
+    /// says the declaration is for testing alone.
+    pub(crate) fn of(program: &Program, module: &Module, test: bool) -> Option<Self> {
+        if !test && !module.application {
             return None;
         }
-        let start = program.module_index(&module.path)?;
-        let index = program.modules[start..]
-            .iter()
-            .take_while(|candidate| candidate.path == module.path)
-            .position(|candidate| std::ptr::eq(candidate, module))
-            .map_or(start, |offset| start + offset);
-        NonZeroUsize::new(index + 1).map(Self)
+        // The position of `module` itself: a program in error can have
+        // several modules of one path.
+        let index = || {
+            let start = program.module_index(&module.path)?;
+            let offset = program.modules[start..]
+                .iter()
+                .take_while(|candidate| candidate.path == module.path)
+                .position(|candidate| std::ptr::eq(candidate, module));
+            Some(offset.map_or(start, |offset| start + offset))
+        };
+        if test && declares_test_candidates(module) {
+            return Some(Self {
+                module: index()?,
+                view: View::Tests,
+            });
+        }
+        // The ordinary view differs from this module's own only by the
+        // candidates of the first application and of this one.
+        let first = first_application(program)?;
+        let first = &program.modules[first];
+        if std::ptr::eq(first, module)
+            || !declares_candidates(first) && !(module.application && declares_candidates(module))
+        {
+            return None;
+        }
+        Some(Self {
+            module: index()?,
+            view: if test { View::Tests } else { View::Application },
+        })
     }
 
-    /// The position of the testing module in `Program::modules`.
+    /// The views of the program's applications but the ordinary one.
+    pub(crate) fn applications(program: &Program) -> impl Iterator<Item = Self> + '_ {
+        program
+            .modules
+            .iter()
+            .filter(|module| module.application)
+            .filter_map(|module| Self::of(program, module, false))
+    }
+
+    /// Whether a call read in the view `scope` sees `candidate`, a
+    /// candidate that the module at `module` declares.
+    pub(crate) fn sees(
+        program: &Program,
+        scope: Option<Self>,
+        module: usize,
+        candidate: &Declaration,
+    ) -> bool {
+        if candidate.test_owner.is_some() {
+            return scope
+                == Some(Self {
+                    module,
+                    view: View::Tests,
+                });
+        }
+        !program.modules[module].application
+            || match scope {
+                Some(scope) => scope.module == module,
+                None => first_application(program) == Some(module),
+            }
+    }
+
+    /// The position of the testing module, or of the application, in
+    /// `Program::modules`.
     pub fn module(self) -> usize {
-        self.0.get() - 1
+        self.module
+    }
+
+    /// The part of an instance's key and name that tells the view apart.
+    pub fn text(self) -> String {
+        match self.view {
+            View::Tests => format!("test candidates[{}]", self.module),
+            View::Application => format!("application candidates[{}]", self.module),
+        }
     }
 }
 
-fn has_candidates(module: &Module) -> bool {
+/// The application whose candidates the ordinary view has.
+fn first_application(program: &Program) -> Option<usize> {
+    program.modules.iter().position(|module| module.application)
+}
+
+/// Whether a named test of `module` declares a candidate (TST-1).
+pub(crate) fn declares_test_candidates(module: &Module) -> bool {
     module.declarations.iter().any(|declaration| {
         declaration.test_owner.is_some() && declaration.kind.candidate().is_some()
     })
 }
 
+/// Whether `module` declares a candidate outside its tests.
+fn declares_candidates(module: &Module) -> bool {
+    module.declarations.iter().any(|declaration| {
+        declaration.test_owner.is_none() && declaration.kind.candidate().is_some()
+    })
+}
+
 /// Remove roots for test-view specialization after source checking (TST-1).
-/// A production command still diagnoses all written bodies. When a module
-/// declares test candidates, only its production roots reach the target.
+/// A production command still diagnoses all written bodies. When a module's
+/// tests have a view of their own, only its production roots reach the target.
 pub(crate) fn omit_test_artifacts(program: &mut Program) {
-    for module in &mut program.modules {
-        if !has_candidates(module) {
+    let viewed: Vec<bool> = program
+        .modules
+        .iter()
+        .map(|module| TestCandidateScope::of(program, module, true).is_some())
+        .collect();
+    for (module, viewed) in program.modules.iter_mut().zip(viewed) {
+        if !viewed {
             continue;
         }
         module.test_bodies.fill(None);

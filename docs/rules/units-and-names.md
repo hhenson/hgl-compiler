@@ -177,6 +177,8 @@ analyser: done
 - Any other capability or call there, one of these after the run statement or before a declaration, and either in a module, is `application.statement`
 - Those statements, the defaults among them, and the arguments of the run statement's call are value code: a call of a node, a graph or a source there is `call.role`, the code proposed, an operator selects among all its candidates and a temporal one selected is `call.role` too (GEN-5), and nothing is lifted; the call of the entry is composition (RUN-1)
 - The entry arguments can read an earlier `inject run_config` (RUN-6).
+- Its candidates are private to it: a call of another application, or of a module's test, does not select them, and two applications' candidates neither tie nor conflict in option kind (GEN-5, GEN-6, `TestCandidateScope`). A module's body is judged as each application sees it (`values/application_views.rs`).
+- Limit: a module's constant or default has one value for the whole program. One that selects otherwise in two applications is `application.value`, a local code; check and build those applications one at a time (#2458).
 - Its path is no other file's: the first file of the path is the unit and each later one is reported (`application.duplicate_path`)
 
 hgraph: done

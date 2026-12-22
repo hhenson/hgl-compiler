@@ -702,12 +702,18 @@ pub mod codes {
         /// issues #1995 and #1996.
         pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
 
+        /// A module's constant or default selects another candidate in one
+        /// application of the program than in another (UNIT-14, GEN-5).
+        /// This compiler keeps one value of it.
+        pub const APPLICATION_VALUE: &str = "application.value";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 4] = [
+        pub const ALL: [&str; 5] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             SERVICES_UNSUPPORTED,
+            APPLICATION_VALUE,
         ];
     }
 }

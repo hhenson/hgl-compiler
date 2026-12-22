@@ -62,6 +62,8 @@ pub(crate) use requirements::{default_arguments_settled, instance_name};
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
 pub(crate) use anonymous::remap_locals;
+// The modules' declarations as each application sees them (UNIT-14).
+mod application_views;
 // Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -667,6 +669,7 @@ pub(crate) fn check(
         read,
         diagnostics,
     );
+    application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);

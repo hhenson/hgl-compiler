@@ -105,6 +105,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
     "values/anonymous.rs",
+    "values/application_views.rs",
     "values/callback_evidence.rs",
     "values/callback_phases.rs",
     // Slice 5 (#1441), C4: statements, places and control.
@@ -226,6 +227,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
     ("values/type_queries.rs", 0),
+    ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 3),

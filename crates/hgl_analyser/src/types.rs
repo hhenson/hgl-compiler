@@ -1026,6 +1026,9 @@ pub struct InstantiationRequest {
     pub type_packs: Vec<crate::hir::TypePackArgument>,
     /// Answers to `target`'s `requires` clauses (GEN-16).
     pub requirements: Vec<crate::hir::Answer>,
+    /// The view of the program's candidates its body is read in, that of
+    /// the application the request is written in (UNIT-14).
+    pub test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// The generic arguments a call writes after its callee's name,

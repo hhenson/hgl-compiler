@@ -89,11 +89,14 @@ and its two for documentation comments, `doc.unattached` and
 `doc.repeated` (SDOC-1). Its one local code is `syntax.nesting_limit`:
 the compiler bounds nesting. The analyser lists its local codes in
 `hgl_analyser::codes::local`. They are `loop.carried` (CTRL-15),
-`schemas.form` (GEN-10), `generic.choice_limit` (GEN-14) and
-`services.unsupported` (SVC-2, SVC-10, SVC-11, SVC-30). The third
-bounds overlapping parser alternatives during lowering. The last marks
+`schemas.form` (GEN-10), `generic.choice_limit` (GEN-14),
+`services.unsupported` (SVC-2, SVC-10, SVC-11, SVC-30) and
+`application.value` (UNIT-14). The third
+bounds overlapping parser alternatives during lowering. The fourth marks
 each interface, adaptor, `bind` or interface reference the parser reads
-and the analyser does not check yet (#1995, #1996). The separate
+and the analyser does not check yet (#1995, #1996). The last marks a
+module's constant or default that two applications of one program would
+give different values. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and

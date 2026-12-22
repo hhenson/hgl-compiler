@@ -293,6 +293,7 @@ fn materialize_function(
         generics,
         type_packs,
         requirements,
+        test_candidates: typer.env.test_candidates,
     })
 }
 
@@ -358,7 +359,15 @@ fn materialize_operator(
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
             // TST-1: module-level `instantiate` never pulls in test candidates.
-            if candidate.test_owner.is_some() || candidate.test_only {
+            // UNIT-14: nor those of an application but the one it is in.
+            if candidate.test_only
+                || !crate::TestCandidateScope::sees(
+                    program,
+                    typer.env.test_candidates,
+                    cand_module_index,
+                    candidate,
+                )
+            {
                 continue;
             }
             if !matches!(candidate.kind.candidate(), Some((_, Some(of))) if of == operator) {
@@ -408,6 +417,7 @@ fn materialize_operator(
                 generics: cand_generics,
                 type_packs: Vec::new(),
                 requirements,
+                test_candidates: typer.env.test_candidates,
             });
         }
     }

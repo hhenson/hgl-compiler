@@ -316,7 +316,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
         .filter_map(|argument| argument.text())
         .collect();
     if let Some(scope) = key.scope {
-        parts.push(format!("test candidates[{scope}]"));
+        parts.push(scope.text());
     }
     if signature
         .parameters

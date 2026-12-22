@@ -72,7 +72,7 @@ pub(super) struct Env<'a> {
     pub(super) annotations: &'a HashMap<TermKey, &'a Type>,
     /// Generic arguments by their owning application (GEN-8).
     pub(super) applications: &'a HashMap<TermKey, &'a CallArguments>,
-    /// The test-only candidates visible in this read (TST-1).
+    /// The view of the program's candidates in this read (TST-1, UNIT-14).
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// What the concrete instance or an independent read supplies.
     pub(super) inputs: InstanceInputs<'a>,
@@ -147,15 +147,13 @@ impl<'a> Env<'a> {
             anonymous: None,
             annotations: tables.annotations,
             applications: tables.applications,
-            test_candidates: declaration
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten(),
+            test_candidates: crate::TestCandidateScope::of(program, module, declaration.test_only),
             inputs: InstanceInputs::default(),
         }
     }
 
-    /// Uses the calling test's candidates where supplied (TST-1).
+    /// Uses the view of the calling test or application where supplied
+    /// (TST-1, UNIT-14).
     pub(super) fn with_test_candidates(
         self,
         candidates: Option<crate::TestCandidateScope>,

@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 90
+largest_cycle = 91
 modes_writers = 14
 program_writers = 23
 results_writers = 13
@@ -143,6 +143,7 @@ results_writers = 13
 # 13 Typing: driver
 "values" = 13
 "values/instantiations" = 13
+"values/application_views" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
 "instance" = 14

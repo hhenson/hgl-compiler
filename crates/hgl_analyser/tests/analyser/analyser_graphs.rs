@@ -3,6 +3,7 @@
 mod common;
 
 mod admission_and_scheduling;
+mod application_candidates;
 mod applications;
 mod capabilities;
 mod children;

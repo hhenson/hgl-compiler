@@ -368,6 +368,16 @@ When a generic call needs such a candidate as evidence (GEN-16), the
 call records it as an answer. Instances with different answers are
 different instances (`InstanceKey::answers`).
 
+Each application is a program of its own: the modules and that
+application (UNIT-14). A body is read in one view of the candidates
+(`TestCandidateScope`). The ordinary view has the modules' candidates and
+the first application's; every other application, and each module's
+testing run, has a view of its own where its candidates differ. A call
+carries its view to what it calls, whose instance in that view is a
+separate one (`InstanceKey::scope`). A module's body that no other
+application's run reaches is read again in that view for its reports
+alone (`values/application_views.rs`).
+
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
 UNIT-14): a test has a name and neither a parameter nor a result. It

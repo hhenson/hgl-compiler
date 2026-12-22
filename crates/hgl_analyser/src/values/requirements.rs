@@ -3254,10 +3254,12 @@ pub(super) fn instances_hold(
             // parameter's (GEN-3: "an application of a struct whose
             // `requires` does not hold with its arguments").
             // TST-1: a test's own declaration sees the test's candidates.
-            let scope = module.declarations[position]
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten();
+            // UNIT-14: an application's sees the application's.
+            let scope = crate::TestCandidateScope::of(
+                program,
+                module,
+                module.declarations[position].test_only,
+            );
             for written in program.owner_annotations(module.declarations[position].typing_owner()) {
                 applied_in(&written.ty, written.at, scope, &mut made);
             }
@@ -3358,7 +3360,7 @@ pub(super) fn instances_hold(
         // declaration is, with the test's candidates in view (TST-1). A
         // declaration written in the test is the declaration walk's: its
         // `Outer<T>?` is told for each instance.
-        let scope = crate::TestCandidateScope::of(program, module);
+        let scope = crate::TestCandidateScope::of(program, module, true);
         for test in 0..module.tests.len() {
             for written in program.test_annotations(module, test) {
                 applied_in(&written.ty, written.at, scope, &mut given);

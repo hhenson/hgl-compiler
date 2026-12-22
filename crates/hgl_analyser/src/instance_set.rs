@@ -568,7 +568,7 @@ pub enum FunctionKey {
         /// What answers each requirement it states.
         answers: Vec<AnswerKey>,
         /// The test module whose candidates it sees (TST-1).
-        scope: Option<usize>,
+        scope: Option<crate::TestCandidateScope>,
     },
     /// An anonymous function: where it is written, its types, how its
     /// enclosing declaration's instance specialises it, and what it
@@ -624,7 +624,7 @@ impl FunctionKey {
                     .collect::<Option<Vec<_>>>()?;
                 let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
-                    key.push_str(&format!(":test candidates[{scope}]"));
+                    key.push_str(&format!(":{}", scope.text()));
                 }
                 Some((key, false))
             }
@@ -658,9 +658,7 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
             .iter()
             .map(|answer| AnswerKey::of(program, answer))
             .collect(),
-        scope: target
-            .test_candidates()
-            .map(crate::TestCandidateScope::module),
+        scope: target.test_candidates(),
     }
 }
 
@@ -792,8 +790,8 @@ pub struct InstanceKey {
     pub constants: Vec<ConstEntry>,
     /// GEN-16: what answers each requirement it states.
     pub answers: Vec<AnswerKey>,
-    /// TST-1: the test module whose candidates the instance sees.
-    pub scope: Option<usize>,
+    /// TST-1, UNIT-14: the view of the program's candidates it is read in.
+    pub scope: Option<crate::TestCandidateScope>,
     /// Every part is whole and each generic and function parameter has
     /// its argument: a target can write the instance. Read from the
     /// parts above, so it does not tell two keys apart.
@@ -952,10 +950,7 @@ impl Request<'_> {
             pack_entries,
             constants,
             answers,
-            scope: self
-                .inputs
-                .test_candidates
-                .map(crate::TestCandidateScope::module),
+            scope: self.inputs.test_candidates,
             whole,
         }
     }
