@@ -352,8 +352,11 @@ std::string seen_text(const Seen<T, D>& seen) {
         text = text_of(*seen.published);
     }
     if constexpr (!publishes_whole<T>) {
-        if (seen.held != nullptr) {
-            text += ", holding " + text_of(*seen.held);
+        // A recorded instant where the result held no whole value (a part
+        // not valid, or a window short of its minimum, TYPE-11) holds
+        // nothing to name; a nullable T that held a null names it (TST-4).
+        if (seen.held != nullptr && seen.held->has_value()) {
+            text += ", holding " + text_of(**seen.held);
         }
     }
     return text;
@@ -373,6 +376,11 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
     using T = typename detail::trace_of<Left>::type;
     static_assert(std::is_same_v<T, typename detail::trace_of<Right>::type>,
                   "hglrt::testing::difference: two traces of one type");
+    // The held C++ type alone loses the distinction between a window and a
+    // list (TYPE-11): the two traces' deltas must be one type as well.
+    static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
+                                 typename detail::trace_of<Right>::delta>,
+                  "hglrt::testing::difference: two traces of one delta type");
     std::optional<datetime> start = detail::start_of(left);
     if (!start.has_value()) {
         start = detail::start_of(right);
