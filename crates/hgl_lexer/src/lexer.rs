@@ -134,6 +134,16 @@ fn is_ident_continue(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// True where the whole of `text` is one identifier (LEX-1): not a reserved
+/// word, and not the lone `_`. For text that is no HGL source, such as a
+/// module's path in a file the compiler wrote.
+pub fn is_identifier(text: &str) -> bool {
+    text.bytes().next().is_some_and(is_ident_start)
+        && text.bytes().all(is_ident_continue)
+        && text != "_"
+        && TokenKind::keyword(text).is_none()
+}
+
 /// The ASCII letters `text` starts with.
 fn leading_letters(text: &str) -> &str {
     let length = text
@@ -1110,6 +1120,29 @@ mod tests {
                 (KwI64, "i64"),
             ]
         );
+    }
+
+    #[test]
+    fn a_whole_text_is_an_identifier_where_it_lexes_as_one() {
+        // LEX-1, LEX-10.
+        for name in ["value", "_x", "__", "x_1", "const", "fnx"] {
+            assert!(crate::is_identifier(name), "{name}");
+            assert_eq!(kinds_of(name), [Ident], "{name}");
+        }
+        for other in [
+            "",
+            "_",
+            "1",
+            "1a",
+            "fn",
+            "i64",
+            "a b",
+            " a",
+            "a.b",
+            "caf\u{e9}",
+        ] {
+            assert!(!crate::is_identifier(other), "{other:?}");
+        }
     }
 
     #[test]
