@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
 use hgl_driver::EXIT_FAILED;
+use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourcePath, Tree, TreeKind};
 use hgl_fetch::Cache;
 use hgl_manifest::{
@@ -31,6 +32,24 @@ pub(super) struct ProjectArgs {
     /// Use libraries that require a later compiler release (LIB-13).
     #[arg(long)]
     ignore_library_compiler: bool,
+
+    /// The directory of the project's manifest, where the roots came from
+    /// one. It is no option: `resolve` sets it.
+    #[arg(skip)]
+    directory: Option<PathBuf>,
+}
+
+impl ProjectArgs {
+    /// The project a target prepares, once `resolve` has found it.
+    pub(super) fn prepared(&self) -> Option<PrepareArgs> {
+        Some(PrepareArgs {
+            directory: self.directory.clone()?,
+            manifest: MANIFEST_FILE,
+            cache: Cache::from_environment()
+                .ok()
+                .map(|cache| cache.root().to_path_buf()),
+        })
+    }
 }
 
 /// Reads a root of the command line: a path with no tree (LIB-12).
@@ -45,18 +64,28 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         Command::Doc(args) => ("doc", &mut args.project),
         Command::Test(args) => ("test", &mut args.project),
         Command::Emit(args) => ("emit", &mut args.project),
+        Command::Prepare(args) => ("prepare", &mut args.project),
         Command::Build(args) => ("build", &mut args.project),
         Command::Run(args) => ("run", &mut args.project),
         _ => return Ok(()),
     };
+    let prepare = name == "prepare";
     if !args.roots.is_empty() {
+        if prepare {
+            return Err(failure(
+                "a source root given has no hgl.toml to write beside. Run `hgl prepare` with \
+                 none, in the project whose native functions it is to prepare",
+            ));
+        }
         return Ok(());
     }
     let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
         // Let clap produce the original usage error, including the options
         // actually given on this invocation.
-        let required = Cli::command()
-            .mut_subcommand(name, |cmd| cmd.mut_arg("roots", |arg| arg.required(true)));
+        // `prepare` has no roots to be given.
+        let required = Cli::command().mut_subcommand(name, |cmd| {
+            cmd.mut_arg("roots", |arg| arg.required(!prepare))
+        });
         if let Err(error) = required.try_get_matches() {
             let _ = error.print();
         }
@@ -68,6 +97,12 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         manifest: project,
         mut warnings,
     } = Manifest::read_project(&file).map_err(failure)?;
+    if prepare && in_cache(&project) {
+        return Err(failure(format!(
+            "{}: a fetched library's tree is never changed (LIB-11)",
+            project.directory().display()
+        )));
+    }
     args.roots = roots(
         &project,
         name == "test",
@@ -76,6 +111,7 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         &mut warnings,
     )
     .map_err(failure)?;
+    args.directory = Some(project.directory().to_path_buf());
     for warning in warnings {
         eprintln!("hgl: {warning}");
     }
@@ -83,6 +119,16 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         hgl_driver::report::install_hint(missing_std);
     }
     Ok(())
+}
+
+/// Whether `project` is a library's tree in the cache, entered by hand.
+fn in_cache(project: &Manifest) -> bool {
+    let canonical = |path: &Path| path.canonicalize().ok();
+    let cache = Cache::from_environment().ok();
+    cache
+        .and_then(|cache| canonical(cache.root()))
+        .zip(canonical(project.directory()))
+        .is_some_and(|(cache, project)| project.starts_with(cache))
 }
 
 fn failure(message: impl std::fmt::Display) -> ExitCode {
@@ -238,8 +284,6 @@ fn missing_std(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use hgl_driver::source::discover_sources;
     use tempfile::tempdir;
 

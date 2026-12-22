@@ -57,10 +57,12 @@ impl Emitter<'_> {
             }
             let value = self.expression(scope, &argument.value);
             let name = temporary("format_argument", self.temporary());
-            let held_type = if matches!(argument.value.ty, Type::Endpoint(_)) {
-                "const auto&"
-            } else {
-                "const auto"
+            // EXPR-2: hold the value. `auto` would keep the reference to its
+            // bit that a place of a `list<bool>` gives (`hglrt::item`).
+            let held_type = match argument.value.ty {
+                Type::Endpoint(_) => "const auto&",
+                Type::Scalar(Scalar::Bool) => "const bool",
+                _ => "const auto",
             };
             let _ = write!(
                 statements,

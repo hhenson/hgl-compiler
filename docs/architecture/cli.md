@@ -30,7 +30,7 @@ and all manifest checks (LIB-12). See the [generic stats example](../../examples
 
 ## Target commands
 
-The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `build`,
+The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `prepare`, `build`,
 `run`, and `test --target`. That crate owns the accepted target names,
 the default driver, and the compiler version text. The interface, shared
 program preparation, and reports live in `hgl_driver`. `build --clean`
@@ -40,6 +40,42 @@ implementation lives in `hgl_hgraph_driver`.
 
 The integration test `target_boundary` checks filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, and `hgraph`, ignoring case.
+
+## Preparing providers
+
+`hgl prepare [--target NAME]` writes what the author of the project's native
+value functions implements for a target (NATIVE-4, NATIVE-7), under
+`native/NAME/` beside `hgl.toml`. It finds the project as `build` does and
+reads the same roots, checks the program, and needs no C++ compiler and no
+SDK. [Providers](../hgraph-target.md#providers) says what the files hold.
+
+```text
+$ hgl prepare
+written    native/hgraph/std/text.hpp
+written    native/hgraph/std/text.cpp
+```
+
+| File | What happens |
+| --- | --- |
+| A module's header, absent, or marked and different | Written |
+| A marked header that already matches | `unchanged`: not written again |
+| A header without the mark | `refused`: the author's file is kept, no source is made for it, and the status is 2 |
+| A module's source, absent | Created once, with no definition in it |
+| A module's source, present | `unchanged`: never opened. A link to a file is the author's too |
+| Anything else in a file's place, such as a directory or a link for a header | `refused`: kept, with status 2 |
+| A marked header no module needs any more | `unneeded`: named and left in place |
+
+- Only the project's own tree is written, and searched for old headers. A
+  directory in it that is a link, has its own `hgl.toml` or is the library
+  cache is not its own. A path library with a provider to write is named: run
+  the command there. A fetched library's tree is never changed (LIB-11).
+- Two names that differ in case alone are one file on some systems. Two
+  modules' paths that do, or a path and an entry already there, are refused.
+- A root given has no manifest to write beside, and is refused (LIB-12).
+- A native of the roots `build` reads that the target does not write yet is a
+  warning, and the rest of its module is written. One declared only under
+  the manifest's `tests` is not read. A rejected program writes nothing,
+  with status 1.
 
 ## Progress
 
@@ -242,8 +278,9 @@ together is a convention for readers. The language does not define a file
 layout, so this is a compiler rule (owner decision, 2026-11-13).
 
 `hgl check` does this. A root is a directory, searched with its
-subdirectories, or a single file. Linked directories are followed. A file
-reached twice is read once. A module that an import names must be under
+subdirectories, or a single file. Linked directories are followed. A link
+with no target, such as an editor's lock, is skipped, and one named `*.hgl`
+is named on standard error. A file reached twice is read once. A module that an import names must be under
 one of the roots given: nothing is searched for elsewhere.
 
 Core's module is the exception. Core is the part of the language every

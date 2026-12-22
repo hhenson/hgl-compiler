@@ -3,7 +3,10 @@
 //! The typing pass tests a type's category at a call with these, and
 //! states what a declaration's requirement says of a generic parameter.
 
-use crate::body::{Term, terms::Literal};
+use crate::body::{
+    Term,
+    terms::{Literal, Predicate},
+};
 use crate::values::SourceUse;
 
 use crate::program::{DeclarationKind, Program};
@@ -91,5 +94,25 @@ impl Categories {
     /// True when every category of `self` is in `other`.
     pub(crate) fn within(self, other: Self) -> bool {
         self.0 & !other.0 == 0
+    }
+}
+
+/// GEN-3: a disjunction of category memberships of one operand, written
+/// the same in each, as that operand and the categories it names.
+pub(in crate::values) fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Or) => {
+            let (left, right) = node.predicate_pair()?;
+            let (left, categories) = category_disjunction(&left)?;
+            let (right, more) = category_disjunction(&right)?;
+            crate::values::written::same_operand(left.view(), right.view())
+                .then(|| (left, categories.union(more)))
+        }
+        Some(Predicate::Membership) => {
+            let (left, right) = node.predicate_pair()?;
+            (right.category_operand()).then(|| (left, Categories::written(&right)))
+        }
+        _ => None,
     }
 }
