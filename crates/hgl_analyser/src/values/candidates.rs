@@ -51,13 +51,13 @@ use super::dependent_packs::{
     specialize_named_pack,
 };
 use super::fit::{
-    accepts_float, arithmetic, checked_child_result, fixed_list_for_parameter,
-    fixed_list_for_unsized, is_integer_literal, negated, not_null, whole,
+    accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_parameter,
+    fixed_list_for_unsized, is_integer_literal, lifted_value, negated, not_null, whole,
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
     bare_parameter, default_fails, defaulted_argument, infer, infer_from_place, mentions,
-    pack_bounds, placed, type_pack, unsaid,
+    pack_bounds, placed, type_pack, unsaid, widening_input,
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
@@ -1975,7 +1975,11 @@ impl<'a> Typer<'a> {
                         && selected.iter().any(|other| {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
-                                && same_parameter_types(public, other, chosen)
+                                && same_parameter_types(
+                                    public,
+                                    (other, role(other)),
+                                    (chosen, role(chosen)),
+                                )
                         })
                 })
                 .collect();
@@ -2011,11 +2015,25 @@ impl<'a> Typer<'a> {
                     let right = (right, right_place, right_type);
                     callback_match(left, right, given)
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
+                    // FN-3: a candidate that takes an ordinary value as it
+                    // is outranks one that has it wired into an atomic; two
+                    // that wire it rank by what their atomics hold.
+                    let wired = |expected| self.wired_atomic(expected, &argument.value);
                     let widens = |expected| self.argument_widening(argument, expected, widening);
-                    match (widens(left), widens(right)) {
-                        (Some(false), Some(true)) => Specific::More,
-                        (Some(true), Some(false)) => Specific::Less,
-                        _ => Specific::Same,
+                    let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
+                    match (wired(left), wired(right)) {
+                        (None, Some(_)) => Specific::More,
+                        (Some(_), None) => Specific::Less,
+                        (held_left, held_right) => match (
+                            widens(held_left.as_ref().unwrap_or(left)),
+                            widens(held_right.as_ref().unwrap_or(right)),
+                        ) {
+                            (Some(false), Some(true)) => Specific::More,
+                            (Some(true), Some(false)) => Specific::Less,
+                            _ if lifted(left, right) => Specific::More,
+                            _ if lifted(right, left) => Specific::Less,
+                            _ => Specific::Same,
+                        },
                     }
                 } else {
                     Specific::Same
@@ -2023,6 +2041,17 @@ impl<'a> Typer<'a> {
                 order.and(preference)
             },
         )
+    }
+
+    /// True where `exact` takes an `atomic<S>` as its S, lifted, and
+    /// `parent` takes it as an atomic of a struct S inherits from. The
+    /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
+    /// on the argument or a parameter is a mark of omission and not part
+    /// of the comparison (TYPE-14).
+    fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
+        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
+        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, unmarked(exact)) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -3095,6 +3124,12 @@ impl<'a> Typer<'a> {
         // time value. Generic value parameters (`Place::Generic`) keep
         // exact size identity.
         self.admits(ty, given.ty())
+            // FN-3, TYPE-9: in composition a temporal candidate's
+            // `atomic<V>` place takes an ordinary V, as a function's does.
+            || !value_candidate
+                && self
+                    .wired_atomic(ty, &given.value)
+                    .is_some_and(|payload| self.admits(&payload, given.ty()))
             // TYPE-12: "`signal` is a complete temporal input
             // constraint with no readable payload", so in a graph
             // a temporal candidate's `signal` place, an option
@@ -5183,8 +5218,17 @@ impl Place {
 /// parameter the operator declares, supplied or omitted, takes the same
 /// type and each pack takes the same element types, an empty pack
 /// included. An option only a candidate declares, even one two candidates
-/// share by name, is its own (GEN-6) and is not compared.
-fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bool {
+/// share by name, is its own (GEN-6) and is not compared. Types that
+/// differ as written are the same where a temporal candidate's is the
+/// other's as the value lifting passes for it (FN-12), so that the
+/// connection selects it before the value candidate it could only lift
+/// (FN-4). Two that are equal as written stay the same: a bare `T` binds
+/// an atomic connection's own type on both sides.
+fn same_parameter_types(
+    public: &Signature,
+    (left, left_role): (&Chosen, Option<Role>),
+    (right, right_role): (&Chosen, Option<Role>),
+) -> bool {
     /// What one parameter takes at this call: its pack kind and one type
     /// for each argument it takes, those of a heterogeneous pack as the
     /// call gave them (GEN-10) and those of a homogeneous one its element
@@ -5214,13 +5258,30 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
         };
         (parameter.pack, types)
     }
+    /// The value a candidate of `role` is passed for a parameter of `ty`.
+    fn passed(ty: &Type, role: Option<Role>) -> Type {
+        if role == Some(Role::Temporal) {
+            lifted_value(ty)
+        } else {
+            ty.clone()
+        }
+    }
     // Each operator parameter, with the candidate parameter that takes it
     // (GEN-6): `zip` pairs the two candidates' slots for the same one.
     public
         .candidate_parameters(&left.taken)
         .zip(public.candidate_parameters(&right.taken))
         .all(|slots| match slots {
-            (Some(l), Some(r)) => taken(left, l) == taken(right, r),
+            (Some(l), Some(r)) => {
+                let (left_pack, left_types) = taken(left, l);
+                let (right_pack, right_types) = taken(right, r);
+                left_pack == right_pack
+                    && left_types.len() == right_types.len()
+                    && left_types
+                        .iter()
+                        .zip(&right_types)
+                        .all(|(l, r)| l == r || passed(l, left_role) == passed(r, right_role))
+            }
             _ => true,
         })
 }
@@ -5863,7 +5924,7 @@ fn candidate_bindings(
             };
             // GEN-2: "an abstract struct that the type decided inherits
             // from widens the parameter to that struct".
-            if let Some(generic) = bare_parameter(&parameter.ty, generics)
+            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, generics)
                 && by_argument[generic]
                 && let Some(Argument::Type(decided)) = &found[generic]
                 && widens(decided, actual)
@@ -5893,7 +5954,16 @@ fn candidate_bindings(
             } else {
                 actual
             };
-            infer(&parameter.ty, input, generics, &mut found);
+            // FN-3, TYPE-9: an ordinary value wired into a temporal
+            // candidate's `atomic<V>` place says what V is.
+            let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
+                .then(|| field_value_type(&parameter.ty));
+            infer(
+                payload.as_ref().unwrap_or(&parameter.ty),
+                input,
+                generics,
+                &mut found,
+            );
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }

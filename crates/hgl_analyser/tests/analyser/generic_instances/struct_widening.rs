@@ -161,7 +161,8 @@ fn widened() -> i64 => wide(1)"#
             return codes.join(" ");
         }
         let instance = instance_called_by(&checked, body(&checked, "widened"));
-        instance.locals[3].ty.to_string()
+        let mut made = instance.locals.iter().filter(|local| local.name == "made");
+        made.next().unwrap().ty.to_string()
     };
     for (chosen, made, result) in [
         (
@@ -203,6 +204,47 @@ fn widened() -> i64 => wide(1)"#
             "as_base()",
             "Three(a: Child(count: 1), b: Other(count: 3), c: chosen)",
             "Three<Base>",
+        ),
+        // CTRL-10: the value of a block with statements waits likewise.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n Other(count: n) }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(c: chosen, b: { let n = 3\n Other(count: n) }, a: Child(count: 1))",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: chosen, c: { let n = 3\n Other(count: n) })",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: as_box(), b: { let n = 3\n Box(count: n, value: \"x\") }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_box()",
+            "Three(a: as_box(), b: { let n = 3\n Box(count: n, value: 1) }, c: chosen)",
+            "Three<Box<f64>>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n {count: n} }, c: chosen)",
+            "Three<Child>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n Other(count: n) }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n n }, c: chosen)",
+            "type/type.mismatch",
         ),
         // GEN-2e: declared first, the literal decides, and is a dictionary.
         (

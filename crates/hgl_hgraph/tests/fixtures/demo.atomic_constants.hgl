@@ -1,0 +1,78 @@
+module demo.atomic_constants
+
+# FN-3, TYPE-9, hgl-compiler#2374: in a graph an ordinary struct is wired as
+# a constant wherever an `atomic` of it is expected.
+struct Quote { bid: i64
+    ask: i64 }
+struct Batch { ids: list<i64> }
+struct Box<T> { value: T }
+
+const Q: Quote = Quote(bid: 1, ask: 2)
+const fn batch(id: i64) -> Batch => Batch(ids: [id])
+
+fn quote(q: atomic<Quote>) -> atomic<Quote> => q
+fn score(q: atomic<Quote>) -> i64 { when { return q.bid * 10 + q.ask } }
+fn wire(b: atomic<Batch>) -> atomic<Batch> => b
+fn held<T>(value: atomic<T>) -> atomic<T> => value
+fn boxed(b: atomic<Box<i64>>) -> i64 { when { return b.value } }
+
+operator taken<T>(value: T) -> i64
+impl fn taken(value: atomic<Quote>) -> i64 { when { return value.bid + 100 } }
+operator any_atomic<T>(value: T) -> i64
+impl fn any_atomic<T>(value: atomic<T>) -> i64 { when { return 9 } }
+
+fn constructed() -> i64 => score(quote(Quote(bid: 3, ask: 4)))
+fn named() -> i64 => score(quote(Q))
+fn parameter(const c: Quote) -> i64 => score(quote(c))
+fn keyed() -> i64 => score(quote({bid: 5, ask: 6}))
+fn made() -> atomic<Quote> => Quote(bid: 7, ask: 8)
+fn resulted() -> i64 => score(made())
+fn annotated() -> i64 {
+    let q: atomic<Quote> = Quote(bid: 9, ask: 1)
+    return score(q)
+}
+fn branches(c: bool) -> i64 => score(if c { Q } else { Quote(bid: 2, ask: 3) })
+fn arms(c: i64) -> atomic<Quote> {
+    switch c {
+        case 1: return Q
+        default: return Quote(bid: 4, ask: 5)
+    }
+}
+fn armed(c: i64) -> i64 => score(arms(c))
+
+fn argument() -> atomic<Batch> => wire(Batch(ids: []))
+fn called() -> atomic<Batch> => wire(batch(2))
+fn generic() -> atomic<Batch> => held(Batch(ids: [3]))
+fn box_constructed() -> i64 => boxed(Box(value: 5))
+fn box_keyed() -> i64 => boxed({value: 6})
+
+fn candidate() -> i64 => taken(Q)
+fn generic_candidate() -> i64 => any_atomic(Q)
+
+test a_constant_is_an_argument {
+    assert eval constructed() == [34]
+    assert eval named() == [12]
+    assert eval parameter(c: Q) == [12]
+    assert eval keyed() == [56]
+}
+test a_constant_is_a_result_and_a_binding {
+    assert eval resulted() == [78]
+    assert eval annotated() == [91]
+}
+test a_constant_is_a_branchs_value {
+    assert eval branches(c: [true, false]) == [12, 23]
+    assert eval armed(c: [1, 2]) == [12, 45]
+}
+test a_constant_holds_a_list {
+    assert eval argument() == [Batch(ids: [])]
+    assert eval called() == [Batch(ids: [2])]
+    assert eval generic() == [Batch(ids: [3])]
+}
+test a_constant_of_a_generic_struct {
+    assert eval box_constructed() == [5]
+    assert eval box_keyed() == [6]
+}
+test a_constant_is_an_operators_argument {
+    assert eval candidate() == [101]
+    assert eval generic_candidate() == [9]
+}

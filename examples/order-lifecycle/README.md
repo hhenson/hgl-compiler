@@ -27,6 +27,8 @@ is part filled, and its final status after that.
   graph and only the selected one runs ([CTRL-2][control],
   [CTRL-15][control]), and `format` in a graph
   ([FMT-6][core-formatting]).
+- An ordinary struct given where a graph expects its atomic, wired as a
+  constant ([FN-3][functions]).
 - A source written with `yield` that plays a script of events
   ([SOURCE-1][sources], [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of graphs with `assert eval`
@@ -200,6 +202,20 @@ export fn filled(event: atomic<Event>) -> i64 {
 }
 ```
 
+A graph that has a whole event as ordinary values gives it where the
+`atomic<Event>` connection is expected. It is wired as a constant, one
+publication when the graph starts ([FN-3][functions]):
+
+```hgl
+export fn one_fill(const quantity: i64) -> i64 => filled(Event(action: .fill, quantity: quantity))
+```
+
+```hgl
+test a_fill_the_graph_writes_is_filled_at_its_start {
+    assert eval one_fill(quantity: 40) == [40]
+}
+```
+
 The text is a graph: its body has no node-only construct
 ([FN-2][functions]). A `switch` over a connection makes each case a child
 graph, and selects one as the program runs ([CTRL-15][control]). Only the
@@ -314,8 +330,9 @@ passed   executable  examples.order_lifecycle::a_cancelled_order_does_not_expire
 passed   executable  examples.order_lifecycle::the_text_follows_the_status
 passed   executable  examples.order_lifecycle::each_event_plays_after_the_one_before
 passed   executable  examples.order_lifecycle::a_cancel_needs_no_fill
+passed   executable  examples.order_lifecycle::a_fill_the_graph_writes_is_filled_at_its_start
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the application. It prints each publication of the entry's result
