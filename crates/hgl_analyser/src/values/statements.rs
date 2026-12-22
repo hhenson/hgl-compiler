@@ -572,7 +572,7 @@ impl<'a> Typer<'a> {
             .as_ref()
             .and_then(|value| captured_binding(kind, value))
         {
-            let output = captured_output(self.env.program, call);
+            let output = captured_output(self.env.program, &self.flow.locals, call);
             self.flow.captures.insert(local, output);
         }
         // EXPR-3: "Initialization fixes a binding's value/connection

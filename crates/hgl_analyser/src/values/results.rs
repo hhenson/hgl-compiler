@@ -15,7 +15,7 @@ use hgl_lexer::literal::decode_string;
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
 use super::{BOOL, CapturedOutput, Fact, Typer};
-use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
+use crate::hir::{Callee, ErrorPart, Expr, ExprKind, Local, ValueCategory};
 use crate::program::Binding;
 use crate::program::{LocalKind, Program};
 use crate::types::{Scalar, Type};
@@ -47,8 +47,19 @@ pub(super) fn captured_binding(kind: LocalKind, value: &Expr) -> Option<&Expr> {
 }
 
 /// ERR-7: `.value` keeps the call's normal output, when it has one.
-pub(super) fn captured_output(program: &Program, call: &Expr) -> CapturedOutput {
+/// `locals` are those of the body that holds the capture: the type of a
+/// function parameter it covers says whether the call gives a result (FN-17).
+pub(super) fn captured_output(program: &Program, locals: &[Local], call: &Expr) -> CapturedOutput {
     match &call.kind {
+        ExprKind::Call {
+            callee: Callee::Parameter { parameter, .. },
+            ..
+        } if locals.get(*parameter).is_some_and(
+            |local| matches!(&local.ty, Type::Function(template) if template.result.is_none()),
+        ) =>
+        {
+            CapturedOutput::None
+        }
         ExprKind::Call { callee, .. } if callee.has_result(program) == Some(false) => {
             CapturedOutput::None
         }
@@ -595,14 +606,24 @@ impl<'a> Typer<'a> {
             ));
             return self.unread_call(&application.retain());
         };
-        let Some(Binding::Declarations {
-            module,
-            declarations,
-        }) = self.env.program.binding_of(callable.owner, callable.used)
-        else {
-            // A local or a parameter is no callable. A name nothing
+        let local = self.local_use(callable);
+        // FN-17: a function parameter is called by its name, as a
+        // declared function is, and the boundary covers what it is given.
+        let parameter = local.and_then(|index| match &self.flow.locals[index].ty {
+            Type::Function(template) => Some((index, template.clone())),
+            _ => None,
+        });
+        let declared = match self.env.program.binding_of(callable.owner, callable.used) {
+            Some(Binding::Declarations {
+                module,
+                declarations,
+            }) => Some((*module, declarations.as_slice())),
+            _ => None,
+        };
+        if parameter.is_none() && declared.is_none() {
+            // Another local or parameter is no callable. A name nothing
             // binds is left for the prelude, and is not judged.
-            if self.local_use(callable).is_some() {
+            if local.is_some() {
                 self.results.diagnostics.emit(error(
                     Category::Phase,
                     codes::CAPTURE_PHASE,
@@ -619,20 +640,21 @@ impl<'a> Typer<'a> {
                 Some(callable.site()),
                 |typer| typer.unread_call(&application.retain()),
             );
-        };
+        }
         // The call it names, read as that call is: from the same application,
         // less the name.
         let (kind, ty) = self.with_position(
             |modes| &mut modes.callable,
             Some(callable.site()),
             |typer| {
-                typer.call_named(
-                    super::required(callable.name()),
-                    &application.retain(),
-                    (*module, declarations),
-                    None,
-                    None,
-                )
+                let name = super::required(callable.name());
+                let list = application.retain();
+                match parameter {
+                    Some((index, template)) => {
+                        typer.call_function_parameter(name, &list, index, &template)
+                    }
+                    None => typer.call_named(name, &list, super::required(declared), None, None),
+                }
             },
         );
         // The call is held to what any call in a graph is: a `const`

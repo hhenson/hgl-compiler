@@ -418,7 +418,10 @@ impl Program {
                 || !declared.selecting[declaration].is_empty()
                 || self.has_contextual_pack((module, declaration))
                 || !requirements.is_empty()
-                || pending_forwards.is_some());
+                || pending_forwards.is_some()
+                // ERR-7, FN-17: what the instance is given for a function
+                // parameter decides whether its captured call is temporal.
+                || (!functions.is_empty() && crate::instance_set::captures_function_parameter(&body)));
         let pending = |body: &Body, sources: Option<crate::values::ReadSources>| {
             recheck.then(|| {
                 let sources = sources

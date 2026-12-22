@@ -366,7 +366,7 @@ impl<'a> Typer<'a> {
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
-            ExprKind::Capture(call) => Some(captured_output(program, call)),
+            ExprKind::Capture(call) => Some(captured_output(program, &self.flow.locals, call)),
             _ => None,
         };
         if let Some(output) = captured {

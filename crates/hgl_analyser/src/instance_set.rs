@@ -310,6 +310,23 @@ pub(crate) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bo
     pending
 }
 
+/// ERR-7, FN-17: whether a graph's body captures the call of a function
+/// parameter whose category waits for the function it is given (FN-6).
+pub(crate) fn captures_function_parameter(body: &Body) -> bool {
+    let mut found = false;
+    walk_statements(&body.statements, &mut |value| {
+        found |= matches!(
+            &value.kind,
+            ExprKind::Capture(call) if call.category == crate::hir::ValueCategory::Unsettled
+                && matches!(&call.kind, ExprKind::Call {
+                    callee: Callee::Parameter { .. },
+                    ..
+                })
+        );
+    });
+    found
+}
+
 /// Include anonymous bodies, which have their own local tables and
 /// are separate from an ordinary HIR expression walk (FN-14).
 pub(crate) fn visit_anonymous_bodies(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
