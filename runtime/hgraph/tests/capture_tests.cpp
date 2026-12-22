@@ -298,6 +298,24 @@ struct CapturedDesignation {
     }
 };
 
+/// A child that returns the pair's second position as it is given it.
+struct CapturedSecond {
+    static constexpr auto name = "test::capture(second)";
+
+    static hgraph::Port<hgraph::TS<i64>> compose([[maybe_unused]] hgraph::Wiring& wiring,
+                                                 hgraph::Port<Pair> pair) {
+        return hglrt::element_port(pair, 1);
+    }
+};
+
+/// A child with no name of its own, and a configuration.
+struct UnnamedChild {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<Pair> pair,
+                                                 [[maybe_unused]] hgraph::Scalar<"by", i64> by) {
+        return hgraph::wire<Weigh>(wiring, pair);
+    }
+};
+
 std::vector<i64> weights;
 
 struct KeepWeights {
@@ -334,6 +352,39 @@ TEST_CASE("a list assembled in the graph crosses a capture as one designation (E
                                              replayed(wiring, Dense<i64>{3, 4}).erased()});
         hgraph::wire<KeepWeights>(
             wiring, hglrt::captured_value(hglrt::capture<CapturedDesignation>(wiring, i64{7}, pair)));
+    });
+    CHECK(weights == std::vector<i64>{301, 402});
+}
+
+TEST_CASE("a capture returns one position of a list assembled in the graph (ERR-7, TIME-9)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                                             replayed(wiring, Dense<i64>{3, 4}).erased()});
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<CapturedSecond>(wiring, pair)));
+    });
+    CHECK(weights == std::vector<i64>{3, 4});
+}
+
+TEST_CASE("a position with no source that a capture returns never ticks (ERR-7, TIME-9)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(
+            wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                     hgraph::WiringPortRef::null_source(hgraph::schema_descriptor<hgraph::TS<i64>>::ts_meta())});
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<CapturedSecond>(wiring, pair)));
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<CapturedPair>(wiring, pair)));
+    });
+    CHECK(weights == std::vector<i64>{1, 2});
+}
+
+TEST_CASE("a capture takes an unnamed child and a configuration as hgraph's own calls do (ERR-7)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                                             replayed(wiring, Dense<i64>{3, 4}).erased()});
+        const hgraph::Scalar<"by", i64> by{7};
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<UnnamedChild>(wiring, pair, by)));
     });
     CHECK(weights == std::vector<i64>{301, 402});
 }
