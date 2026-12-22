@@ -1483,12 +1483,13 @@ pub(super) fn supplies_pack(
 }
 
 /// The parts of `offer` that settle the pack at `at` in `pattern`, each
-/// with whether it is a tuple that spreads that pack beside no other.
-fn pack_parts<'t>(
+/// with whether it is the range that a tuple spreading that pack beside no
+/// other captures (GEN-30); the types written beside it are judged apart.
+fn pack_parts(
     pattern: &Type,
-    offer: &'t Type,
+    offer: &Type,
     (at, generics): (Location, &[GenericParameter]),
-    parts: &mut Vec<(&'t Type, bool)>,
+    parts: &mut Vec<(Type, bool)>,
 ) {
     if !mentions(pattern, &[at]) {
         return;
@@ -1499,14 +1500,26 @@ fn pack_parts<'t>(
             let spreads: Vec<_> = (types.iter())
                 .filter_map(|ty| expanded_pack(ty, generics))
                 .collect();
-            if spreads.iter().any(|&pack| generics[pack].at == at) {
-                parts.push((offer, spreads.len() == 1));
+            let index = types.iter().position(|ty| {
+                expanded_pack(ty, generics).is_some_and(|pack| generics[pack].at == at)
+            });
+            let captured = index
+                .and_then(|index| Some((index, expansion(types, index, offers.len(), generics)?)));
+            if let Some((index, range)) = captured {
+                let written = (types[..index].iter().zip(&offers[..range.start]))
+                    .chain(types[index + 1..].iter().zip(&offers[range.end..]));
+                for (pattern, offer) in written {
+                    pack_parts(pattern, offer, given, parts);
+                }
+                parts.push((Type::Tuple(offers[range].to_vec()), true));
+            } else if index.is_some() {
+                parts.push((offer.clone(), false));
             } else if spreads.is_empty() && types.len() == offers.len() {
                 for (pattern, offer) in types.iter().zip(offers) {
                     pack_parts(pattern, offer, given, parts);
                 }
             } else {
-                parts.push((offer, false));
+                parts.push((offer.clone(), false));
             }
         }
         (Type::Nullable(inner), _) => {
@@ -1520,7 +1533,7 @@ fn pack_parts<'t>(
             },
         )
         | (Type::Set(element), Type::Set(offered)) => pack_parts(element, offered, given, parts),
-        _ => parts.push((offer, false)),
+        _ => parts.push((offer.clone(), false)),
     }
 }
 
@@ -2627,7 +2640,7 @@ impl Typer<'_> {
             (Type::Nullable(inner), _) => self.own_parts(value, inner, given, own),
             (Type::Tuple(types), ExprKind::Tuple(entries)) => {
                 let Some(places) = entry_places(types, entries.len(), given) else {
-                    own.unplaced.push(value.at);
+                    self.unplaced_parts((types, entries), value.at, given, own);
                     return;
                 };
                 for (entry, place) in entries.iter().zip(places) {
@@ -2670,6 +2683,33 @@ impl Typer<'_> {
             (Type::Named { .. }, _) => own.structs.push(value.at),
             _ => {}
         }
+    }
+
+    /// GEN-30, TYPE-14: the entries of a tuple that spreads two packs. Those
+    /// before the first spread and after the last keep the types written
+    /// there; the range between has no known place.
+    fn unplaced_parts(
+        &self,
+        (types, entries): (&[Type], &[Expr]),
+        at: Location,
+        given: (&[GenericParameter], &[Location]),
+        own: &mut OwnParts,
+    ) {
+        let spread = |ty: &Type| expanded_pack(ty, given.0).is_some();
+        let before = types.iter().position(spread).unwrap_or(types.len());
+        let after = types.iter().rev().position(spread).unwrap_or(0);
+        if before + after > entries.len() {
+            own.unplaced.push(at);
+            return;
+        }
+        let tail = entries.len() - after;
+        let written = (types[..before].iter().zip(&entries[..before]))
+            .chain(types[types.len() - after..].iter().zip(&entries[tail..]));
+        for (place, entry) in written {
+            self.own_parts(entry, place, given, own);
+        }
+        own.unplaced
+            .extend(entries[before..tail].iter().map(|entry| entry.at));
     }
 
     /// EXPR-9: whether two entries of a list of `element` differ where that

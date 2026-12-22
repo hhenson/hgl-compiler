@@ -1485,6 +1485,13 @@ fn a_list_of_two_types_rejects_beside_fixed_and_bound_parts() {
 fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
     let apart = "const fn f<...As, ...Ps>(left: tuple<i64?, tuple<...As>>, a: list<tuple<...As, ...Ps>>) -> bool => true";
     let one = "const fn f<...As, ...Ps>(a: tuple<tuple<...As>, list<tuple<...As, ...Ps>>>) -> bool => true";
+    // GEN-30: the range a tuple captures, beside a written `null` or a
+    // `null` for another tuple of the pack.
+    let lefts = [
+        ("tuple<i64?, ...As>", "(null, chosen)"),
+        ("tuple<...As, i64?>", "(chosen, null)"),
+        ("tuple<tuple<...As>, tuple<...As>?>", "((chosen,), null)"),
+    ];
     for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
         let list = format!("[(chosen, chosen, 1.5), (chosen, chosen, {last})]");
         check_both_codes(
@@ -1492,6 +1499,15 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
             &[("1", &format!("f((null, (chosen,)), {list})"), codes)],
         );
         check_both_codes(one, &[("1", &format!("f(((chosen,), {list}))"), codes)]);
+        for (left, value) in lefts {
+            let declaration = format!(
+                "const fn f<...As, ...Ps>(left: {left}, a: list<tuple<...As, ...Ps>>) -> bool => true"
+            );
+            check_both_codes(
+                &declaration,
+                &[("1", &format!("f({value}, {list})"), codes)],
+            );
+        }
     }
 }
 
@@ -1501,11 +1517,24 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
 fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
     let structure =
         "struct S<...As, ...Ps> { left: tuple<...As>\n a: tuple<i64?, list<tuple<...As, ...Ps>>> }";
+    // GEN-30: the types written before the first spread and after the last.
+    let around = |field: &str| {
+        format!("struct S<...As, ...Ps> {{ left: tuple<...As>\n a: list<tuple<{field}>> }}")
+    };
+    let (before, after) = (around("i64?, ...As, ...Ps"), around("...As, ...Ps, i64?"));
     for (entry, codes) in [("1.5", &[][..]), ("[]", &[EMPTY]), ("null", &[NULL])] {
         let built = constructed(&format!(
             "left: (true,), a: (null, [(true, chosen, {entry})])"
         ));
         check_both_codes(structure, &[("1", &built, codes)]);
+        let built = constructed(&format!(
+            "left: (true,), a: [(null, true, chosen, {entry})]"
+        ));
+        check_both_codes(&before, &[("1", &built, codes)]);
+        let built = constructed(&format!(
+            "left: (true,), a: [(true, chosen, {entry}, null)]"
+        ));
+        check_both_codes(&after, &[("1", &built, codes)]);
     }
 }
 

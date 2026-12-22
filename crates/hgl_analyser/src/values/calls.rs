@@ -3831,7 +3831,7 @@ fn bind_settled_packs(
 
 /// GEN-2: which arguments decide one of the `undecided` parameters of the
 /// callee, and which of them each does: no argument of an earlier parameter
-/// supplies it whole, nor any other where the argument is not whole itself.
+/// supplies it, nor any other where the argument is not whole itself.
 /// A pack that a tuple of the argument spreads alone and supplies whole is
 /// the place of the argument's other parts that spread it beside another.
 fn deciding_arguments<'t, 'a>(
@@ -3850,6 +3850,11 @@ fn deciding_arguments<'t, 'a>(
             .and_then(|index| contextual[index].offers.as_ref());
         ty.unwrap_or(&argument.value.ty)
     };
+    // A pack is supplied where its parts are whole, or one whose width is known.
+    let supplies = |ty: &Type, offer: &Type, at: Location| {
+        let supply = supplies_pack(ty, offer, at, generics);
+        supply.whole || supply.alone
+    };
     arguments
         .iter()
         .enumerate()
@@ -3863,7 +3868,7 @@ fn deciding_arguments<'t, 'a>(
                     pattern(given).is_some_and(|(other, ty)| {
                         (other < slot || partial && other != slot)
                             && mentions(ty, &[at])
-                            && supplies_pack(ty, offer(position, given), at, generics).whole
+                            && supplies(ty, offer(position, given), at)
                     })
                 })
             };
