@@ -444,6 +444,15 @@ TEST_CASE("a mismatch names a struct's window field as a window, and what the st
           "the traces differ at 0s from the start: the left one has delta<demo.traces::Beside>(xs: "
           "delta<list<rolling_window<i64, ...>>>(updated: [], removed: [0])), and the right one has "
           "delta<demo.traces::Beside>(tag: 2)");
+    // A delta held as a value publishes itself (TYPE-16b), and keeps its
+    // name: r15 on hgl-compiler#2187.
+    using B = hglrt::delta_t<list<Beside>>;
+    using R = list<B>;
+    static_assert(std::is_same_v<hglrt::delta_t<B>, B>);
+    CHECK(said(Dense<R>{hglrt::delta_t<R>{}}, Dense<R>{}) ==
+          "the traces differ at 0s from the start: the left one has "
+          "delta<list<delta<list<demo.traces::Beside>>>>(updated: [], removed: []), and the right one has "
+          "nothing");
     // The value text itself keeps the held list.
     CHECK(hglrt::text_of(arrived) == "delta<demo.traces::Beside>(xs: delta<list<list<i64>>>(updated: [0: 7], "
                                      "removed: [], size_modified: 1), tag: 1)");

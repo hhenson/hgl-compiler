@@ -407,7 +407,12 @@ inline constexpr bool window_position =
 /// Whether a `D`, the delta of a `V`, is or holds a window position.
 template <class V, class D>
 constexpr bool holds_window() {
-    if constexpr (window_position<V, D>) {
+    if constexpr (std::is_same_v<V, D>) {
+        // A position that is its own delta, an atomic or a delta held as a
+        // value (TYPE-16b), publishes whole: it names no arrival, and keeps
+        // its own name, `delta<...>` included.
+        return false;
+    } else if constexpr (window_position<V, D>) {
         return true;
     } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
         return holds_window<typename D::list_type::value_type, typename D::member_delta>();
@@ -415,10 +420,8 @@ constexpr bool holds_window() {
         return holds_window<typename D::dict_type::mapped_type, typename D::member_delta>();
     } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
         return holds_window<typename D::payload_type, typename D::delta_type>();
-    } else if constexpr (hglrt::detail::is_tuple<V>::value && hglrt::detail::is_tuple<D>::value &&
-                         !std::is_same_v<V, D>) {
-        // A tuple's delta holds an optional of each position's; an atomic
-        // tuple's is the tuple itself.
+    } else if constexpr (hglrt::detail::is_tuple<V>::value && hglrt::detail::is_tuple<D>::value) {
+        // A tuple's delta holds an optional of each position's.
         if constexpr (std::tuple_size_v<V> == std::tuple_size_v<D>) {
             return []<std::size_t... I>(std::index_sequence<I...>) {
                 return (holds_window<std::tuple_element_t<I, V>,
