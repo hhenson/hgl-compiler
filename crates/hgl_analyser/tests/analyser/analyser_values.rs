@@ -6,6 +6,7 @@ mod atomic_field_constructors;
 mod atomic_parents;
 mod comparison_struct_literals;
 mod constant_identity;
+mod constant_parts;
 mod constant_values;
 mod constants;
 mod empty_tuples;

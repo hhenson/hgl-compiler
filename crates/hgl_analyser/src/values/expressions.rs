@@ -122,7 +122,14 @@ impl<'a> Typer<'a> {
         let expected = shape.as_ref().or(expected);
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
+        // ERR-7: the position is this node's alone. What is read inside it
+        // is the same reading wherever the node stands.
+        let holding = self.modes.holding_capture;
+        let (mut value, source) = self.with_position(
+            |modes| &mut modes.holding_capture,
+            holding.filter(|place| place.at() != node.at()),
+            |typer| typer.expression_read(node, expected, value_use, fit),
+        );
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -143,6 +150,9 @@ impl<'a> Typer<'a> {
                 "this call gives no result and cannot be used as a value".to_string(),
                 rule,
             ));
+        }
+        if self.results.diagnostics.len() == reported {
+            self.check_whole_capture(&value, holding);
         }
         self.expressing -= 1;
         let read = node.view().to(source);
@@ -368,11 +378,25 @@ impl<'a> Typer<'a> {
                 ..
             } => self.member(node.view()),
             // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
+            // The function itself "is no value" (FN-17): what accepts one,
+            // a parameter that takes a function or a direct call, reads it
+            // before this.
             Term::Lambda { .. } => {
                 let parameters = self.anonymous_parameters(node);
                 let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
                 self.anonymous_body(node, parameters, &result);
+                // FN-10: the parser has reported a bare operand.
+                if self.modes.holding_function != Some(at) && !node.bare_operand() {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::FUNCTION_VALUE,
+                        at,
+                        "an anonymous function cannot be read as a value: call it, or give it \
+                         to a parameter that takes a function"
+                            .to_string(),
+                        "FN-17",
+                    ));
+                }
                 (ExprKind::Unread, Type::Unknown)
             }
             Term::Apply {
@@ -703,6 +727,10 @@ impl<'a> Typer<'a> {
                 };
             }
             let declared = &owner.declarations[declaration];
+            if declared.kind == DeclarationKind::Adaptor {
+                self.adaptor_use(name.text.as_ref(), at, declared.at, "is no value");
+                return unread;
+            }
             if matches!(
                 declared.kind,
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
@@ -777,16 +805,56 @@ impl<'a> Typer<'a> {
         else {
             return unread;
         };
-        let GenericKind::Value(ty) = &generic.kind else {
-            if generic.kind == GenericKind::Type {
+        let given = self
+            .env
+            .instance()
+            .iter()
+            .find(|(parameter, _)| parameter == declared)
+            .map(|(_, argument)| argument);
+        // GEN-13a, condition 4: nothing in the signature says what a plain
+        // parameter is, and the call does.
+        let ty = match &generic.kind {
+            GenericKind::Value(ty) => ty,
+            GenericKind::Plain if !matches!(given, Some(Argument::Type(_))) => &Type::Unknown,
+            GenericKind::Plain | GenericKind::Type => {
                 self.reject_type_name_value(name.text.as_ref(), at, *declared);
+                return unread;
             }
-            return unread;
+            GenericKind::Pack { .. } => return unread,
         };
         // GEN-7, GEN-13 and TYPE-10: a signature's list size is read as
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
+        } else if *ty == Type::Unknown {
+            // GEN-13b: one written without a type is of the type the
+            // `requires` states. Where that is not one type, each
+            // instance reads the body with the type its argument has.
+            match self.untyped_parameter_types(*declared).as_slice() {
+                [ty] => ty.clone(),
+                _ => {
+                    self.env.program.defer_to_instances(
+                        self.env.declaration.typing_owner(),
+                        (node.owner, node.used),
+                        crate::obligations::Entry::ValueCheck,
+                        at,
+                    );
+                    // GEN-7, D1: where nothing says what `X` is, the body
+                    // reads it as a value of a type of its own, which is
+                    // no other, as `a` of `a: T` is of `T`. A default is
+                    // no body: the call that takes it judges it.
+                    let default =
+                        self.modes.default || self.env.declaration.kind == DeclarationKind::Struct;
+                    if given.is_none() && !default && self.nothing_types(generic) {
+                        Type::Parameter {
+                            name: generic.name.clone(),
+                            at: *declared,
+                        }
+                    } else {
+                        Type::Unknown
+                    }
+                }
+            }
         } else {
             ty.clone()
         };
@@ -842,7 +910,8 @@ impl<'a> Typer<'a> {
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
     /// unread rather than reported as a value. A function reference is
-    /// left so too.
+    /// left so too, and an anonymous function reports only what its body
+    /// does.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
         if self.deferred_function(node) {
             return Expr {
@@ -853,7 +922,11 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         }
-        self.expression(node, Some(&Type::Unknown))
+        self.with_position(
+            |modes| &mut modes.holding_function,
+            Some(node.ungrouped().at()),
+            |typer| typer.expression(node, Some(&Type::Unknown)),
+        )
     }
 
     /// The module and first declaration of a name that names only
@@ -872,6 +945,8 @@ impl<'a> Typer<'a> {
                     DeclarationKind::Function(_)
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
+                        // SVC-3a: a service is what a function is.
+                        | DeclarationKind::Interface(_)
                 )
             })
             .then_some((module, first))

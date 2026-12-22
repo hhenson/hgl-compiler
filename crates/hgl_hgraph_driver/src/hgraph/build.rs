@@ -32,8 +32,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use hgl_driver::progress::Phase;
-use hgl_hgraph::{Executable, Output, application_stem};
+use hgl_driver::tree::SourcePath;
+use hgl_hgraph::{Executable, Native, Output, application_stem};
 
+use super::providers::{Files, Providers, inputs_path, provider_source};
 use super::{
     DEBUG_SOURCES,
     application::Stop,
@@ -333,7 +335,7 @@ impl Workspace {
     /// implicit path has its own directory under the cache.
     pub(super) fn open(
         keep: Option<&Path>,
-        roots: &[PathBuf],
+        roots: &[SourcePath],
         cache: &Path,
         debug: bool,
     ) -> Result<Workspace, String> {
@@ -344,8 +346,8 @@ impl Workspace {
             None => {
                 let mut hash = DefaultHasher::new();
                 for root in roots {
-                    fs::canonicalize(root)
-                        .unwrap_or_else(|_| root.clone())
+                    fs::canonicalize(&root.path)
+                        .unwrap_or_else(|_| root.path.clone())
                         .hash(&mut hash);
                 }
                 cache
@@ -377,6 +379,8 @@ impl Workspace {
     pub(super) fn write(
         &self,
         output: &Output,
+        providers: &Providers,
+        files: &Files,
         description: &Description,
         tests: bool,
     ) -> Result<(), String> {
@@ -397,6 +401,7 @@ impl Workspace {
                 write_if_changed(&path, &file.text)?;
             }
         }
+        providers.write_inputs(&self.directory, files)?;
         write_if_changed(&self.manifest(), &ninja_file(output, description, tests))?;
         hgl_driver::progress::advance(Phase::Generating, units, None);
         Ok(())
@@ -413,7 +418,7 @@ impl Workspace {
         let commands = native_tool_command(ninja)
             .arg("-C")
             .arg(&self.directory)
-            .args(["-t", "compdb", "unit", "entry"])
+            .args(["-t", "compdb", "unit", "entry", "provider"])
             .output()
             .map_err(|error| {
                 format!("could not start Ninja for the compilation database: {error}")
@@ -438,10 +443,13 @@ impl Workspace {
 
     /// Compiles the program's units, then links its applications and,
     /// where asked for, its test executables. Returns every built path.
+    /// The provider of every module is built, called or not.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_program(
         &self,
         ninja: &Path,
         output: &Output,
+        providers: &Providers,
         tests: bool,
         jobs: Option<&str>,
         previous: Option<&Stamp>,
@@ -478,19 +486,33 @@ impl Workspace {
                 .filter_map(|application| application.source.as_deref())
                 .map(object),
         );
+        let built = output.providers.iter().flat_map(provider_objects);
+        let built: Vec<_> = built.collect();
+        targets.extend(built.iter().cloned());
+        artifacts.extend(built);
         if !targets.is_empty() {
             Stamp::remove_unverified(previous, self, &artifacts)?;
-            self.build_targets(ninja, &targets, objects(&artifacts), jobs, interrupt)?;
+            let chosen = (0..output.providers.len()).collect();
+            self.build_checked(
+                ninja,
+                &targets,
+                &artifacts,
+                (providers, &chosen),
+                jobs,
+                interrupt,
+            )?;
         }
         Ok(artifacts)
     }
 
     /// Builds the selected test executables and their object dependencies.
     /// The full manifest lets a later selection reuse the same files.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn build_debug_tests(
         &self,
         ninja: &Path,
         output: &Output,
+        providers: &Providers,
         stems: &BTreeSet<&str>,
         jobs: Option<&str>,
         previous: Option<&Stamp>,
@@ -498,6 +520,7 @@ impl Workspace {
     ) -> Result<Vec<String>, String> {
         let mut targets = Vec::new();
         let mut artifacts = BTreeSet::new();
+        let mut chosen = BTreeSet::new();
         for executable in &output.executables {
             if stems.contains(executable.stem.as_str()) {
                 let target = test_target(executable);
@@ -510,7 +533,11 @@ impl Workspace {
                         .iter()
                         .map(|&unit| object(&output.units[unit].source)),
                 );
+                chosen.extend(executable.providers.iter().copied());
             }
+        }
+        for &provider in &chosen {
+            artifacts.extend(provider_objects(&output.providers[provider]));
         }
         if targets.len() != stems.len() {
             return Err("the test build plan is missing a selected module".to_string());
@@ -518,9 +545,45 @@ impl Workspace {
         let artifacts: Vec<_> = artifacts.into_iter().collect();
         if !targets.is_empty() {
             Stamp::remove_unverified(previous, self, &artifacts)?;
-            self.build_targets(ninja, &targets, objects(&artifacts), jobs, interrupt)?;
+            self.build_checked(
+                ninja,
+                &targets,
+                &artifacts,
+                (providers, &chosen),
+                jobs,
+                interrupt,
+            )?;
         }
         Ok(artifacts)
+    }
+
+    /// Builds `targets`. Where any of the providers at `chosen` is among
+    /// what they need, every object is compiled first, and each provider's
+    /// is held to its header before anything is linked (NATIVE-7).
+    fn build_checked(
+        &self,
+        ninja: &Path,
+        targets: &[String],
+        artifacts: &[String],
+        (providers, chosen): (&Providers, &BTreeSet<usize>),
+        jobs: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<(), String> {
+        let mut counted = objects(artifacts);
+        if !chosen.is_empty() {
+            let compiled: Vec<_> = artifacts
+                .iter()
+                .filter(|artifact| artifact.starts_with("obj/"))
+                .cloned()
+                .collect();
+            self.build_targets(ninja, &compiled, counted, jobs, interrupt)
+                .map_err(|reason| providers.explain(reason))?;
+            interrupt.check()?;
+            providers.check_objects(chosen, |source| self.directory.join(object(source)))?;
+            // They have been counted: only links are left.
+            counted = 0;
+        }
+        self.build_targets(ninja, targets, counted, jobs, interrupt)
     }
 
     /// Runs Ninja for every requested artifact. A failed build is never stamped.
@@ -705,6 +768,12 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
          # an application's host's, and is compiled with no precompiled header.\n\
          rule entry\n  command = $cxx $cflags -MD -MF $out.d -c $in -o $out\n  \
          depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
+         # A provider of the program's native functions, which its author wrote, and\n\
+         # the unit that names what its header declares. The header is read first, so\n\
+         # a definition that disagrees with it does not compile. The objects are read\n\
+         # for their symbols, which one made for link-time optimisation lacks.\n\
+         rule provider\n  command = $cxx $cflags -fno-lto $native -MD -MF $out.d -c $in -o $out\n  \
+         depfile = $out.d\n  deps = gcc\n  description = compile $in\n\n\
          rule link\n  command = $cxx -o $out $in $ldflags\n  description = link $out\n\n",
     );
     for unit in &output.units {
@@ -714,6 +783,25 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
             ninja_path(&unit.source)
         ));
     }
+    for native in &output.providers {
+        let [provider, check] = provider_objects(native);
+        let root = quoted(&format!("-I{}", native.root));
+        text.push_str(&format!(
+            "build {}: provider {} | {}\n  native = {}\nbuild {}: provider {}\n",
+            ninja_path(&provider),
+            ninja_path(&native.source()),
+            ninja_path(&inputs_path(native)),
+            escaped(&format!("{root} -include {}", quoted(&native.header()))),
+            ninja_path(&check),
+            ninja_path(&native.check),
+        ));
+    }
+    let provided = |providers: &[usize]| -> Vec<String> {
+        providers
+            .iter()
+            .map(|&index| ninja_path(&object(&provider_source(&output.providers[index]))))
+            .collect()
+    };
     for executable in output.executables.iter().filter(|_| tests) {
         text.push_str(&format!(
             "build {}: entry {}\n",
@@ -727,6 +815,7 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
                 .iter()
                 .map(|&unit| ninja_path(&object(&output.units[unit].source))),
         );
+        objects.extend(provided(&executable.providers));
         text.push_str(&format!(
             "build {}: link {}\n",
             ninja_path(&test_target(executable)),
@@ -751,6 +840,7 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
                 .iter()
                 .map(|&unit| ninja_path(&object(&output.units[unit].source))),
         );
+        objects.extend(provided(&application.providers));
         text.push_str(&format!(
             "build {}: link {}\n",
             ninja_path(&application_target(&application.path)),
@@ -780,8 +870,9 @@ pub(super) fn application_target(path: &str) -> String {
 }
 
 /// How many translation units the build of `output` has: a module's
-/// unit each, an entry unit for each application, and, with `tests`, an
-/// entry unit for each test executable.
+/// unit each, an entry unit for each application, the source and the check
+/// of each provider, and, with `tests`, an entry unit for each test
+/// executable.
 fn translation_units(output: &Output, tests: bool) -> usize {
     let applications = output
         .applications
@@ -789,7 +880,12 @@ fn translation_units(output: &Output, tests: bool) -> usize {
         .filter(|application| application.source.is_some())
         .count();
     let executables = if tests { output.executables.len() } else { 0 };
-    output.units.len() + applications + executables
+    output.units.len() + applications + executables + 2 * output.providers.len()
+}
+
+/// The objects of a provider: its own and its check's.
+fn provider_objects(native: &Native) -> [String; 2] {
+    [object(&provider_source(native)), object(&native.check)]
 }
 
 /// How many of a build's `artifacts` are objects.

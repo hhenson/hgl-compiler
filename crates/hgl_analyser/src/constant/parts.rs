@@ -1,0 +1,819 @@
+//! A field of a constant and an entry at a constant index of one, read
+//! as the constant it is: `settings.width`, `TABLE[1]`, `limits["a"]`
+//! (part of the constant reader, layer 5).
+//!
+//! FN-1 admits "a field of, or an entry at a constant index of, a
+//! constant, a generic value parameter" in a constant expression, and
+//! GEN-19a has such a read stand in one.
+//!
+//! The value of a struct and of a dictionary is not held as a
+//! [`ConstantValue`]: the constant is held by its name. A read of one is
+//! worked out from what the constant's declaration writes. It goes from
+//! the constant the read names to its expression, takes the argument, the
+//! default or the entry the read selects, and so on through each name and
+//! read it meets there. What it comes to is then read as a value of the
+//! type its field or entry is declared with (EXPR-5).
+//!
+//! A part of a generic value parameter is held as the read it is
+//! ([`ConstantValue::Field`], [`ConstantValue::Entry`]) until the
+//! parameter is given a value, and so is one of a constant that a call
+//! computes, which has no value here.
+
+use std::collections::{HashSet, VecDeque};
+use std::rc::Rc;
+
+use hgl_diagnostics::Location;
+use hgl_source::FileId;
+
+use super::{
+    At, ConstantValue, DeclarationKind, Fault, Scope, Typed, bound, fit, fits, module_constant,
+    name, names_constant_of, operand, value, written_inputs, written_type,
+};
+use crate::body::terms::{CoreName, Head, Operand, Policy, Role};
+use crate::body::walk::{self, own};
+use crate::body::{Slot, Term, Use, WrittenForm};
+use crate::constant_terms::{
+    Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
+};
+use crate::program::{Binding, LocalKind, Program};
+use crate::type_facts::symbolic;
+use crate::types::{NamedKind, Scalar, Type};
+
+/// How deep one part's reading may lead to another's through the
+/// defaults of structs. The parts a constant's own expression reads are
+/// worked out with it, before a constant that names it, so a chain of
+/// constants does not count.
+const DEPTH: usize = 64;
+
+/// How many names, reads and entries one part is followed through.
+const MOVES: usize = 4096;
+
+/// One step from a constant to a part of it.
+#[derive(Debug, Clone)]
+enum Step {
+    /// `.width`
+    Field(String),
+    /// `[1]`, `["a"]`: the index or key, read as it is written.
+    Entry(Box<Typed>),
+}
+
+/// An expression a declaration or a constructor writes, and its file.
+type Placed<'b> = (At<'b>, FileId);
+
+/// What a type gives the generic parameters of the struct it names.
+type Given<'b> = Rc<Vec<(Location, Place<'b>)>>;
+
+/// The written type of a constant, a field or an entry.
+#[derive(Clone)]
+struct Place<'b> {
+    /// The type.
+    at: At<'b>,
+    /// The file it is written in.
+    file: FileId,
+    /// What the type it was reached through gives the generic parameters
+    /// of the struct it is written in, each by its declaration: the
+    /// `f64` of `Box<f64>` for the `T` of `struct Box<T> { value: T }`.
+    given: Given<'b>,
+}
+
+impl<'b> Place<'b> {
+    fn new(at: At<'b>, file: FileId) -> Self {
+        Place {
+            at,
+            file,
+            given: Rc::default(),
+        }
+    }
+
+    /// Another type written beside it.
+    fn to(&self, used: Use) -> Self {
+        Place {
+            at: self.at.to(used),
+            ..self.clone()
+        }
+    }
+
+    /// The type itself, where it is a generic parameter given one.
+    fn resolved(mut self, scope: &Scope<'b>) -> Self {
+        self.at = self.at.own();
+        while let Some(Binding::Local { at: declared, .. }) =
+            scope.program.binding_of(self.at.owner, self.at.used)
+            && let Some((_, given)) = self.given.iter().find(|(at, _)| at == declared)
+        {
+            self = given.clone();
+            self.at = self.at.own();
+        }
+        self
+    }
+
+    /// The struct this type names, and what it gives the struct's generic
+    /// parameters. Nothing is told of those where one is a pack, or where
+    /// the type leaves them out.
+    fn structure(&self, program: &'b Program) -> Option<((usize, usize), Given<'b>)> {
+        let of = struct_of(self.at, program)?;
+        let Term::Apply { inputs, .. } = self.at.term() else {
+            return Some((of, Rc::default()));
+        };
+        let written: Vec<Use> = inputs
+            .iter()
+            .filter(|input| input.role == Role::Generic)
+            .map(|input| input.value)
+            .collect();
+        let (body, file) = body_of_declaration(program, of)?;
+        let forms = generic_forms(body.body);
+        if forms.len() != written.len()
+            || forms
+                .iter()
+                .any(|(_, _, form)| matches!(form, Form::Pack(..)))
+        {
+            return Some((of, Rc::default()));
+        }
+        let given = forms
+            .into_iter()
+            .zip(written)
+            .map(|((_, name, _), written)| (Location::new(file, name.span), self.to(written)))
+            .collect();
+        Some((of, Rc::new(given)))
+    }
+}
+
+/// True for `base.member` and `base[key]`.
+fn reads_a_part(at: At) -> bool {
+    matches!(
+        at.term(),
+        Term::Apply {
+            head: Head::Identity(CoreName::GetAttr | CoreName::GetItem),
+            ..
+        }
+    )
+}
+
+/// The parts the expression `root` reads, worked out before a constant
+/// that names its constant is.
+pub(super) fn work_out(root: At, scope: &Scope) {
+    for written in walk::written(root.body, [root.used]) {
+        let at = root.to(Use {
+            term: written.term,
+            at: written.site,
+        });
+        if !written.in_lambda && reads_a_part(at) {
+            // What is wrong with it is reported by what reads it.
+            let _ = part(at, scope);
+        }
+    }
+}
+
+/// What the read `at` of a field or an entry comes to. It is
+/// [`Fault::NotConstant`] where it reads no constant and no generic
+/// value parameter, or a part whose type is not known here.
+///
+/// A read outside any instance is the same wherever it is asked for, and
+/// is kept, so that a constant read twice by each of a chain of
+/// constants is worked out once.
+pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let constants = scope.constants;
+    if !scope.arguments.is_empty() || !scope.type_packs.is_empty() {
+        return read_part(at, scope);
+    }
+    let key = (at.owner, at.used);
+    if let Some(known) = constants.parts.borrow().get(&key) {
+        return known.clone();
+    }
+    // A default that reads itself is reported as that (UNIT-8), and ends
+    // here.
+    constants
+        .parts
+        .borrow_mut()
+        .insert(key, Err(Fault::Reported));
+    let read = read_part(at, scope);
+    constants.parts.borrow_mut().insert(key, read.clone());
+    read
+}
+
+fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    // The steps, the outermost first: the last is the first to take.
+    let mut steps = Vec::new();
+    let mut base = at;
+    while let Some((inner, step)) = step(base, scope)? {
+        steps.push(step);
+        base = inner;
+    }
+    if !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
+        return Err(Fault::NotConstant);
+    }
+    // A local, a parameter and a function are no constant.
+    let root = name(base, scope)?;
+    let mut place = declared(base, scope);
+    for step in steps.iter().rev() {
+        place = place.and_then(|place| place_of_part(place, step, scope));
+    }
+    // A part whose type is not known here cannot be held to its place's.
+    let ty = place
+        .and_then(|place| {
+            let ty = place_type(&place, scope)?;
+            (place.at.owner == at.owner || !names_parameter(&ty)).then_some(ty)
+        })
+        .ok_or(Fault::NotConstant)?;
+
+    let held = steps
+        .iter()
+        .rev()
+        .fold(root.value.clone(), |of, step| match step {
+            Step::Field(name) => ConstantValue::field_of(&of, name),
+            Step::Entry(key) => ConstantValue::entry_of(&of, &key.value),
+        });
+    let depth = scope.constants.depth.get();
+    if depth < DEPTH {
+        scope.constants.depth.set(depth + 1);
+        let read = followed(root.value, steps, &ty, scope);
+        scope.constants.depth.set(depth);
+        if let Some(read) = read? {
+            return Ok(read);
+        }
+    }
+    match held {
+        ConstantValue::Unevaluated => Err(Fault::NotConstant),
+        held => Ok(Typed::of(held, Some(ty))),
+    }
+}
+
+/// The base of the read `at` and the step it takes, or `None` where `at`
+/// is no read of a part.
+fn step<'b>(at: At<'b>, scope: &Scope) -> Result<Option<(At<'b>, Step)>, Fault> {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    if at.missing() {
+        return Err(Fault::Reported);
+    }
+    if !reads_a_part(at) {
+        return Ok(None);
+    }
+    let input = |slot| {
+        operand(at, slot)
+            .map(|input| at.to(input.value))
+            .filter(|input| !input.missing())
+            .ok_or(Fault::Reported)
+    };
+    let base = input(Operand::Base)?;
+    let key = input(Operand::Key)?;
+    let step = if at.form() == WrittenForm::Member {
+        // The member's name is the last token: any word (LEX-9).
+        let member = walk::tokens(at.body, at.used)
+            .last()
+            .ok_or(Fault::Reported)?;
+        Step::Field(member.text.to_string())
+    } else {
+        let key = value(key, None, scope)?;
+        if key.failed {
+            return Err(Fault::NotConstant);
+        }
+        Step::Entry(Box::new(key))
+    };
+    Ok(Some((base.to(walk::ungrouped(base.body, base.used)), step)))
+}
+
+// ---- The type a part is declared with ----
+
+/// The written type of the constant or the generic value parameter that
+/// `at` names.
+fn declared<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<Place<'s>> {
+    match bound(at, scope)?.1 {
+        Binding::Local {
+            at: declared,
+            kind: LocalKind::GenericParameter,
+        } => {
+            let (binder, _, _) = generic_forms(at.body)
+                .into_iter()
+                .find(|(_, name, _)| Location::new(scope.file, name.span) == *declared)?;
+            let written = crate::constant_terms::written_type(at.body, binder.annotation)?;
+            Some(Place::new(at.to(written), scope.file))
+        }
+        Binding::Local { .. } => None,
+        Binding::Declarations { .. } => {
+            let key = names_constant_of(at, scope)?;
+            type_of_constant(scope.program, key)
+        }
+    }
+}
+
+/// The written type of the constant `key` of a module.
+fn type_of_constant(program: &Program, key: (usize, usize)) -> Option<Place<'_>> {
+    let (body, file) = body_of_declaration(program, key)?;
+    Some(Place::new(body.to(constant_type(body.body)?), file))
+}
+
+/// The body of a declaration, at its first root, and its file.
+fn body_of_declaration(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> Option<Placed<'_>> {
+    let unit = &program.modules[module];
+    let declared = &unit.declarations[declaration];
+    let owner = declared.owner?;
+    let body = super::body_of(program, owner)?;
+    let used = walk::roots(body).next().or_else(|| {
+        // A struct with no parent has no root but its fields' types.
+        body.declaration
+            .members
+            .iter()
+            .find_map(|member| member.annotation.or(member.default))
+    })?;
+    Some((At { owner, body, used }, unit.files[declared.file].file))
+}
+
+/// The struct the written type `place` names.
+fn struct_of(place: At, program: &Program) -> Option<(usize, usize)> {
+    match program.binding_of(place.owner, place.used)? {
+        Binding::Declarations {
+            module,
+            declarations,
+        } => declarations.iter().copied().find_map(|declaration| {
+            (program.modules[*module].declarations[declaration].kind == DeclarationKind::Struct)
+                .then_some((*module, declaration))
+        }),
+        Binding::Local { .. } => None,
+    }
+}
+
+/// The written type of the part of a value of type `place` that `step`
+/// takes (TYPE-4, EXPR-7). `None` where such a value has no such part, or
+/// where its type is not told by what is written there.
+fn place_of_part<'s>(place: Place<'s>, step: &Step, scope: &Scope<'s>) -> Option<Place<'s>> {
+    let place = place.resolved(scope);
+    let at = place.at;
+    // EXPR-7: "Brackets read an element of a list or a tuple by an
+    // `i64` index".
+    let index = |key: &Typed| {
+        key.ty()
+            .is_some_and(|ty| fits(ty, &Type::Scalar(Scalar::I64)))
+    };
+    match (at.form(), step) {
+        (WrittenForm::NamedType, Step::Field(name)) => {
+            let (of, given) = place.structure(scope.program)?;
+            field(of, given, name, scope)?.annotation
+        }
+        (WrittenForm::ListType, Step::Entry(key)) if index(key) => {
+            Some(place.to(type_input(at.body, at.used)?))
+        }
+        (WrittenForm::TupleType, Step::Entry(key)) if index(key) => {
+            // A tuple's index selects the element's type, and none
+            // counts from the end.
+            let ConstantValue::Int(position) = key.value else {
+                return None;
+            };
+            let part = type_parts(at.body, at.used)
+                .into_iter()
+                .nth(usize::try_from(position).ok()?)?;
+            Some(place.to(part))
+        }
+        (WrittenForm::DictType, Step::Entry(key)) => {
+            let [of_key, of_value] = type_parts(at.body, at.used)[..] else {
+                return None;
+            };
+            let expected = place_type(&place.to(of_key), scope)?;
+            fit((**key).clone(), Some(&expected), scope.program).ok()?;
+            Some(place.to(of_value))
+        }
+        _ => None,
+    }
+}
+
+/// The type the written type `place` is, as far as it can be read before
+/// the program's types are: what [`written_type`] reads, and a struct
+/// with no generic parameters.
+fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let Place {
+        at: place, file, ..
+    } = place.clone().resolved(scope);
+    if place.form() == WrittenForm::NamedType
+        && let Some((module, declaration)) = struct_of(place, scope.program)
+    {
+        let unit = &scope.program.modules[module];
+        let body = super::body_of(scope.program, unit.declarations[declaration].owner?)?;
+        return body.declaration.generics.is_empty().then(|| Type::Named {
+            name: unit.declarations[declaration].name.clone(),
+            module,
+            declaration,
+            arguments: Vec::new(),
+            kind: NamedKind::Struct,
+        });
+    }
+    written_type(
+        (place.owner, place.body, place.used),
+        scope.program,
+        file,
+        scope.constants,
+    )
+}
+
+/// True where `ty` names a generic parameter.
+fn names_parameter(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|constant| symbolic(&constant.value),
+    )
+}
+
+/// What a struct and its parents write of one field (TYPE-4).
+struct Field<'s> {
+    /// The field's type, where the struct nearest below declares it.
+    annotation: Option<Place<'s>>,
+    /// The default it has: its own, or one a struct below gives it.
+    default: Option<Placed<'s>>,
+}
+
+/// The field `name` of the struct `of`. `None` where it has none, or
+/// where two of its parents each write a default (UNIT-9).
+fn field<'s>(
+    of: (usize, usize),
+    given: Rc<Vec<(Location, Place<'s>)>>,
+    name: &str,
+    scope: &Scope<'s>,
+) -> Option<Field<'s>> {
+    let program = scope.program;
+    let mut found = Field {
+        annotation: None,
+        default: None,
+    };
+    let mut seen = HashSet::from([of]);
+    let mut pending = VecDeque::from([(of, given)]);
+    let mut one_line = true;
+    while let Some((of, given)) = pending.pop_front() {
+        let Some((body, file)) = body_of_declaration(program, of) else {
+            continue;
+        };
+        let here = Place {
+            at: body,
+            file,
+            given,
+        };
+        let member = body.body.declaration.members.iter().find(|member| {
+            matches!(member.policy, Policy::Field | Policy::Override)
+                && member
+                    .name
+                    .as_ref()
+                    .is_some_and(|written| &*written.text == name)
+        });
+        if let Some(member) = member {
+            if found.annotation.is_none() && member.policy == Policy::Field {
+                found.annotation =
+                    crate::constant_terms::written_type(body.body, member.annotation)
+                        .map(|written| here.to(written));
+            }
+            if let Some(default) = default_of(body.body, member) {
+                match found.default {
+                    None => found.default = Some((body.to(default), file)),
+                    Some(_) if !one_line => return None,
+                    Some(_) => {}
+                }
+            }
+        }
+        let parents: Vec<Use> = body
+            .body
+            .roots
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::Base(_)))
+            .map(|(_, parent)| *parent)
+            .collect();
+        one_line &= parents.len() <= 1;
+        for parent in parents {
+            let parent = here.to(own(body.body, parent));
+            if let Some((parent, given)) = parent.structure(program)
+                && seen.insert(parent)
+            {
+                pending.push_back((parent, given));
+            }
+        }
+    }
+    found.annotation.is_some().then_some(found)
+}
+
+// ---- The value of a part ----
+
+/// Where a part is looked for.
+enum Source<'s> {
+    /// In a value already worked out.
+    Value(ConstantValue),
+    /// In an expression as it is written, with the written type of its
+    /// place where that is known.
+    Written(Placed<'s>, Option<Place<'s>>),
+}
+
+/// What taking `steps`, the last first, from the constant `root` comes
+/// to, as a value of `ty`. `None` where it is not worked out.
+fn followed(
+    root: ConstantValue,
+    mut steps: Vec<Step>,
+    ty: &Type,
+    scope: &Scope,
+) -> Result<Option<Typed>, Fault> {
+    let program = scope.program;
+    let failed = Typed {
+        failed: true,
+        ..Typed::unevaluated(Some(ty.clone()))
+    };
+    let mut source = Source::Value(root);
+    for _ in 0..MOVES {
+        source = match source {
+            Source::Value(ConstantValue::Named {
+                module,
+                declaration,
+            }) if !steps.is_empty() => {
+                let key = (module, declaration);
+                let Some((body, file)) = body_of_declaration(program, key) else {
+                    return Ok(None);
+                };
+                let Some(expression) = constant_expression(body.body) else {
+                    return Ok(None);
+                };
+                let place = type_of_constant(program, key);
+                Source::Written((body.to(expression), file), place)
+            }
+            Source::Value(value) => match steps.pop() {
+                None => return Ok(Some(Typed::of(value, Some(ty.clone())))),
+                Some(Step::Entry(key)) => match value.entry(&key.value) {
+                    Selected::Value(value) => Source::Value(value),
+                    Selected::Outside => return Ok(Some(failed)),
+                    Selected::Untold => return Ok(None),
+                },
+                Some(Step::Field(_)) => return Ok(None),
+            },
+            Source::Written((at, file), place) => {
+                let inner = Scope {
+                    program,
+                    file,
+                    parameter: &|_| None,
+                    arguments: &[],
+                    type_packs: &[],
+                    constants: scope.constants,
+                };
+                let at = at.to(walk::ungrouped(at.body, at.used));
+                if at.missing() {
+                    return Err(Fault::Reported);
+                }
+                let Some(taken) = steps.last() else {
+                    return whole(at, ty, &inner);
+                };
+                if let Some(key) = names_constant_of(at, &inner) {
+                    // Its failure, or its cycle, is reported where it is
+                    // declared.
+                    Source::Value(module_constant(&inner, key)?.value)
+                } else if let Some((base, step)) = step(at, &inner)? {
+                    steps.push(step);
+                    Source::Written((base, file), None)
+                } else {
+                    let next = place
+                        .clone()
+                        .and_then(|place| place_of_part(place, taken, &inner));
+                    let selected = match taken {
+                        Step::Field(name) => argument(at, name, place, &inner),
+                        Step::Entry(key) => entry(at, key, place, &inner)?,
+                    };
+                    steps.pop();
+                    match selected {
+                        Selected::Value(Source::Written(written, None)) => {
+                            Source::Written(written, next)
+                        }
+                        Selected::Value(selected) => selected,
+                        Selected::Outside => return Ok(Some(failed)),
+                        Selected::Untold => return Ok(None),
+                    }
+                }
+            }
+        };
+    }
+    Ok(None)
+}
+
+/// The expression `at` a part is written with, as a value of the type
+/// `ty` its field or entry is declared with (EXPR-5).
+fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
+    let read = match value(at, Some(ty), scope) {
+        Ok(read) => read,
+        Err(Fault::NotConstant) => return Ok(None),
+        // What is wrong with it is reported where it is written.
+        Err(Fault::Failed) => return Err(Fault::Failed),
+        Err(_) => return Err(Fault::Reported),
+    };
+    if read.failed {
+        return Ok(Some(Typed {
+            failed: true,
+            ..Typed::unevaluated(Some(ty.clone()))
+        }));
+    }
+    let value = fit(read, Some(ty), scope.program).map_err(|_| Fault::Reported)?;
+    // The default of a generic struct's field may name the struct's own
+    // parameter, which is given no value here.
+    if symbolic(&value) || matches!(value, ConstantValue::Unevaluated) {
+        return Ok(None);
+    }
+    Ok(Some(Typed::of(value, Some(ty.clone()))))
+}
+
+/// What a step selects.
+pub(super) enum Selected<T> {
+    /// This.
+    Value(T),
+    /// Nothing: the read fails where it is evaluated (EXPR-7).
+    Outside,
+    /// It is not told here.
+    Untold,
+}
+
+/// What the constructor `at` gives the field `name`: its argument, or the
+/// field's default, or null (TYPE-5).
+fn argument<'s>(
+    at: At<'s>,
+    name: &str,
+    place: Option<Place<'s>>,
+    scope: &Scope<'s>,
+) -> Selected<Source<'s>> {
+    let program = scope.program;
+    let Term::Apply { head, inputs } = at.term() else {
+        return Selected::Untold;
+    };
+    let mut given = None;
+    let of = match head {
+        // `Settings(width: 3)`, `Box<i64>(value: 3)`.
+        Head::Callable(callee) => {
+            for input in inputs {
+                match &input.role {
+                    Role::Labelled(label) if &*label.text == name => {
+                        given = given.or(Some(input.value));
+                    }
+                    Role::Labelled(_) | Role::Generic => {}
+                    // A constructor takes no other argument.
+                    _ => return Selected::Untold,
+                }
+            }
+            struct_of(at, program).or_else(|| struct_of(at.to(*callee), program))
+        }
+        // `{width: 3}`, a struct where its place expects one.
+        _ if at.form() == WrittenForm::Keyed => {
+            for entry in written_inputs(at) {
+                let entry = at.to(entry.value);
+                let labelled = operand(entry, Operand::Key).is_some_and(|key| {
+                    walk::name(at.body, key.value).is_some_and(|label| &*label.text == name)
+                });
+                if labelled {
+                    given = given.or(operand(entry, Operand::Value).map(|value| value.value));
+                }
+            }
+            place.and_then(|place| struct_of(place.resolved(scope).at, program))
+        }
+        _ => None,
+    };
+    let Some(of) = of else {
+        return Selected::Untold;
+    };
+    if let Some(given) = given {
+        return Selected::Value(Source::Written((at.to(given), scope.file), None));
+    }
+    match field(of, Rc::default(), name, scope) {
+        Some(Field {
+            default: Some(default),
+            ..
+        }) => Selected::Value(Source::Written(default, None)),
+        // "An optional field with no default may be left out too, and is
+        // then null."
+        Some(Field {
+            annotation: Some(annotation),
+            ..
+        }) if annotation.at.own().form() == WrittenForm::NullableType => {
+            Selected::Value(Source::Value(ConstantValue::Null))
+        }
+        _ => Selected::Untold,
+    }
+}
+
+/// The entry `key` of the list, the tuple or the dictionary written at
+/// `at`, whose place has the written type `place`.
+fn entry<'s>(
+    at: At<'s>,
+    key: &Typed,
+    place: Option<Place<'s>>,
+    scope: &Scope<'s>,
+) -> Result<Selected<Source<'s>>, Fault> {
+    let Some(place) = place.map(|place| place.resolved(scope)) else {
+        return Ok(Selected::Untold);
+    };
+    let entries = written_inputs(at);
+    let written = |used: Use| Selected::Value(Source::Written((at.to(used), scope.file), None));
+    Ok(match (place.at.form(), at.form()) {
+        (WrittenForm::ListType, WrittenForm::Sequence)
+        | (WrittenForm::TupleType, WrittenForm::Tuple | WrittenForm::SequencePair) => {
+            if entries
+                .iter()
+                .any(|entry| matches!(entry.role, Role::Spread))
+            {
+                return Ok(Selected::Untold);
+            }
+            let ConstantValue::Int(index) = key.value else {
+                return Ok(Selected::Untold);
+            };
+            match position(index, entries.len()) {
+                Some(position) => written(entries[position].value),
+                None => Selected::Outside,
+            }
+        }
+        (WrittenForm::DictType, WrittenForm::Sequence | WrittenForm::Keyed) => {
+            let Some(of_key) = type_input(place.at.body, place.at.used)
+                .and_then(|of_key| place_type(&place.to(of_key), scope))
+            else {
+                return Ok(Selected::Untold);
+            };
+            let Ok(wanted) = fit(key.clone(), Some(&of_key), scope.program) else {
+                return Ok(Selected::Untold);
+            };
+            // The last entry of a key is the one a dictionary holds.
+            for entry in entries.iter().rev() {
+                let entry = at.to(entry.value);
+                let (Some(of), Some(given)) =
+                    (operand(entry, Operand::Key), operand(entry, Operand::Value))
+                else {
+                    return Ok(Selected::Untold);
+                };
+                let read = value(at.to(of.value), Some(&of_key), scope)
+                    .and_then(|read| fit(read, Some(&of_key), scope.program));
+                match read {
+                    Ok(read) => match read.equals(&wanted) {
+                        Some(true) => return Ok(written(given.value)),
+                        Some(false) => {}
+                        None => return Ok(Selected::Untold),
+                    },
+                    Err(Fault::NotConstant) => return Ok(Selected::Untold),
+                    Err(_) => return Err(Fault::Reported),
+                }
+            }
+            Selected::Outside
+        }
+        _ => Selected::Untold,
+    })
+}
+
+/// The position the index `index` reads in a list of `length`: one below
+/// zero counts from the end (EXPR-7).
+fn position(index: i64, length: usize) -> Option<usize> {
+    let length = i64::try_from(length).ok()?;
+    let index = if index < 0 { index + length } else { index };
+    usize::try_from(index).ok().filter(|_| index < length)
+}
+
+impl ConstantValue {
+    /// What `self[key]` selects of a list or a tuple whose elements are
+    /// worked out. The type of a tuple's read has held its index within
+    /// its length.
+    pub(super) fn entry(&self, key: &ConstantValue) -> Selected<ConstantValue> {
+        match (self, key) {
+            (
+                ConstantValue::List(values) | ConstantValue::Tuple(values),
+                ConstantValue::Int(index),
+            ) => match position(*index, values.len()) {
+                Some(position) => Selected::Value(values[position].clone()),
+                None => Selected::Outside,
+            },
+            _ => Selected::Untold,
+        }
+    }
+
+    /// `of[key]`: the element, or the read held as it is where `of` or
+    /// `key` is not known yet.
+    pub(crate) fn entry_of(of: &ConstantValue, key: &ConstantValue) -> ConstantValue {
+        match of.entry(key) {
+            Selected::Value(value) => return value,
+            Selected::Outside => return ConstantValue::Unevaluated,
+            Selected::Untold => {}
+        }
+        let read = || ConstantValue::Entry(Box::new(of.clone()), Box::new(key.clone()));
+        match (of, key) {
+            (ConstantValue::Unknown, _) | (_, ConstantValue::Unknown) => ConstantValue::Unknown,
+            (_, ConstantValue::Unevaluated) => ConstantValue::Unevaluated,
+            (ConstantValue::List(_) | ConstantValue::Tuple(_), _) if key.unsettled() => read(),
+            (of, _) if of.unsettled() => read(),
+            _ => ConstantValue::Unevaluated,
+        }
+    }
+
+    /// `of.name`, held as it is: no struct's value is held here.
+    pub(crate) fn field_of(of: &ConstantValue, name: &str) -> ConstantValue {
+        match of {
+            ConstantValue::Unknown => ConstantValue::Unknown,
+            of if of.unsettled() => ConstantValue::Field(Box::new(of.clone()), name.to_string()),
+            _ => ConstantValue::Unevaluated,
+        }
+    }
+
+    /// True for a generic value parameter, a constant held by its name,
+    /// and an expression of one.
+    fn unsettled(&self) -> bool {
+        matches!(
+            self,
+            ConstantValue::Parameter { .. }
+                | ConstantValue::Named { .. }
+                | ConstantValue::Constructed { .. }
+                | ConstantValue::Unary(..)
+                | ConstantValue::Binary(..)
+                | ConstantValue::Field(..)
+                | ConstantValue::Entry(..)
+        )
+    }
+}

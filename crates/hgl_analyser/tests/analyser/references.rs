@@ -160,6 +160,79 @@ fn a_graph_gives_a_connection_to_a_ref_parameter_and_takes_a_ref_result() {
     );
 }
 
+/// FN-16, FN-17b: a caller sees the T after the mark, so a function fits a
+/// function type whether or not either marks its result `ref`: by name,
+/// where the result is inferred, as an operator's selected candidate or
+/// its explicit instance, as a lambda, and in a `map` (#2323, #2381). The
+/// marks of parameters are FN-21's.
+#[test]
+fn a_result_mark_is_no_part_of_a_function_type() {
+    let checked = module(&format!(
+        "{NODES}{}",
+        concat!(
+            "fn id_ref(x: i64) -> ref i64 {\n",
+            "    when { return x }\n",
+            "}\n",
+            "const fn value(x: i64) -> i64 => x\n",
+            "operator chosen(x: i64) -> i64\n",
+            "impl fn chosen(x: i64) -> ref i64 {\n",
+            "    when { return x }\n",
+            "}\n",
+            "operator generic<T>(x: T) -> T\n",
+            "impl fn generic(x: i64) -> i64 {\n",
+            "    when { return x }\n",
+            "}\n",
+            "fn ap(f: fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+            "fn apr<R>(f: fn(i64) -> R, x: i64) -> R => f(x)\n",
+            "fn designating(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)\n",
+            "fn designating_open<R>(f: fn(i64) -> ref R, x: i64) -> R => f(x)\n",
+            "fn named(x: i64) -> i64 => ap(id_ref, x)\n",
+            "fn inferred(x: i64) -> i64 => apr(id_ref, x)\n",
+            "fn selected(x: i64) -> i64 => ap(chosen, x)\n",
+            "fn mapped(xs: dict<str, i64>) -> dict<str, i64> => map(id_ref, xs)\n",
+            "fn mapped_operator(xs: dict<str, i64>) -> dict<str, i64> => map(chosen, xs)\n",
+            "fn marked(x: i64) -> i64 => designating(id_ref, x)\n",
+            "fn unmarked(x: i64) -> i64 => designating(plain, x)\n",
+            "fn unmarked_open(x: i64) -> i64 => designating_open(plain, x)\n",
+            "fn unmarked_lambda(x: i64) -> i64 => designating(fn(a) => plain(a), x)\n",
+            "fn unmarked_value(x: i64) -> i64 => designating(value, x)\n",
+            "fn unmarked_operator(x: i64) -> i64 => designating(generic, x)\n",
+            "fn unmarked_instance(x: i64) -> i64 => designating(generic<i64>, x)\n",
+        )
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let refused = module(&format!(
+        "{NODES}{}",
+        concat!(
+            "const fn asked(x: i64) -> bool => true\n",
+            "fn designating(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)\n",
+            "fn declined(x: i64) -> i64 => designating(asked, x)\n",
+        )
+    ));
+    assert_eq!(refused.summary().len(), 1, "{}", refused.report);
+    assert!(
+        refused.summary()[0].contains("type.mismatch"),
+        "{}",
+        refused.report
+    );
+}
+
+/// FN-16, GEN-12: two function types are ranked by their inputs and
+/// results, and a mark on one result does not part them.
+#[test]
+fn a_result_mark_does_not_rank_a_function_type() {
+    let checked = module(&format!(
+        "{NODES}{}",
+        concat!(
+            "operator over<F>(f: F, x: i64) -> i64\n",
+            "impl fn over(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)\n",
+            "impl fn over<T>(f: fn(T) -> T, x: i64) -> i64 => x\n",
+            "fn given(x: i64) -> i64 => over(plain, x)\n",
+        )
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-16: a caller sees the T after the mark, so what a graph gives a
 /// `ref` parameter, and what a `ref` result is given to, is held to that
 /// type as any connection is (EXPR-5): a `ref` mark is no `signal`, and

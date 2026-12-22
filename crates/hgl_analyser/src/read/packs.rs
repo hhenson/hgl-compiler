@@ -286,13 +286,10 @@ impl<'a> Reader<'a> {
         };
         let (name, forms) = self.body_of(callee).map(|(_, declared)| {
             let named = super::scan::named_pack_names(declared);
-            let forms: Vec<bool> = generic_forms(declared)
-                .iter()
-                .filter(|(_, name, form)| {
-                    !(matches!(form, Form::Pack(..))
-                        && named.iter().any(|named| *named == *name.text))
-                })
-                .map(|(_, _, form)| matches!(form, Form::Pack(..)))
+            let forms = generic_forms(declared);
+            let forms: Vec<bool> = super::scan::written_slots(&forms, &named)
+                .into_iter()
+                .map(|slot| matches!(forms[slot].2, Form::Pack(..)))
                 .collect();
             (
                 self.program.modules[callee.0].declarations[callee.1]

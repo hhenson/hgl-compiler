@@ -13,14 +13,23 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use crate::declared::{agree, agree_with_input_pattern, names_one_of};
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
+
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
@@ -138,6 +147,16 @@ impl<'a> Typer<'a> {
         self.fit_with(value, expected, what, None)
     }
 
+    /// The generic value parameter `value`, of no one known type, reads:
+    /// by its name, or through a binding inferred from it (GEN-7d).
+    pub(super) fn untyped_parameter(&self, value: &Expr) -> Option<Location> {
+        match &value.kind {
+            ExprKind::GenericValue { at, .. } => Some(*at),
+            ExprKind::Local(local) => self.flow.untyped_locals.get(local).copied(),
+            _ => None,
+        }
+    }
+
     /// Fits a value with an optional read context from a required call
     /// that the analyser is now specializing (GEN-16, EXPR-5).
     pub(super) fn fit_with(
@@ -155,6 +174,34 @@ impl<'a> Typer<'a> {
             && super::reports::open_slot(expected)
             && names_one_of(expected, &self.env.generic_locations())
         {
+            return value;
+        }
+        // TYPE-10: a list a call gives a value parameter written without a
+        // type is one of its length where the place asks for that.
+        let mut value = value;
+        if let ExprKind::Sequence(entries) = &value.kind
+            && let Type::List {
+                element,
+                size: None,
+            } = &value.ty
+            && let Type::List {
+                size: Some(size), ..
+            } = expected
+            && i64::try_from(entries.len())
+                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+        {
+            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+        }
+        // GEN-3b, GEN-7d: of a value parameter whose type is one of those
+        // `type(N) in {i64, str}` lists, the place admits every one.
+        if value.ty == Type::Unknown
+            && let Some(at) = self.untyped_parameter(&value)
+            && let Some(outside) = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .find(|ty| !self.admits(expected, ty))
+        {
+            self.conforms(&outside, expected, value.at, what);
             return value;
         }
         let bound = (!self.admits(expected, &value.ty))
@@ -352,7 +399,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
@@ -426,6 +473,42 @@ impl<'a> Typer<'a> {
             && self.inherits(decided, later)
     }
 
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
+    }
+
+    /// `expected` and `ty` with each generic value parameter the
+    /// declaration's `requires` equates put in place as what it is equal
+    /// to. `None` where neither names one. GEN-7, D1: the body is judged
+    /// with "each generic parameter standing for what the `requires` says
+    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
+    /// are one type there, and under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`.
+    fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
+        let equated = &self.flow.equated;
+        if equated.is_empty() {
+            return None;
+        }
+        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
+        let names =
+            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        if !names(expected) && !names(ty) {
+            return None;
+        }
+        let map: Vec<(Location, &Argument)> = equated
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some((
+            substitute_within(expected, &map),
+            substitute_within(ty, &map),
+        ))
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); or a struct where an abstract
@@ -455,6 +538,12 @@ impl<'a> Typer<'a> {
         {
             self.results.defer_type_fit();
             return true;
+        }
+        // GEN-7: a constant the `requires` equates with another is that
+        // one. A type so rewritten names none of them, or one further
+        // along, so the second reading ends.
+        if let Some((expected, ty)) = self.as_required(expected, ty) {
+            return self.admits(&expected, &ty);
         }
         match expected {
             // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
@@ -527,15 +616,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             applications.push(arguments.clone());
-            // Each generic parameter before a type pack, with the
-            // argument it is given.
-            let map: Vec<(Location, &Argument)> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
+            // Each generic parameter that is no pack, with the argument
+            // it is given.
+            let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();

@@ -66,6 +66,9 @@ fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
     match declaration.kind {
         DeclarationKind::Function(Role::Temporal)
         | DeclarationKind::Implementation(Role::Temporal, _) => {}
+        // SVC-10 item 2: an adaptor's body is composition whatever is in
+        // it, and a construct of a node rejects there (`in_adaptor`).
+        DeclarationKind::Adaptor => return Some(Phase::Graph),
         DeclarationKind::NativeImplementation(Role::Temporal)
         | DeclarationKind::NativeCandidateImplementation(Role::Temporal) => {
             // NATIVE-3: `{}` denotes a graph and `{ when; }` a node.
@@ -139,7 +142,10 @@ fn test_constructs<'a>(store: &'a BodyStore, test: &'a OwnerBody) -> Vec<(&'a Ow
         );
         for &child in &body.children {
             let child = store.owner(child);
-            if child.declaration.role != OwnerRole::Function {
+            if !matches!(
+                child.declaration.role,
+                OwnerRole::Function | OwnerRole::Adaptor
+            ) {
                 collect(store, child, found);
             }
         }
@@ -324,6 +330,9 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 );
                 in_anonymous_function(declaration, body, file, diagnostics);
             }
+            if declaration.kind == DeclarationKind::Adaptor {
+                in_adaptor(declaration, body, file, diagnostics);
+            }
             in_function(body, file, diagnostics);
         }
         for test in &module.tests {
@@ -410,6 +419,42 @@ fn run_config_injections<'a>(
                 .map(move |name| (body, construct.site, Location::new(file, name.span)))
         })
         .collect()
+}
+
+/// SVC-10 item 2: an adaptor's "body is composition, as a graph's is
+/// (FN-2, FN-9): a node-only construct rejects there, and so does a
+/// `return`". A graph may inject `global_state` (FN-9), and `run_config`
+/// is another rule's (`in_function`).
+fn in_adaptor(
+    declaration: &Declaration,
+    body: &OwnerBody,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    for construct in own_constructs(body, roots(body)) {
+        let Some(kind) = construct_of(body, construct.term) else {
+            continue;
+        };
+        let rejected = match kind {
+            Construct::Inject => names(body, construct.site)
+                .any(|name| !matches!(&*name.text, "global_state" | RUN_CONFIG)),
+            Construct::Return | Construct::Yield => true,
+            Construct::Raises => false,
+            kind => kind.is_node(),
+        };
+        if rejected && let Some((word, at)) = keyword(body, construct.site, file) {
+            diagnostics.emit(crate::local_error(
+                Category::Phase,
+                codes::local::ADAPTOR_BODY,
+                at,
+                format!(
+                    "`{}` has no place in the body of the adaptor `{}`, which is composition",
+                    word.text, declaration.name
+                ),
+                "SVC-10",
+            ));
+        }
+    }
 }
 
 /// RUN-6: "An application injects `run_config`, and so does an

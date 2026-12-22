@@ -60,6 +60,9 @@ pub(super) struct Flow {
     pub(super) present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     pub(super) provisional_locals: HashMap<LocalId, Type>,
+    /// Inferred bindings of a generic value parameter of no one known
+    /// type, each with where that is declared (GEN-7d).
+    pub(super) untyped_locals: HashMap<LocalId, Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under
@@ -101,6 +104,10 @@ pub(super) struct Flow {
     /// one unresolved generic from known data"): `M` of `requires M ==
     /// .slow` is `.slow` where the body gives it to an option.
     pub(super) bound: Vec<(Location, Argument)>,
+    /// The generic value parameters its `requires` says are the same
+    /// constant as another or as one written, each with that one, which
+    /// is what it stands for in a type (GEN-7, D1). No chain comes back.
+    pub(super) equated: Vec<(Location, Argument)>,
 }
 
 impl Flow {

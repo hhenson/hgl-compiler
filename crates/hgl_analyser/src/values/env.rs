@@ -41,6 +41,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) guarded_pack_faults: Option<&'a GuardedPackFaults>,
     /// Call results unavailable when reading a body for independent calls.
     pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
+    /// The nullable types the declared body settled for its calls' result
+    /// parameters, each with that parameter of the callee, by call (GEN-8).
+    pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// Concrete value and type pack entries.
@@ -72,7 +75,7 @@ pub(super) struct Env<'a> {
     pub(super) annotations: &'a HashMap<TermKey, &'a Type>,
     /// Generic arguments by their owning application (GEN-8).
     pub(super) applications: &'a HashMap<TermKey, &'a CallArguments>,
-    /// The test-only candidates visible in this read (TST-1).
+    /// The view of the program's candidates in this read (TST-1, UNIT-14).
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// What the concrete instance or an independent read supplies.
     pub(super) inputs: InstanceInputs<'a>,
@@ -147,15 +150,13 @@ impl<'a> Env<'a> {
             anonymous: None,
             annotations: tables.annotations,
             applications: tables.applications,
-            test_candidates: declaration
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten(),
+            test_candidates: crate::TestCandidateScope::of(program, module, declaration.test_only),
             inputs: InstanceInputs::default(),
         }
     }
 
-    /// Uses the calling test's candidates where supplied (TST-1).
+    /// Uses the view of the calling test or application where supplied
+    /// (TST-1, UNIT-14).
     pub(super) fn with_test_candidates(
         self,
         candidates: Option<crate::TestCandidateScope>,

@@ -13,7 +13,7 @@
 use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, Type};
 
 // ---- Temporal values ----
 
@@ -32,6 +32,23 @@ pub(crate) fn temporal_type(parts: &Temporal) -> Scalar {
     }
 }
 
+// ---- Plain types ----
+
+/// True for a scalar type but `any`, and for an enum: a type whose name
+/// alone says what a generic value parameter is a value of (GEN-7c).
+pub(crate) fn plain_value_type(ty: &Type) -> bool {
+    match ty {
+        // A boxed any keeps its payload's type (TYPE-8).
+        Type::Scalar(scalar) => *scalar != crate::Scalar::Any,
+        Type::Named {
+            kind: NamedKind::Enum,
+            arguments,
+            ..
+        } => arguments.is_empty(),
+        _ => false,
+    }
+}
+
 // ---- Queries ----
 
 /// True where `matches` holds of a leaf of `value`. It descends through a
@@ -46,12 +63,12 @@ pub(crate) fn contains_query(
     let nested = |value: &ConstantValue| contains_query(value, matches);
     match value {
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            nested(operand)
-        }
-        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-            nested(left) || nested(right)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => nested(operand),
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right)
+        | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
         _ => matches(value),
     }
@@ -183,6 +200,13 @@ impl ConstantValue {
                 &[(**left).clone(), (**right).clone()],
                 &[(**other_left).clone(), (**other_right).clone()],
             )),
+            (V::Field(of, name), V::Field(other_of, other_name)) if name == other_name => {
+                alike(of.compared(other_of, floats))
+            }
+            (V::Entry(of, key), V::Entry(other_of, other_key)) => alike(all(
+                &[(**of).clone(), (**key).clone()],
+                &[(**other_of).clone(), (**other_key).clone()],
+            )),
             (V::RangeLength(lower, upper), V::RangeLength(other_lower, other_upper)) => {
                 alike(lower.compared(other_lower, floats).and_then(|same| {
                     if same {
@@ -204,24 +228,7 @@ impl ConstantValue {
                     ..
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
-            (
-                V::Parameter { .. }
-                | V::Named { .. }
-                | V::Constructed { .. }
-                | V::Unary(..)
-                | V::Binary(..)
-                | V::RangeLength(..),
-                _,
-            )
-            | (
-                _,
-                V::Parameter { .. }
-                | V::Named { .. }
-                | V::Constructed { .. }
-                | V::Unary(..)
-                | V::Binary(..)
-                | V::RangeLength(..),
-            ) => None,
+            (left, right) if left.symbolic_form() || right.symbolic_form() => None,
             (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => None,
             (V::Int(left), V::Int(right)) => Some(left == right),
             (V::Float(left), V::Float(right)) => Some(floats(*left, *right)),
@@ -260,6 +267,38 @@ impl ConstantValue {
             // Values of two types: no one place holds both.
             _ => Some(false),
         }
+    }
+
+    /// Whether this is an expression, or a constant held by its name,
+    /// and so says nothing of how it compares with another form.
+    fn symbolic_form(&self) -> bool {
+        use ConstantValue as V;
+        matches!(
+            self,
+            V::Parameter { .. }
+                | V::Named { .. }
+                | V::Constructed { .. }
+                | V::Unary(..)
+                | V::Binary(..)
+                | V::Field(..)
+                | V::Entry(..)
+                | V::RangeLength(..)
+        )
+    }
+}
+
+/// True when `value` names a generic value parameter, at any depth.
+pub(crate) fn symbolic(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Parameter { .. } => true,
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+            symbolic(left) || symbolic(right)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
+        _ => false,
     }
 }
 
@@ -385,6 +424,8 @@ impl ConstantValue {
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Field(..)
+            | V::Entry(..)
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
@@ -504,24 +545,32 @@ impl ConstantValue {
     /// at one of `own`, itself or anywhere inside it: `N`, `N + 1`,
     /// `[N]`, `Side(N)`.
     pub(crate) fn names_one_of(&self, own: &[Location]) -> bool {
+        self.names_where(&|at| own.contains(&at))
+    }
+
+    /// [`ConstantValue::names_one_of`] of the parameters `named` holds of,
+    /// each told by where it is declared.
+    fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
-            ConstantValue::Parameter { at, .. } => own.contains(at),
-            ConstantValue::Type(ty) => mentions(ty, own),
+            ConstantValue::Parameter { at, .. } => named(*at),
+            ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 bindings.iter().any(|(_, arg)| match arg {
-                    Argument::Type(ty) => mentions(ty, own),
-                    Argument::Constant(c) => c.value.names_one_of(own),
+                    Argument::Type(ty) => mentions_where(ty, named),
+                    Argument::Constant(c) => c.value.names_where(named),
                     Argument::NoResult => false,
                 })
             }
-            ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-                operand.names_one_of(own)
-            }
-            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-                left.names_one_of(own) || right.names_one_of(own)
+            ConstantValue::Unary(_, operand)
+            | ConstantValue::Field(operand, _)
+            | ConstantValue::Constructed { from: operand, .. } => operand.names_where(named),
+            ConstantValue::Binary(_, left, right)
+            | ConstantValue::Entry(left, right)
+            | ConstantValue::RangeLength(left, right) => {
+                left.names_where(named) || right.names_where(named)
             }
             ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                values.iter().any(|value| value.names_one_of(own))
+                values.iter().any(|value| value.names_where(named))
             }
             _ => false,
         }
@@ -557,7 +606,25 @@ pub(crate) fn names_parameter(ty: &Type) -> bool {
 /// True when a type, a size or a constant argument nested in it names a
 /// parameter of the enclosing generic declaration (GEN-2, TYPE-18).
 pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
-    names_one_of(ty, own) || ty.any_part(&|_| false, &|constant| constant.value.names_one_of(own))
+    !own.is_empty() && mentions_where(ty, &|at| own.contains(&at))
+}
+
+/// [`mentions`] of a parameter of any declaration.
+pub(crate) fn mentions_any(ty: &Type) -> bool {
+    mentions_where(ty, &|_| true)
+}
+
+/// [`mentions`] of the parameters `named` holds of, each told by where it
+/// is declared.
+fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+    ty.any_part(
+        &|part| match part {
+            Type::Parameter { at, .. } => named(*at),
+            Type::PackMember { pack, .. } => named(*pack),
+            _ => false,
+        },
+        &|constant| constant.value.names_where(named),
+    )
 }
 
 // ---- Spelling and identity ----

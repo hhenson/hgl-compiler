@@ -3,20 +3,21 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_hgraph::Output;
+use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_runner::Selection;
 use hgl_source::SourceMap;
 
 use super::application::{self, RanApplication};
 use super::build::{Interrupt, Workspace};
 use super::plan::{self, Action};
+use super::providers::{self, Providers};
 use super::stamp::debug_source_path;
-use super::{BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, sdk};
+use super::{BuildSession, BuiltProgram, DEBUG_SOURCES, Replacements, Written, sdk};
 use crate::{
     BuildArgs, BuildFormat, EXIT_FAILED, EXIT_REJECTED, LimitArgs, ProgramSources, RunArgs,
     TestArgs, count,
@@ -24,7 +25,7 @@ use crate::{
 
 /// Inputs the build, run, test and debugger commands give to the same builder.
 pub(super) struct BuildRequest<'a> {
-    roots: &'a [PathBuf],
+    roots: &'a [SourcePath],
     keep: Option<&'a Path>,
     debug: bool,
     tests: bool,
@@ -90,7 +91,7 @@ impl<'a> BuildRequest<'a> {
 
     fn with_key(
         &self,
-        session: BuildSession,
+        mut session: BuildSession,
         inputs: &ProgramSources,
     ) -> Result<(BuildSession, String), String> {
         let key = session.key(inputs, self.limits, &self.replacements)?;
@@ -99,7 +100,7 @@ impl<'a> BuildRequest<'a> {
 
     pub(super) fn start(
         &self,
-        paths: Option<&[PathBuf]>,
+        paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
     ) -> Result<BuildStart, ExitCode> {
         let session = BuildSession::open(self.roots, self.keep, self.debug, self.clean, interrupt);
@@ -143,7 +144,7 @@ impl<'a> BuildRequest<'a> {
             }
             BuildStart::Miss(inputs, session) => (inputs, session),
         };
-        let (output, program, chosen) = self.prepare(&inputs, TestFailure::Summary)?;
+        let (written, program, chosen) = self.prepare(&inputs, TestFailure::Summary)?;
         if (self.running || self.debug)
             && let Some(path) = &chosen
         {
@@ -151,7 +152,7 @@ impl<'a> BuildRequest<'a> {
         }
         let (session, key) = session.map_err(|reason| self.failed(chosen.as_deref(), reason))?;
         let description = session
-            .finish_build(&key, &output, &program, interrupt)
+            .finish_build(&key, &written, &program, interrupt)
             .map_err(|reason| self.failed(chosen.as_deref(), reason))?;
         Ok((
             session,
@@ -167,7 +168,7 @@ impl<'a> BuildRequest<'a> {
         &self,
         inputs: &ProgramSources,
         failure: TestFailure,
-    ) -> Result<(Output, plan::Program, Option<String>), ExitCode> {
+    ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
         let limits = self.limits.limits();
         let has_replacements =
             !self.replacements.arguments.is_empty() || !self.replacements.configuration.is_empty();
@@ -177,6 +178,7 @@ impl<'a> BuildRequest<'a> {
                 parsed.sources,
                 &parsed.files,
                 &parsed.diagnostics,
+                &inputs.trees,
                 None,
                 failure,
             );
@@ -194,17 +196,19 @@ impl<'a> BuildRequest<'a> {
                 checked.sources,
                 &checked.parsed,
                 &checked.front_end,
+                &inputs.trees,
                 checked.original_source.as_ref(),
                 failure,
             );
         }
-        let output = self.lower(
+        let written = self.lower(
             &checked.program,
             &checked.sources,
+            &inputs.trees,
             checked.original_source.as_ref(),
         );
-        let program = plan::Program::new(&output, None, &checked.sources);
-        Ok((output, program, checked.chosen))
+        let program = plan::Program::new(&written.output, None, &checked.sources);
+        Ok((written, program, checked.chosen))
     }
 
     fn prepare_tests(
@@ -212,9 +216,10 @@ impl<'a> BuildRequest<'a> {
         sources: SourceMap,
         files: &[hgl_analyser::ParsedFile],
         front_end: &Diagnostics,
+        trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
         failure: TestFailure,
-    ) -> Result<(Output, plan::Program, Option<String>), ExitCode> {
+    ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
         let checked = hgl_runner::prepare_all(&sources, files, front_end, &Selection::default());
         let Some(program) = checked.program else {
             return Err(crate::print_test_prevention(
@@ -223,22 +228,23 @@ impl<'a> BuildRequest<'a> {
                 matches!(failure, TestFailure::Summary),
             ));
         };
-        let output = self.lower(&program, &sources, original_source);
-        let program = plan::Program::new(&output, Some(&checked.report), &sources);
+        let written = self.lower(&program, &sources, trees, original_source);
+        let program = plan::Program::new(&written.output, Some(&checked.report), &sources);
         let chosen = self
             .replacements
             .application
             .map(|path| choose_application(&program, Some(path)))
             .transpose()?;
-        Ok((output, program, chosen))
+        Ok((written, program, chosen))
     }
 
     fn lower(
         &self,
         program: &Program,
         sources: &SourceMap,
+        trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
-    ) -> Output {
+    ) -> Written {
         hgl_driver::progress::begin(hgl_driver::progress::Phase::Lowering);
         let bundled = RefCell::new(BTreeMap::new());
         let position = |at: Location, line: usize| {
@@ -262,14 +268,15 @@ impl<'a> BuildRequest<'a> {
             };
             Some((path, line))
         };
+        let root = |at: Location| providers::root(trees, at);
         let mut unwritten = Diagnostics::new();
         let lowered = hgl_lower::lower(program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
         let mut output = if !self.tests {
-            hgl_hgraph::transpile_production(&lowered, &position, self.debug, &mut unwritten)
+            hgl_hgraph::transpile_production(&lowered, &position, self.debug, &root, &mut unwritten)
         } else if self.debug {
-            hgl_hgraph::transpile_for_debugger(&lowered, &position, &mut unwritten)
+            hgl_hgraph::transpile_for_debugger(&lowered, &position, &root, &mut unwritten)
         } else {
-            hgl_hgraph::transpile_with_positions(&lowered, &position, &mut unwritten)
+            hgl_hgraph::transpile_with_positions(&lowered, &position, &root, &mut unwritten)
         };
         if self.debug {
             output
@@ -284,7 +291,8 @@ impl<'a> BuildRequest<'a> {
                         }),
                 );
         }
-        output
+        let providers = Providers::new(&output, sources, trees);
+        Written { output, providers }
     }
 
     fn failed(&self, path: Option<&str>, reason: String) -> ExitCode {
@@ -413,7 +421,7 @@ fn legacy_debug(
         chosen.ok_or_else(|| build_error("the program has no application to run".into()))?;
     let app = runnable_application(&program, &chosen, true)?;
     let directory = debug_session(directory).map_err(build_error)?;
-    let session = BuildSession::open(
+    let mut session = BuildSession::open(
         request.roots,
         Some(directory.path()),
         true,

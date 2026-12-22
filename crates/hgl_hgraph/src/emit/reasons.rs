@@ -84,7 +84,7 @@ catalogue! {
     PART_EQUALITY = "a part compared by `{}`, which is generic or takes options", Some("OPS-2"), None;
     UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
-    NATIVE_FUNCTION = "the native function `{}`", Some("NATIVE-7"), Some(519);
+    NATIVE_FUNCTION = "the native function `{}`{}", Some("NATIVE-7"), Some(519);
     ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
     VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
@@ -92,6 +92,7 @@ catalogue! {
     VALUE_CALL_PACK = "a call of a function with a pack", Some("GEN-10"), None;
     RECURSIVE_DEFAULT = "a default that leaves itself out", None, None;
     MISSING_CALL_ARGUMENT = "a call that leaves out `{}`", Some("UNIT-8"), None;
+    NATIVE_PROVIDER = "a provider of the native {} `{}`{}", Some("NATIVE-7"), Some(2106);
     NATIVE_CANDIDATE = "the candidate `{}`", Some("NATIVE-7"), None;
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
@@ -189,6 +190,7 @@ mod tests {
             include_str!("equality.rs"),
             include_str!("formatting.rs"),
             include_str!("lists.rs"),
+            include_str!("provider.rs"),
             include_str!("composites.rs"),
             include_str!("composites/collections.rs"),
             include_str!("composites/construction.rs"),

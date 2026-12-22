@@ -1,0 +1,382 @@
+//! `hgl prepare`: writes the header of each provider the project owes, and
+//! its source once where there is none (NATIVE-4, NATIVE-7).
+//!
+//! `hgl_hgraph::provider` says what the files hold. This module decides
+//! what may be written: only under the project's own `native/hgraph/`, and
+//! never over a file the author wrote. A library's tree is not written,
+//! even where it lies under that directory: a path library is prepared in
+//! its own directory, and a fetched one is never changed (LIB-11). No C++
+//! compiler and no SDK is needed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use hgl_analyser::Program;
+use hgl_diagnostics::{Diagnostic, Diagnostics, Severity};
+use hgl_driver::target::PrepareArgs;
+use hgl_driver::tree::{SourceTrees, Tree, TreeKind};
+use hgl_hgraph::provider::{self, Provider};
+use hgl_source::SourceMap;
+use walkdir::WalkDir;
+
+use crate::{EXIT_FAILED, report};
+
+/// The directory of this target's providers in a tree, by its parts.
+pub(super) const DIRECTORY: [&str; 2] = ["native", hgl_hgraph::TARGET];
+
+/// What became of one file.
+enum Outcome {
+    Written,
+    Unchanged,
+    /// Left as it was, and why.
+    Refused(String),
+}
+
+/// Writes the project's providers and prints a line for each file.
+/// `diagnostics` holds what checking the accepted program reported.
+pub(super) fn run(
+    program: &Program,
+    sources: &SourceMap,
+    trees: &SourceTrees,
+    project: &PrepareArgs,
+    mut diagnostics: Diagnostics,
+) -> ExitCode {
+    let mut unwritten = Diagnostics::new();
+    let found = provider::providers(program, &mut unwritten);
+    // A library's own natives are its author's to prepare. The rest of the
+    // project is prepared all the same, so what is not written is a warning.
+    for diagnostic in unwritten.as_slice() {
+        if owner(trees, diagnostic.primary.file).is_ok() {
+            diagnostics.emit(Diagnostic {
+                severity: Severity::Warning,
+                ..diagnostic.clone()
+            });
+        }
+    }
+    let mut mine = Vec::new();
+    let mut elsewhere = BTreeSet::new();
+    let mut failed = false;
+    for provider in found {
+        let owners: Vec<_> = provider
+            .functions
+            .iter()
+            .map(|function| owner(trees, function.at.file))
+            .collect();
+        match (
+            owners.iter().find_map(|owner| owner.ok()),
+            owners.iter().find_map(|owner| owner.err()),
+        ) {
+            (Some(_), None) => mine.push(provider),
+            (Some(_), Some(_)) => {
+                failed = true;
+                eprintln!(
+                    "hgl: module {} declares natives in the project and in a library: a \
+                     provider belongs to one of them",
+                    provider.module
+                );
+            }
+            (None, other) => {
+                if let Some(Some(tree)) = other
+                    && tree.kind == TreeKind::Path
+                {
+                    elsewhere.insert(&tree.directory);
+                }
+            }
+        }
+    }
+    for directory in elsewhere {
+        eprintln!(
+            "hgl: the library in {} has natives of its own: run `hgl prepare` there",
+            directory.display()
+        );
+    }
+    if !mine.is_empty() {
+        failed |= !write(project, &mine);
+    } else if !failed {
+        println!("nothing to prepare for {}", hgl_hgraph::TARGET);
+    }
+    let (unneeded, unread) = unneeded(project, &mine);
+    for path in unneeded {
+        println!("unneeded   {path}");
+        eprintln!(
+            "hgl: {path}: its module declares no native this header is written for. It is left \
+             in place"
+        );
+    }
+    for error in unread {
+        failed = true;
+        eprintln!("hgl: looking for headers no module needs: {error}");
+    }
+    let status = report(sources, diagnostics);
+    if failed {
+        ExitCode::from(EXIT_FAILED)
+    } else {
+        status
+    }
+}
+
+/// The project's tree where it holds `file`, and otherwise the tree that
+/// does, where one does.
+fn owner(trees: &SourceTrees, file: hgl_source::FileId) -> Result<&Tree, Option<&Tree>> {
+    match trees.tree(file) {
+        Some(tree) if tree.kind == TreeKind::Project => Ok(tree),
+        other => Err(other),
+    }
+}
+
+/// Each part of a header's path, and the path to it: `demo` and
+/// `demo/text.hpp` for `demo/text.hpp`.
+fn prefixes(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/')
+        .map(|(end, _)| &path[..end])
+        .chain([path])
+}
+
+/// Writes `providers` under `project`, and says whether each could be.
+fn write(project: &PrepareArgs, providers: &[Provider]) -> bool {
+    // Two names that differ in case alone are one file, or one directory,
+    // on macOS. A module's path is ASCII.
+    let mut spellings: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for part in providers.iter().flat_map(|each| prefixes(&each.header)) {
+        spellings
+            .entry(part.to_ascii_lowercase())
+            .or_default()
+            .insert(part);
+    }
+    let ambiguous =
+        |path: &str| prefixes(path).any(|part| spellings[&part.to_ascii_lowercase()].len() > 1);
+    let mut good = true;
+    let mut say = |path: &str, outcome: Outcome| {
+        let word = match &outcome {
+            Outcome::Written => "written",
+            Outcome::Unchanged => "unchanged",
+            Outcome::Refused(_) => "refused",
+        };
+        println!("{word:<10} {}", shown(path));
+        if let Outcome::Refused(why) = outcome {
+            eprintln!("hgl: {}: {why}", shown(path));
+            good = false;
+        }
+    };
+    for provider in providers {
+        let outcome = if ambiguous(&provider.header) {
+            Outcome::Refused(
+                "another module's path, or the start of it, differs from this one in case alone, \
+                 and the two are one on some systems"
+                    .into(),
+            )
+        } else {
+            place(project, &provider.header)
+                .and_then(|path| header(&path, &provider.text))
+                .unwrap_or_else(Outcome::Refused)
+        };
+        let refused = matches!(outcome, Outcome::Refused(_));
+        say(&provider.header, outcome);
+        // A source for a header that is not ours would include that one.
+        if !refused {
+            let outcome = place(project, &provider.source)
+                .and_then(|path| source(&path, &provider.stub))
+                .unwrap_or_else(Outcome::Refused);
+            say(&provider.source, outcome);
+        }
+    }
+    good
+}
+
+/// A provider's file as it is printed: from the project's directory.
+fn shown(path: &str) -> String {
+    format!("{}/{path}", DIRECTORY.join("/"))
+}
+
+/// Where `path` goes under `project`: every directory on the way is the
+/// project's own, and nothing there is spelled in another case.
+fn place(project: &PrepareArgs, path: &str) -> Result<PathBuf, String> {
+    let mut at = project.directory.clone();
+    let parts: Vec<_> = DIRECTORY.into_iter().chain(path.split('/')).collect();
+    let (name, directories) = parts.split_last().expect("a provider's file has a name");
+    for part in directories {
+        spelled(&at, part)?;
+        at.push(part);
+        if let Some(why) = foreign(project, &at) {
+            return Err(why);
+        }
+    }
+    spelled(&at, name)?;
+    Ok(at.join(name))
+}
+
+/// Why `directory`, which is below the project's, is no part of the
+/// project, where it is not: what it leads to is another's, or it is the
+/// tree of a library, which its own manifest heads, or it is the library
+/// cache (LIB-11).
+fn foreign(project: &PrepareArgs, directory: &Path) -> Option<String> {
+    let shown = directory.display();
+    if fs::symlink_metadata(directory).is_ok_and(|found| found.is_symlink()) {
+        return Some(format!(
+            "{shown} is a link, and only the project's own directory is written"
+        ));
+    }
+    if fs::symlink_metadata(directory.join(project.manifest)).is_ok() {
+        return Some(format!(
+            "{shown} has its own {}, and only this project's directory is written",
+            project.manifest
+        ));
+    }
+    let cache = project.cache.as_deref()?;
+    let same = directory == cache
+        || matches!((directory.canonicalize(), cache.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    same.then(|| format!("{shown} is the library cache, which is never written here (LIB-11)"))
+}
+
+/// Refuses `name` where `directory` has an entry that differs from it in
+/// case alone. On macOS that entry is what `name` would open, and a tree
+/// committed there has the other spelling, which Linux does not find.
+fn spelled(directory: &Path, name: &str) -> Result<(), String> {
+    let unread = |error| format!("{} cannot be read: {error}", directory.display());
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(unread(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(unread)?;
+        if entry.file_name() != name && entry.file_name().eq_ignore_ascii_case(name) {
+            return Err(format!(
+                "{} differs from it in case alone, and the two are one on some systems. Rename \
+                 or remove it, then run `hgl prepare` again",
+                entry.path().display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Writes a header where there is none, or where a marked one differs.
+fn header(path: &Path, text: &str) -> Result<Outcome, String> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if !found.is_file() => {
+            return Err(
+                "it is not a regular file. Move it, then run `hgl prepare` again".to_string(),
+            );
+        }
+        Ok(_) => {}
+        // A file that appears after this look is not replaced.
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return match staged(path, text)?.persist_noclobber(path) {
+                Ok(_) => Ok(Outcome::Written),
+                Err(error) => Err(unwritable(&error.error)),
+            };
+        }
+        Err(error) => return Err(unreadable(&error)),
+    }
+    let found = fs::read(path).map_err(|error| unreadable(&error))?;
+    if found == text.as_bytes() {
+        return Ok(Outcome::Unchanged);
+    }
+    if provider::marked(&found).is_none() {
+        return Err(
+            "hgl prepare did not write this file. Move it, then run `hgl prepare` again".into(),
+        );
+    }
+    staged(path, text)?
+        .persist(path)
+        .map_err(|error| unwritable(&error.error))?;
+    Ok(Outcome::Written)
+}
+
+/// Creates a provider's source where there is none. A file that is there,
+/// or appears meanwhile, is the author's: it is kept, and not opened.
+fn source(path: &Path, text: &str) -> Result<Outcome, String> {
+    if fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound) {
+        match staged(path, text)?.persist_noclobber(path) {
+            Ok(_) => return Ok(Outcome::Written),
+            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(unwritable(&error.error)),
+        }
+    }
+    // An author may link a source from elsewhere, so a link is followed.
+    match fs::metadata(path) {
+        Ok(found) if found.is_file() => Ok(Outcome::Unchanged),
+        Ok(_) => Err("it is not a file. Move it, then run `hgl prepare` again".into()),
+        Err(error) => Err(unreadable(&error)),
+    }
+}
+
+/// `text` in a new file beside `path`, to be renamed to it, so that a run
+/// that stops leaves no half of a file.
+fn staged(path: &Path, text: &str) -> Result<tempfile::NamedTempFile, String> {
+    let parent = path.parent().expect("a provider's file has a directory");
+    fs::create_dir_all(parent).map_err(|error| unwritable(&error))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".hgl-prepare-");
+    // A temporary file is private to its owner. A source file is as open as
+    // the user's mask, which the system applies, makes any other.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder
+        .tempfile_in(parent)
+        .map_err(|error| unwritable(&error))?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| unwritable(&error))?;
+    Ok(file)
+}
+
+fn unwritable(error: &std::io::Error) -> String {
+    format!("it cannot be written: {error}")
+}
+
+fn unreadable(error: &std::io::Error) -> String {
+    format!("it cannot be read: {error}")
+}
+
+/// The marked headers of `project` that no provider of `written` has, and
+/// what could not be read on the way. A directory that is not the
+/// project's own is not looked into.
+fn unneeded(project: &PrepareArgs, written: &[Provider]) -> (Vec<String>, Vec<String>) {
+    let mut root = project.directory.clone();
+    for part in DIRECTORY {
+        root.push(part);
+        if foreign(project, &root).is_some() || !root.exists() {
+            return (Vec::new(), Vec::new());
+        }
+    }
+    // A header refused for its spelling has been named already.
+    let needed: BTreeSet<_> = written
+        .iter()
+        .map(|provider| provider.header.to_ascii_lowercase())
+        .collect();
+    let mut found = Vec::new();
+    let mut unread = Vec::new();
+    let entries = WalkDir::new(&root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| {
+            !entry.file_type().is_dir() || foreign(project, entry.path()).is_none()
+        });
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                unread.push(error.to_string());
+                continue;
+            }
+        };
+        let path = entry.path();
+        if !entry.file_type().is_file() || path.extension().is_none_or(|ext| ext != "hpp") {
+            continue;
+        }
+        let inside = path.strip_prefix(&root).unwrap_or(path).to_string_lossy();
+        if needed.contains(&inside.to_ascii_lowercase()) {
+            continue;
+        }
+        match fs::read(path) {
+            Ok(text) if provider::marked(&text).is_some() => found.push(shown(&inside)),
+            Ok(_) => {}
+            Err(error) => unread.push(format!("{}: {error}", path.display())),
+        }
+    }
+    (found, unread)
+}

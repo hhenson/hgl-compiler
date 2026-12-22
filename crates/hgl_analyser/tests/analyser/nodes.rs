@@ -218,6 +218,78 @@ fn a_payload_is_read_where_its_input_is_admitted_or_guarded() {
     assert_eq!(checked.summary(), NONE);
 }
 
+/// TIME-3: "`valid(a, b)` requires both named inputs", and "Omitting the
+/// validity selector requires all temporal inputs to be valid". `out` is
+/// no input: `valid(out)` names none, and the default stands beside it
+/// (hgl-compiler#2392). One that names an input beside `out` sets the
+/// admission, as `valid([])` does.
+#[test]
+fn a_selector_of_out_alone_leaves_the_default_admission() {
+    for header in [
+        "valid(out)",
+        "(valid(out))",
+        "modified(a) && valid(out)",
+        "valid(out) && a > 0",
+        "a > 0 && valid(out)",
+        "valid(out) && valid(out)",
+        "valid(out) && valid()",
+        "valid(out) && valid(a, b)",
+        "valid(a, out, b)",
+        "!valid(out)",
+        "all_valid(out)",
+        "scheduled() && valid(out)",
+    ] {
+        let result = if header == "all_valid(out)" {
+            ("list<i64, 1>", "[a + b]")
+        } else {
+            ("i64", "a + b")
+        };
+        let checked = module(&format!(
+            "fn total(a: i64, b: i64) -> {} {{\n    inject out, scheduler\n    \
+             when {header} {{ return {} }}\n}}\n",
+            result.0, result.1
+        ));
+        assert_eq!(checked.summary(), NONE, "{header}");
+    }
+    for header in [
+        "valid(out) && valid([])",
+        "valid([]) && valid(out)",
+        "valid(out) && valid(a)",
+        "valid(out, a)",
+    ] {
+        let checked = module(&format!(
+            "fn total(a: i64, b: i64) -> i64 {{\n    inject out\n    \
+             when {header} {{ return b }}\n}}\n"
+        ));
+        let column = 20 + header.len();
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:4:{column} phase/payload.unguarded TIME-4")],
+            "{header}"
+        );
+    }
+}
+
+/// TIME-3, FN-19: `out` beside an entry of a pack is held as the entry
+/// is, and the entry sets the admission (hgl-compiler#2392).
+#[test]
+fn a_selector_of_out_and_a_pack_entry_sets_the_admission() {
+    let checked = module(concat!(
+        "fn first(args: ...i64) -> i64 {\n",
+        "    inject out\n",
+        "    when valid(out, args[0]) { return args[0] }\n",
+        "    when valid(out, args[0]) { return args[1] }\n",
+        "    when valid(out) { return args[1] }\n",
+        "}\n",
+        "fn both(a: i64, b: i64) -> i64 => first(a, b)\n",
+    ));
+    // `args[1]` under the second header, which names `args[0]`.
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:39 phase/payload.unguarded TIME-4"]
+    );
+}
+
 /// TIME-9: a selector is the language's `valid`, the name nothing
 /// binds. Where a module declares the name, a call of it is a call of
 /// that declaration: it sets no admission, and the default stands.
@@ -585,7 +657,11 @@ fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:54 injectable/capability.as_value TIME-8"]
+        [
+            // FN-17: a function is no result.
+            "m.hgl:6:30 type/function.value FN-17",
+            "m.hgl:6:54 injectable/capability.as_value TIME-8",
+        ]
     );
 }
 

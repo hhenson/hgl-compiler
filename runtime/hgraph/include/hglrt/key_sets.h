@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <span>
+#include <type_traits>
 
 namespace hglrt {
 
@@ -29,6 +30,28 @@ hgraph::WiringPortRef joined_map_keys(
     std::span<const std::size_t> split,
     MapKeyJoin join
 );
+
+namespace keyed_detail {
+/// Bring a dictionary without a value in step with `source`, which holds keys
+/// and no value either: a map whose children are all still silent (SET-1,
+/// TIME-9). `keys` is the key set of `source`, whose changes stay true where
+/// `source` is another dictionary than last time (CTRL-2).
+void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                    const hgraph::TSSInputView& keys);
+
+/// MAP-10, TYPE-11: keep an owned map result in step with its source
+/// across withdrawals, republications and changes of binding.
+void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// TIME-10, CTRL-2: take what the valid `source` holds, as a reader that comes
+/// to follow it does, with the keys of its entries without a value (SET-1).
+void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// SET-1, CTRL-2: drop the keys that `target` holds without a value, as a
+/// writer before this one or a source before this one left them. hgraph empties
+/// a dictionary only where it is valid.
+void drop_left_keys(const hgraph::TSOutputView& target);
+} // namespace keyed_detail
 
 namespace key_sets_detail {
 // MAP-2, FN-16: the SDK dereferences split schemas at the map boundary.
@@ -60,6 +83,51 @@ struct SplitReference {
 /// confined to the runtime's implementation.
 hgraph::WiringPortRef dictionary_keys(const hgraph::WiringPortRef& dictionary);
 } // namespace key_sets_detail
+
+namespace keyed_detail {
+/// Whether `S` is the temporal form of a dictionary.
+template <class S>
+struct is_dictionary_form : std::false_type {};
+template <class K, class V>
+struct is_dictionary_form<hgraph::TSD<K, V>> : std::true_type {};
+
+/// The names of the nodes that give a map's result and a copy of a dictionary.
+inline constexpr auto published_map_entries_name = "hgl.map_published_entries";
+inline constexpr auto dictionary_result_name = "hgl.dictionary_result";
+
+/// Where `target` is a row of an enclosing map and has not ticked, its keys may
+/// have changed. Wake that map, which holds a copy of the row (SET-1).
+void pass_keys_on(const hgraph::TSOutputView& target);
+
+/// Copies the dictionary a child graph gives to a result of the child's own
+/// (FN-9, MAP-8). The keys are an input too, as those of a map's result can
+/// change without a tick of the dictionary (SET-1, MAP-10).
+template <class K, class V>
+struct DictionaryForward {
+    using Schema = hgraph::TSD<K, V>;
+    static constexpr auto name = dictionary_result_name;
+
+    static void start(hgraph::Out<Schema> out) { drop_left_keys(out.base()); }
+
+    static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<K>, hgraph::InputValidity::Unchecked> keys,
+                     hgraph::Out<Schema> out) {
+        if (!source.valid() && !source.empty()) {
+            forward_silent(out.base(), source.base(), keys);
+        } else {
+            forward_map_entry(out.base(), source.base());
+        }
+        pass_keys_on(out.base());
+    }
+};
+
+/// A result of the child's own for the dictionary `source`.
+template <class K, class V>
+hgraph::Port<hgraph::TSD<K, V>> dictionary_result(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
+    const hgraph::Port<void> keys{wiring, key_sets_detail::dictionary_keys(source.erased())};
+    return hgraph::wire<DictionaryForward<K, V>>(wiring, source, keys).template as<hgraph::TSD<K, V>>();
+}
+} // namespace keyed_detail
 
 /// END-10: follow the selected split entry for the lifetime of the child.
 template <class V>

@@ -47,6 +47,11 @@ check that the code shown is the code in its sources
   connection, a node with `state` and a scheduled wake, and a source that
   plays a script.
 
+## Native C++
+
+- [Native symbols](native-symbols/): a value function declared in HGL and
+  written in C++, with `hgl prepare` and the project's own provider.
+
 ## Dates and calendars
 
 ## Applications

@@ -242,7 +242,10 @@ impl DefaultExpr {
     /// need the defining scope and the arguments of the call that omitted it.
     pub fn needs_type_specialization(&self) -> bool {
         fn depends(value: &Expr) -> bool {
+            // GEN-13b: a value parameter of no stated type is of the type
+            // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
@@ -472,6 +475,16 @@ pub enum ValueCategory {
 /// One statement.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
+    /// An adaptor's assignment of the output of an interface it serves
+    /// (SVC-10 item 4): `ticks = expression`.
+    Output {
+        /// The interface: its module and its declaration there.
+        interface: (usize, usize),
+        /// What is assigned, a connection of the output's type (SVC-9).
+        value: Expr,
+        /// Where the statement is written.
+        at: Location,
+    },
     /// `let name = value`, `var name: T = value`, `var name: T`: the
     /// local begins, with its first value when one is written.
     Declare {
@@ -636,14 +649,20 @@ pub struct Header {
     pub selects: bool,
     /// What the handler requires to be valid: what its `valid`
     /// selectors name, the temporal inputs and `out`, `valid()` every
-    /// temporal input and `valid([])` none. With no `valid` selector,
-    /// every temporal input, but for a header that is `scheduled()`
-    /// alone, which requires none. Of these, the temporal inputs are
-    /// what the handler admits.
+    /// temporal input and `valid([])` none. Where none of them sets the
+    /// admission ([`Header::asks_valid`]), every temporal input beside
+    /// what they name, but for a header that is `scheduled()` alone,
+    /// which requires none. Of these, the temporal inputs are what the
+    /// handler admits.
     pub required: Vec<LocalId>,
     /// Additional validity requirements on individual pack entries. Lowering
     /// moves these into `required` after expanding the inputs.
     pub required_entries: Vec<PackEndpointSelection>,
+    /// True where a `valid` selector sets the handler's admission:
+    /// `valid(a)`, `valid()` or `valid([])`. With none, "Omitting the
+    /// validity selector requires all temporal inputs to be valid"
+    /// (TIME-3). `valid(out)` names no input and sets none.
+    pub asks_valid: bool,
     /// True where `scheduled()` stands alone or as a top-level
     /// conjunct: a wake by the node's scheduler or alarm runs it.
     pub scheduled: bool,
@@ -800,9 +819,38 @@ pub enum IfInference {
     Otherwise,
 }
 
+/// The members an adaptor reads of a service it serves (SVC-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceMember {
+    /// `keys` of a `subscribe`: the keys in use, a set.
+    Keys,
+    /// `requests` of a `request`: the outstanding ones, a dictionary.
+    Requests,
+}
+
+impl ServiceMember {
+    /// The member's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServiceMember::Keys => "keys",
+            ServiceMember::Requests => "requests",
+        }
+    }
+}
+
 /// What an expression is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
+    /// A member of an interface an adaptor serves, read in its body
+    /// (SVC-10 item 3): `quotes.keys`, `place.requests`.
+    ServiceMember {
+        /// The interface: its module and its declaration there.
+        interface: (usize, usize),
+        /// The generic arguments the adaptor's `serves` gives it.
+        arguments: Vec<GenericArgument>,
+        /// The member.
+        member: ServiceMember,
+    },
     /// A literal.
     Literal(Value),
     /// A compile-time callable argument (FN-17). It is erased before emission.
@@ -1830,6 +1878,22 @@ impl TypePackArgument {
         })
     }
 
+    /// GEN-10, GEN-30: the enclosing pack that `ty`, one of `types`, stands
+    /// for where it is one's marker, and the type of each element it gives.
+    /// The source's bounds say how many there are (GEN-7, GEN-10a): one that
+    /// admits none gives no element, even while its marker is symbolic, and
+    /// a pattern written for it, `...Pair<Us, i64>`, gives one for each of
+    /// its types, the pattern with `Us` one type.
+    pub(crate) fn element_source<'t>(&self, ty: &'t Type) -> (Option<Location>, &'t Type) {
+        let forwarded =
+            |at: &Location| self.tuple_sources.contains(at) || self.forwarded_from == Some(*at);
+        match ty {
+            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
+            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
+            _ => (None, ty),
+        }
+    }
+
     /// Types that also matter if this reflection is forwarded to another template.
     pub(crate) fn types_with_prefix(&self) -> impl Iterator<Item = &Type> {
         self.types.iter().chain(
@@ -2155,6 +2219,7 @@ impl Expr {
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
             | ExprKind::StaticCallable(_)
+            | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
@@ -2330,6 +2395,7 @@ impl Expr {
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
             | ExprKind::StaticCallable(_)
+            | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
@@ -2560,7 +2626,9 @@ pub fn walk_statement_nodes_mut(statements: &mut [Stmt], visit: &mut dyn FnMut(N
                     value.walk_nodes_mut(visit);
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => value.walk_nodes_mut(visit),
+            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
+                value.walk_nodes_mut(visit)
+            }
             Stmt::Assert { condition, .. } => condition.walk_nodes_mut(visit),
             Stmt::AssignPlace { place, value, .. } => {
                 place.walk_nodes_mut(visit);
@@ -2684,7 +2752,9 @@ fn walk_statement_nodes_if_at<'a, E>(
                     value.walk_nodes_at(child, visit)?;
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => value.walk_nodes_at(child, visit)?,
+            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
+                value.walk_nodes_at(child, visit)?
+            }
             Stmt::Assert { condition, .. } => condition.walk_nodes_at(child, visit)?,
             Stmt::AssignPlace { place, value, .. } => {
                 place.walk_nodes_at(child, visit)?;

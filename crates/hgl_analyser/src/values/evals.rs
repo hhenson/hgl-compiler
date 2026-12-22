@@ -822,7 +822,7 @@ impl<'a> Typer<'a> {
                     kind_of(declaration),
                     DeclarationKind::Function(found) | DeclarationKind::NativeFunction(found)
                         if found == role
-                )
+                ) || (role == Role::Temporal && kind_of(declaration).interface().is_some())
             })
         };
         of_role(Role::Temporal)

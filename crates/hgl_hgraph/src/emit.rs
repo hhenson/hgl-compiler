@@ -70,6 +70,7 @@ mod mapping;
 mod names;
 mod nodes;
 mod nullables;
+pub(crate) mod provider;
 mod reasons;
 mod reduction;
 mod references;
@@ -118,7 +119,7 @@ pub(crate) struct Piece {
     pub(crate) declaration: String,
     /// Its definition, in the module's unit. Empty for one that defines
     /// nothing: an operator, or a native function, which the runtime
-    /// library defines.
+    /// library or its module's provider defines.
     pub(crate) text: String,
     /// Whether the piece uses the Core value-formatting header.
     pub(crate) formatting: bool,
@@ -136,6 +137,9 @@ pub(crate) struct Piece {
     /// includes no module's header but another's types header, as an
     /// instance may name a type of a module that imports its own (GEN-2).
     pub(crate) types: std::collections::BTreeSet<(usize, usize)>,
+    /// The modules whose own native functions it calls (NATIVE-7): its unit
+    /// includes the header of each one's provider and is linked with it.
+    pub(crate) natives: std::collections::BTreeSet<usize>,
     /// True for the declaration of a type: the module's types header
     /// holds each, which the module's header includes before any
     /// function, which may name it wherever it is declared (UNIT-6).
@@ -148,7 +152,8 @@ pub(crate) struct Piece {
 
 /// Writes module `index` of the lowered program `lowered`, reporting
 /// each form it does not write to `diagnostics`. `provides` says whether
-/// the runtime library defines a native, by the name `names` gives it.
+/// the runtime library defines a native, by the name `names` gives it, and
+/// `natives` where the program's own natives are.
 /// `lowered` gives the instances of generic declarations the program asks
 /// for, each written in its declaration's module, the readers of its
 /// nodes, and the plan of each eval's run.
@@ -156,6 +161,7 @@ pub(crate) fn module(
     lowered: &hgl_lower::Lowered,
     index: usize,
     provides: &dyn Fn(&str) -> bool,
+    natives: &provider::Natives,
     positions: crate::Positions<'_>,
     diagnostics: &mut Diagnostics,
 ) -> Written {
@@ -167,6 +173,7 @@ pub(crate) fn module(
         program,
         module: index,
         provides,
+        natives,
         position: positions.source,
         debugger: positions.debugger,
         instances,
@@ -230,6 +237,8 @@ struct Emitter<'a> {
     module: usize,
     /// Whether the runtime library defines a native, by its name.
     provides: &'a dyn Fn(&str) -> bool,
+    /// The program's own native functions and their providers.
+    natives: &'a provider::Natives,
     /// The source position to show, where the driver gives one: the
     /// generated code then sets the HGL file and line of each statement
     /// with `#line` ([`Emitter::line_directive`]).
@@ -300,9 +309,12 @@ impl Emitter<'_> {
             }
             // An operator names its candidates and is no code of its
             // own. A native function or candidate is the runtime
-            // library's (NATIVE-7), and a contract body describes it:
+            // library's or a provider's (NATIVE-7), and a contract body
+            // describes it:
             // each call is checked where it is written.
             DeclarationKind::Operator
+            | DeclarationKind::Interface(_)
+            | DeclarationKind::Adaptor
             | DeclarationKind::NativeFunction(_)
             | DeclarationKind::NativeImplementation(_)
             | DeclarationKind::NativeCandidate(..)
@@ -339,12 +351,7 @@ impl Emitter<'_> {
 
     /// Records the diagnostic for the current piece and deduplicates reports.
     fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
-        let diagnostic = Diagnostic::error(
-            Category::Build,
-            Code::Local(codes::UNSUPPORTED),
-            at,
-            format!("the hgraph target does not write {what} yet"),
-        );
+        let diagnostic = unsupported(at, what);
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }
@@ -415,6 +422,16 @@ impl Emitter<'_> {
         }
         std::mem::take(&mut self.piece)
     }
+}
+
+/// The report that the target does not write `what` yet, at `at`.
+fn unsupported(at: Location, what: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::error(
+        Category::Build,
+        Code::Local(codes::UNSUPPORTED),
+        at,
+        format!("the hgraph target does not write {what} yet"),
+    )
 }
 
 /// The line written after code that sets the HGL file and line of its

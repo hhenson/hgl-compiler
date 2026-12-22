@@ -1492,6 +1492,8 @@ impl ForwardingInstance {
                     crate::ConstantValue::Unknown
                         | crate::ConstantValue::Unevaluated
                         | crate::ConstantValue::Parameter { .. }
+                        | crate::ConstantValue::Field(..)
+                        | crate::ConstantValue::Entry(..)
                         | crate::ConstantValue::Unary(..)
                         | crate::ConstantValue::Binary(..)
                 ),
@@ -1649,6 +1651,11 @@ pub(super) fn check_instances(
         for (declaration, body) in unit.bodies.iter().enumerate() {
             let Some(body) = body else { continue };
             let owner = (module, declaration);
+            // ERR-7: the function each instance is given decides whether
+            // the captured call is temporal (FN-6).
+            if crate::instance_set::captures_function_parameter(body) {
+                forwarding.insert(owner);
+            }
             walk_nested_calls(&body.statements, &mut |value| {
                 if needs_pack_inputs(value) {
                     forwarding.insert(owner);
@@ -1855,7 +1862,14 @@ pub(super) fn check_instances(
                     }
                 }
                 if !graph_reports.has_errors() {
-                    store_keys.in_instance(program, &checked.body, written);
+                    let paths = || vec![path()];
+                    store_keys.in_instance(
+                        program,
+                        instance.declaration,
+                        (Some(checked), false),
+                        &[],
+                        &paths,
+                    );
                 }
                 let mut link = None;
                 let mut outgrown = false;

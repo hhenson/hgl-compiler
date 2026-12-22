@@ -24,7 +24,7 @@ use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
     Form, LocalId, Node, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
 };
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
@@ -508,7 +508,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let node = node.ungrouped();
-            if !node.is_name() || self.source_local(&node).is_some() {
+            if !node.bare_function() || self.source_local(&node).is_some() {
                 continue;
             }
             let Some((module, declarations)) = self.named_declarations(&node) else {
@@ -606,11 +606,18 @@ impl<'a> Typer<'a> {
             if let Some(local) = self.source_local(node)
                 && let Type::Function(actual) = &self.flow.locals[local].ty
             {
+                if node.configuration().next().is_some() {
+                    self.options_of_no_service(node, &name);
+                    return None;
+                }
                 let callee = Callee::Parameter {
                     parameter: local,
                     temporal: !actual.value,
                 };
                 return Some((callee, actual.as_ref().clone()));
+            }
+            if self.no_service_reference(node, &name) {
+                return None;
             }
             if let Some((module, declarations)) = self.named_declarations(node) {
                 let program = self.env.program;
@@ -677,6 +684,10 @@ impl<'a> Typer<'a> {
             return None;
         };
         let declared = &unit.declarations[declaration];
+        // SVC-3a item 3: the options of a service are fixed here.
+        if !self.reference_options(node, name, signature) {
+            return None;
+        }
         if let Some(parameter) = missing_callback_configuration(signature, None) {
             self.callback_configuration(node, parameter);
             return None;
@@ -690,7 +701,7 @@ impl<'a> Typer<'a> {
         // concrete input stays fixed even in a generic function.
         let known = inputs
             .evidence
-            .filter(|_| node.is_name())
+            .filter(|_| node.bare_function())
             .map(|_| ReferenceShape::new(signature, template));
         let given = inputs
             .supplied
@@ -778,6 +789,12 @@ impl<'a> Typer<'a> {
         if matched {
             let target = (module, declaration);
             let at = node.at();
+            if !node
+                .configuration()
+                .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
+            {
+                self.omitted_timeout(at, target, &generics);
+            }
             // GEN-3, FN-17: the callback's bindings settle once its own
             // inputs and result do, though the template's result is
             // still open, as `R` in `const fn(...{Ps}) -> R`.
@@ -1029,6 +1046,11 @@ impl<'a> Typer<'a> {
             && matches.len() == 1
             && let Some(chosen) = matches.pop()
         {
+            // FN-17, GEN-2d: the callback is the instance a call of it makes.
+            if let Some(fails) = chosen.default_fault(at) {
+                self.results.diagnostics.emit(fails);
+                return None;
+            }
             let module = chosen.module;
             let declaration = chosen.declaration;
             let taken = chosen.signature();
@@ -1168,6 +1190,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| parameter.at)
                 .zip(&explicit.generics)
                 .collect();
+            let slots = public.written_generics();
             for (index, (parameter, argument)) in
                 public.generics.iter().zip(&explicit.generics).enumerate()
             {
@@ -1176,7 +1199,9 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let source = if let Some(node) = explicit.sources.get(index).copied().flatten() {
+                let written = slots.iter().position(|&slot| slot == index);
+                let written = written.and_then(|at| explicit.sources.get(at).copied().flatten());
+                let source = if let Some(node) = written {
                     CallbackOptionSource::Written(node.retain())
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
@@ -1197,12 +1222,21 @@ impl<'a> Typer<'a> {
                 });
             }
         }
+        // What the reference settles, for the operator's own requirement
+        // (GEN-3).
+        let said_public: Option<Vec<_>> = explicit.map(|operator| {
+            let known = |argument: &Argument| !matches!(argument, Argument::Type(ty) if !whole(ty));
+            let generics = operator.generics.iter();
+            generics
+                .map(|argument| known(argument).then(|| argument.clone()))
+                .collect()
+        });
         let wanted = Wanted {
+            said: said_public.as_deref(),
             place: inputs.requested_result(node, request, result_shapes),
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
-                reference: request.reference,
                 values: &requested_values,
                 reflected: reflected.then_some(inputs.excluded),
                 result_shapes,
@@ -1282,22 +1316,32 @@ impl<'a> Typer<'a> {
             .filter(|input| !input.configuration);
         if !takes_input_count(template, ordinary.count())
             || public.result.is_some() != template.result.is_some()
-            || public.reference != template.reference
         {
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
         let ReferenceArguments {
-            generics,
+            mut generics,
             defaulted,
-            ..
+            type_packs,
         } = self.reference_arguments(
             (node, name),
             (&module.declarations[operator.declaration], public),
             bindings,
             (template, Some(given)),
         )?;
+        // GEN-8b: nothing else in the signature shows the types of a pack
+        // that only the reference writes, so its slot keeps them.
+        for pack in type_packs {
+            let own = [public.generics[pack.parameter].at];
+            let mut types = public.parameters.iter().map(|taken| &taken.ty);
+            if !types.any(|ty| mentions(ty, &own))
+                && !public.result.as_ref().is_some_and(|ty| mentions(ty, &own))
+            {
+                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types));
+            }
+        }
         if generics
             .iter()
             .zip(&public.generics)
@@ -1312,7 +1356,13 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let map: Vec<_> = own.iter().copied().zip(&generics).collect();
         let signature = function_type(&in_instance(public, &map), template.value);
-        if !matches_template(template, &signature) {
+        // FN-17a: the candidate says whether it is lifted, and is checked
+        // against the template once it is selected.
+        let candidate = FunctionType {
+            value: true,
+            ..signature.clone()
+        };
+        if !matches_template(template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -1350,7 +1400,7 @@ impl<'a> Typer<'a> {
         let written = self.call_arguments_at(node.owner, node.used);
         // FN-17, ERR-9: a rejected specialization has no arguments
         // to bind. Do not retry it as a bare function reference.
-        if node.reference() && written.is_none() {
+        if !node.bare_function() && written.is_none() {
             return None;
         }
         let explicit = self.explicit_generics(name, signature, node, written)?;
@@ -1405,6 +1455,13 @@ impl<'a> Typer<'a> {
             &mut found,
         );
         if self.results.diagnostics.len() != reported {
+            return None;
+        }
+        // GEN-10c: the bounds hold of the types written, whether or not a
+        // value pack takes them.
+        if let Some(pack) = &bindings.explicit.pack
+            && !self.check_tuple_pack(node.at(), &signature.generics[pack.parameter], pack)
+        {
             return None;
         }
         let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
@@ -2201,7 +2258,7 @@ pub(super) struct CallbackInputs<'a> {
 impl CallbackInputs<'_> {
     /// The enclosing requirement or candidate fixes a bare callback result.
     fn expected_result(&self, node: &SourceUse, template: &FunctionType) -> Option<&Type> {
-        if !node.is_name() {
+        if !node.bare_function() {
             return None;
         }
         self.evidence?.expected_result(template.result.as_ref()?)
@@ -2372,8 +2429,8 @@ fn reflected_arguments<'a>(
     };
     let evidence = inputs
         .evidence
-        .filter(|_| node.is_name() || written_shape.is_some());
-    let bare_shape = (node.is_name()
+        .filter(|_| node.bare_function() || written_shape.is_some());
+    let bare_shape = (node.bare_function()
         && matches!(target, ReflectedTarget::Operator { .. })
         && evidence.is_some())
     .then(|| ReferenceShape::new(public, template));
@@ -2408,7 +2465,7 @@ fn reflected_arguments<'a>(
         .map(|(key, _)| callback_parameter(public, key).map(|slot| &public.parameters[slot].ty))
         .collect();
     let result_shapes: Vec<_> = inputs
-        .known_result_shapes(template, node.is_name() || written_shape.is_some())
+        .known_result_shapes(template, node.bare_function() || written_shape.is_some())
         .collect();
     let choices: Vec<_> = supplied
         .iter()
@@ -2566,11 +2623,11 @@ fn reflected_arguments<'a>(
                 return typer.take_back(mark, false) && possible;
             }
             let wanted = Wanted {
+                said: None,
                 place: inputs.requested_result(node, template, &shapes),
                 among: None,
                 explicit_result: false,
                 callback: Some(CallbackRequest {
-                    reference: template.reference,
                     values: &[],
                     reflected: Some(inputs.excluded),
                     result_shapes: &shapes,
@@ -2628,7 +2685,7 @@ fn reflected_arguments<'a>(
         result => result,
     }
     .map_err(|_| {
-        let reference = if node.is_name() {
+        let reference = if node.bare_function() {
             "the bare function"
         } else {
             "the function reference"
@@ -2840,21 +2897,39 @@ fn reference_result_decides(
         && !signature.parameters.iter().any(|input| occurs(&input.ty))
 }
 
-/// FN-17's fixed input types, required names and phase.
+/// What a lifted value function reads of an input of type `ty`, where that
+/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
+/// as the list it reads as".
+fn lifted_input(ty: &Type) -> Option<Type> {
+    let read = super::fit::hook_payload_type(ty);
+    (matches!(
+        ty.omission_removed(),
+        Type::Atomic(_) | Type::RollingWindow { .. }
+    ))
+    .then_some(read)
+}
+
+/// FN-17's fixed input types, required names and phase. A `ref` mark on
+/// either result is no part of its type (FN-16), and is not compared. A
+/// value function given where `fn(...)` is expected is lifted there
+/// (FN-17a), and takes each input as lifting passes it.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
     (!expected.value || actual.value)
-        && expected.reference == actual.reference
         && takes_input_count(expected, actual.ordinary_parameters().count())
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
             .ordinary_parameters()
             .zip(actual.ordinary_parameters())
-            .all(|(expected, actual)| {
-                actual.declared().is_none_or(plain_parameter)
-                    && expected
+            .all(|(input, parameter)| {
+                parameter.declared().is_none_or(plain_parameter)
+                    && input
                         .name()
-                        .is_none_or(|name| Some(name) == actual.name())
-                    && agree(expected.ty(), actual.ty())
+                        .is_none_or(|name| Some(name) == parameter.name())
+                    && (agree(input.ty(), parameter.ty())
+                        || !expected.value
+                            && actual.value
+                            && lifted_input(input.ty())
+                                .is_some_and(|read| agree(&read, parameter.ty())))
             })
         && match (&expected.result, &actual.result) {
             (Some(expected), Some(actual)) => agree(expected, actual),

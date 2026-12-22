@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
+use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use hgl_source::SourceMap;
 use serde::Serialize;
@@ -159,7 +160,7 @@ pub(super) fn run(
     arguments: &TestArgs,
     directory: &Path,
     selection: &Selection,
-    paths: Option<&[PathBuf]>,
+    paths: Option<&[SourcePath]>,
 ) -> ExitCode {
     let plan = match prepare(arguments, directory, selection, paths) {
         Ok(plan) => plan,
@@ -191,7 +192,7 @@ fn prepare(
     arguments: &TestArgs,
     directory: &Path,
     selection: &Selection,
-    paths: Option<&[PathBuf]>,
+    paths: Option<&[SourcePath]>,
 ) -> Result<Plan, ExitCode> {
     let interrupt = Interrupt::watch(None).map_err(build_error)?;
     let request = BuildRequest::debug_tests(arguments, directory);
@@ -226,7 +227,7 @@ fn prepare(
         }
     }
 
-    let (output, program, _) = request.prepare(&inputs, TestFailure::DiagnosticsOnly)?;
+    let (written, program, _) = request.prepare(&inputs, TestFailure::DiagnosticsOnly)?;
     let selected = Selected::from_cases(program.tests.as_deref().unwrap_or_default(), selection)?;
     if selected.modules.is_empty() {
         interrupt.finish().map_err(build_error)?;
@@ -237,7 +238,13 @@ fn prepare(
         .map_err(build_error)?;
     session.begin().map_err(build_error)?;
     let description = session
-        .finish_native(&key, &output, &program, &interrupt, Some(&selected.stems()))
+        .finish_native(
+            &key,
+            &written,
+            &program,
+            &interrupt,
+            Some(&selected.stems()),
+        )
         .map_err(build_error)?;
     selected
         .describe(&session, &description)

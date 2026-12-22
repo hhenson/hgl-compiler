@@ -35,13 +35,14 @@ use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
-use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
 use crate::hir::{
     self, Callee, EndpointOperation, Expr, ExprKind, Form, Hook, Local, LocalId, ValueCategory,
 };
-use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role};
+use crate::program::{
+    Binding, DeclarationKind, InterfaceKind, LocalKind, OperatorRef, Program, Role,
+};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
     NamedKind, Parameter, Scalar, Signature, Type,
@@ -50,7 +51,7 @@ use crate::{codes, error, local_error};
 
 /// GEN-13: sources of value arguments that must be checked once
 /// their parameter types settle in a graph instance.
-struct DependentValues {
+pub(super) struct DependentValues {
     name: TokenSite,
     supplied: Vec<(usize, SourceUse)>,
 }
@@ -730,6 +731,17 @@ impl<'a> Typer<'a> {
             (_, value, _) => value,
         };
         if let Some(declaration) = function {
+            if kind_of(declaration).interface() == Some(InterfaceKind::Channel) {
+                let at = Location::new(self.env.file, name.span);
+                self.results
+                    .diagnostics
+                    .emit(crate::services::not_supported(
+                        at,
+                        "a call of a channel",
+                        "SVC-13",
+                    ));
+                return self.unread_call(list);
+            }
             return self.call_function(name, list, (module, declaration), expected, generics);
         }
         let structure = declarations
@@ -791,6 +803,14 @@ impl<'a> Typer<'a> {
                 )
                 .with_note("a value of a native type comes from a native function"),
             );
+        }
+        if let Some(&adaptor) = declarations
+            .iter()
+            .find(|&&declaration| kind_of(declaration) == DeclarationKind::Adaptor)
+        {
+            let declared = program.modules[module].declarations[adaptor].at;
+            let at = Location::new(self.env.file, name.span);
+            self.adaptor_use(name.text.as_ref(), at, declared, "is not called");
         }
         if temporal.is_some() {
             // FN-3: "A runtime body calls only value functions, and so
@@ -1897,6 +1917,7 @@ impl<'a> Typer<'a> {
             type_packs: reflected,
             value_prefixes,
             rejected_dependent,
+            reopened: _,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
@@ -2198,23 +2219,15 @@ impl<'a> Typer<'a> {
             .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
             .collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
-        // TYPE-10, TYPE-11: the sizes the callee's parameters and result
-        // have with what was resolved.
-        sizes::call_sizes(
-            program,
-            (at, name.text.as_ref()),
-            signature,
-            (&own, &resolved),
-            self.results.diagnostics,
-        );
+        // TYPE-10, TYPE-11, SVC-42: the sizes and the keys the callee's
+        // parameters and result have with what was resolved.
         let type_packs: Vec<_> = type_packs.into_iter().flatten().collect();
-        crate::key_types::call_keys(
-            program,
+        self.instance_parts(
             (at, name.text.as_ref()),
-            signature,
+            (module, declaration),
             (&own, &resolved, &type_packs),
-            self.results.diagnostics,
         );
+        self.call_timeout((at, (module, declaration)), &arguments, &resolved);
         let pack_types = PackTypes::new(generics, &type_packs);
         let ty = bind_result(signature.result.as_ref(), &map).map_or(Type::Unknown, |result| {
             placed(
@@ -2766,21 +2779,9 @@ impl<'a> Typer<'a> {
             }
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
-        sizes::call_sizes(
-            self.env.program,
-            (call.at, &declared.name),
-            signature,
-            (&own, &resolved),
-            self.results.diagnostics,
-        );
-        crate::key_types::call_keys(
-            self.env.program,
-            (call.at, &declared.name),
-            signature,
-            (&own, &resolved, &packs),
-            self.results.diagnostics,
-        );
         let callee = (*module, *declaration);
+        self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
+        self.call_timeout((call.at, callee), arguments, &resolved);
         // GEN-10: the same quantified check applies when a graph
         // completes the pack types that source typing could not see.
         if self.results.diagnostics.len() == before {
@@ -2898,7 +2899,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         if std::mem::take(&mut pending.width) {
-            self.check_settled_pack(*at, &structure.generics, applied);
+            self.check_settled_pack(*at, structure, applied);
         }
         self.index_instance_locals();
         for (source, node) in sources {
@@ -3580,7 +3581,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap.
-    fn complete_function_bindings(
+    pub(super) fn complete_function_bindings(
         &mut self,
         at: Location,
         callee: (usize, usize),
@@ -4014,7 +4015,8 @@ fn function_pair(
                 value.get_or_insert(index);
             }
             DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::NativeFunction(Role::Temporal) => {
+            | DeclarationKind::NativeFunction(Role::Temporal)
+            | DeclarationKind::Interface(_) => {
                 temporal.get_or_insert(index);
             }
             _ => {}
