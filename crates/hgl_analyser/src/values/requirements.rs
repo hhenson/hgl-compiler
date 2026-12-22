@@ -5,6 +5,7 @@
 
 mod categories;
 mod constants;
+mod equated;
 mod fields;
 mod finite;
 mod line_reports;
@@ -275,7 +276,7 @@ impl<'a> Typer<'a> {
     /// the rest by `&&`, binds the parameter to the constant's value as
     /// one of the parameter's type; one under `!` or `||`, and a
     /// membership, binds nothing.
-    pub(super) fn bindings(&self) -> Vec<(Location, Argument)> {
+    fn bindings(&self) -> Vec<(Location, Argument)> {
         let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
             return Vec::new();
         };
@@ -340,20 +341,10 @@ impl<'a> Typer<'a> {
             let Some((ref left, ref right)) = relation.predicate_pair() else {
                 continue;
             };
-            // The generic value parameter a lone name is.
-            let parameter = |operand: &SourceUse| {
-                let Binding::Local { at, .. } = operand
-                    .named_type()
-                    .then(|| self.binding(operand))
-                    .flatten()?
-                else {
-                    return None;
-                };
-                self.env.signature.generics.iter().find(|generic| {
-                    generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
-                })
-            };
-            let (generic, constant) = match (parameter(left), parameter(right)) {
+            let (generic, constant) = match (
+                self.own_value_parameter(left),
+                self.own_value_parameter(right),
+            ) {
                 (Some(generic), None) => (generic, right),
                 (None, Some(generic)) => (generic, left),
                 _ => continue,

@@ -313,7 +313,7 @@ pub(crate) fn check(
                     found,
                     diagnostics,
                 );
-                header.bind_generics(header.bindings());
+                header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
             }
@@ -1054,7 +1054,7 @@ impl<'a> Typer<'a> {
             };
             self.declare(&parameter.name, parameter.at, kind, ty, true);
         }
-        self.bind_generics(self.bindings());
+        self.bind_required();
         self.applications();
     }
 

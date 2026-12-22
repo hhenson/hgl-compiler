@@ -13,7 +13,7 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use crate::declared::{agree, agree_with_input_pattern, names_one_of};
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
@@ -407,6 +407,34 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
+    /// `expected` and `ty` with each generic value parameter the
+    /// declaration's `requires` equates put in place as what it is equal
+    /// to. `None` where neither names one. GEN-7, D1: the body is judged
+    /// with "each generic parameter standing for what the `requires` says
+    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
+    /// are one type there, and under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`.
+    fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
+        let equated = &self.flow.equated;
+        if equated.is_empty() {
+            return None;
+        }
+        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
+        let names =
+            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        if !names(expected) && !names(ty) {
+            return None;
+        }
+        let map: Vec<(Location, &Argument)> = equated
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some((
+            substitute_within(expected, &map),
+            substitute_within(ty, &map),
+        ))
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); or a struct where an abstract
@@ -436,6 +464,12 @@ impl<'a> Typer<'a> {
         {
             self.results.defer_type_fit();
             return true;
+        }
+        // GEN-7: a constant the `requires` equates with another is that
+        // one. A type so rewritten names none of them, or one further
+        // along, so the second reading ends.
+        if let Some((expected, ty)) = self.as_required(expected, ty) {
+            return self.admits(&expected, &ty);
         }
         match expected {
             // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
