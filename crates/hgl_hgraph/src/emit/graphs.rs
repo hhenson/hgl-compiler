@@ -7,14 +7,14 @@
 //!
 //! | HGL | C++ |
 //! | --- | --- |
-//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value)`, and a wiring function `w_::add_one` that calls it |
+//! | `fn add_one(value: i64) -> i64 { return value + 1 }` | a struct `n_::add_one::impl_` with `static ::hgraph::Port<TS<Int>> compose(::hgraph::Wiring& wiring_, ::hgraph::Port<TS<Int>> value)`, which counts the graph (`ComposedGraph`) and calls its body, `body_`, and a wiring function `w_::add_one` that calls it |
 //! | A temporal parameter; a `const` one | an `hgraph::Port` of its temporal form; the value, as a value function takes it |
 //! | `let x = f(a)`, a connection | `const ::hgraph::Port<S> x = ...;` |
 //! | `return x` (FN-7) | `return x;`: the connection the graph gives |
 //! | A call of a temporal function | its wiring function, `w_::f(wiring_, a)`; a generic one's instance's |
 //! | A native temporal candidate (NATIVE-7) | the provider's `wire_<candidate>` function, with the wiring and its inputs |
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
-//! | An `expect` line (FN-20) | a guard at the top of `compose`, before the wiring (`expectations`) |
+//! | An `expect` line (FN-20) | a guard at the top of the graph's body, before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
@@ -40,6 +40,10 @@ use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
+
+/// The function of a graph's struct that holds the graph's body, which
+/// `compose` calls once it has counted the graph.
+const GRAPH_BODY: &str = "body_";
 
 /// The name of the wiring a graph's `compose`, a wiring function and an
 /// eval's entry are given: hgraph's `Wiring`. No HGL name gives it
@@ -266,7 +270,7 @@ impl Emitter<'_> {
 
     /// [`Emitter::graph_definition`] as the struct `name`, of the graph a
     /// failure to wire it names `called`, with the guard of each of the
-    /// graph's `expect` lines, `expectations`, at the top of `compose`
+    /// graph's `expect` lines, `expectations`, at the top of its body
     /// (FN-20): "A graph's are checked where the graph is built", a
     /// failure of its building. A condition reads only what is fixed
     /// then (FN-1), so it is written as value code, before the wiring.
@@ -304,6 +308,8 @@ impl Emitter<'_> {
         }
         context.result = signature.result.clone();
         let mut parameters = vec![format!("::hgraph::Wiring& {WIRING}")];
+        // The parameters' names, which `compose` gives its body.
+        let mut given = vec![WIRING.to_string()];
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
             if parameter.constant {
@@ -314,6 +320,7 @@ impl Emitter<'_> {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("[[maybe_unused]] ::hgraph::Port<{schema}> {name}"));
             }
+            given.push(name);
         }
         // FN-16: the `*_refs_` form's designations follow its parameters.
         let mut ref_ports = std::collections::BTreeMap::new();
@@ -324,6 +331,7 @@ impl Emitter<'_> {
             parameters.push(format!(
                 "[[maybe_unused]] ::hgraph::Port<{schema}> {reference}"
             ));
+            given.push(reference.clone());
             ref_ports.insert(local, reference);
         }
         // CTRL-1, FN-16: a form forwarding a designation returns both routes.
@@ -341,13 +349,6 @@ impl Emitter<'_> {
             None => "void".to_string(),
         };
         let mut statements = String::new();
-        // FN-3, RUN-4: the graph counts itself as it is wired, before
-        // anything it wires, and at the line of its declaration.
-        let counted = format!(
-            "{INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\"}};\n",
-            runtime::NAMESPACE
-        );
-        statements.push_str(&self.debug_stamp(at, counted));
         if let Some(expectations) = expectations.filter(|lines| !lines.lines.is_empty()) {
             let names = names::LocalNames::with_parameters(
                 &local_names,
@@ -383,9 +384,21 @@ impl Emitter<'_> {
             }
             text.push('\n');
         }
+        // FN-3, RUN-4: the graph counts itself before anything it wires, at
+        // the line of its declaration. A function takes its whole frame as it
+        // is entered, so the body is a function of its own, never inlined:
+        // the count is made while the body's frame is not yet taken.
+        let parameters = parameters.join(", ");
+        let entry = format!(
+            "{INDENT}static {result} compose({parameters})\n{INDENT}{{\n\
+             {INDENT}{INDENT}const ::{}::ComposedGraph composed_{{\"{called}\"}};\n\
+             {INDENT}{INDENT}return {GRAPH_BODY}({});\n{INDENT}}}\n\n",
+            runtime::NAMESPACE,
+            given.join(", ")
+        );
+        text.push_str(&self.debug_stamp(at, entry));
         let opening = format!(
-            "{INDENT}static {result} compose({})\n{INDENT}{{\n",
-            parameters.join(", ")
+            "{INDENT}[[gnu::noinline]] static {result} {GRAPH_BODY}({parameters})\n{INDENT}{{\n"
         );
         text.push_str(&self.debug_stamp(at, opening));
         text.push_str(&statements);
