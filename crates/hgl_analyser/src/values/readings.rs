@@ -523,7 +523,13 @@ impl<'a> Typer<'a> {
             return None;
         };
         self.selection
-            .candidates(program, operator, true, self.env.test_candidates)
+            .candidates(
+                program,
+                self.env.declaration,
+                operator,
+                true,
+                self.env.test_candidates,
+            )
             .iter()
             .all(|(_, _, candidate)| candidate.result.as_ref() == Some(result))
             .then(|| result.clone())

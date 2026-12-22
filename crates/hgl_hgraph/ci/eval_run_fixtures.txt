@@ -17,6 +17,7 @@ crates/hgl_analyser/src/body/goldens/declarations.hgl	2	golden	Body-tree builder
 crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
+crates/hgl_cli/tests/fixtures/demo.constant_parts.hgl	4	compiler	the instance, tuple element, `switch` case and candidate that a constant's part or a pack key selects in the C++ (#2396, #2405)
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
 crates/hgl_cli/tests/fixtures/demo.list_child_guards.hgl	15	compiler	Hgraph endpoint paths of a guarded child below a list, and where a path stops at a held value #2221
 crates/hgl_cli/tests/fixtures/demo.loop_items.hgl	6	compiler	Hgraph loop bindings over keyed children held as atomic structs or windows #2235

@@ -45,6 +45,7 @@
 //! invokes adds nothing (UNIT-8).
 
 mod callbacks;
+mod graphs;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -68,6 +69,7 @@ use callbacks::CallbackUses;
 
 /// Reports cyclic constants at their names and cyclic defaults at their
 /// expressions. It reads the typed program, after the pass that types it.
+/// Then reports the graphs that always call themselves ([`graphs`]).
 pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     let has_constant = program.modules.iter().any(|module| {
         module
@@ -82,6 +84,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     if has_constant || has_default {
         cycles(program, diagnostics, has_constant, has_default);
     }
+    graphs::check(program, diagnostics);
 }
 
 /// A declaration of the program: the position of its module, and its

@@ -182,6 +182,11 @@ pub struct Program {
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
     /// program by shared reference, record one.
     pub(crate) equalities: std::cell::RefCell<Vec<Equality>>,
+    /// The declarations that call an operator which an application or a
+    /// test has a candidate of, recorded as the call collects its
+    /// candidates: what they select can differ between the views of the
+    /// program (UNIT-14, TST-1, GEN-5).
+    pub(crate) private_operator_uses: std::cell::RefCell<HashSet<OwnerId>>,
     /// The part types, by declaration and by the comparison site in its
     /// body, that a structural `==` compared where the declaration was
     /// read was reported to have no one `==` (OPS-2, GEN-5). An instance
@@ -297,6 +302,12 @@ impl Program {
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub(crate) fn record_reported_part(&self, part: ReportedPart) {
         self.reported_parts.borrow_mut().record(part);
+    }
+
+    /// Records that `caller` calls an operator which an application or a
+    /// test has a candidate of ([`Program::private_operator_uses`]).
+    pub(crate) fn record_private_operator_use(&self, caller: &Declaration) {
+        self.private_operator_uses.borrow_mut().extend(caller.owner);
     }
 
     /// Drops the parts reported after the first `mark`

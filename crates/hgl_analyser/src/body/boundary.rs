@@ -46,6 +46,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "read/scan.rs",
     "types.rs",
     "constant.rs",
+    "constant/parts.rs",
     "constant_terms.rs",
     // Slice 5 (#1441), family 1: shared typing infrastructure.
     "values.rs",
@@ -93,6 +94,8 @@ pub(crate) const CONVERTED: &[&str] = &[
     // Slice 5 (#1441), C3: requirements.
     "values/requirements.rs",
     "values/requirements/categories.rs",
+    "values/requirements/constants.rs",
+    "values/requirements/equated.rs",
     "values/requirements/fields.rs",
     "values/requirements/finite.rs",
     "values/requirements/line_reports.rs",
@@ -104,6 +107,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/requirement_solver.rs",
     // Slice 5 (#1441), C3: callbacks.
     "values/anonymous.rs",
+    "values/application_views.rs",
     "values/callback_evidence.rs",
     "values/callback_phases.rs",
     // Slice 5 (#1441), C4: statements, places and control.
@@ -193,7 +197,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/packs.rs", 1),
     ("read/scan.rs", 6),
     ("types.rs", 0),
-    ("constant.rs", 48),
+    ("constant.rs", 49),
+    ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
     ("values.rs", 2),
@@ -230,6 +235,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/format_calls.rs", 0),
     ("values/law_calls.rs", 0),
     ("values/type_queries.rs", 0),
+    ("values/application_views.rs", 0),
     ("values/instantiations.rs", 0),
     ("values/call_checks.rs", 0),
     ("values/operands.rs", 3),
@@ -241,6 +247,8 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     // Slice 5 (#1441), C3: requirements.
     ("values/requirements.rs", 1),
     ("values/requirements/categories.rs", 0),
+    ("values/requirements/constants.rs", 0),
+    ("values/requirements/equated.rs", 0),
     ("values/requirements/fields.rs", 0),
     ("values/requirements/finite.rs", 0),
     ("values/requirements/line_reports.rs", 0),

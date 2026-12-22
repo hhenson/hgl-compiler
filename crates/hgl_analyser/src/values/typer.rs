@@ -252,8 +252,13 @@ impl<'a> Typer<'a> {
 
     /// Sets the generic value parameters the declaration's `requires`
     /// binds ([`Flow::bound`], GEN-3).
-    pub(super) fn bind_generics(&mut self, bound: Vec<(Location, Argument)>) {
+    pub(super) fn bind_generics(
+        &mut self,
+        bound: Vec<(Location, Argument)>,
+        equated: Vec<(Location, Argument)>,
+    ) {
         self.flow.bound = bound;
+        self.flow.equated = equated;
     }
 
     /// Adds a local. `assigned` says whether it has a value from the

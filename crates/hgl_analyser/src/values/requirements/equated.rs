@@ -1,0 +1,133 @@
+//! What a declaration's `requires` says its generic value parameters are
+//! the same constant as (GEN-3, GEN-7), for the body's reading. Part of the
+//! `requires` checks ([`super`]).
+
+use hgl_diagnostics::Location;
+
+use super::conjoined_relations;
+use crate::body::terms::Predicate;
+use crate::program::Binding;
+use crate::types::{
+    Argument, Constant, ConstantValue, GenericKind, GenericParameter, Scalar, Type,
+};
+use crate::values::{SourceUse, Typer};
+
+impl Typer<'_> {
+    /// The generic value parameter of the declaration being read that
+    /// `operand`, a lone name, is.
+    pub(super) fn own_value_parameter(&self, operand: &SourceUse) -> Option<&GenericParameter> {
+        let Binding::Local { at, .. } = operand
+            .named_type()
+            .then(|| self.binding(operand))
+            .flatten()?
+        else {
+            return None;
+        };
+        self.env
+            .signature
+            .generics
+            .iter()
+            .find(|generic| generic.at == *at && matches!(generic.kind, GenericKind::Value(_)))
+    }
+
+    /// Gives the parameters of the declaration being read what its
+    /// `requires` says of them, before its body is.
+    pub(in crate::values) fn bind_required(&mut self) {
+        let bound = self.bindings();
+        let equated = self.equated(&bound);
+        self.bind_generics(bound, equated);
+    }
+
+    /// What the `requires` says each generic value parameter is the same
+    /// constant as: what it binds one to ([`Typer::bindings`]), the one
+    /// choice a membership leaves, and for two it equates, the one for the
+    /// other. No chain of them comes back to
+    /// where it starts.
+    fn equated(&self, bound: &[(Location, Argument)]) -> Vec<(Location, Argument)> {
+        // GEN-3, condition 4: an equality is the `==` a program evaluates.
+        // It holds of the two zeros of an `f64`, which are two constants.
+        fn zero(value: &ConstantValue) -> bool {
+            match value {
+                ConstantValue::Float(value) => *value == 0.0,
+                ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+                    values.iter().any(zero)
+                }
+                _ => false,
+            }
+        }
+        let one = |argument: &Argument| matches!(argument, Argument::Constant(constant) if !zero(&constant.value));
+        let mut stated: Vec<(Location, Argument)> = bound
+            .iter()
+            .filter(|(_, argument)| one(argument))
+            .cloned()
+            .collect();
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return stated;
+        };
+        // A membership binds nothing (GEN-3), and one that leaves a single
+        // choice still says what the parameter is: `n in {3}`.
+        for (at, choices) in self.finite_domains().memberships() {
+            if let [choice] = choices.as_slice()
+                && one(choice)
+                && stated.iter().all(|(own, _)| *own != at)
+            {
+                stated.push((at, choice.clone()));
+            }
+        }
+        let mut relations = Vec::new();
+        conjoined_relations(&condition, &mut relations);
+        for relation in relations {
+            if relation.predicate() != Some(Predicate::Equal) {
+                continue;
+            }
+            let Some((ref left, ref right)) = relation.predicate_pair() else {
+                continue;
+            };
+            let (Some(left), Some(right)) = (
+                self.own_value_parameter(left),
+                self.own_value_parameter(right),
+            ) else {
+                continue;
+            };
+            // `==` of these types holds of one constant alone.
+            if left.kind != right.kind
+                || !matches!(
+                    left.kind,
+                    GenericKind::Value(Type::Scalar(
+                        Scalar::I64 | Scalar::Bool | Scalar::Str | Scalar::Duration
+                    ))
+                )
+            {
+                continue;
+            }
+            // What each comes to by the equalities before this one.
+            let end = |generic: &GenericParameter| {
+                let mut end = Constant {
+                    text: generic.name.clone(),
+                    value: ConstantValue::Parameter {
+                        name: generic.name.clone(),
+                        at: generic.at,
+                    },
+                };
+                while let ConstantValue::Parameter { at, .. } = &end.value
+                    && let Some((_, Argument::Constant(next))) =
+                        stated.iter().find(|(own, _)| own == at)
+                {
+                    end = next.clone();
+                }
+                end
+            };
+            let (left, right) = (end(left), end(right));
+            match (&left.value, &right.value) {
+                (ConstantValue::Parameter { at, .. }, _) if left != right => {
+                    stated.push((*at, Argument::Constant(right)));
+                }
+                (_, ConstantValue::Parameter { at, .. }) if left != right => {
+                    stated.push((*at, Argument::Constant(left)));
+                }
+                _ => {}
+            }
+        }
+        stated
+    }
+}

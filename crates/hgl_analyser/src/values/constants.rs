@@ -233,6 +233,34 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
+    /// ERR-9: "Required constant failures reject where specified": reports
+    /// `node`, a constant its place requires, where evaluating it fails.
+    /// `what` names it. A module's constant that fails is reported where
+    /// it is declared.
+    pub(super) fn report_failed_constant(
+        &mut self,
+        node: Written<'_>,
+        expected: &Type,
+        at: Location,
+        what: &str,
+    ) {
+        if self
+            .typed_value(node, Some(expected))
+            .is_ok_and(|constant| constant.evaluation_failed())
+        {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::CONSTANT_FAILURE,
+                at,
+                format!(
+                    "evaluating {what} fails: an operation in it is out of its type's range, \
+                     divides by zero, or reads what a list or a dictionary does not hold"
+                ),
+                "ERR-9",
+            ));
+        }
+    }
+
     // UNIT-8, ERR-9: the catalogue's proposed constant.failure row
     // covers parameter and field defaults as well as module constants.
     fn report_failed_default(&mut self, at: Location, name: &str) {
