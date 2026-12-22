@@ -73,6 +73,7 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
             configures: false,
             frames: Vec::new(),
             hidden: Vec::new(),
+            served_names: Vec::new(),
             inherited: HashMap::new(),
             diagnostics,
             uses: Vec::new(),
@@ -319,6 +320,10 @@ struct Resolver<'a> {
     configures: bool,
     frames: Vec<Frame>,
     hidden: Vec<Hidden>,
+    /// The names no binding of the adaptor being resolved takes: each
+    /// interface its `serves` writes alone, and each alias it writes one
+    /// through (SVC-43).
+    served_names: Vec<TokenSite>,
     /// UNIT-7: each struct's fields, those it inherits included, worked
     /// out once per module and kept (see `inherited_fields`).
     inherited: HashMap<(usize, usize), Vec<Hidden>>,
@@ -841,8 +846,11 @@ impl Resolver<'_> {
                 self.roots(Within::default());
             }
             self.configures = false;
+            // RUN-6: "read in the statements that follow its `inject`". One
+            // the application does not write hides no declaration of its own.
             self.frames
                 .pop()
+                .filter(|_| !module.store.iter().any(|statement| statement.supplied))
                 .and_then(|mut frame| frame.bound.remove_entry(RUN_CONFIG))
         } else {
             None
@@ -897,7 +905,11 @@ impl Resolver<'_> {
 
     fn declaration(&mut self, declaration: usize) {
         match self.body().declaration.role {
-            OwnerRole::Function | OwnerRole::Operator | OwnerRole::NativeFunction => {
+            OwnerRole::Function
+            | OwnerRole::Operator
+            | OwnerRole::NativeFunction
+            | OwnerRole::Interface
+            | OwnerRole::Adaptor => {
                 self.callable();
             }
             OwnerRole::Struct => self.structure(declaration),
@@ -912,6 +924,16 @@ impl Resolver<'_> {
         let store = self.store;
         let body = store.owner(self.owner());
         self.frames.push(Frame::default());
+        // SVC-43: the first identifier of `market::ticks` is the alias.
+        self.served_names = body
+            .roots
+            .iter()
+            .filter(|(slot, _)| matches!(slot, Slot::Served(_)))
+            .filter_map(|(_, served)| {
+                let path = crate::body::walk::written_path(body, *served)?;
+                identifiers(path).next().cloned()
+            })
+            .collect();
         // GEN-18: a law default needs the bound function parameter.
         let (law_defaults, mut defaults): (Vec<Use>, Vec<Use>) = self
             .generic_params()
@@ -1024,6 +1046,7 @@ impl Resolver<'_> {
                 _ => self.walk(root, Parent::Other, Within::default()),
             }
         }
+        self.served_names.clear();
         self.frames.pop();
     }
 
@@ -2379,6 +2402,31 @@ impl Resolver<'_> {
             frame.later.remove(name);
         }
 
+        // SVC-43: the name stays the interface's, or the alias's, so it
+        // is not bound. A parameter of an anonymous function is: nothing
+        // in there assigns an output, and its uses are not reported too.
+        if let Some(served) = self.served_names.iter().find(|each| *each.text == *name) {
+            let served = self.at(served);
+            self.diagnostics.emit(
+                crate::local_error(
+                    Category::Name,
+                    codes::local::ADAPTOR_HIDES_SERVED,
+                    at,
+                    format!("`{name}` hides a name the adaptor's `serves` is written with"),
+                    "SVC-43",
+                )
+                .with_related(served, "served here")
+                .with_note(format!(
+                    "{} of an adaptor takes another name",
+                    kind.describe()
+                )),
+            );
+            let inner = kind == LocalKind::Parameter && self.frames.len() > 1;
+            if !inner {
+                return;
+            }
+        }
+
         // ERR-13: "No declaration, import alias, parameter, or local
         // takes one of them (UNIT-12)".
         if RESULT_FORMS.contains(&name) {
@@ -3056,6 +3104,7 @@ impl Resolver<'_> {
                 DeclarationKind::Function(_)
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator
+                    | DeclarationKind::Interface(_)
             ) && self.writes_generics(*module, index)
         })
     }

@@ -15,6 +15,7 @@
 
 #include <hglrt/composing.h>
 #include <hglrt/failure.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/structs.h>
 #include <hglrt/value_text.h>
 
@@ -58,6 +59,13 @@ auto selection_field(const hgraph::Port<S>& bundle) {
 template <class S>
 struct Never {
     static constexpr auto name = "hgl.never";
+
+    /// SET-1: the branch before it may have left keys that have no value.
+    static void start([[maybe_unused]] hgraph::Out<S> out) {
+        if constexpr (keyed_detail::is_dictionary_form<S>::value) {
+            keyed_detail::drop_left_keys(out.base());
+        }
+    }
 
     static void eval([[maybe_unused]] hgraph::Out<S> out) {}
 };
@@ -150,7 +158,36 @@ template <class G, class... ScalarArgs>
 /// Give a selected child's `source` result a child-owned terminal (FN-9).
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
-    return hgraph::wire<detail::SelectedChildForward<S>>(wiring, source).template as<S>();
+    if constexpr (keyed_detail::is_dictionary_form<S>::value) {
+        return keyed_detail::dictionary_result(wiring, source);
+    } else {
+        return hgraph::wire<detail::SelectedChildForward<S>>(wiring, source).template as<S>();
+    }
+}
+
+/// SET-1, CTRL-2: the dictionary `source` that a branch composed before the run
+/// gives. The branch before it may have been a map whose children had no value
+/// yet, and hgraph leaves the keys of such a result. The nodes of this library
+/// that give a dictionary drop them as they start. Another node gets a result
+/// of the branch's own, which does.
+template <class K, class V>
+hgraph::Port<hgraph::TSD<K, V>> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
+    using Schema = hgraph::TSD<K, V>;
+    const auto* node = source.node();
+    if (!node || !source.path().empty()) {
+        // A designation of a connection made outside the branch or in it.
+        return source;
+    }
+    const auto* type = node->builder.type().schema();
+    if (!type || type->output_schema != hgraph::schema_descriptor<Schema>::ts_meta() ||
+        !node->builder.output_endpoint().empty() || !type->output_endpoint_schema.empty()) {
+        return source;
+    }
+    const auto name = type->name();
+    if (name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name) {
+        return source;
+    }
+    return keyed_detail::dictionary_result(wiring, source);
 }
 
 // ---- A selector no case has (CTRL-6) --------------------------------------

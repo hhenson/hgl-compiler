@@ -194,7 +194,12 @@ impl Reader<'_> {
                 Term::Apply {
                     head: Head::Primitive(Primitive::Instantiate),
                     ..
-                } => self.instantiation(node),
+                } => {
+                    // An adaptor's `serves` is read with its signature.
+                    if body.declaration.role != OwnerRole::Adaptor {
+                        self.instantiation(node);
+                    }
+                }
                 Term::Apply {
                     head: Head::Primitive(Primitive::Predicate(_)),
                     ..
@@ -912,6 +917,7 @@ impl Reader<'_> {
                     DeclarationKind::Function(_)
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
+                        | DeclarationKind::Interface(_)
                 )
             })
             .map(|index| (*module, index))
@@ -960,6 +966,7 @@ impl Reader<'_> {
                 DeclarationKind::Function(_)
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator
+                    | DeclarationKind::Interface(_)
             )
         });
         is_callable && !is_type

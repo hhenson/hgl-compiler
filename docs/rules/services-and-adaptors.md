@@ -14,11 +14,13 @@ parser: partial
 
 - Parses `feed`, `subscribe`, `request` and `channel` declarations without bodies: generic parameters, configuration parameters, parameters, an optional result and `requires`, in one permissive form (`InterfaceDecl`).
 - Item 7 (LEX-10): each word begins a declaration only where a top-level item begins, after `export` too (not across a blank line), and a name follows on its line; elsewhere it is a name. `adaptor` also after `native` and as a test's declaration.
-- Left: `publish` and item 8 (one parameter, no result; #2009); the shapes of items 1 to 5 (parameter counts, marks, defaults, a `request`'s `timeout`) are the analyser's (#1995).
+- Left: `publish` and item 8 (one parameter, no result; #2009). `export adaptor` in a named test is `syntax.expected_token`, as `export fn` is there, and not `test.export` (item 7).
 
-analyser: planned
+analyser: partial
 
-- Registers interface declarations by kind and signature.
+- Items 1 to 3 and 5: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
+- Item 6: private unless exported, one name with every other declaration of the module.
+- Left: item 4, a `channel` (#1996), and item 8, `publish` (#2009).
 
 ## SVC-3
 
@@ -27,15 +29,18 @@ parser: done
 - A call's `{path: ...}` and `{timeout: ...}` are calls with configuration (EXPR-10); nothing new is parsed.
 - SVC-3a item 3: `quotes{path: "venue.b"}` given as an argument with no call is an `InterfaceReference`, grouped in parentheses too (EXPR-1).
 
-analyser: planned
+analyser: partial
 
-- Gives interfaces nominal `(module, name)` identity and distinguishes bound instances by path.
+- Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
+- SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
+- SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`).
+- Left: the instances a run calls and how a `bind` chooses among generic adaptors (items 3 and 4, SVC-3b items 2, 4 to 6 and 8; #1996).
 
 ## SVC-4
 
-analyser: planned
+analyser: done
 
-- Reads a `feed` call with no input as one shared connection per bound instance.
+- Types a `feed` call as a connection of its result type.
 
 hgraph: planned
 
@@ -43,9 +48,9 @@ hgraph: planned
 
 ## SVC-5
 
-analyser: planned
+analyser: done
 
-- Types a `subscribe` call by its key and output.
+- Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
 
 hgraph: planned
 
@@ -53,9 +58,9 @@ hgraph: planned
 
 ## SVC-6
 
-analyser: planned
+analyser: done
 
-- Requires an atomic argument on a `request` call.
+- Takes one atomic argument (SVC-42).
 
 hgraph: planned
 
@@ -63,9 +68,10 @@ hgraph: planned
 
 ## SVC-7
 
-analyser: planned
+analyser: partial
 
-- Types a `request` call as `response<Req, Resp>`.
+- Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
+- Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, `W * 0.5`, is not judged (OPS-1).
 
 hgraph: planned
 
@@ -79,21 +85,22 @@ hgraph: planned
 
 ## SVC-9
 
-analyser: planned
+analyser: partial
 
-- Exposes `keys`, `requests`, a `publish`'s member (under its parameter's name, with no output) and channel send streams inside the serving adaptor's scope.
+- Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
+- Left: what is sent on a channel and its output (#1996), and a `publish`'s member (#2009).
 
 ## SVC-10
 
-parser: partial
+parser: done
 
 - Parses `adaptor name<...>{options} serves a, m::b, c<T> requires ... { ... }` (`AdaptorDecl`, `ServesClause`, `Served`).
 - `name = expr` and `m::name = expr` in the body are `AssignStmt`s. A qualified place takes `=` only, and no index (`m::x[0] = v`, `m::x += v` are rejected, EXPR-3).
-- Left: whether `name = expr` is an `output_assignment` or EXPR-3's assignment (item 5) is the analyser's (#1995).
 
-analyser: planned
+analyser: partial
 
-- Typechecks an adaptor's body as a graph serving all named interfaces; a `publish` exposes its parameter-named member and has no output to assign.
+- Items 1 to 8 for the three services: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- Left: a channel's `status`, `error` and output (#1996), and a `publish` (#2009).
 
 ## SVC-11
 
@@ -259,9 +266,10 @@ hgraph: planned
 
 ## SVC-35
 
-analyser: planned
+analyser: partial
 
-- Requires a generic adaptor to forward its exact generic parameters to every interface it serves.
+- Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument, and none can be written after a type pack (GEN-8b; local `adaptor.generics`).
+- Left: an instance a generic binding does not admit fails admission (#1996).
 
 ## SVC-36
 
@@ -281,9 +289,9 @@ parser: done
 
 - Output assignments (`name = expr`, `m::name = expr`) are statements (`AssignStmt`).
 
-analyser: planned
+analyser: done
 
-- Requires adaptor output assignments to stand directly in the adaptor's body.
+- An output is assigned by a statement of the adaptor's body itself; one in a block is the local `adaptor.output`.
 
 ## SVC-39
 
@@ -305,15 +313,17 @@ analyser: planned
 
 ## SVC-42
 
-analyser: planned
+analyser: partial
 
-- Requires `request` parameters and `subscribe` keys to be non-nullable atomic types.
+- Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call or a `serves` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
+- Left: an instantiation a `bind` gives (item 5; #1996).
 
 ## SVC-43
 
-analyser: planned
+analyser: partial
 
-- Forbids hiding served interface names, called channels or their import aliases inside an adaptor.
+- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name `serves` writes alone or an alias that qualifies one (local `adaptor.hides_served`).
+- Left: the name and alias of a channel the body calls (#1996).
 
 ## SVC-44
 

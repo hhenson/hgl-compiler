@@ -44,7 +44,7 @@ use crate::body::{
     WrittenForm,
 };
 use crate::constant::Constants;
-use crate::program::{Binding, DependentPack, Module, OperatorRef, Program};
+use crate::program::{Binding, DependentPack, Module, OperatorRef, Program, Served};
 use crate::types::{
     CallArguments, DeltaInput, Detail, GenericParameter, InstantiationCheck, KeyTypeInput, Type,
     WrittenType,
@@ -80,8 +80,10 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
             continue;
         };
         let mut details = Vec::with_capacity(module.declarations.len());
+        let mut served = Vec::with_capacity(module.declarations.len());
         for (position, declaration) in module.declarations.iter().enumerate() {
             let detail = reader.declaration(declaration);
+            served.push(std::mem::take(&mut reader.served));
             // An enum's members have been read already.
             details.push(match module.details.get(position) {
                 Some(numbered @ Detail::Enum(_)) => numbered.clone(),
@@ -132,6 +134,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         written.sort_by_key(|(_, written)| (position[&written.at.file], written.at.span.start));
         let module = &mut program.modules[index];
         module.details = details;
+        module.served = served;
         module.dependent_packs = dependent_packs;
         let (keys, records) = written.into_iter().unzip();
         module.annotation_keys = keys;
@@ -299,6 +302,8 @@ struct Reader<'a> {
     struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     instantiation_checks: Vec<InstantiationCheck>,
+    /// What the `serves` of the adaptor being read names (SVC-10).
+    served: Vec<Served>,
     /// Which function and exclusions each dependent pack names (FN-8).
     dependent_packs: HashMap<Location, DependentPack>,
     /// The generic arguments of every call read in the module so far
@@ -345,6 +350,7 @@ impl<'a> Reader<'a> {
             key_type_inputs: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
+            served: Vec::new(),
             dependent_packs: HashMap::new(),
             calls: Vec::new(),
             field_name_arguments: HashSet::new(),

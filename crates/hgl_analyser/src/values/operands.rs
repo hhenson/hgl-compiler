@@ -9,7 +9,9 @@ use hgl_diagnostics::Location;
 use hgl_source::Span;
 
 use super::{Typer, Written};
-use crate::body::terms::{Aggregate, Head, Literal, Match, NameKey, Operand, Primitive, Role};
+use crate::body::terms::{
+    Aggregate, CoreName, Head, Literal, Match, NameKey, Operand, Primitive, Role,
+};
 use crate::body::{BodyStore, OwnerBody, Site, Slot, Term, TermId, TokenSite, Use, walk};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 pub(super) use crate::program_tables::{Read, ReadSources};
@@ -99,7 +101,7 @@ impl std::fmt::Debug for SourceUse {
 
 impl Declaration {
     /// The complete written declaration, including any annotations.
-    pub(super) fn extent(&self, program: &Program) -> Span {
+    pub(crate) fn extent(&self, program: &Program) -> Span {
         let body = program.body_tree.owner(self.typing_owner());
         body.origin(body.at).span
     }
@@ -208,6 +210,20 @@ impl SourceUse {
                     ..
                 }
             )
+    }
+
+    /// FN-17, SVC-3a: a function given with no generic arguments, by its
+    /// name alone or a service with its options in braces,
+    /// `quotes{path: "venue.b"}`. What it is given to says what its
+    /// generic parameters are.
+    pub(super) fn bare_function(&self) -> bool {
+        self.is_name()
+            || (self.reference()
+                && !self
+                    .view()
+                    .inputs()
+                    .iter()
+                    .any(|input| input.role == Role::Generic))
     }
 
     /// FN-14: a static anonymous function.
@@ -654,6 +670,24 @@ impl Typer<'_> {
 }
 
 impl SourceUse {
+    /// EXPR-6: the operands of an `&&` or `||` of two values, after the
+    /// left one with which it does not evaluate the right.
+    pub(super) fn value_connective(&self) -> Option<(bool, Self, Self)> {
+        let Term::Apply {
+            head: Head::Identity(CoreName::Binary(operator)),
+            ..
+        } = self.term()
+        else {
+            return None;
+        };
+        let skips = crate::constant::skipping(*operator)?;
+        Some((
+            skips,
+            self.operand(Operand::Left)?,
+            self.operand(Operand::Right)?,
+        ))
+    }
+
     /// GEN-3: generic parameters read in this condition.
     pub(super) fn generic_reads(&self, program: &Program) -> impl Iterator<Item = Location> {
         walk::references(self.body(), self.used).filter_map(move |used| {

@@ -175,6 +175,66 @@ fn a_negative_constant_index_follows_a_growing_lists_end() {
     );
 }
 
+/// FN-16, EXPR-7, TIME-10: a `ref` result that designates `prices[-1]` of a
+/// growing list follows its last position as the list grows and shrinks. An
+/// index still below the first position designates nothing until the list
+/// reaches it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_designated_position_counts_from_the_end_the_list_has() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("designated-from-the-end");
+    let file = write(
+        &root,
+        "demo.last.hgl",
+        r#"module demo.last
+
+fn latest(poke: i64, prices: list<f64>) -> ref f64 {
+    when modified(poke) { return prices[-1] }
+}
+fn at(idx: i64, prices: list<f64>) -> ref f64 {
+    when modified(idx) && valid(idx) { return prices[idx] }
+}
+fn latest_valid(poke: i64, prices: list<f64>) -> ref f64 {
+    when modified(poke) && valid(prices) { return prices[-1] }
+}
+fn latest_ref(poke: i64, ref prices: list<f64>) -> ref f64 {
+    when modified(poke) { return prices[-1] }
+}
+fn assigned(poke: i64, prices: list<f64>) -> ref f64 {
+    inject out
+    when modified(poke) { out = prices[-1] }
+}
+test from_the_end {
+    assert eval latest(poke: [1], prices: [[10.0, 20.0]]) == [20.0]
+    assert eval latest_valid(poke: [1], prices: [[10.0, 20.0]]) == [20.0]
+    assert eval latest_ref(poke: [1], prices: [[10.0, 20.0]]) == [20.0]
+    assert eval assigned(poke: [1], prices: [[10.0, 20.0]]) == [20.0]
+    assert eval at(idx: [-1], prices: [[10.0, 20.0]]) == [20.0]
+}
+test grows {
+    assert eval latest(poke: [1, _, _], prices: [[10.0], [10.0, 20.0], [10.0, 20.0, 30.0]]) == [10.0, 20.0, 30.0]
+    assert eval latest_ref(poke: [1, _, _], prices: [[10.0], [10.0, 20.0], [10.0, 20.0, 30.0]]) == [10.0, 20.0, 30.0]
+}
+test shrinks {
+    assert eval latest(poke: [1, _], prices: [[10.0, 20.0], [10.0]]) == [20.0, 10.0]
+}
+test below_the_first {
+    assert eval at(idx: [-3, _], prices: [[10.0, 20.0], [10.0, 20.0, 30.0]]) == [_, 10.0]
+}
+test before_the_list {
+    assert eval at(idx: [-1, _], prices: [_, [10.0, 20.0]]) == [_, 20.0]
+}
+"#,
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(stdout.contains("5 passed, 0 failed"), "{stdout}");
+}
+
 /// TIME-1 (#2221): a guarded child below a list is read alone.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

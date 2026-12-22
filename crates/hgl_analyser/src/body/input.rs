@@ -43,6 +43,11 @@ pub struct ParsedFile {
     /// `module.duplicate_part`, `application.duplicate_path`) is then
     /// reported once, at its place in this file, and in no surviving file.
     pub rejection_owner: bool,
+    /// The start of an `inject run_config{...}` that what starts the
+    /// application supplied, and the application does not write (RUN-6).
+    /// It configures the run, and binds no name the application's own
+    /// text reads.
+    pub supplied_configuration: Option<u32>,
 }
 
 impl ParsedFile {
@@ -57,6 +62,7 @@ impl ParsedFile {
             examples: Vec::new(),
             source: None,
             rejection_owner: false,
+            supplied_configuration: None,
         }
     }
 

@@ -1730,6 +1730,39 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
     })
 }
 
+/// GEN-13b, EXPR-5: the type a generic value parameter written without one
+/// is of where a call gives it `value`: [`ordinary_type`], and that of a
+/// list of one type of element, of a tuple, of a `Type`, and of a module's
+/// constant. `None` where the constant does not say.
+pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
+    Some(match value {
+        ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
+        ConstantValue::Tuple(values) => Type::Tuple(
+            values
+                .iter()
+                .map(|value| given_type(program, value))
+                .collect::<Option<_>>()?,
+        ),
+        ConstantValue::List(values) => {
+            let mut types = values.iter().map(|value| given_type(program, value));
+            let first = types.next()??;
+            if !types.all(|ty| ty.as_ref() == Some(&first)) {
+                return None;
+            }
+            Type::list(first, None)
+        }
+        ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
+        ConstantValue::Named {
+            module,
+            declaration,
+        } => match program.modules[*module].details.get(*declaration)? {
+            Detail::Constant(ty) => ty.clone(),
+            _ => return None,
+        },
+        _ => return ordinary_type(program, value),
+    })
+}
+
 /// The enum declared as `declaration` of `module`, as a type.
 pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
@@ -2422,8 +2455,9 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
 /// fails when it is evaluated, and not because this reader does not
 /// work it out: an `i64` result outside the `i64`s (NUM-2: "An
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
-/// of two `i64` under the default `.fail` (NUM-12), a duration outside
-/// its range (OPS-10), and a tenor sum of two forms (TEN-2).
+/// of two `i64`, two durations or a duration by an `i64` under the
+/// default `.fail` (NUM-12), a duration outside its range (OPS-10), and
+/// a tenor sum of two forms (TEN-2).
 fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -2433,8 +2467,11 @@ fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) 
             Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo,
             V::Int(_),
             V::Int(_)
-        ) | (Op::Add | Op::Subtract, V::Duration(_), V::Duration(_))
-            | (Op::Multiply, V::Duration(_), V::Int(_))
+        ) | (
+            Op::Add | Op::Subtract | Op::FloorDivide | Op::Modulo,
+            V::Duration(_),
+            V::Duration(_)
+        ) | (Op::Multiply | Op::Divide, V::Duration(_), V::Int(_))
             | (Op::Multiply, V::Int(_), V::Duration(_))
             | (Op::Add | Op::Subtract, V::Tenor(_), V::Tenor(_))
             | (Op::Multiply, V::Tenor(_), V::Int(_))
@@ -2841,6 +2878,21 @@ pub(crate) fn combined(
         | (Op::Multiply, V::Int(right), V::Duration(left)) => {
             left.checked_mul(*right).map(V::Duration)
         }
+        (Op::Divide, V::Duration(left), V::Int(right)) => {
+            rounded_quotient(*left, *right).map(V::Duration)
+        }
+        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
+        // "the duration left by the floor of their quotient" (OPS-13):
+        // the count of microseconds two `i64` counts give.
+        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
+            return combined(operator, &V::Int(*left), &V::Int(*right));
+        }
+        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
+            match combined(operator, &V::Int(*left), &V::Int(*right)) {
+                V::Int(count) => Some(V::Duration(count)),
+                _ => None,
+            }
+        }
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
@@ -2856,6 +2908,20 @@ pub(crate) fn combined(
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// A duration of `count` microseconds divided by `divisor`: "the exact
+/// result rounded to the nearest duration the type holds, a tie to the
+/// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
+/// and for a quotient out of range.
+fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+    // An `i128` holds every step, the least `i64` by -1 included.
+    let sign = i128::from(divisor.signum());
+    let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
+    let floor = count.checked_div_euclid(divisor)?;
+    let twice = 2 * count.rem_euclid(divisor);
+    let up = twice > divisor || (twice == divisor && floor % 2 != 0);
+    i64::try_from(floor + i128::from(up)).ok()
 }
 
 /// `left / right` of two `i64`, true division (NUM-3): the `f64`
@@ -3102,6 +3168,34 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// EXPR-6: the left operand with which `operator`, `&&` or `||`, does not
+/// evaluate its right one. `None` for any other operator.
+pub(crate) fn skipping(operator: BinaryOperator) -> Option<bool> {
+    match operator {
+        BinaryOperator::And => Some(false),
+        BinaryOperator::Or => Some(true),
+        _ => None,
+    }
+}
+
+/// TYPE-7: the name of the one of `members` that an enum constructed from
+/// `from` is: "`Side(1)` is the member whose number is 1, and
+/// `Side("buy")` the member of that exact name". `Some(None)` where it
+/// names none, and `None` where that is not known.
+fn constructed<'m>(
+    members: &'m [(String, Option<i64>)],
+    from: &ConstantValue,
+) -> Option<Option<&'m str>> {
+    let named = match from {
+        ConstantValue::Int(number) if members.iter().all(|(_, value)| value.is_some()) => {
+            members.iter().find(|(_, value)| *value == Some(*number))
+        }
+        ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
+        _ => return None,
+    };
+    Some(named.map(|(name, _)| name.as_str()))
+}
+
 /// True where working `value` out with what `given` gives each generic
 /// value parameter in it fails when it is evaluated ([`fails`]), and not
 /// because this reader does not work it out: `M * 4611686018427387904`
@@ -3114,7 +3208,17 @@ pub(crate) fn fails_when_given(
 ) -> bool {
     match value {
         ConstantValue::Binary(operator, left, right) => {
-            if fails_when_given(left, given) || fails_when_given(right, given) {
+            if fails_when_given(left, given) {
+                return true;
+            }
+            // EXPR-6: an operand `&&` or `||` skips is not evaluated, and
+            // whether it is, is not known before the left one is.
+            if let Some(skips) = skipping(*operator)
+                && !matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
+            {
+                return false;
+            }
+            if fails_when_given(right, given) {
                 return true;
             }
             let (left, right) = (left.substituted(given), right.substituted(given));
@@ -3140,7 +3244,11 @@ pub(crate) fn fails_when_given(
                     ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
                 )
         }
-        ConstantValue::Constructed { from, .. } => fails_when_given(from, given),
+        // TYPE-7: an enum constructed from what names none of its members.
+        ConstantValue::Constructed { from, members, .. } => {
+            fails_when_given(from, given)
+                || matches!(constructed(members, &from.substituted(given)), Some(None))
+        }
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(|value| fails_when_given(value, given))
         }
@@ -3197,41 +3305,67 @@ impl ConstantValue {
         given: &dyn Fn(Location) -> Option<ConstantValue>,
         descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
     ) -> ConstantValue {
-        let part = |value: &ConstantValue| value.substituted_with_types(given, descriptor);
+        self.placed(given, descriptor, false)
+    }
+
+    /// [`Self::substituted_with_types`]. Where `held`, an operation that
+    /// fails stays as it is written, with its operands in place: it is the
+    /// right one of an `&&` or `||` whose left is not known yet, and fails
+    /// only where that evaluates it (EXPR-6).
+    fn placed(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
+        held: bool,
+    ) -> ConstantValue {
+        let part = |value: &ConstantValue| value.placed(given, descriptor, held);
+        let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
         match self {
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::Unary(operator, operand) => negated_or_not(*operator, &part(operand)),
+            ConstantValue::Unary(operator, operand) => {
+                let operand = part(operand);
+                let value = negated_or_not(*operator, &operand);
+                if held && unevaluated(&value) && !unevaluated(&operand) {
+                    return ConstantValue::Unary(*operator, Box::new(operand));
+                }
+                value
+            }
             ConstantValue::Binary(operator, left, right) => {
-                combined(*operator, &part(left), &part(right))
+                let left = part(left);
+                let mut waits = held;
+                // One not worked out may be of no type, and is not skipped.
+                if let Some(skips) = skipping(*operator)
+                    && worked_out(right)
+                {
+                    match left {
+                        ConstantValue::Bool(value) if value == skips => return left,
+                        ConstantValue::Bool(_) => {}
+                        _ => waits = true,
+                    }
+                }
+                let right = right.placed(given, descriptor, waits);
+                let value = combined(*operator, &left, &right);
+                if held && unevaluated(&value) && fails(*operator, &left, &right) {
+                    return ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
+                }
+                value
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
             }
-            // TYPE-7: "`Side(1)` is the member whose number is 1, and
-            // `Side("buy")` the member of that exact name." One that
-            // names none is rejected where it is called, and has no
-            // value here.
+            // TYPE-7: one that names no member is rejected where it is
+            // called, and has no value here.
             ConstantValue::Constructed { of, members, from } => {
                 let from = part(from);
-                let named = match &from {
-                    ConstantValue::Int(number)
-                        if members.iter().all(|(_, value)| value.is_some()) =>
-                    {
-                        members.iter().find(|(_, value)| *value == Some(*number))
-                    }
-                    ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
-                    _ => {
-                        return ConstantValue::Constructed {
-                            of: of.clone(),
-                            members: members.clone(),
-                            from: Box::new(from),
-                        };
-                    }
-                };
-                match named {
-                    Some((name, _)) => member_of(of.clone(), name),
-                    None => ConstantValue::Unevaluated,
+                match constructed(members, &from) {
+                    Some(Some(name)) => member_of(of.clone(), name),
+                    Some(None) if !held => ConstantValue::Unevaluated,
+                    _ => ConstantValue::Constructed {
+                        of: of.clone(),
+                        members: members.clone(),
+                        from: Box::new(from),
+                    },
                 }
             }
             // `[N, 1]`: each element given its value.

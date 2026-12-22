@@ -19,8 +19,19 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
+};
 use crate::{codes, error};
+
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
@@ -138,6 +149,16 @@ impl<'a> Typer<'a> {
         self.fit_with(value, expected, what, None)
     }
 
+    /// The generic value parameter `value`, of no one known type, reads:
+    /// by its name, or through a binding inferred from it (GEN-7d).
+    pub(super) fn untyped_parameter(&self, value: &Expr) -> Option<Location> {
+        match &value.kind {
+            ExprKind::GenericValue { at, .. } => Some(*at),
+            ExprKind::Local(local) => self.flow.untyped_locals.get(local).copied(),
+            _ => None,
+        }
+    }
+
     /// Fits a value with an optional read context from a required call
     /// that the analyser is now specializing (GEN-16, EXPR-5).
     pub(super) fn fit_with(
@@ -155,6 +176,34 @@ impl<'a> Typer<'a> {
             && super::reports::open_slot(expected)
             && names_one_of(expected, &self.env.generic_locations())
         {
+            return value;
+        }
+        // TYPE-10: a list a call gives a value parameter written without a
+        // type is one of its length where the place asks for that.
+        let mut value = value;
+        if let ExprKind::Sequence(entries) = &value.kind
+            && let Type::List {
+                element,
+                size: None,
+            } = &value.ty
+            && let Type::List {
+                size: Some(size), ..
+            } = expected
+            && i64::try_from(entries.len())
+                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+        {
+            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+        }
+        // GEN-3b, GEN-7d: of a value parameter whose type is one of those
+        // `type(N) in {i64, str}` lists, the place admits every one.
+        if value.ty == Type::Unknown
+            && let Some(at) = self.untyped_parameter(&value)
+            && let Some(outside) = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .find(|ty| !self.admits(expected, ty))
+        {
+            self.conforms(&outside, expected, value.at, what);
             return value;
         }
         let bound = (!self.admits(expected, &value.ty))
@@ -318,7 +367,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
@@ -386,6 +435,14 @@ impl<'a> Typer<'a> {
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
+    }
+
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same

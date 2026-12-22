@@ -39,7 +39,7 @@ fn solver_rollback_discards_public_requirement_answers() {
 fn solver_rollback_reports_the_cycle_after_a_public_probe() {
     let checked = module(concat!(
         "operator spin<T>(x: T) -> bool\n",
-        "impl const fn spin<T>(x: T) -> bool requires (!spin(T) -> bool) && T == bool => true\n",
+        "impl const fn spin<T>(x: T) -> bool requires (!spin(T) -> bool) && T == i64 => true\n",
         "operator outer<T>(x: T) -> T requires (spin(T) -> bool) || T == i64\n",
         "impl const fn outer<T>(x: T) -> T requires spin(T) -> bool => x\n",
         "impl const fn outer(x: i64) -> i64 => x\n",
@@ -3664,6 +3664,120 @@ fn a_requirement_that_returns_to_itself_under_a_negation_rejects() {
             "{}",
             finding.message
         );
+    }
+}
+
+/// GEN-15, GEN-16e: a repeat under a `!` rejects where the answer needs
+/// it. An `||` with a side that holds, and an `&&` with one that does
+/// not, are answered without it, whichever side is written first.
+#[test]
+fn a_repeat_under_a_negation_rejects_only_where_the_answer_needs_it() {
+    let cycle = "constraint/requires.cycle";
+    let missing = "operator/operator.no_candidate";
+    for (left, joins, right, whole, text) in [
+        ("T == i64", "||", "!s(T)", None, Some(cycle)),
+        ("T == i64", "&&", "!s(T)", Some(cycle), Some(missing)),
+        // Under a `!`, and with a term that settles neither side.
+        ("!(T != i64)", "||", "!(s(T))", None, Some(cycle)),
+        ("T == i64", "||", "(!s(T) && T != bool)", None, Some(cycle)),
+        (
+            "T == i64",
+            "&&",
+            "(!s(T) || T == bool)",
+            Some(cycle),
+            Some(missing),
+        ),
+        // Through a second operator.
+        ("T == i64", "||", "!second(T)", None, Some(cycle)),
+        ("T == i64", "&&", "!second(T)", Some(cycle), Some(missing)),
+    ] {
+        for (left, right) in [(left, right), (right, left)] {
+            for (argument, expected) in [("1", whole), ("\"a\"", text)] {
+                let condition = format!("{left} {joins} {right}");
+                let checked = module(&format!(
+                    "operator s<T>(x: T) -> i64\n\
+                     operator second<T>(x: T) -> i64\n\
+                     impl const fn second<T>(x: T) -> i64 requires !s(T) => 2\n\
+                     impl const fn s<T>(x: T) -> i64 requires {condition} => 1\n\
+                     const fn a() -> i64 => s({argument})\n"
+                ));
+                let codes: Vec<&str> = checked
+                    .findings
+                    .iter()
+                    .map(|finding| finding.code.as_str())
+                    .collect();
+                let expected: Vec<&str> = expected.into_iter().collect();
+                assert_eq!(
+                    codes, expected,
+                    "{condition}, {argument}\n{}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// GEN-16e: one candidate that is answered without the repeat takes back
+/// nothing of another that needs it, whichever is declared first.
+#[test]
+fn a_repeat_another_candidate_needs_is_reported() {
+    let settled = "impl const fn s<T>(x: T) -> i64 requires !s(T) || T == i64 => 1\n";
+    let needs = "impl const fn s(x: i64) -> i64 requires !s(i64) => 2\n";
+    for candidates in [[settled, needs], [needs, settled]] {
+        let checked = module(&format!(
+            "operator s<T>(x: T) -> i64\n{}const fn a() -> i64 => s(1)\n",
+            candidates.concat()
+        ));
+        let codes: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, ["constraint/requires.cycle"], "{}", checked.report);
+    }
+}
+
+/// GEN-15, GEN-16e: the same where a function or a struct states the
+/// requirement, and over the entries of a pack and the fields of a
+/// struct (GEN-10): `any` with one that holds and `each` with one that
+/// does not are answered without the others.
+#[test]
+fn a_repeat_a_requirement_does_not_need_is_not_reported_where_it_begins() {
+    let shared = concat!(
+        "operator s<T>(x: T) -> i64\n",
+        "impl const fn s<T>(x: T) -> i64 requires !s(T) => 1\n",
+        "struct Two {\n    a: str\n    b: i64\n}\n",
+        "struct Text {\n    a: str\n}\n",
+        "const fn left<T>(x: T) -> i64 requires !s(T) || T == i64 => 1\n",
+        "const fn right<T>(x: T) -> i64 requires T == i64 || !s(T) => 1\n",
+        "struct Box<T> requires !s(T) || T == i64 {\n    x: T\n}\n",
+        "const fn some<S>(x: S) -> i64 requires any T in field_types(S) { !s(T) || T == i64 } => 1\n",
+        "const fn every<S>(x: S) -> i64 requires each T in field_types(S) { !s(T) && T == i64 } => 1\n",
+        "const fn packed<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) { !s(T) || T == i64 } => 1\n",
+    );
+    for (call, expected) in [
+        ("left(1)", None),
+        ("right(1)", None),
+        ("Box(x: 1).x", None),
+        ("some(Two(a: \"a\", b: 1))", None),
+        ("packed(\"a\", 1)", None),
+        (
+            "every(Two(a: \"a\", b: 1))",
+            Some("constraint/requires.unmet"),
+        ),
+        ("left(\"a\")", Some("constraint/requires.cycle")),
+        ("right(\"a\")", Some("constraint/requires.cycle")),
+        ("some(Text(a: \"a\"))", Some("constraint/requires.cycle")),
+        ("packed(\"a\", \"b\")", Some("constraint/requires.cycle")),
+    ] {
+        let checked = module(&format!("{shared}const fn a() -> i64 => {call}\n"));
+        let codes: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: Vec<&str> = expected.into_iter().collect();
+        assert_eq!(codes, expected, "{call}\n{}", checked.report);
     }
 }
 

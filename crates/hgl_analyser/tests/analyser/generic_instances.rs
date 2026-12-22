@@ -6,6 +6,7 @@
 //! rule.
 
 mod pack_replay;
+mod struct_widening;
 mod value_checks;
 
 use crate::common;
@@ -2516,10 +2517,11 @@ fn graph_instances_finish_inferred_constructor_arguments() {
     ));
 }
 
-/// GEN-2 and TYPE-5: an earlier written field settles before a later
-/// field can decide its generic type.
+/// GEN-2e and TYPE-5: a field declared earlier settles before a later
+/// one can decide its generic type, whichever is written first. The
+/// fields stay in written order.
 #[test]
-fn inferred_struct_fields_keep_written_order_after_settlement() {
+fn inferred_struct_fields_keep_declared_order_after_settlement() {
     let checked = module(
         r#"operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => true
@@ -2534,7 +2536,7 @@ struct Optional<U> {
 }
 
 fn through<T>(const input: T) -> f64 {
-    let pair = Pair(b: (if predicate(input) { 2.5 }), a: 0)
+    let pair = Pair(b: 0, a: (if predicate(input) { 2.5 }))
     let expected: Pair<f64> = Pair(b: pair.b, a: 0)
     let written = Pair<f64>(b: pair.b, a: 0)
     return pair.b
@@ -2590,7 +2592,7 @@ fn expected_fixed() -> Pair<i64> => required(1)"#,
     };
     assert_eq!(arguments[0].parameter, Some(1));
     assert_eq!(arguments[1].parameter, Some(0));
-    assert!(matches!(arguments[1].value.kind, ExprKind::Widen(_)));
+    assert!(matches!(arguments[0].value.kind, ExprKind::Widen(_)));
     let optional = instance_called_by(&checked, body(&checked, "optional_result"));
     assert_eq!(optional.locals[2].ty.to_string(), "Optional<f64>");
 }

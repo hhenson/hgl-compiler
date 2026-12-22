@@ -94,6 +94,7 @@ impl Builder {
         let header = FileHeader {
             file: parsed.file,
             source,
+            supplied_configuration: parsed.supplied_configuration,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),
@@ -522,34 +523,10 @@ impl Builder {
 fn service_kind(node: &SyntaxNode) -> Option<ServiceKind> {
     use SyntaxKind as K;
     Some(match node.kind() {
-        K::InterfaceDecl => ServiceKind::Interface,
-        K::AdaptorDecl => ServiceKind::Adaptor,
         K::NativeAdaptorDecl => ServiceKind::NativeAdaptor,
         K::BindStmt => ServiceKind::Bind,
-        K::InterfaceReference => ServiceKind::InterfaceReference,
-        K::AssignStmt if qualified_place(node) => ServiceKind::QualifiedAssignment,
         _ => return None,
     })
-}
-
-/// True when the place an assignment writes to begins with a qualified
-/// name: `market::ticks` and `market::wire.status`. EXPR-3's place has
-/// none; the parser reads one for an adaptor's `output_assignment` and
-/// `status_assignment` (SVC-10, SVC-49).
-fn qualified_place(assignment: &SyntaxNode) -> bool {
-    let mut place = assignment.first_child();
-    while let Some(node) = place {
-        match node.kind() {
-            SyntaxKind::MemberExpr | SyntaxKind::IndexExpr => place = node.first_child(),
-            SyntaxKind::NameExpr => {
-                return node
-                    .children()
-                    .any(|kid| kid.kind() == SyntaxKind::QualifiedName);
-            }
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// The bytes of a node's first token, whatever its kind: the keyword a
@@ -578,6 +555,8 @@ pub(super) fn is_owner_node(node: &SyntaxNode) -> bool {
             | K::ConstantDecl
             | K::ErrorCodesDecl
             | K::NativeFnDecl
+            | K::InterfaceDecl
+            | K::AdaptorDecl
             | K::TestDecl
             | K::TestContext
             | K::RunStmt

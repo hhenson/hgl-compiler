@@ -197,6 +197,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         key_type_inputs: Vec::new(),
         struct_applications: Vec::new(),
         instantiation_checks: Vec::new(),
+        served: Vec::new(),
         instantiation_requests: Vec::new(),
         call_arguments: Vec::new(),
         scope: Default::default(),

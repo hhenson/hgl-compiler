@@ -663,6 +663,10 @@ impl<'a> Typer<'a> {
                 };
             }
             let declared = &owner.declarations[declaration];
+            if declared.kind == DeclarationKind::Adaptor {
+                self.adaptor_use(name.text.as_ref(), at, declared.at, "is no value");
+                return unread;
+            }
             if matches!(
                 declared.kind,
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
@@ -737,16 +741,56 @@ impl<'a> Typer<'a> {
         else {
             return unread;
         };
-        let GenericKind::Value(ty) = &generic.kind else {
-            if generic.kind == GenericKind::Type {
+        let given = self
+            .env
+            .instance()
+            .iter()
+            .find(|(parameter, _)| parameter == declared)
+            .map(|(_, argument)| argument);
+        // GEN-13a, condition 4: nothing in the signature says what a plain
+        // parameter is, and the call does.
+        let ty = match &generic.kind {
+            GenericKind::Value(ty) => ty,
+            GenericKind::Plain if !matches!(given, Some(Argument::Type(_))) => &Type::Unknown,
+            GenericKind::Plain | GenericKind::Type => {
                 self.reject_type_name_value(name.text.as_ref(), at, *declared);
+                return unread;
             }
-            return unread;
+            GenericKind::Pack { .. } => return unread,
         };
         // GEN-7, GEN-13 and TYPE-10: a signature's list size is read as
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
+        } else if *ty == Type::Unknown {
+            // GEN-13b: one written without a type is of the type the
+            // `requires` states. Where that is not one type, each
+            // instance reads the body with the type its argument has.
+            match self.untyped_parameter_types(*declared).as_slice() {
+                [ty] => ty.clone(),
+                _ => {
+                    self.env.program.defer_to_instances(
+                        self.env.declaration.typing_owner(),
+                        (node.owner, node.used),
+                        crate::obligations::Entry::ValueCheck,
+                        at,
+                    );
+                    // GEN-7, D1: where nothing says what `X` is, the body
+                    // reads it as a value of a type of its own, which is
+                    // no other, as `a` of `a: T` is of `T`. A default is
+                    // no body: the call that takes it judges it.
+                    let default =
+                        self.modes.default || self.env.declaration.kind == DeclarationKind::Struct;
+                    if given.is_none() && !default && self.nothing_types(generic) {
+                        Type::Parameter {
+                            name: generic.name.clone(),
+                            at: *declared,
+                        }
+                    } else {
+                        Type::Unknown
+                    }
+                }
+            }
         } else {
             ty.clone()
         };
@@ -832,6 +876,8 @@ impl<'a> Typer<'a> {
                     DeclarationKind::Function(_)
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
+                        // SVC-3a: a service is what a function is.
+                        | DeclarationKind::Interface(_)
                 )
             })
             .then_some((module, first))

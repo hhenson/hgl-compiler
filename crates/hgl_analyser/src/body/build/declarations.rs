@@ -27,6 +27,8 @@ pub(super) fn role(node: &SyntaxNode) -> OwnerRole {
         K::EnumDecl => OwnerRole::Enum,
         K::NativeTypeDecl => OwnerRole::NativeType,
         K::ConstantDecl => OwnerRole::Constant,
+        K::InterfaceDecl => OwnerRole::Interface,
+        K::AdaptorDecl => OwnerRole::Adaptor,
         K::ErrorCodesDecl => OwnerRole::ErrorCodes,
         K::InstantiateDecl => OwnerRole::Instantiate,
         K::TestDecl => OwnerRole::Test,
@@ -135,7 +137,7 @@ pub(super) fn owner(lower: &mut Lower<'_>, root: &SyntaxNode) {
         lower.body.declaration.annotations.push(at);
     }
     match root.kind() {
-        K::FnDecl | K::NativeFnDecl | K::OperatorDecl => {
+        K::FnDecl | K::NativeFnDecl | K::OperatorDecl | K::InterfaceDecl | K::AdaptorDecl => {
             lower.callable(root, &mut kids);
         }
         K::StructDecl => {
@@ -265,6 +267,11 @@ impl Lower<'_> {
             K::NativeTypeDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(2),
             // `const name`: `const` is an identifier.
             K::ConstantDecl => words.iter().filter(|word| word.kind() == K::Ident).nth(1),
+            // `feed name`, `adaptor name`: the word before the name is
+            // an identifier too (LEX-10).
+            K::InterfaceDecl | K::AdaptorDecl => {
+                words.iter().filter(|word| word.kind() == K::Ident).nth(1)
+            }
             // `integration_test name`.
             K::TestDecl if !words.iter().any(|word| word.kind() == K::KwTest) => {
                 words.iter().filter(|word| word.kind() == K::Ident).nth(1)
@@ -324,6 +331,8 @@ impl Lower<'_> {
             Item::Operator(item) => (item.name(), item.export()),
             Item::NativeType(item) => (item.name(), item.export()),
             Item::Constant(item) => (item.name(), item.export()),
+            Item::Interface(item) => (item.name(), item.export()),
+            Item::Adaptor(item) => (item.name(), item.export()),
             Item::Test(test) => {
                 declaration.integration = test.is_integration();
                 declaration.timeout = test.timeout().map(site);
@@ -335,8 +344,11 @@ impl Lower<'_> {
         declaration.export = export.map(site);
     }
 
-    /// A function's, a native function's or an operator's signature,
-    /// requirements, properties and body, in written order.
+    /// A function's, a native function's, an operator's, an interface's
+    /// or an adaptor's signature, requirements, properties and body, in
+    /// written order. An interface has no body (SVC-2), and an adaptor
+    /// writes what it serves where a function writes its parameters
+    /// (SVC-10).
     fn callable(&mut self, root: &SyntaxNode, kids: &mut Kids) {
         use SyntaxKind as K;
         if let Some(generics) = kids.kind(K::GenericParams) {
@@ -354,6 +366,18 @@ impl Lower<'_> {
             self.body.declaration.result_at = Some(self.origin(&result));
             let result = self.lower(&result);
             self.root(Slot::Result, result);
+        }
+        if root.kind() == K::InterfaceDecl {
+            self.body.declaration.unread_shape = root.children().any(|part| match part.kind() {
+                K::ConfigParamList | K::ParamList => {
+                    part.children().any(|entry| entry.kind() == K::Error)
+                }
+                K::ReturnType => part.children().next().is_none(),
+                _ => false,
+            });
+        }
+        if let Some(serves) = kids.kind(K::ServesClause) {
+            self.serves(&serves);
         }
         if let Some(requires) = kids.kind(K::RequiresClause) {
             let requires = self.lower(&requires);
@@ -376,12 +400,32 @@ impl Lower<'_> {
             let contract = self.lower(&contract);
             self.root(Slot::Contract, contract);
         }
-        if root.kind() == K::FnDecl {
+        if matches!(root.kind(), K::FnDecl | K::AdaptorDecl) {
             let body = match kids.take(|kid| matches!(kid.kind(), K::ArrowBody | K::Block)) {
                 Some(body) => self.lower(&body),
                 None => self.missing(root, root.span().end),
             };
             self.root(Slot::Body, body);
+        }
+    }
+
+    /// `serves ticks, latest<T>` (SVC-10): each interface a root.
+    fn serves(&mut self, clause: &SyntaxNode) {
+        let at = self.origin(clause);
+        // LEX-10: `serves` is a name with a meaning only here.
+        if let Some(word) = tokens(clause).find(|token| token.kind() == SyntaxKind::Ident) {
+            self.retag(at, word.span(), TokenRole::Keyword);
+        }
+        let mut kids = Kids::of(clause);
+        let served = kids.all(|kid| kid.kind() == SyntaxKind::Served);
+        for (index, served) in served.iter().enumerate() {
+            let root = self.lower(served);
+            self.root(Slot::Served(index as u32), root);
+        }
+        let rest: Vec<SyntaxNode> = kids.rest().collect();
+        if !rest.is_empty() {
+            let gap = self.recovered(clause, None, &rest);
+            self.root(Slot::Recovered, gap);
         }
     }
 

@@ -680,6 +680,292 @@ test conflict { eval twice(key: "shared") }
     );
 }
 
+/// TIME-12, GEN-7: a fixed key in a generic body binds the payload type of
+/// each instance, whichever body the other use is in.
+#[test]
+fn a_fixed_store_key_has_one_type_across_generic_instances() {
+    let node = |name: &str, generics: &str, ty: &str, key: &str, value: &str| {
+        format!(
+            "fn {name}{generics}(value: {ty}) -> {ty} {{\n    inject global_state\n    \
+             when {{\n        put(global_state, {key}, {value})\n        return value\n    }}\n}}\n"
+        )
+    };
+    let keep = node("keep", "<T>", "T", "\"last\"", "value");
+    let named = node("named", "<T>", "T", "LAST", "value") + "const LAST: str = \"last\"\n";
+    let boxed = node("boxed", "<T>", "T", "\"last\"", "[value]");
+    let other = node("other", "<T>", "T", "\"other\"", "value");
+    let plain = node("plain", "", "str", "\"last\"", "value");
+    let seen = "fn seen<T>(value: T) -> T? {\n    inject global_state\n    \
+                when { return get<T>(global_state, \"last\") }\n}\n";
+    let through = "fn through<T>(value: T) -> T => keep(value)\n";
+    let save = "const fn save<T>(store: GlobalState, value: T) { put(store, \"last\", value) }\n";
+    let made = "const fn made<V>(store: GlobalState) -> V => get(store, \"last\")\n";
+    let two = |first: &str, second: &str, result: &str| {
+        format!("fn f(p: f64, n: str) -> {result} {{ {first}(p)\n return {second}(n) }}\n")
+    };
+    let hook = |calls: &str| {
+        format!(
+            "fn f(p: f64, n: str) {{\n    inject global_state\n    when {{\n{calls}    }}\n}}\n"
+        )
+    };
+    for (name, source, conflicts) in [
+        ("two puts", keep.clone() + &two("keep", "keep", "str"), 1),
+        (
+            "put and get",
+            keep.clone() + seen + &two("keep", "seen", "str?"),
+            1,
+        ),
+        (
+            "generic and ordinary",
+            keep.clone() + &plain + &two("keep", "plain", "str"),
+            1,
+        ),
+        (
+            "two generic",
+            keep.clone() + &named + &two("keep", "named", "str"),
+            1,
+        ),
+        (
+            "a constant key",
+            named.clone() + &two("named", "named", "str"),
+            1,
+        ),
+        (
+            "a part of the payload",
+            keep.clone() + &boxed + &two("keep", "boxed", "str"),
+            1,
+        ),
+        (
+            "passed on",
+            keep.clone() + through + &two("through", "keep", "str"),
+            1,
+        ),
+        (
+            "a value function",
+            save.to_string()
+                + &hook("        save(global_state, p)\n        save(global_state, n)\n"),
+            1,
+        ),
+        (
+            "a nullable type written",
+            save.to_string()
+                + made
+                + &hook(
+                    "        save(global_state, p)\n        let x = made<i64?>(global_state)\n",
+                ),
+            1,
+        ),
+        (
+            "one nullable type",
+            made.to_string() + &hook("        let x = made<i64?>(global_state)\n"),
+            0,
+        ),
+        (
+            "one type",
+            keep.clone() + "fn f(n: str) -> str { keep(n)\n return keep(n) }\n",
+            0,
+        ),
+        (
+            "two keys",
+            keep.clone() + &other + &two("other", "keep", "str"),
+            0,
+        ),
+    ] {
+        let checked = check(&[("m.hgl", &format!("module m\n{source}"))]);
+        let summary = checked.summary();
+        assert_eq!(summary.len(), conflicts, "{name}: {}", checked.report);
+        assert!(
+            summary
+                .iter()
+                .all(|line| line.ends_with("injectable/store.key_type TIME-12")),
+            "{name}: {}",
+            checked.report
+        );
+    }
+}
+
+/// TIME-12, GEN-13: a constant is a part of the payload's type, so each
+/// instance gives the type to compare, and the declaration none.
+#[test]
+fn a_store_key_compares_a_payload_that_names_a_constant() {
+    let read = "const fn read<const N: i64>(s: GlobalState) -> list<i64, N> => \
+                get<list<i64, N>>(s, \"xs\")\n";
+    let next = "const fn next<const N: i64>(s: GlobalState) -> list<i64, N + 1> => \
+                get<list<i64, N + 1>>(s, \"xs\")\n";
+    let save = "const fn save<const N: i64>(s: GlobalState, xs: list<i64, N>) { \
+                put(s, \"xs\", xs) }\n";
+    let relay = "const fn relay<const N: i64>(s: GlobalState) -> list<i64, N> => read<N>(s)\n";
+    let one = "get<list<i64, 1>>(s, \"xs\")";
+    let two = "get<list<i64, 2>>(s, \"xs\")";
+    // The use rejected is the later one written: `next`'s follows `read`'s,
+    // whichever is called first.
+    for (first, second, rejected) in [
+        ("read<1>(s)", "read<2>(s)", Some("8:13")),
+        ("read<1>(s)", "read<1>(s)", None),
+        ("read<1>(s)", one, None),
+        ("read<1>(s)", two, Some("8:13")),
+        ("next<1>(s)", two, None),
+        ("next<1>(s)", "read<2>(s)", None),
+        ("next<1>(s)", "read<1>(s)", Some("7:13")),
+        ("relay<1>(s)", "read<1>(s)", None),
+        ("read<1>(s)", "relay<2>(s)", Some("8:13")),
+        ("read<1>(s)", "save([1])", None),
+    ] {
+        let second = second.replace("save(", "save<1>(s, ");
+        let source = format!(
+            "module m\n{read}{next}{save}{relay}const fn f(s: GlobalState) {{\n    \
+             let a = {first}\n    let b = {second}\n}}\n"
+        );
+        let source = source.replace("let b = save", "save");
+        let checked = check(&[("m.hgl", &source)]);
+        let expected: Vec<String> = rejected
+            .iter()
+            .map(|at| format!("m.hgl:{at} injectable/store.key_type TIME-12"))
+            .collect();
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{first}, {second}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-20, TIME-12: a condition of an `expect` block uses a key as the body
+/// does, in each instance and where nothing is generic.
+#[test]
+fn a_store_key_has_one_type_in_expect_conditions() {
+    let held = |name: &str, generics: &str, ty: &str, read: &str| {
+        format!(
+            "const fn {name}{generics}(s: GlobalState, x: {ty}) -> {ty}\n    expect {{\n        \
+             let r{read}(s, \"k\")\n        true\n    }} raises \"numeric.out_of_range\"\n    \
+             => x\n"
+        )
+    };
+    let given = held("held", "<T>", "T", " = get<T>");
+    let placed = held("held", "<T>", "T", ": T = get");
+    let sized = held(
+        "held",
+        "<const N: i64>",
+        "list<i64, N>",
+        " = get<list<i64, N>>",
+    );
+    let plain = held("held", "", "i64", " = get<i64>") + &held("other", "", "str", " = get<str>");
+    for (name, source, calls, expected) in [
+        (
+            "two types",
+            &given,
+            ["held(s, 1)", "held(s, \"a\")"],
+            &["10:13"][..],
+        ),
+        ("one type", &given, ["held(s, 1)", "held(s, 2)"], &[]),
+        (
+            "a place",
+            &placed,
+            ["held(s, 1)", "held(s, \"a\")"],
+            &["10:13"],
+        ),
+        (
+            "a place of one type",
+            &placed,
+            ["held(s, 1)", "held(s, 2)"],
+            &[],
+        ),
+        (
+            "two sizes",
+            &sized,
+            ["held<1>(s, [1])", "held<2>(s, [1, 2])"],
+            &["10:13"],
+        ),
+        (
+            "one size",
+            &sized,
+            ["held<1>(s, [1])", "held<1>(s, [2])"],
+            &[],
+        ),
+        (
+            "the body too",
+            &given,
+            ["get<str>(s, \"k\")", "held(s, 1)"],
+            &["9:13"],
+        ),
+        (
+            "nothing generic",
+            &plain,
+            ["held(s, 1)", "other(s, \"a\")"],
+            &["10:17"],
+        ),
+    ] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "module m\n{source}const fn f(s: GlobalState) {{\n    let a = {}\n    \
+                 let b = {}\n}}\n",
+                calls[0], calls[1]
+            ),
+        )]);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|at| format!("m.hgl:{at} injectable/store.key_type TIME-12"))
+            .collect();
+        assert_eq!(checked.summary(), expected, "{name}: {}", checked.report);
+    }
+}
+
+/// GEN-7p, TIME-12: a conflict only an instance has rejects at the call,
+/// written outside every generic body, that led to the instance, and names
+/// the calls on the way. One the declaration has rejects there, once.
+#[test]
+fn an_instances_store_key_conflict_rejects_at_the_outside_call() {
+    let keep = "const fn keep<T>(s: GlobalState, x: T) -> T {\n    put(s, \"k\", x)\n    \
+                return x\n}\n";
+    let through = "const fn through<T>(s: GlobalState, x: T) -> T => keep(s, x)\n";
+    let both = "const fn both<T>(s: GlobalState, x: T) {\n    keep(s, x)\n    keep(s, [x])\n}\n";
+    let fixed = "const fn fixed<T>(s: GlobalState, x: T) {\n    put(s, \"k\", 1)\n    \
+                 put(s, \"k\", \"a\")\n}\n";
+    for (name, helper, calls, expected) in [
+        (
+            "forwarded twice",
+            through,
+            "    through(s, 1)\n    through(s, \"a\")\n",
+            &["m.hgl:9:5"][..],
+        ),
+        (
+            "each outside call",
+            through,
+            "    through(s, 1)\n    through(s, \"a\")\n    through(s, \"b\")\n",
+            &["m.hgl:9:5", "m.hgl:10:5"],
+        ),
+        ("one instance", both, "    both(s, 1)\n", &["m.hgl:11:5"]),
+        (
+            "the declaration",
+            fixed,
+            "    fixed(s, 1)\n    fixed(s, true)\n",
+            &["m.hgl:8:5"],
+        ),
+    ] {
+        let source = format!("module m\n{keep}{helper}const fn f(s: GlobalState) {{\n{calls}}}\n");
+        let checked = check(&[("m.hgl", &source)]);
+        let expected: Vec<String> = expected
+            .iter()
+            .map(|at| format!("{at} injectable/store.key_type TIME-12"))
+            .collect();
+        assert_eq!(checked.summary(), expected, "{name}: {}", checked.report);
+        if helper == through {
+            assert!(
+                checked
+                    .report
+                    .contains("this call makes the instance `keep<str>`")
+                    && checked
+                        .report
+                        .contains("this call makes the instance `through<str>`"),
+                "{name}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// A helper may compute its actual key in recursion. A key written
 /// directly in a store operation is still checked at that operation.
 #[test]

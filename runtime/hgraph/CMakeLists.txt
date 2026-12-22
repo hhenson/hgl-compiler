@@ -358,6 +358,7 @@ if(BUILD_TESTING)
         tests/host_tests.cpp
         tests/keyed_tests.cpp
         tests/list_endpoints_tests.cpp
+        tests/map_entries_tests.cpp
         tests/mapped_window_tests.cpp
         tests/ordered_reduce_tests.cpp
         tests/references_tests.cpp

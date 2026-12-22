@@ -70,6 +70,7 @@ mod mapping;
 mod names;
 mod nodes;
 mod nullables;
+pub(crate) mod provider;
 mod reasons;
 mod reduction;
 mod references;
@@ -303,6 +304,8 @@ impl Emitter<'_> {
             // library's (NATIVE-7), and a contract body describes it:
             // each call is checked where it is written.
             DeclarationKind::Operator
+            | DeclarationKind::Interface(_)
+            | DeclarationKind::Adaptor
             | DeclarationKind::NativeFunction(_)
             | DeclarationKind::NativeImplementation(_)
             | DeclarationKind::NativeCandidate(..)
@@ -339,12 +342,7 @@ impl Emitter<'_> {
 
     /// Records the diagnostic for the current piece and deduplicates reports.
     fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
-        let diagnostic = Diagnostic::error(
-            Category::Build,
-            Code::Local(codes::UNSUPPORTED),
-            at,
-            format!("the hgraph target does not write {what} yet"),
-        );
+        let diagnostic = unsupported(at, what);
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }
@@ -415,6 +413,16 @@ impl Emitter<'_> {
         }
         std::mem::take(&mut self.piece)
     }
+}
+
+/// The report that the target does not write `what` yet, at `at`.
+fn unsupported(at: Location, what: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::error(
+        Category::Build,
+        Code::Local(codes::UNSUPPORTED),
+        at,
+        format!("the hgraph target does not write {what} yet"),
+    )
 }
 
 /// The line written after code that sets the HGL file and line of its
