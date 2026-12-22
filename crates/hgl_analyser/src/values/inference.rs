@@ -4185,8 +4185,8 @@ pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagn
         at,
         format!(
             "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
-             this call: an operation in it is out of its type's range, divides by zero or names no \
-             member of its enum"
+             this call: an operation in it is out of its type's range, divides by zero, names no \
+             member of its enum, or reads what a list or a dictionary does not hold"
         ),
         "GEN-8",
     )
