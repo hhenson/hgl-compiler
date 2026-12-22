@@ -1624,10 +1624,11 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
 /// literal fits an `f64`, and a value of type `i64` does not.
 #[test]
 fn a_field_beside_an_open_pack_fits_its_known_places() {
-    let structure =
-        "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<i64?, ...As, ...Ps>> }";
+    let structure = "struct Box<V> { val: V }\nstruct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<i64?, ...As, ...Ps>> }";
     for (left, first, second, codes) in [
-        ("1.5", "1.5", "chosen", &[MISMATCH][..]),
+        ("(true,)", "(true,)", "(\"x\",)", &[MISMATCH][..]),
+        ("(true,)", "(true,)", "(false,)", &[]),
+        ("1.5", "1.5", "chosen", &[MISMATCH]),
         ("1.5", "chosen", "1.5", &[MISMATCH]),
         ("1.5", "1.5", "1", &[]),
         ("1.5", "1.5", "-1", &[]),
@@ -1635,6 +1636,8 @@ fn a_field_beside_an_open_pack_fits_its_known_places() {
         ("[1]", "[]", "[2]", &[]),
         ("(1.5,)", "(1.5,)", "(chosen,)", &[MISMATCH]),
         ("(1.5,)", "(1,)", "(1.5,)", &[]),
+        ("Box(val: 1)", "Box(val: 1)", "Box(val: \"x\")", &[MISMATCH]),
+        ("Box(val: 1)", "Box(val: 1)", "Box(val: 2)", &[]),
     ] {
         let list = format!("[(null, {first}, chosen), (null, {second}, chosen)]");
         for list in [list.clone(), format!("{{ let q = 1\n {list} }}")] {
