@@ -194,6 +194,74 @@ fn a_default_makes_its_calls_only_where_it_is_left_out() {
     );
 }
 
+/// FN-18, UNIT-8: a configuration parameter's default is followed as any
+/// other is, the one a candidate inherits from its operator too (GEN-6).
+#[test]
+fn a_configuration_default_makes_its_calls_only_where_it_is_left_out() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "struct Tag<const K: i64> { x: i64 = 0 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn take<const K: i64>{s: Side = pick<K>()}() -> Side => s\n",
+        "operator show<const K: i64>{s: Side = pick<K>()}(x: Tag<K>) -> Side\n",
+        "impl const fn show<const K: i64>{s: Side}(x: Tag<K>) -> Side => s\n",
+        "const fn gives<const K: i64>() -> Side => take<K>{s: .buy}()\n",
+        "const fn leaves<const K: i64>() -> Side => take<K>()\n",
+        "const fn given() -> Side => take<7>{s: .buy}()\n",
+        "const fn through() -> Side => gives<7>()\n",
+        "const fn shown() -> Side => show{s: .buy}(Tag<7>())\n",
+        "const fn good() -> Side => if take<1>() == show(Tag<2>()) { leaves<1>() } else { .sell }\n",
+        "const fn omitted() -> Side => take<7>()\n",
+        "const fn within() -> Side => leaves<7>()\n",
+        "const fn inherited() -> Side => show(Tag<7>())\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:31 name/member.unknown TYPE-7",
+            "m.hgl:15:30 name/member.unknown TYPE-7",
+            "m.hgl:16:33 name/member.unknown TYPE-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10, UNIT-8, GEN-7l: a default whose parameter's type spreads a pack
+/// is judged with the types the call gives the pack, an empty one too.
+#[test]
+fn a_default_of_a_type_that_spreads_a_pack_is_judged_where_it_is_left_out() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn packed<const K: i64, ...Ts>(t: tuple<...Ts>, s: tuple<Side, ...Ts> = (pick<K>(), 1, 2)) -> i64 => 0\n",
+        "const fn tuned<const K: i64, ...Ts>{s: tuple<Side, ...Ts> = (pick<K>(), 1, 2)}(t: tuple<...Ts>) -> i64 => 0\n",
+        "const fn alone<const K: i64, ...Ts>(t: tuple<...Ts>, s: tuple<Side, ...Ts> = (pick<K>(),)) -> i64 => 0\n",
+        "const fn outer<const K: i64, ...Us>(t: tuple<...Us>) -> i64 => packed<K>(t)\n",
+        "const fn good() -> i64 => packed<1>((1, 2)) + tuned<1>((1, 2)) + alone<1>(()) + outer<1>((1, 2))\n",
+        "const fn given() -> i64 => packed<7>((1, 2), (.buy, 1, 2)) + tuned<7>{s: (.buy, 1, 2)}((1, 2))\n",
+        "const fn omitted() -> i64 => packed<7>((1, 2))\n",
+        "const fn configured() -> i64 => tuned<7>((1, 2))\n",
+        "const fn empty() -> i64 => alone<7>(())\n",
+        "const fn through() -> i64 => outer<7>((1, 2))\n",
+        "const fn element() -> i64 => packed<1>((1, \"a\"))\n",
+        "const fn arity() -> i64 => packed<1>((1, 2, 3))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:30 name/member.unknown TYPE-7",
+            "m.hgl:11:33 name/member.unknown TYPE-7",
+            "m.hgl:12:28 name/member.unknown TYPE-7",
+            "m.hgl:13:30 name/member.unknown TYPE-7",
+            "m.hgl:14:30 type/type.mismatch EXPR-5",
+            "m.hgl:15:28 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// UNIT-8, TYPE-10: an empty collection is held to the applied type too.
 #[test]
 fn an_empty_field_default_is_held_to_the_applied_type() {
