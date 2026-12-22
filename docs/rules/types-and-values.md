@@ -185,7 +185,10 @@ hgraph: partial
   Equality of sets, dictionaries and their deltas requires hashable keys.
 - Boxed struct text checks the values it renders across recursive fields
   (TYPE-3, TYPE-6). A generic argument used only in the name needs its
-  type name alone. A missing name selects the existing fallback text.
+  type name alone. A struct or delta that names `result<T, E>` uses fallback
+  text if either argument lacks a name. Tuples, collections, nullables and
+  results check only the values they render, so a C++ void success prints
+  as `ok()` both alone and inside a tuple (ERR-2).
 - `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.
 - `value_form<type_value>` supplies `Type`'s name, hash and text (TYPE-18) so
   boxed `Type` values work with `any::text()`.
@@ -348,6 +351,8 @@ hgraph: partial
   and the child exposes its own validity, held samples, delta and removed value (#1325).
   Windows start afresh after the enclosing output is invalidated or a
   list position is removed, including in a map child (END-4, END-9, #2140).
+  A keyed child that clears its own window restarts both count and
+  duration history at the next arrival (END-4, END-9, #2161).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).

@@ -4,7 +4,9 @@
 //! leaving plain inputs and ordinary readers unchanged, stopping backward
 //! demand at nullable widening (TYPE-14), and keeping a value route when the
 //! same input is also projected into a child (CTRL-2, TIME-10, FN-16; core's
-//! END-10; #2051).
+//! END-10; #2051), and that a `capture` keeps the designation of an input
+//! it gives to a reference input, beside a value route where it also
+//! projects one (ERR-7; #2105).
 
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
@@ -64,8 +66,18 @@ fn emit_modules(files: &[(&str, &str)]) -> String {
         .join("\n")
 }
 
-/// Returns the emitted namespace body starting at `marker` up to `}  // namespace w_`.
+/// Returns the emitted namespace body starting at `marker` up to `}  // namespace w_`,
+/// without a graph's second form, which takes designations apart (FN-16).
 fn namespace_body<'a>(cpp: &'a str, marker: &str) -> &'a str {
+    let whole = whole_namespace_body(cpp, marker);
+    whole.find(SPLIT_FORM).map_or(whole, |end| &whole[..end])
+}
+
+/// The comment above a graph's `*_refs_` form.
+const SPLIT_FORM: &str = ", with separate designations";
+
+/// [`namespace_body`] with a graph's `*_refs_` form.
+fn whole_namespace_body<'a>(cpp: &'a str, marker: &str) -> &'a str {
     let start = cpp
         .find(marker)
         .unwrap_or_else(|| panic!("missing namespace {marker} in:\n{cpp}"));
@@ -921,12 +933,10 @@ fn route_body(name: &str) -> &'static str {
     namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"))
 }
 
-/// Follow the copies feeding the field projection, independent of temp numbering.
-fn projected_source(body: &str) -> &str {
-    let (before, field) = body
-        .split_once("::hglrt::field_port<0>(")
-        .expect("left projection");
-    let mut source = field.split_once(')').unwrap().0;
+/// Follow the copies feeding a child projection, independent of temp numbering.
+fn projected_source<'a>(body: &'a str, projection: &str) -> &'a str {
+    let (before, arguments) = body.split_once(projection).expect("child projection");
+    let mut source = arguments.split([',', ')']).next().unwrap();
     for line in before.lines().rev() {
         if let Some((binding, value)) = line.trim().split_once(" = ")
             && binding.split_whitespace().last() == Some(source)
@@ -937,12 +947,26 @@ fn projected_source(body: &str) -> &str {
     source
 }
 
+/// The call whose value route `port` is: the call itself, or the `*_refs_`
+/// call whose pair's `.first` it takes (FN-16).
+fn value_route<'a>(body: &'a str, port: &'a str) -> &'a str {
+    let Some(routes) = port.strip_suffix(".first") else {
+        return port;
+    };
+    body.lines()
+        .find_map(|line| {
+            let (binding, value) = line.trim().split_once(" = ")?;
+            (binding.split_whitespace().last() == Some(routes)).then(|| value.trim_end_matches(';'))
+        })
+        .unwrap_or(port)
+}
+
 // CTRL-5, CTRL-14, EXPR-2: even a sibling argument can return from the graph.
 #[test]
 fn project_actual_call_result_after_nested_return() {
     let body = route_body("project_return");
     assert!(
-        projected_source(body).contains("::tap_or_return_hgl(wiring_"),
+        projected_source(body, "::hglrt::field_port<0>(").contains("::tap_or_return_hgl(wiring_"),
         "{body}"
     );
 }
@@ -952,7 +976,7 @@ fn project_actual_call_result_after_nested_return() {
 fn project_value_through_two_reference_consumers() {
     let body = route_body("project_nested");
     assert!(
-        projected_source(body) == "p_hgl"
+        projected_source(body, "::hglrt::field_port<0>(") == "p_hgl"
             && body
                 .matches("::tap_pair_hgl(wiring_, probe_hgl, ref_")
                 .count()
@@ -965,12 +989,14 @@ fn project_value_through_two_reference_consumers() {
     );
 }
 
-// CTRL-1, CTRL-13, EXPR-7: projection flows through the wiring-time arm tail.
+// CTRL-1, CTRL-13, EXPR-7: projection flows through the wiring-time arm
+// tail. The choice keeps its structural inputs and, as `y` also has a
+// reference reader, returns the selected designation beside them (#2105).
 #[test]
 fn wiring_choice_inherits_enclosing_projection() {
     let body = route_body("project_choice");
     assert!(
-        body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), p_hgl, q_hgl)"),
+        body.contains("choose_pair_hgl_refs_(wiring_, flag_hgl.value(), p_hgl, q_hgl, ref_"),
         "{body}"
     );
 }
@@ -993,16 +1019,43 @@ fn projection_reaches_choice_through_sink_calls() {
     for name in ["project_tapped_choice", "project_direct"] {
         let body = route_body(name);
         assert_eq!(body.matches("::tap_pair_hgl(wiring_").count(), 1, "{body}");
-        assert_eq!(
-            body.matches("::choose_pair_hgl(wiring_").count(),
-            1,
-            "{body}"
-        );
+        assert_eq!(body.matches("::choose_pair_hgl").count(), 1, "{body}");
+        // The structural inputs, with the designations where the branch has
+        // them (#2105).
         assert!(
-            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), p_hgl, q_hgl)"),
+            body.contains("choose_pair_hgl(wiring_, flag_hgl.value(), p_hgl, q_hgl)")
+                || body.contains(
+                    "choose_pair_hgl_refs_(wiring_, flag_hgl.value(), p_hgl, q_hgl, ref_"
+                ),
             "{body}"
         );
     }
+}
+
+// CTRL-2, CTRL-15, EXPR-17, TIME-10, FN-16: follow the held source of
+// element_port back to the choice; its arguments must be structural ports.
+#[test]
+fn fixed_list_iteration_projects_the_source() {
+    let failures: Vec<_> = ["project_for", "project_comprehension"]
+        .into_iter()
+        .map(|name| {
+            let body = route_body(name);
+            (
+                name,
+                value_route(body, projected_source(body, "::hglrt::element_port(")),
+            )
+        })
+        .filter(|(_, port)| {
+            // FN-16 (#2105): with both designations to hand, the choice is the
+            // `*_refs_` form, and the source is the value route of its pair.
+            !port.contains(
+                "choose_list_hgl(wiring_, flag_hgl.value(), probe_hgl, items_hgl, other_hgl)",
+            ) && !port.contains(
+                "choose_list_hgl_refs_(wiring_, flag_hgl.value(), probe_hgl, items_hgl, other_hgl, ref_",
+            )
+        })
+        .collect();
+    assert!(failures.is_empty(), "iteration sources: {failures:?}");
 }
 
 // FN-16, TIME-10, END-10: a projection on a sibling use of p does not
@@ -1039,12 +1092,15 @@ fn consecutive_writes_have_independent_routes() {
     let body = route_body("rebind_twice");
     let choices: Vec<_> = body
         .lines()
-        .filter(|line| line.contains("::choose_pair_hgl("))
+        .filter(|line| line.contains("::choose_pair_hgl"))
         .collect();
     assert_eq!(choices.len(), 2, "{body}");
     assert!(choices[0].contains("flag_hgl.value(), ref_"), "{body}");
+    // The second keeps its structural inputs and returns the designation
+    // the tap reads beside them (#2105).
     assert!(
-        choices[1].contains("flag_hgl.value(), p_hgl, raw_hgl"),
+        choices[1]
+            .contains("choose_pair_hgl_refs_(wiring_, flag_hgl.value(), p_hgl, raw_hgl, ref_"),
         "{body}"
     );
 }
@@ -1149,4 +1205,279 @@ fn collection_passes_keep_designations_for_possible_collisions() {
         }
     }
     assert_eq!(dual, ["set_passes", "dict_passes"]);
+}
+
+/// The emitted text of the SDK fixture of #2105, shared by its tests.
+fn capture_routes() -> &'static str {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CPP.get_or_init(|| {
+        emit_modules(&[(
+            "review.capture_routes.hgl",
+            include_str!("fixtures/review.capture_routes.hgl"),
+        )])
+    })
+}
+
+/// The `compose` line of the capture child in the graph `name`.
+fn captured_compose(name: &str) -> &'static str {
+    let body = namespace_body(capture_routes(), &format!("namespace n_::{name}_hgl\n"));
+    let start = body.find("// The `capture` of").expect("a capture child");
+    let child = &body[start..];
+    let end = child.find("\n    };").expect("the child's end");
+    &child[..end]
+}
+
+const PAIR: &str = "::hgraph::NativeTSB<::hgl::review_hgl::capture_routes_hgl::m_::Pair_hgl>";
+
+// ERR-7, TIME-10, FN-16 (#2105): an input the call gives to a `ref`
+// parameter crosses as `REF<S>`; the child views it as `S` for the call.
+#[test]
+fn capture_keeps_the_designation_of_a_reference_input() {
+    for name in [
+        "gate_error",
+        "named",
+        "nested",
+        "inside",
+        "probed",
+        "caught_data",
+    ] {
+        let child = captured_compose(name);
+        assert!(
+            child.contains("::hgraph::Port<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> input_")
+                && child.contains(".as<::hgraph::TS<::hgraph::Int>>()"),
+            "{name}: {child}"
+        );
+    }
+    // An ordinary input stays an ordinary port.
+    let child = captured_compose("gate_error");
+    assert!(
+        child.contains("::hgraph::REF<::hgraph::TS<::hgraph::Int>>> input_00_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_02_"),
+        "{child}"
+    );
+    let child = captured_compose("caught_data");
+    assert!(
+        child.contains("::hgraph::Port<::hgraph::TS<::hgraph::Bool>> input_"),
+        "{child}"
+    );
+}
+
+// EXPR-7, FN-16: an input also projected inside the call crosses on a
+// value port and a separate `REF` port, and reaches a graph's `*_refs_` form.
+#[test]
+fn capture_keeps_both_routes_of_a_projected_reference() {
+    for (name, callee) in [("caught", "unpack"), ("wrapped", "wrap")] {
+        let child = captured_compose(name);
+        assert!(
+            child.contains(&format!("::hgraph::Port<{PAIR}> input_"))
+                && child.contains(&format!("::hgraph::Port<::hgraph::REF<{PAIR}>> ref_"))
+                && child.contains(&format!("w_::{callee}_hgl_refs_(wiring_, input_"))
+                && child.contains(&format!(".as<{PAIR}>())")),
+            "{name}: {child}"
+        );
+    }
+    // The parent gives the same port to both.
+    let body = namespace_body(capture_routes(), "namespace n_::caught_hgl\n");
+    assert!(
+        body.contains("::hglrt::capture<captured_04_>(wiring_, probe_hgl, port_02_, port_02_)"),
+        "{body}"
+    );
+    // Separately named arguments need only the reference route.
+    let child = captured_compose("split");
+    assert!(
+        child.contains(&format!("::hgraph::Port<::hgraph::REF<{PAIR}>> input_"))
+            && !child.contains("ref_"),
+        "{child}"
+    );
+}
+
+// FN-16, EXPR-7: a graph that projects a parameter and gives it whole to a
+// `ref` reader has a second form taking the designation apart; its
+// ordinary form and its callers without a designation are unchanged.
+#[test]
+fn a_graph_with_both_uses_has_a_refs_form() {
+    let cpp = capture_routes();
+    let whole = whole_namespace_body(cpp, "namespace n_::unpack_hgl\n");
+    assert!(
+        whole.contains("struct impl_refs_")
+            && cpp.contains(&format!(
+                "unpack_hgl_refs_(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> probe_hgl, ::hgraph::Port<{PAIR}> p_hgl, ::hgraph::Port<{PAIR}> ref_01_)"
+            ))
+            && cpp.contains("unpack_hgl::impl_refs_::compose(wiring_, probe_hgl, p_hgl, ref_01_)"),
+        "{whole}"
+    );
+    // The second form gives `read` the designation and projects the value.
+    let refs = &whole[whole.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::read_hgl(wiring_, probe_hgl, ref_01_,"),
+        "{refs}"
+    );
+    let ordinary = namespace_body(cpp, "namespace n_::unpack_hgl\n");
+    assert!(
+        ordinary.contains("w_::read_hgl(wiring_, probe_hgl, p_hgl,") && !ordinary.contains("ref_"),
+        "{ordinary}"
+    );
+    // A graph with no such parameter has no second form.
+    let checked = whole_namespace_body(cpp, "namespace n_::gate_error_hgl\n");
+    assert!(!checked.contains(SPLIT_FORM), "{checked}");
+    // CTRL-2: a branch passes its separate designation to the second form.
+    let switched = whole_namespace_body(cpp, "namespace n_::switched_hgl\n");
+    assert!(
+        switched.contains("w_::unpack_hgl_refs_(wiring_, probe_hgl, x_hgl, ref_"),
+        "{switched}"
+    );
+    // The direct call keeps the ordinary form.
+    let direct = namespace_body(cpp, "namespace n_::direct_hgl\n");
+    assert!(
+        direct.contains("w_::unpack_hgl(wiring_, probe_hgl,") && !direct.contains("_refs_"),
+        "{direct}"
+    );
+}
+
+// EXPR-7, FN-16: a graph that reads a parameter both ways and returns it
+// unchanged gives its designation on to the next call, wiring once.
+#[test]
+fn an_unchanged_return_keeps_the_designation_of_a_split_parameter() {
+    let cpp = capture_routes();
+    let whole = whole_namespace_body(cpp, "namespace n_::after_hgl\n");
+    let refs = &whole[whole.find("struct impl_refs_").expect("a `*_refs_` form")..];
+    assert!(
+        refs.matches("w_::feed_hgl_refs_(wiring_, probe_hgl, p_hgl, ref_01_)")
+            .count()
+            == 1
+            && refs.contains("w_::unpack_hgl_refs_(wiring_, probe_hgl, port_")
+            && !refs.contains("w_::unpack_hgl(wiring_"),
+        "{refs}"
+    );
+}
+
+// CTRL-1, CTRL-13, FN-16: a graph returning a wiring-time choice of its
+// parameters has a `*_refs_` form returning the chosen value and
+// designation, which a caller with both routes takes apart.
+#[test]
+fn a_named_choice_returns_both_routes() {
+    let cpp = capture_routes();
+    let pair = format!("::std::pair<::hgraph::Port<{PAIR}>, ::hgraph::Port<{PAIR}>>");
+    let choose = whole_namespace_body(cpp, "namespace n_::choose_hgl\n");
+    let (ordinary, refs) = choose.split_at(choose.find("struct impl_refs_").unwrap());
+    assert!(
+        !ordinary.contains("::std::pair")
+            && refs.contains(&format!("static {pair} compose("))
+            && refs.contains("return {a_hgl, ref_01_};")
+            && refs.contains("return {b_hgl, ref_02_};")
+            && cpp.contains(&format!(
+                "{pair} choose_hgl_refs_(::hgraph::Wiring& wiring_"
+            )),
+        "{choose}"
+    );
+    let chosen = whole_namespace_body(cpp, "namespace n_::chosen_hgl\n");
+    let refs = &chosen[chosen.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("= ::hgl::review_hgl::capture_routes_hgl::m_::w_::choose_hgl_refs_(wiring_, yes_hgl, p_hgl, q_hgl, ref_01_, ref_02_);")
+            && refs.contains(".second;")
+            && refs.contains(".first;")
+            && refs.contains("w_::unpack_hgl_refs_(wiring_, probe_hgl, port_"),
+        "{refs}"
+    );
+    // The ordinary form keeps the one-port call.
+    let ordinary = namespace_body(cpp, "namespace n_::chosen_hgl\n");
+    assert!(
+        ordinary.contains("w_::choose_hgl(wiring_, yes_hgl, p_hgl, q_hgl)")
+            && !ordinary.contains("_refs_"),
+        "{ordinary}"
+    );
+}
+
+// FN-16, FN-20: a guarded graph returning a parameter unchanged forwards its
+// designation through its `*_refs_` form, which checks the guard once.
+#[test]
+fn a_guarded_unchanged_return_forwards_its_designation() {
+    let cpp = capture_routes();
+    let guarded = whole_namespace_body(cpp, "namespace n_::guarded_hgl\n");
+    let refs = &guarded[guarded.find("struct impl_refs_").unwrap()..];
+    let refs = &refs[..refs.find("}  // namespace n_::guarded_hgl").unwrap()];
+    assert!(
+        refs.contains("return {p_hgl, ref_01_};") && refs.matches("\"gate.closed\"").count() == 1,
+        "{refs}"
+    );
+    let after = whole_namespace_body(cpp, "namespace n_::after_guarded_hgl\n");
+    let refs = &after[after.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::guarded_hgl_refs_(wiring_, probe_hgl, p_hgl, true, ref_01_);")
+            && refs.contains(".second;"),
+        "{refs}"
+    );
+}
+
+// CTRL-1, CTRL-5, CTRL-13, FN-16: every return of a `*_refs_` form gives
+// both routes, including an early return, a return of another graph's
+// choice, and a choice a reference-only reader takes.
+#[test]
+fn every_return_of_a_refs_form_forwards_both_routes() {
+    let cpp = capture_routes();
+    let early = whole_namespace_body(cpp, "namespace n_::choose_early_hgl\n");
+    let refs = &early[early.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("return {a_hgl, ref_01_};") && refs.contains("return {b_hgl, ref_02_};"),
+        "{refs}"
+    );
+    let again = whole_namespace_body(cpp, "namespace n_::choose_again_hgl\n");
+    let refs = &again[again.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::choose_hgl_refs_(wiring_, yes_hgl, a_hgl, b_hgl, ref_01_, ref_02_);")
+            && refs.contains(".first, routes_"),
+        "{refs}"
+    );
+    let presence = whole_namespace_body(cpp, "namespace n_::chosen_presence_hgl\n");
+    let refs = &presence[presence.find("struct impl_refs_").unwrap()..];
+    assert!(
+        refs.contains("w_::choose_ticked_hgl_refs_(wiring_, yes_hgl, p_hgl, q_hgl, ref_01_")
+            && refs.contains("w_::pair_presence_hgl(wiring_, probe_hgl, ref_temp_"),
+        "{refs}"
+    );
+}
+
+// CTRL-2, CTRL-5, CTRL-14, EXPR-7: a selection over a connection controls
+// only its own returns and writes, and a returned local keeps both routes
+// even where a reference reader also uses it.
+#[test]
+fn only_a_selection_over_a_connection_makes_a_new_endpoint() {
+    let cpp = capture_routes();
+    let refs_of = |name: &str| {
+        let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+        body[body.find("struct impl_refs_").unwrap()..].to_owned()
+    };
+    let inner = refs_of("choose_inner");
+    assert!(
+        inner.contains("return {a_hgl, ref_") && inner.contains("return {b_hgl, ref_"),
+        "{inner}"
+    );
+    let written = refs_of("choose_written");
+    assert!(written.contains("return {x_hgl, ref_alias_"), "{written}");
+    let seen = refs_of("choose_seen");
+    assert!(
+        seen.contains("w_::choose_hgl_refs_(wiring_, yes_hgl, a_hgl, b_hgl, ref_")
+            && seen.contains("return {x_hgl, ref_alias_"),
+        "{seen}"
+    );
+}
+
+// CTRL-1, CTRL-5, EXPR-7: a bypassed wiring-time arm leaves the other
+// path's return forwarding, and a paired form takes both routes of a call
+// it returns, even where the callee reads its inputs only by reference.
+#[test]
+fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
+    let cpp = capture_routes();
+    let refs_of = |name: &str| {
+        let body = whole_namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+        body[body.find("struct impl_refs_").unwrap()..].to_owned()
+    };
+    let bypassed = refs_of("choose_bypassed");
+    assert!(bypassed.contains("return {a_hgl, ref_"), "{bypassed}");
+    let relayed = refs_of("choose_relayed");
+    assert!(
+        relayed.contains(
+            "w_::choose_presence_hgl_refs_(wiring_, probe_hgl, yes_hgl, a_hgl, b_hgl, ref_"
+        ) && relayed.contains(".first, routes_"),
+        "{relayed}"
+    );
 }

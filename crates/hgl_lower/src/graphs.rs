@@ -5,7 +5,7 @@
 //! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
 //! CTRL-14, CTRL-15).
 
-use crate::calls::{LeftOut, left_out, may_fail};
+use crate::calls::{LeftOut, applied_field_default, field_default, left_out, may_fail};
 use crate::instances::Instances;
 use hgl_analyser::hir::{
     Body, Callee, Case, Expr, ExprKind, LabelValue, Local, Node, Stmt, ValueCategory,
@@ -901,16 +901,23 @@ fn computed_in(
     None
 }
 
-/// True where `value` is a call that leaves out a parameter whose
-/// default may fail (`calls::may_fail`): the default is evaluated as the
-/// call is (UNIT-7), and so, in a precompiled child, while the graph around
-/// it is built.
+/// True where `value` is a call that leaves out a parameter, or a struct
+/// construction that leaves out a field, whose default may fail
+/// (`calls::may_fail`): the default is evaluated as the call or
+/// construction is (UNIT-7, TYPE-5), and so, in a precompiled child, while
+/// the graph around it is built (CTRL-2, FN-9, RUN-4).
 fn default_may_fail(program: &Program, value: &Expr) -> bool {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &value.kind
-    else {
-        return false;
+    let (callee, arguments) = match &value.kind {
+        ExprKind::Call {
+            callee, arguments, ..
+        } => (callee, arguments),
+        ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => return field_default_may_fail(program, value, (*module, *declaration), arguments),
+        _ => return false,
     };
     let Some((module, declaration)) = callee.declaration() else {
         return false;
@@ -932,5 +939,42 @@ fn default_may_fail(program: &Program, value: &Expr) -> bool {
                 left_out(program, callee, index, parameter),
                 Some(LeftOut::Default(default)) if may_fail(&default)
             )
+        })
+}
+
+/// TYPE-5, UNIT-7: true where the construction `value` of the struct
+/// `structure` leaves out a field whose default, at `value`'s applied
+/// type (a generic struct's arguments in place, an inherited field's
+/// default from the parent that gives it), may fail.
+fn field_default_may_fail(
+    program: &Program,
+    value: &Expr,
+    (module, declaration): (usize, usize),
+    arguments: &[hgl_analyser::hir::Argument],
+) -> bool {
+    let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
+        return false;
+    };
+    let Some(field_types) = program.field_types(&value.ty) else {
+        return false;
+    };
+    read.members
+        .iter()
+        .zip(&field_types)
+        .enumerate()
+        .filter(|(slot, _)| {
+            !arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(*slot))
+        })
+        .any(|(_, (member, field_type))| {
+            member.default.is_some_and(|field| {
+                // A default not specialised here is refused where it is
+                // written; its declared form says whether it may fail.
+                applied_field_default(program, field, &value.ty, field_type).map_or_else(
+                    || field_default(program, field).is_some_and(|d| may_fail(&d.value)),
+                    |default| may_fail(&default),
+                )
+            })
         })
 }

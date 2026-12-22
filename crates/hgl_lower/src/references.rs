@@ -151,6 +151,79 @@ pub fn preserved_inputs(
     plan
 }
 
+/// Reference and value routes of the inputs that cross a `capture` boundary
+/// (ERR-7, TIME-10, FN-16; core's END-10), indexed like
+/// [`wire::Capture::inputs`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CaptureReferences {
+    /// Inputs that may flow to a reference input inside the captured call.
+    pub preserved: BTreeSet<usize>,
+    /// Subset of [`Self::preserved`] that the call also projects or widens,
+    /// so the boundary keeps a value route beside the reference route.
+    pub projected: BTreeSet<usize>,
+}
+
+impl CaptureReferences {
+    /// True when `input` crosses the boundary on both a value and a
+    /// reference port.
+    pub fn needs_dual_route(&self, input: usize) -> bool {
+        self.preserved.contains(&input) && self.projected.contains(&input)
+    }
+}
+
+/// ERR-7: "the callable receives the arguments of its own call". Which of
+/// `capture`'s inputs its child call may give to a reference input (a `ref`
+/// parameter or a node's whole-parameter designation follower), through
+/// graphs, nested captures and selections, so the boundary keeps the
+/// incoming designation and does not stamp a fresh endpoint (TIME-10,
+/// FN-16). `body` is the graph whose statement holds the capture.
+pub fn capture_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    capture: &wire::Capture,
+) -> CaptureReferences {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::for_body(body);
+    let nodes: Vec<_> = capture
+        .inputs
+        .iter()
+        .map(|_| Some(demand.fresh_node()))
+        .collect();
+    let scope = demand.fresh_scope();
+    analysis.collect_steps(
+        &capture.child.steps,
+        scope,
+        &body.locals,
+        &nodes,
+        &mut demand,
+    );
+    let refs = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.ref_edges),
+        DemandNode::Reader,
+    );
+    let values = DemandGraph::solve_from(
+        &DemandGraph::incoming(&demand.value_edges),
+        DemandNode::Reader,
+    );
+    let mut routes = CaptureReferences::default();
+    for (index, (input, node)) in capture.inputs.iter().zip(nodes).enumerate() {
+        let node = node.expect("each input has a node");
+        // FN-1: a configuration is a value, with no designation to keep.
+        if matches!(input.source, wire::CaptureSource::Configuration(_))
+            || !can_wrap_ref(&input.ty)
+            || !refs.contains(&node)
+        {
+            continue;
+        }
+        routes.preserved.insert(index);
+        if values.contains(&node) {
+            routes.projected.insert(index);
+        }
+    }
+    routes
+}
+
 /// Routing decisions for arguments in one call (CTRL-2, TIME-10, FN-16).
 #[derive(Default)]
 pub struct CallReferences {
@@ -160,6 +233,9 @@ pub struct CallReferences {
     pub split_params: BTreeSet<usize>,
     /// A parameter whose two routes can be carried through the call.
     pub unchanged: Option<UnchangedReturn>,
+    /// Graph parameters the call may return with their designation, which
+    /// its `*_refs_` form returns beside the value (EXPR-7, FN-16).
+    pub forwarded: BTreeSet<usize>,
 }
 
 /// Use one callee summary for intrinsic uses, projections and demand from
@@ -178,9 +254,27 @@ pub fn call_references(
     // independently of whether the result aliases one fixed parameter.
     match demand {
         Demand::Reference => summary.ref_params.extend(summary.returned_ref_params),
-        Demand::Projected => summary
-            .projected_params
-            .extend(summary.returned_value_params),
+        Demand::Projected => {
+            // CTRL-2, EXPR-7, FN-16: a parameter the callee reads by reference
+            // and returns, but not with its designation, reaches the result
+            // only as a new endpoint, which the caller projects. It keeps the
+            // reference route its own reader needs.
+            let fresh: BTreeSet<usize> = summary
+                .returned_value_params
+                .iter()
+                .copied()
+                .filter(|param| {
+                    summary.ref_params.contains(param)
+                        && summary.returned_ref_params.contains(param)
+                        && !summary.forwarded_params.contains(param)
+                        && !summary.split_ref_params.contains(param)
+                        && !summary.projected_params.contains(param)
+                })
+                .collect();
+            summary
+                .projected_params
+                .extend(summary.returned_value_params.difference(&fresh).copied());
+        }
         Demand::Ordinary => {}
     }
     CallReferences {
@@ -189,8 +283,29 @@ pub fn call_references(
             projected: summary.projected_params,
             ..RouteDemands::default()
         },
+        forwarded: only_unchanged(
+            unchanged_target(program, instances, call),
+            &summary.split_ref_params,
+            summary.forwarded_params,
+        ),
         split_params: summary.split_ref_params,
         unchanged,
+    }
+}
+
+/// FN-16: `forwarded` without the one parameter a graph returns unchanged
+/// and does not split. A call passes that parameter's designation through
+/// the ordinary form ([`UnchangedReturn`]), so no `*_refs_` form is needed.
+fn only_unchanged(
+    unchanged: Option<usize>,
+    split: &BTreeSet<usize>,
+    forwarded: BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    match unchanged {
+        Some(param) if !split.contains(&param) && forwarded.iter().eq(std::iter::once(&param)) => {
+            BTreeSet::new()
+        }
+        _ => forwarded,
     }
 }
 
@@ -255,6 +370,125 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
     whole.intersection(&child).copied().collect()
 }
 
+/// Routes inside a declared graph, or an instance of one, for the
+/// `*_refs_` form that takes a separate designation beside each parameter
+/// in [`Self::split`] (ERR-7, FN-16, TIME-10, EXPR-7).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct GraphRoutes {
+    /// Parameters the graph gives both to a reference input and to a
+    /// projection, which a caller with both routes passes separately.
+    pub split: BTreeSet<usize>,
+    /// Parameters the graph may return with their designation, whose
+    /// designations the `*_refs_` form takes and returns beside the value.
+    pub forwarded: BTreeSet<usize>,
+    /// Uses of the graph's locals, as a selection branch has them.
+    pub uses: RouteDemands,
+}
+
+impl GraphRoutes {
+    /// The parameters whose designations the `*_refs_` form takes, in
+    /// parameter order; empty where the graph has no such form.
+    pub fn designated(&self) -> BTreeSet<usize> {
+        self.split.union(&self.forwarded).copied().collect()
+    }
+}
+
+/// The [`GraphRoutes`] of the graph of `signature` and `body`, which has
+/// expectations where `guarded` (FN-20). A caller's [`CallReferences`] of
+/// the same graph names the same split and forwarded parameters.
+pub fn graph_routes(
+    program: &Program,
+    instances: &Instances,
+    signature: &Signature,
+    body: &Body,
+    guarded: bool,
+) -> GraphRoutes {
+    let mut analysis = RefUseAnalysis::new(program, instances);
+    let mut demand = DemandGraph::for_body(body);
+    analysis.collect_hir_stmts(
+        &body.statements,
+        &body.locals,
+        signature.result.as_ref(),
+        true,
+        &mut demand,
+    );
+    // The same computation as a caller's summary of this graph.
+    let summary = analysis.compute_callable(signature, Some(Phase::Graph), Some(body));
+    // FN-20: a guarded graph returns no parameter unchanged to its caller.
+    let unchanged = if guarded {
+        None
+    } else {
+        UnchangedReturnAnalysis::new(program, instances).compute_body(signature, body)
+    };
+    let forwarded = only_unchanged(
+        unchanged,
+        &summary.split_ref_params,
+        summary.forwarded_params,
+    );
+    if !forwarded.is_empty() {
+        // EXPR-7, FN-16: the form returns the value and the designation, so
+        // a local it returns keeps both routes, whatever else reads it.
+        demand.seed_ref(DemandNode::Return);
+        demand.seed_proj(DemandNode::Return);
+    }
+    GraphRoutes {
+        forwarded,
+        split: summary.split_ref_params,
+        uses: demand.solve_uses(),
+    }
+}
+
+/// CTRL-5: `expr` has a `return`.
+fn expression_returns(expr: &Expr) -> bool {
+    let mut found = false;
+    expr.walk_nodes(&mut |node| {
+        found |= matches!(
+            node,
+            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
+        );
+    });
+    found
+}
+
+/// CTRL-2, CTRL-5: `expr` has a selection over a connection that may return,
+/// so a `return` of `expr` is among its branches.
+fn selection_returns(expr: &Expr) -> bool {
+    use hgl_analyser::hir::Node;
+    let mut found = false;
+    expr.walk_nodes(&mut |node| {
+        found |= match node {
+            Node::Statement(stmt @ Stmt::Switch { selector, .. }) => {
+                selector.is_connection() && crate::graphs::may_return(std::slice::from_ref(stmt))
+            }
+            Node::Expression(
+                value @ Expr {
+                    kind: ExprKind::If { condition, .. },
+                    ..
+                },
+            ) => condition.is_connection() && expression_returns(value),
+            _ => false,
+        };
+    });
+    found
+}
+
+/// EXPR-7, FN-16: a graph parameter both projected and given to a reference
+/// input needs a value port and a separate designation.
+fn graph_split(signature: &Signature, uses: &RouteDemands) -> BTreeSet<usize> {
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(index, param)| {
+            !param.constant
+                && can_wrap_ref(&param.ty)
+                && uses.references.contains(index)
+                && uses.projected.contains(index)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// True where `ty` admits a reference designation (FN-16 forbids `ref` on
 /// `signal` and rolling windows).
 fn can_wrap_ref(ty: &Type) -> bool {
@@ -295,6 +529,9 @@ enum DemandNode {
 struct Bindings {
     writes: HashMap<usize, DemandNode>,
     stopped: bool,
+    /// CTRL-5: on this path a selection over a connection may have
+    /// returned, so the rest of the body is among its branches.
+    selected: bool,
 }
 
 impl Bindings {
@@ -333,6 +570,10 @@ struct DemandGraph<'body> {
     value_edges: Vec<(DemandNode, DemandNode)>,
     /// Whether each scoped temporary holds a nullable type (for `Wired::View`).
     temp_nullable: HashMap<(usize, u32), bool>,
+    /// CTRL-2, FN-16: follow only the designations a return forwards. A
+    /// selection over a connection returns a new endpoint, and a call
+    /// returns what its `*_refs_` form forwards.
+    forwarding: bool,
 }
 
 impl<'body> DemandGraph<'body> {
@@ -423,6 +664,17 @@ impl<'body> DemandGraph<'body> {
         node
     }
 
+    /// CTRL-2, CTRL-5, CTRL-14: after a selection over a connection, what
+    /// follows is among its branches where it may return, and each variable
+    /// it assigns is bound to its output, a new endpoint.
+    fn selected(&mut self, returns: bool, assigned: impl IntoIterator<Item = usize>) {
+        self.bindings.selected |= returns;
+        for local in assigned {
+            let output = self.fresh_node();
+            self.bindings.writes.insert(local, output);
+        }
+    }
+
     /// CTRL-4, CTRL-14: a later read can see any continuing arm's last
     /// binding. An arm without a write contributes its incoming binding.
     fn merged(&mut self, paths: impl IntoIterator<Item = Bindings>) -> Bindings {
@@ -434,7 +686,12 @@ impl<'body> DemandGraph<'body> {
             .iter()
             .flat_map(|path| path.writes.keys().copied())
             .collect();
-        let mut result = Bindings::default();
+        // CTRL-1, CTRL-5: a continuing path that bypasses the selection
+        // still returns its own connections.
+        let mut result = Bindings {
+            selected: paths.iter().all(|path| path.selected),
+            ..Bindings::default()
+        };
         for local in locals {
             let sources: BTreeSet<_> = paths.iter().map(|path| path.read(local)).collect();
             let merged = if sources.len() == 1 {
@@ -597,6 +854,9 @@ struct CalleeRefSummary {
     /// Node parameter indices that need both the original `REF` input and a
     /// separate value port for non-whole designation followers (FN-16, TIME-10).
     split_ref_params: BTreeSet<usize>,
+    /// Graph parameter indices its `*_refs_` form returns with their
+    /// designation (see [`GraphRoutes::forwarded`]).
+    forwarded_params: BTreeSet<usize>,
 }
 
 impl CalleeRefSummary {
@@ -609,6 +869,7 @@ impl CalleeRefSummary {
             self.returned_ref_params.len(),
             self.returned_value_params.len(),
             self.split_ref_params.len(),
+            self.forwarded_params.len(),
         );
         self.ref_params.extend(other.ref_params.iter().copied());
         self.projected_params
@@ -619,6 +880,8 @@ impl CalleeRefSummary {
             .extend(other.returned_value_params.iter().copied());
         self.split_ref_params
             .extend(other.split_ref_params.iter().copied());
+        self.forwarded_params
+            .extend(other.forwarded_params.iter().copied());
         before
             != (
                 self.ref_params.len(),
@@ -626,6 +889,7 @@ impl CalleeRefSummary {
                 self.returned_ref_params.len(),
                 self.returned_value_params.len(),
                 self.split_ref_params.len(),
+                self.forwarded_params.len(),
             )
     }
 }
@@ -832,7 +1096,12 @@ impl<'a> RefUseAnalysis<'a> {
     fn anonymous_summary(&mut self, function: &AnonymousFunction) -> CalleeRefSummary {
         let key = CalleeKey::Anonymous(std::ptr::from_ref(function) as usize);
         let signature = anonymous_signature(function);
-        self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body))
+        let mut summary =
+            self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body));
+        // An anonymous graph has no `*_refs_` form to take both routes.
+        summary.split_ref_params.clear();
+        summary.forwarded_params.clear();
+        summary
     }
 
     /// Computes and memoizes `key`'s summary, solving recursive cycles to a
@@ -889,6 +1158,34 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
+    /// CTRL-1, CTRL-5, CTRL-13, FN-16: the parameters a graph may return
+    /// with their designation, through any of its returns, so that its
+    /// `*_refs_` form takes and returns both routes.
+    fn graph_forwarded(&mut self, signature: &Signature, body: &Body) -> BTreeSet<usize> {
+        if !signature.result.as_ref().is_some_and(can_wrap_ref) {
+            return BTreeSet::new();
+        }
+        let mut demand = DemandGraph::for_body(body);
+        demand.forwarding = true;
+        self.collect_hir_stmts(
+            &body.statements,
+            &body.locals,
+            signature.result.as_ref(),
+            true,
+            &mut demand,
+        );
+        let returned = demand.solve_return_ref();
+        signature
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(index, param)| {
+                !param.constant && can_wrap_ref(&param.ty) && returned.contains(index)
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     fn compute_callable(
         &mut self,
         signature: &Signature,
@@ -928,6 +1225,8 @@ impl<'a> RefUseAnalysis<'a> {
                         summary.projected_params.insert(index);
                     }
                 }
+                summary.split_ref_params = graph_split(signature, &uses);
+                summary.forwarded_params = self.graph_forwarded(signature, body);
             }
             return summary;
         }
@@ -1314,6 +1613,9 @@ impl<'a> RefUseAnalysis<'a> {
             if demand.bindings.stopped {
                 break;
             }
+            // CTRL-5: what follows a selection over a connection that may
+            // return is among its branches.
+            let track_return = track_return && !demand.bindings.selected;
             self.collect_hir_stmt(stmt, locals, result_type, track_return, demand);
         }
     }
@@ -1387,7 +1689,10 @@ impl<'a> RefUseAnalysis<'a> {
                         demand,
                     );
                 } else {
-                    let ret = track_return.then_some(DemandNode::Return);
+                    // CTRL-2, CTRL-5: a selection in the value that may
+                    // return makes this return one of its branches too.
+                    let selected = demand.forwarding && selection_returns(value);
+                    let ret = (track_return && !selected).then_some(DemandNode::Return);
                     self.collect_hir_expr(
                         value,
                         ret,
@@ -1444,6 +1749,9 @@ impl<'a> RefUseAnalysis<'a> {
                 ..
             } => {
                 self.collect_hir_expr(selector, None, None, locals, result_type, false, demand);
+                // CTRL-2: a selection over a connection returns a new endpoint.
+                let selects = demand.forwarding && selector.is_connection();
+                let track_return = track_return && !selects;
                 let entry = demand.bindings.clone();
                 let mut paths = Vec::new();
                 for case in cases {
@@ -1468,6 +1776,18 @@ impl<'a> RefUseAnalysis<'a> {
                 // CTRL-6: an unmatched selector fails, so it cannot
                 // contribute a binding to a later read.
                 demand.bindings = demand.merged(paths);
+                if selects {
+                    let arms: Vec<&[Stmt]> = cases
+                        .iter()
+                        .map(|case| case.body.as_slice())
+                        .chain(default.as_deref())
+                        .collect();
+                    demand.selected(
+                        arms.iter().any(|arm| crate::graphs::may_return(arm)),
+                        arms.iter()
+                            .flat_map(|arm| crate::graphs::assigned_outside(arm, None)),
+                    );
+                }
             }
             Stmt::AssignPlace { place, value, .. } => {
                 self.collect_hir_expr(place, None, None, locals, result_type, false, demand);
@@ -1648,6 +1968,13 @@ impl<'a> RefUseAnalysis<'a> {
             } => {
                 let (yes, no) =
                     self.condition(condition, locals, result_type, track_return, demand);
+                // CTRL-2: a selection over a connection returns a new endpoint.
+                let selects = demand.forwarding && condition.is_connection();
+                let (ref_target, track_return) = if selects {
+                    (None, false)
+                } else {
+                    (ref_target, track_return)
+                };
                 demand.bindings = yes;
                 self.collect_hir_expr(
                     then,
@@ -1672,6 +1999,13 @@ impl<'a> RefUseAnalysis<'a> {
                 }
                 let after_else = std::mem::take(&mut demand.bindings);
                 demand.bindings = demand.merged([after_then, after_else]);
+                if selects {
+                    let arms = std::iter::once(&**then).chain(otherwise.as_deref());
+                    demand.selected(
+                        arms.clone().any(expression_returns),
+                        arms.flat_map(|arm| crate::graphs::assigned_outside(&[], Some(arm))),
+                    );
+                }
             }
             ExprKind::Widen(inner) => {
                 // TYPE-14: stop backward reference demand at nullable widening.
@@ -1745,7 +2079,13 @@ impl<'a> RefUseAnalysis<'a> {
                                 .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
                         let need_ref = !widens && self.needs_reference(&summary, param);
                         let need_proj = widens || summary.projected_params.contains(&param);
-                        let need_ret_ref = !widens && summary.returned_ref_params.contains(&param);
+                        // FN-16: a call forwards what its `*_refs_` form returns.
+                        let returned = if demand.forwarding {
+                            &summary.forwarded_params
+                        } else {
+                            &summary.returned_ref_params
+                        };
+                        let need_ret_ref = !widens && returned.contains(&param);
                         let need_ret_val = summary.returned_value_params.contains(&param);
                         // Connect a single visit's node to every demand so
                         // `tap(tap(...))` stays linear.
@@ -2020,7 +2360,8 @@ pub struct UnchangedReturn {
 /// unchanged without nullable widening or expectations (CTRL-2, EXPR-2,
 /// EXPR-7, FN-16). Returns `None` if that parameter both needs `ref` and is
 /// projected inside the same callee, since one callee cannot receive both
-/// routes in a single parameter slot.
+/// routes in a single parameter slot. A caller with both routes then calls
+/// the callee's `*_refs_` form, which forwards the designation (FN-16).
 fn unchanged_return_param(
     program: &Program,
     instances: &Instances,
@@ -2030,8 +2371,23 @@ fn unchanged_return_param(
     if !call.publishes.is_empty() {
         return None;
     }
+    let target = unchanged_target(program, instances, call)?;
+    let needs_ref = summary.ref_params.contains(&target);
+    let projected = summary.projected_params.contains(&target);
+    if needs_ref && projected {
+        return None;
+    }
+    Some(UnchangedReturn {
+        param: target,
+        needs_ref,
+    })
+}
+
+/// The runtime parameter the callee of `call` returns unchanged, whatever
+/// the call publishes, where it has no expectations (FN-16, FN-20).
+fn unchanged_target(program: &Program, instances: &Instances, call: &Call) -> Option<usize> {
     let mut analysis = UnchangedReturnAnalysis::new(program, instances);
-    let target = match &call.callee {
+    match &call.callee {
         Callee::Anonymous(function) if !function.template.value => {
             let signature = anonymous_signature(function);
             analysis.body(
@@ -2048,16 +2404,7 @@ fn unchanged_return_param(
             (None, Some((module, declaration))) => analysis.declared(module, declaration),
             _ => None,
         },
-    }?;
-    let needs_ref = summary.ref_params.contains(&target);
-    let projected = summary.projected_params.contains(&target);
-    if needs_ref && projected {
-        return None;
     }
-    Some(UnchangedReturn {
-        param: target,
-        needs_ref,
-    })
 }
 
 /// Memoized unchanged-return analyser (CTRL-2, TIME-10, FN-16, EXPR-2): tracks

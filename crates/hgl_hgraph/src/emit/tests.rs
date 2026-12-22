@@ -101,9 +101,16 @@ impl Emitter<'_> {
         let library = library.trim_end_matches("::");
         // EXPR-13: the configuration, written before the call (RUN-6),
         // and then the call's inputs in evaluation order (EXPR-2). Where
-        // the plan is sequenced each is held first, in that order, before
-        // the run that reads them.
+        // the plan is sequenced the configuration is held before the run,
+        // which checks its bounds before the graph is built (CRUN-2:
+        // `run.end_and_length`, CRUN-3: `run.bounds`), and each input is
+        // held in the entry, in order, so that a failing argument fails the
+        // run's construction (RUN-4, CRUN-6) as the plan's unsequenced form
+        // does where an argument is written in the call (#2078).
         let mut steps = String::new();
+        // In the entry: the inputs held, then the replays wired to them.
+        let mut inputs = String::new();
+        let mut ports = String::new();
         let mut text = format!(
             "[&](::hgraph::Wiring& {WIRING}, [[maybe_unused]] ::hgraph::DateTime start_) {{\n"
         );
@@ -124,6 +131,9 @@ impl Emitter<'_> {
         }
         // Each input of the entry, by its place in the plan's `given`.
         let mut given: Vec<(usize, String)> = Vec::new();
+        // What an input needs run before it is run in the entry before it,
+        // not ahead of the statement: the preludes from here on.
+        let outer = scope.before.len();
         let mut context = Context::new(
             Kind::Entry,
             scope.body.locals.len(),
@@ -158,11 +168,13 @@ impl Emitter<'_> {
                     });
                     if plan.sequenced {
                         let name = names::temporary("trace", self.temporary());
-                        steps.push_str(&format!("{indent}const auto {name} = {trace};\n"));
+                        inputs.push_str(&preludes(scope, outer, &indent));
+                        inputs.push_str(&format!("{indent}const auto {name} = {trace};\n"));
                         trace = name;
                     }
                     let port = names::temporary("input", self.temporary());
-                    text.push_str(&format!(
+                    ports.push_str(&preludes(scope, outer, &indent));
+                    ports.push_str(&format!(
                         "{indent}const ::hgraph::Port<{schema}> {port} = {replay}({WIRING}, {library}::replay_items({trace}, start_));\n"
                     ));
                     given.push((index, port));
@@ -192,18 +204,22 @@ impl Emitter<'_> {
                     let Some(ty) = self.written_type(ty, held_at(value, plan.at)) else {
                         return "0".to_string();
                     };
-                    steps.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
+                    inputs.push_str(&preludes(scope, outer, &indent));
+                    inputs.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
                     given.push((index, name));
                 }
                 _ => return self.missing(plan.at, "an input of this eval"),
             }
         }
+        text.push_str(&inputs);
+        text.push_str(&ports);
         // The call: a temporal target wired over the inputs, or, TST-5, "A
         // selected value helper uses ordinary lifting": a lifted node, given
         // the replays as its inputs, which is written ahead of the test.
         let held = HeldInputs {
             given: &given,
             defaults: &[],
+            references: &[],
             sink: plan.record.is_none(),
         };
         let mut target = String::new();
@@ -424,6 +440,23 @@ fn held_at(value: &Operand, otherwise: Location) -> Location {
         Operand::Default { value, .. } => value.value.at,
         _ => otherwise,
     }
+}
+
+/// The lines `scope` was given to run first since it held `outer` of
+/// them, taken from it, each at `indent`: what a run's input needs, run
+/// in the entry before the input (RUN-4).
+fn preludes(scope: &mut Scope, outer: usize, indent: &str) -> String {
+    let at = outer.min(scope.before.len());
+    scope
+        .before
+        .drain(at..)
+        .flat_map(|before| {
+            before
+                .lines()
+                .map(|line| format!("{indent}{line}\n"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The tests' family: evals, traces, and their comparison.

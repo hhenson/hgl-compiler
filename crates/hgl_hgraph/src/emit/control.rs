@@ -1235,6 +1235,15 @@ impl Emitter<'_> {
         }
         Some(match selection.gives.as_slice() {
             [] | [Output::Value { .. }] => call,
+            [Output::Returned(_)]
+                if self
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.routes_return) =>
+            {
+                // FN-16: a selection gives one route; return it as both.
+                format!("return {}", super::graphs::same_routes(&call))
+            }
             [Output::Returned(_)] => format!("return {call}"),
             [Output::Var(var)] => {
                 let name = scope.local(*var);

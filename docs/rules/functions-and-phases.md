@@ -172,6 +172,7 @@ lowering: partial
 
 - Says whether building a graph uses the live store or can fail before its nodes start, through the graphs it calls (`hgl_lower::graphs`).
 - Building can fail at a wiring-time call, index or constant, null read (ERR-12), raised result (ERR-15), enum made from a number or name (TYPE-7), literal naming a zone (LEX-12), or non-empty set or dictionary whose keys may hold an `any` (TYPE-1, `key.unstable`); `fallible_ordinary_work_in_an_arm_defers_it` (#2070).
+- So can a call or struct construction that leaves out a parameter or field whose default may fail, including an inherited field and a generic struct's (UNIT-7, TYPE-5); `fallible_omitted_field_default_in_an_arm_defers_it`, `omitted_fallible_field_defaults_run_on_selection` (#2125).
 - An `inject` met while wiring a graph's statements is reported defensively (`WIRE_INJECT`): the hgraph target writes a graph's `global_state` before it wires the body.
 - Left: the forms the `hgraph` entry lists.
 
@@ -306,6 +307,7 @@ lowering: partial
 - Says which inputs a `ref` result, or an `out =` of one, designates and how: a whole input or a child of it (`hgl_lower::nodes`).
 - Finds split dictionary arguments that reach a `ref` reader directly, through a forwarding graph, through a structural child, or through another keyed split. This includes a node that returns the child by reference (`hgl_lower::references`, EXPR-7, MAP-2, #2061).
 - Computes which captured inputs of a runtime selection may flow to a `ref` parameter or whole-parameter designation follower, tracking reference-preserving returns separately from value-route demand (child projections, fixed-list iterations under CTRL-15, nullable widenings under TYPE-14, and non-whole node designation followers) and identifying calls returning an input unchanged (`hgl_lower::references`, #2051).
+- Computes the same for the inputs of a `capture`, the graph parameters that need both routes, and those a graph may return with their designation through any return, other than through a selection over a connection (`capture_references`, `graph_routes`, #2105).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -330,10 +332,17 @@ hgraph: partial
   rebinding, propagating them through aliases and calls returning an input unchanged, and passing both
   ports to a node's `*_refs_` helper when its `ref` result also follows a child of a
   `ref` parameter (#2051).
+- Preserves a reference designation across a `capture` boundary as `::hgraph::REF<S>`,
+  with a value port beside it where the call projects the input, and gives a graph that
+  projects a parameter and passes it to a reference input a `*_refs_` form taking the
+  designation separately. A graph that may return a parameter, unchanged behind a guard,
+  through a wiring-time choice, an early return, an alias or another graph, has a
+  `*_refs_` form returning the value and designation; a caller holding the designation
+  calls it whatever its own use of the result (CTRL-1, CTRL-5, ERR-7, FN-20, #2105).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
-  both a value route for projections and a reference route into the same callee.
+  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
+  parameter cannot carry both a value route and a reference route.
 
 ## FN-17
 

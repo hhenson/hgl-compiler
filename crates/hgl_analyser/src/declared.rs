@@ -34,7 +34,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
-pub(crate) use crate::type_facts::{mentions, names_one_of};
+pub(crate) use crate::type_facts::{mentions, names_one_of, names_parameter};
 
 /// A declaration, by the position of its module in `Program::modules`
 /// and its own in that module's `declarations`.
@@ -456,14 +456,6 @@ const DEPTH: usize = 64;
 /// How many applications of one struct have their children looked at
 /// when the descendants of an abstract struct are found.
 const APPLICATIONS: usize = 16;
-
-/// True when `ty` names a generic parameter, itself or inside it.
-pub(crate) fn names_parameter(ty: &Type) -> bool {
-    ty.any_part(
-        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-        &|_| false,
-    )
-}
 
 /// Resolve a bound query by checking it, or by reading its lowered identity.
 pub(crate) type QueryResolver<'a> = dyn Fn(Location, &[(Location, Argument)]) -> Option<Type> + 'a;

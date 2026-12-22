@@ -20,7 +20,7 @@ crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph wh
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
 crates/hgl_cli/tests/fixtures/demo.map_boundaries.hgl	7	compiler	Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
 crates/hgl_cli/tests/fixtures/demo.map_switches.hgl	28	compiler	Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061
-crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	23	compiler	Hgraph map slot publication, window collection rebinds, expiry and removal of list positions and whole rows #2035
+crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	28	compiler	Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation #2035 #2161
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
@@ -32,6 +32,7 @@ crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2
 crates/hgl_hgraph/tests/fixtures/audit.covered_switch_loop_return.hgl	2	compiler	Covering enum switch as a loop return continuation and early return #1502
 crates/hgl_hgraph/tests/fixtures/audit.loop_nonlocal.hgl	3	compiler	A held producer port, stable local source and ordered fitted arguments in fixed-position loop emission #1405
 crates/hgl_hgraph/tests/fixtures/audit.multiple_bindings.hgl	9	compiler	Independent selection outputs, eager child terminals and definite captures after wiring-time loops #1386
+crates/hgl_hgraph/tests/fixtures/audit.omitted_fallible_field_default.hgl	2	compiler	Selection-time omitted fallible struct field defaults #2125
 crates/hgl_hgraph/tests/fixtures/audit.raise_temporal_branch.hgl	2	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.temporal_loop_return.hgl	7	compiler	Early return, carried bindings and continuation lifetime in enumerable graph passes #1406
 crates/hgl_hgraph/tests/fixtures/audit.var_and_value.hgl	9	compiler	Consumed selection outputs, nested reference bundles and wiring-time expression bindings #1386
@@ -111,7 +112,8 @@ crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	11	compiler	Hgraph record
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/review.routes.hgl	11	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms and multiple outputs #2051
+crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	83	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
+crates/hgl_hgraph/tests/fixtures/review.routes.hgl	12	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms, multiple outputs and fixed-list iteration #2051 #2119
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
 crates/hgl_lower/src/tests/fixtures/runs/app/m.hgl	0	compiler	Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)
 crates/hgl_lower/src/tests/fixtures/runs/m.hgl	5	compiler	Lowering's golden of the plan of each eval's run (CEVAL-1, TST-5, TST-8, RUN-6, #1950)

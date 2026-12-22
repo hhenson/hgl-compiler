@@ -283,10 +283,14 @@ lowering: partial
 
 - A child of a connection is followed by its readers as its designation changes (`hgl_lower::wire::children`).
 - `hgl_lower::references` tracks captured selection inputs that may flow to a reference input or whole-parameter designation follower while tracking reference-preserving returns separately, stopping backward demand at nullable widening including widened bindings and returns (TYPE-14), and keeping a value route for child projections, fixed-list iterations (CTRL-15), nullable widenings, and non-whole node designation followers (#2051).
+- `hgl_lower::references::capture_references` finds the `capture` inputs that may flow to a reference input, and those also projected; `graph_routes` finds a graph's parameters needing both routes, and those it may return with their designation (#2105).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
+- A dictionary selector publishes the same empty designation for an invalid
+  key and a missing entry. It drops the dictionary and pending child watches
+  on key loss and samples the selected entry on recovery (IDX-6, #2170).
 - Uses hgraph reference ports to follow endpoint rebinding without re-evaluating the
   designating node. Supports sampled, whole-input, fixed-list and growing-list child,
   dictionary entry, struct field and tuple position designations, of an ordinary input or
@@ -301,6 +305,13 @@ hgraph: partial
   `var` bindings mutable, updating reference routes on rebinding, propagating them
   through aliases and calls returning an input unchanged, and passing both ports to a node's `*_refs_`
   helper when its `ref` result also follows a child of a `ref` parameter (#2051).
+- A `capture` child takes such an input as `::hgraph::REF<S>`, keeping its
+  designation, and also as `S` where the call projects it. A graph that projects
+  a parameter and gives it to a reference input has a `*_refs_` form that takes
+  its designation separately. A graph that may return a parameter, through any
+  return other than a selection over a connection, has a `*_refs_` form
+  returning the value and designation as a pair, which a caller holding the
+  designation calls (#2105).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
   node's start cycle unless a genuine initial designation, active input tick
   (including a sampled input on branch entry), or due timer woke the node; runs before
@@ -312,8 +323,8 @@ hgraph: partial
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
   Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. A single forwarding graph parameter cannot carry
-  both a value route for projections and a reference route into the same callee.
+  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
+  parameter cannot carry both a value route and a reference route.
 
 ## TIME-11
 

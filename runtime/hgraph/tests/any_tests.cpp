@@ -9,6 +9,7 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -592,6 +593,59 @@ TEST_CASE("TYPE-3, TYPE-8: boxed struct text requires names through rendered fie
     CHECK(cycle.text() == "A(b: B(a: null, n: 0))");
     const any nullable = Wrap<hglrt::recursive<StableCyclicA>>{std::nullopt};
     CHECK(nullable.text() == "Wrap<A?>(inner: null)");
+}
+
+TEST_CASE("TYPE-8, ERR-2: boxed result text needs no name for a void success") {
+    using void_result = std::expected<void, hglrt::error>;
+    static_assert(hglrt::detail::can_text<void_result>::value);
+    static_assert(!hglrt::detail::can_text<std::expected<void, BoxedField>>::value);
+    const any success = void_result{};
+    const any failure = void_result{std::unexpect, hglrt::make_error("broken")};
+    CHECK(success.text() == "ok()");
+    CHECK(failure.text() == R"(err(error(message: "broken")))");
+}
+
+TEST_CASE("TYPE-8, ERR-2: boxed tuples and collections render results without naming them") {
+    using result = std::expected<void, hglrt::error>;
+    using pair = std::tuple<i64, result>;
+    static_assert(!hglrt::detail::has_hgl_name<pair>::value);
+    static_assert(!hglrt::detail::can_text<std::tuple<i64, BoxedField>>::value);
+    const any tuple = pair{1, result{}};
+    CHECK(tuple.text() == "(1, ok())");
+
+    // TYPE-10, TYPE-14: the same child check applies through a nullable.
+    const any list = hglrt::list<std::optional<result>>{result{}, std::nullopt};
+    CHECK(list.text() == "[ok(), null]");
+    static_assert(hglrt::detail::can_text<std::array<result, 1>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::recursive<result>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::set<result>>::value);
+    static_assert(hglrt::detail::can_text<hglrt::dict<i64, result>>::value);
+}
+
+TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argument names") {
+    using void_result = std::expected<void, hglrt::error>;
+    static_assert(!hglrt::detail::has_hgl_name<void_result>::value);
+    static_assert(hglrt::detail::can_hash<void_result>::value);
+    const any wrapped = Wrap<void_result>{void_result{}};
+    CHECK(wrapped.text().starts_with("a value of "));
+    CHECK(wrapped == any{Wrap<void_result>{void_result{}}});
+
+    // TYPE-16: the nullable delta's name includes its payload type.
+    const any change = hglrt::nullable_delta<void_result>{void_result{}};
+    CHECK(change.text().starts_with("a value of "));
+    CHECK_FALSE(change.holds_f64()); // TYPE-1
+
+    // Label uses the result only in its name, so no field needs error text.
+    using unnamed_error = std::expected<i64, BoxedField>;
+    static_assert(!hglrt::detail::has_hgl_name<unnamed_error>::value);
+    const any label = Label<unnamed_error>{7};
+    CHECK(label.text().starts_with("a value of "));
+
+    using int_result = std::expected<i64, hglrt::error>;
+    static_assert(hglrt::detail::has_hgl_name<int_result>::value);
+    CHECK(hglrt::type_name<int_result>() == "result<i64, error>");
+    const any named = Wrap<int_result>{int_result{7}};
+    CHECK(named.text() == "Wrap<result<i64, error>>(inner: ok(7))");
 }
 
 TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {

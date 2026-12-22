@@ -28,6 +28,8 @@ mod common;
 mod debug_tests;
 #[path = "hgraph/dict_runtime_keys.rs"]
 mod dict_runtime_keys;
+#[path = "hgraph/dictionary_selection.rs"]
+mod dictionary_selection;
 #[path = "hgraph/direct_calls.rs"]
 mod direct_calls;
 #[path = "hgraph/documents.rs"]
@@ -80,6 +82,8 @@ mod recursive_nullable;
 mod ref_start;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
+#[path = "hgraph/run_entry_order.rs"]
+mod run_entry_order;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]

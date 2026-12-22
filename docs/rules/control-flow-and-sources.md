@@ -55,13 +55,16 @@ hgraph: partial
   when its `ref` result also follows a child of a `ref` parameter.
   Nested calls returning an input unchanged run once each, including their sinks,
   and carry both ports through to the caller (EXPR-2, EXPR-7, FN-16).
+- Fixed-list loops and list comprehensions project children from the structural
+  route, including through calls that also use a switch capture's designation
+  (CTRL-15, EXPR-17, TIME-10, FN-16, #2119).
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
 - A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, #1501, #2070, FN-9, ERR-5). Pass-through,
+  unselected child does not evaluate that work (#896, #1501, #2070, #2125, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
   requires of deferred children.
 - At branch entry a valid window counts as modified and has no delta,
