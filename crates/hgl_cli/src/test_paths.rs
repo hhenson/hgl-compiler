@@ -9,11 +9,12 @@ use std::process::ExitCode;
 
 use hgl_driver::EXIT_FAILED;
 use hgl_driver::source::discover_sources;
+use hgl_driver::tree::SourcePath;
 
 /// The program's complete source list and the names selected from it.
 pub(super) struct SelectedSources {
     /// Each source path, once, in the same order discovery found it.
-    pub(super) paths: Vec<PathBuf>,
+    pub(super) paths: Vec<SourcePath>,
     /// The selected sources' display names as cases will carry them.
     pub(super) names: HashSet<String>,
 }
@@ -21,7 +22,7 @@ pub(super) struct SelectedSources {
 /// Resolves a union of files and directories. None means there was no
 /// path filter and ordinary source discovery will supply the program.
 pub(super) fn sources(
-    roots: &[PathBuf],
+    roots: &[SourcePath],
     selectors: &[PathBuf],
 ) -> Result<Option<SelectedSources>, ExitCode> {
     if selectors.is_empty() {
@@ -29,7 +30,7 @@ pub(super) fn sources(
     }
     let source_roots: Vec<_> = roots
         .iter()
-        .filter_map(|root| Place::new(root).ok())
+        .filter_map(|root| Place::new(&root.path).ok())
         .collect();
     let selected = selectors
         .iter()

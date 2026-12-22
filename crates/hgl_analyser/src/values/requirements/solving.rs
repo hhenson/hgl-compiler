@@ -1550,14 +1550,18 @@ impl<'a> Typer<'a> {
             .answered(ties_before, selected.len(), nullable_operand, key.as_ref());
         // GEN-5: "Select exactly one most-specific admitted candidate."
         let answered = match (selected.pop(), selected.is_empty()) {
-            (Some(chosen), true) if !chosen.ambiguous_reads => Answered::Selected {
-                module: chosen.module,
-                declaration: chosen.declaration,
-                generics: chosen.generics,
-                type_packs: chosen.type_packs,
-                tested: key.clone().map(Box::new),
-                comparison,
-            },
+            // GEN-16, GEN-2d: a candidate with a default that fails for the
+            // call is no instance the requirement could name.
+            (Some(chosen), true) if !chosen.ambiguous_reads && !chosen.default_fails() => {
+                Answered::Selected {
+                    module: chosen.module,
+                    declaration: chosen.declaration,
+                    generics: chosen.generics,
+                    type_packs: chosen.type_packs,
+                    tested: key.clone().map(Box::new),
+                    comparison,
+                }
+            }
             _ => Answered::Unmet,
         };
         // The answer stands for this call's other candidates that ask

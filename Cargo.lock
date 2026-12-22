@@ -459,6 +459,7 @@ dependencies = [
  "hgl_runner",
  "hgl_source",
  "serde",
+ "tempfile",
  "walkdir",
 ]
 

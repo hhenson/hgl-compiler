@@ -82,7 +82,7 @@ analyser: done
 - Each entry names a property of core's `RunConfig` (`argument.unknown`), once (`argument.duplicate`), and is value code of its field's type: `ConfigEntry`
 - `RunConfig` is a native type, which no call constructs (`call.not_callable`)
 - A configuration on an application's run statement is `run.configuration`
-- An application injects `run_config` and `global_state`. Its `put` values and entry arguments may read `run_config` after its `inject`.
+- An application injects `run_config` and `global_state`. Its `put` values and entry arguments may read `run_config` after its `inject`. The `inject` the driver writes for a supplied configuration binds no name there.
 - An integration test injects it before its other statements; an eval there names the injected local for the fields it leaves out (`ExprKind::Eval::inherited`)
 - `inject run_config` in a function or a test that is no integration test, or after an integration test's other statements, is `inject.position`; braces on any other capability are `inject.configuration`
 

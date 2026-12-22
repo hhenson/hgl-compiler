@@ -1091,6 +1091,57 @@ test alike {
     );
 }
 
+/// FMT-4, EXPR-2: an element of a `list<bool>` place is held as its value.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn bool_elements_of_a_place_are_formatted_as_values() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("format-bool-element");
+    let file = write(
+        &root,
+        "flags.hgl",
+        r#"module demo.flags
+struct Flags { on: list<bool> }
+const fn shown() -> str {
+    var xs = [true, false]
+    return format("{} {}", xs[0], { xs[0] = false
+        1 })
+}
+const fn field() -> str {
+    var f = Flags(on: [true, false])
+    return format("{} {}", f.on[0], { f.on[0] = false
+        1 })
+}
+const fn numbers() -> str {
+    var xs = [7, 8]
+    return format("{} {}", xs[0], { xs[0] = 9
+        1 })
+}
+test specifiers {
+    var xs = [true, false]
+    assert format("{:>6}|{:<6}|{:d}|{}", xs[0], xs[1], xs[0], xs[1]) == "  true|false |1|false"
+}
+test order {
+    assert shown() == "true 1"
+    assert field() == "true 1"
+    assert numbers() == "7 1"
+}
+test others {
+    let held = [true, false]
+    var fixed: list<bool, 2> = [true, false]
+    assert format("{:>6}", held[0]) == "  true"
+    assert format("{:>6}", fixed[0]) == "  true"
+}
+"#,
+    );
+    let report = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&report.stdout);
+    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
+    assert!(stdout.contains("3 passed, 0 failed"), "{stdout}");
+}
+
 /// GEN-10 and GEN-16 (#1073): a requirement that comes back to itself
 /// through `field_types` holds, and a generic call's requirement is
 /// answered by the candidate a direct call selects: both give "row". A

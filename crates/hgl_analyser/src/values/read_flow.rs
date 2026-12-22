@@ -60,6 +60,9 @@ pub(super) struct Flow {
     pub(super) present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     pub(super) provisional_locals: HashMap<LocalId, Type>,
+    /// Inferred bindings of a generic value parameter of no one known
+    /// type, each with where that is declared (GEN-7d).
+    pub(super) untyped_locals: HashMap<LocalId, Location>,
     /// The locals a capability has been bound to, each with the
     /// capability it is: `let bound = clock` (TIME-8: "Binding one to a
     /// `let` ... [is a use]"). The local is then the capability under

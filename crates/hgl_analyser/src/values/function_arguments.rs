@@ -1029,6 +1029,11 @@ impl<'a> Typer<'a> {
             && matches.len() == 1
             && let Some(chosen) = matches.pop()
         {
+            // FN-17, GEN-2d: the callback is the instance a call of it makes.
+            if let Some(fails) = chosen.default_fault(at) {
+                self.results.diagnostics.emit(fails);
+                return None;
+            }
             let module = chosen.module;
             let declaration = chosen.declaration;
             let taken = chosen.signature();

@@ -841,8 +841,11 @@ impl Resolver<'_> {
                 self.roots(Within::default());
             }
             self.configures = false;
+            // RUN-6: "read in the statements that follow its `inject`". One
+            // the application does not write hides no declaration of its own.
             self.frames
                 .pop()
+                .filter(|_| !module.store.iter().any(|statement| statement.supplied))
                 .and_then(|mut frame| frame.bound.remove_entry(RUN_CONFIG))
         } else {
             None

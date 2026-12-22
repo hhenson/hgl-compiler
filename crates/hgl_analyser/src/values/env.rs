@@ -41,6 +41,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) guarded_pack_faults: Option<&'a GuardedPackFaults>,
     /// Call results unavailable when reading a body for independent calls.
     pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
+    /// The nullable types the declared body settled for its calls' result
+    /// parameters, each with that parameter of the callee, by call (GEN-8).
+    pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// Concrete value and type pack entries.

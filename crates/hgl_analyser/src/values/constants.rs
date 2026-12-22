@@ -23,7 +23,7 @@ use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     Body, Callee, DefaultExpr, Expr, ExprKind, TypePackArgument, Value, walk_statements_mut,
 };
-use crate::program::{Declaration, DeclarationKind, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, Parameter,
     Signature, StructType, Type,
@@ -161,6 +161,7 @@ impl<'a> Typer<'a> {
         self.flow.locals.clear();
         self.flow.declared.clear();
         self.flow.assigned.clear();
+        self.modes.default = true;
         let signature = self.env.signature;
         signature
             .parameters
@@ -424,6 +425,54 @@ impl<'a> Typer<'a> {
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
     }
 
+    /// GEN-13b, GEN-7a: the types a generic value parameter written
+    /// without one, the `N` of `f<N>`, can be of where the body is read:
+    /// that of the constant an instance gives it, or else those the
+    /// `requires` states. Empty where nothing says.
+    pub(super) fn untyped_parameter_types(&self, at: Location) -> Vec<Type> {
+        let mut given = self.env.instance().iter();
+        if let Some((_, given)) = given.find(|(declared, _)| *declared == at) {
+            return match given {
+                Argument::Constant(given) => {
+                    crate::constant::given_type(self.env.program, &given.value)
+                        .into_iter()
+                        .collect()
+                }
+                Argument::Type(_) | Argument::NoResult => Vec::new(),
+            };
+        }
+        let mut generics = self.env.signature.generics.iter();
+        generics
+            .find(|generic| generic.at == at)
+            .and_then(|generic| generic.stated_types.clone())
+            .unwrap_or_default()
+    }
+
+    /// GEN-13a, GEN-7a: whether nothing in the signature says what
+    /// `generic`, a parameter written without a type, is a value of. That
+    /// it is a value may still be known, from a default that reads it.
+    pub(super) fn nothing_types(&self, generic: &GenericParameter) -> bool {
+        if generic.kind != GenericKind::Value(Type::Unknown) {
+            return generic.kind == GenericKind::Plain;
+        }
+        // As written: a list's size `N + 1` is not worked out in the type.
+        let owner = self.env.declaration.typing_owner();
+        let body = self.env.tree().owner(owner);
+        let written = &body.declaration;
+        let types = (written.configuration.iter().chain(&written.parameters))
+            .filter_map(|parameter| parameter.annotation)
+            .chain(body.root(Slot::Result))
+            .chain(body.root(Slot::Requires));
+        !types
+            .flat_map(|used| walk::references(body, used))
+            .any(|used| {
+                matches!(
+                    self.env.program.binding_of(owner, used),
+                    Some(Binding::Local { at, .. }) if *at == generic.at
+                )
+            })
+    }
+
     /// The declared type of a generic value parameter of the declaration
     /// being read, by where it is declared.
     fn value_parameter(&self, at: Location) -> Option<Type> {
@@ -433,6 +482,14 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|generic| generic.at == at)
             .and_then(|generic| match &generic.kind {
+                // GEN-13b: one written without a type is of the type its
+                // argument, or the `requires`, gives it.
+                GenericKind::Value(Type::Unknown) if !generic.inferred_list_size => {
+                    match self.untyped_parameter_types(at).as_slice() {
+                        [ty] => Some(ty.clone()),
+                        _ => Some(Type::Unknown),
+                    }
+                }
                 GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             })
@@ -512,14 +569,7 @@ impl<'a> Typer<'a> {
     /// and is left to each instance, which reads the body again with the
     /// argument in place. True where it is left so.
     pub(super) fn defer_value_check(&self, value: &ConstantValue, node: Written<'_>) -> bool {
-        let given = self.env.instance();
-        let own: Vec<Location> = self
-            .env
-            .generic_locations()
-            .into_iter()
-            .filter(|at| !given.iter().any(|(declared, _)| declared == at))
-            .collect();
-        let deferred = value.names_one_of(&own);
+        let deferred = self.left_to_instances(value);
         if deferred {
             self.env.program.defer_to_instances(
                 self.env.declaration.typing_owner(),
@@ -529,6 +579,19 @@ impl<'a> Typer<'a> {
             );
         }
         deferred
+    }
+
+    /// True where `value` names a generic value parameter of the
+    /// declaration that no instance has given a value yet.
+    pub(super) fn left_to_instances(&self, value: &ConstantValue) -> bool {
+        let given = self.env.instance();
+        let own: Vec<Location> = self
+            .env
+            .generic_locations()
+            .into_iter()
+            .filter(|at| !given.iter().any(|(declared, _)| declared == at))
+            .collect();
+        value.names_one_of(&own)
     }
 
     /// Read a public operator default in its definition scope, with the
