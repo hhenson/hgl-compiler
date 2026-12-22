@@ -148,6 +148,48 @@ fn a_nullable_type_written_for_a_result_that_is_a_type_parameter_is_taken_whole(
     );
 }
 
+/// GEN-2, GEN-7, GEN-8: a `const` key has the body read again in each
+/// instance, which keeps what the declared body settled: the place `V` is
+/// what the result is, though it reads `i64?` there.
+#[test]
+fn an_instance_read_again_keeps_the_result_its_declaration_settled() {
+    let checked = module(concat!(
+        "struct Box<V> { v: V }\n",
+        "const fn id<V>(x: V) -> V => x\n",
+        "const fn made<V>(store: GlobalState, const key: str) -> V => get(store, key)\n",
+        "const fn relayed<V>(store: GlobalState, const key: str) -> V => made(store, key)\n",
+        "const fn bound<V>(store: GlobalState, const key: str) -> V {\n",
+        "    var x: V = get(store, key)\n",
+        "    x = made(store, key)\n",
+        "    return x\n",
+        "}\n",
+        "const fn listed<V>(store: GlobalState, const key: str) -> list<V> => [get(store, key), made(store, key)]\n",
+        "const fn boxed<V>(store: GlobalState, const key: str) -> Box<V> => Box<V>(v: made(store, key))\n",
+        "const fn given<V>(store: GlobalState, const key: str) -> V => id<V>(get(store, key))\n",
+        "const fn uses(store: GlobalState) -> i64? {\n",
+        "    let made_written = made<i64?>(store, \"k\")\n",
+        "    let relayed_written = relayed<i64?>(store, \"k\")\n",
+        "    let bound_written = bound<i64?>(store, \"k\")\n",
+        "    let listed_written = listed<i64?>(store, \"k\")\n",
+        "    let boxed_written = boxed<i64?>(store, \"k\")\n",
+        "    let given_written = given<i64?>(store, \"k\")\n",
+        "    return made_written\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        locals(&checked, "uses")[1..],
+        [
+            "made_written: i64?",
+            "relayed_written: i64?",
+            "bound_written: i64?",
+            "listed_written: list<i64?>",
+            "boxed_written: Box<i64?>",
+            "given_written: i64?",
+        ]
+    );
+}
+
 /// GEN-2, GEN-8 and CAP-6: a nullable place leaves the store's value
 /// type open when the call writes no type.
 #[test]

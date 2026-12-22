@@ -789,7 +789,8 @@ impl<'a> Typer<'a> {
         }
         // The generic arguments the call writes, for a requirement to
         // agree with (GEN-8).
-        let said = generics.is_some() || named_generics;
+        // An instance's settled result is one of them (GEN-7).
+        let said = generics.is_some() || named_generics || explicit.iter().any(Option::is_some);
         let written_generics = said.then(|| found.clone());
         // A candidate can supply the type of a contextual callback. Keep
         // the original request if a reflected pack or a public default

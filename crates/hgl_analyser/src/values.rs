@@ -819,8 +819,10 @@ fn in_instance<R>(
             ))
         })
         .collect();
+    let settled_results = settled_results(program, owner.bodies.get(declaration), map);
     let env = Env {
         inputs: InstanceInputs {
+            settled_results: Some(&settled_results),
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             absent_type_uses: Some(&projected.absent_type_uses),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
@@ -836,6 +838,70 @@ fn in_instance<R>(
             .with_test_candidates(inputs.test_candidates)
     };
     read(env, found, &reading)
+}
+
+/// GEN-7, GEN-8: what the `declared` body settled for the result parameter
+/// of each of its calls, where that is a type parameter for which the
+/// instance of `map` has a nullable type: by the call, the callee's
+/// parameter and that type. In the declaration the place `V` said what the
+/// result is. In the instance the same place is an `i64?`, which leaves a
+/// bare result parameter open (GEN-2), so the instance takes the answer the
+/// declaration has.
+fn settled_results(
+    program: &Program,
+    declared: Option<&Option<hir::Body>>,
+    map: &[(Location, &crate::Argument)],
+) -> HashMap<Location, (Location, Type)> {
+    let nullable: Vec<(Location, &Type)> = map
+        .iter()
+        .filter_map(|(generic, argument)| match argument {
+            crate::Argument::Type(ty @ Type::Nullable(_)) => Some((*generic, ty)),
+            _ => None,
+        })
+        .collect();
+    let mut settled = HashMap::new();
+    let Some(Some(body)) = declared.filter(|_| !nullable.is_empty()) else {
+        return settled;
+    };
+    walk_body_calls(body, &mut |call| {
+        let hir::ExprKind::Call {
+            callee:
+                hir::Callee::Function {
+                    module,
+                    declaration,
+                    ..
+                }
+                | hir::Callee::Candidate {
+                    operator: (module, declaration),
+                    ..
+                }
+                | hir::Callee::Required {
+                    operator: (module, declaration),
+                    ..
+                },
+            ..
+        } = &call.kind
+        else {
+            return;
+        };
+        let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
+            return;
+        };
+        let (Some(index), Some(result)) =
+            (operators::bare_result_parameter(callee), &callee.result)
+        else {
+            return;
+        };
+        let mut found = vec![None; callee.generics.len()];
+        inference::infer(result, &call.ty, &callee.generics, &mut found);
+        if let Some(crate::Argument::Type(Type::Parameter { at, .. })) = &found[index]
+            && let Some((_, ty)) = nullable.iter().find(|(generic, _)| generic == at)
+        {
+            let parameter = callee.generics[index].at;
+            settled.insert(call.at, (parameter, (*ty).clone()));
+        }
+    });
+    settled
 }
 
 /// [`reread_instance_body`]'s reading of the body in `env`.
