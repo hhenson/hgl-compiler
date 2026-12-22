@@ -294,6 +294,7 @@ analyser: partial
 
 - Left: reject `modified(out)` on a reference result with `out.tick_read`. In `start`, report only the lifecycle error for forbidden reads (TIME-9).
 - The mark is recorded on the parameter and on the signature, and is no part of the type (`Parameter::reference`, `Signature::reference`): a caller, a graph among them, gives a `ref` parameter a connection of its type, and a `ref` result is a connection of its type
+- A function fits a function type whether or not either marks its result `ref`, and the mark does not rank two function types (FN-17b, GEN-12). Where the type marks its result and the function does not, the function's own output is the connection
 - A mark on a value function, a value candidate, a graph, an operator, or a native implementation part that is a graph (`{}`) is `ref.position`; a node, a temporal candidate that is one, and a native temporal declaration with no body take it
 - A mark on a `signal` parameter, `ref tick: signal` or one that may be left out, of any of them is `ref.position` too (with TYPE-12: "a signal has no payload to designate")
 - A mark on a window parameter or a window result, one that may be left out among them, is `ref.position` too: "Nor does `ref` stand on a window"; a window inside what is marked, a struct's field, is not

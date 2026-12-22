@@ -1202,7 +1202,6 @@ impl<'a> Typer<'a> {
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
             callback: (explicit.is_some() || reflected).then_some(CallbackRequest {
-                reference: request.reference,
                 values: &requested_values,
                 reflected: reflected.then_some(inputs.excluded),
                 result_shapes,
@@ -1282,7 +1281,6 @@ impl<'a> Typer<'a> {
             .filter(|input| !input.configuration);
         if !takes_input_count(template, ordinary.count())
             || public.result.is_some() != template.result.is_some()
-            || public.reference != template.reference
         {
             let signature = function_type(public, template.value);
             self.template_mismatch(node.at(), template, &signature);
@@ -2570,7 +2568,6 @@ fn reflected_arguments<'a>(
                 among: None,
                 explicit_result: false,
                 callback: Some(CallbackRequest {
-                    reference: template.reference,
                     values: &[],
                     reflected: Some(inputs.excluded),
                     result_shapes: &shapes,
@@ -2840,10 +2837,10 @@ fn reference_result_decides(
         && !signature.parameters.iter().any(|input| occurs(&input.ty))
 }
 
-/// FN-17's fixed input types, required names and phase.
+/// FN-17's fixed input types, required names and phase. A `ref` mark on
+/// either result is no part of its type (FN-16), and is not compared.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
     (!expected.value || actual.value)
-        && crate::types::result_mode_fits(expected.reference, actual.reference)
         && takes_input_count(expected, actual.ordinary_parameters().count())
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected

@@ -84,6 +84,8 @@ mod rebind_place;
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]
 mod ref_start;
+#[path = "hgraph/result_marks.rs"]
+mod result_marks;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
 #[path = "hgraph/run_entry_order.rs"]

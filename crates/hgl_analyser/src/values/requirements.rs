@@ -1989,7 +1989,8 @@ impl<'a> Typer<'a> {
                 names_parameter(left) || names_parameter(right) || self.types_may_meet(left, right)
             }
             (Type::Function(left), Type::Function(right)) => {
-                if left.value != right.value || left.reference != right.reference {
+                // FN-16: a function fits either result mark.
+                if left.value != right.value {
                     return false;
                 }
                 if left.named_pack.is_some() || right.named_pack.is_some() {

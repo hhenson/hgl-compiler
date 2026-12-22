@@ -4768,8 +4768,6 @@ pub(super) struct Wanted<'w> {
 
 /// A callback must have the template's actual types before ranking (FN-17).
 pub(super) struct CallbackRequest<'w> {
-    /// Whether the template expects a designation as its result.
-    pub(super) reference: bool,
     /// The operator's compile-time options taken by a candidate that uses them.
     pub(super) values: &'w [CallbackOption<'w>],
     /// A reflected callback can leave these parameters for its caller (FN-8).
@@ -4879,14 +4877,13 @@ impl CallbackRequest<'_> {
             .iter()
             .filter(|parameter| !parameter.configuration)
             .count();
-        crate::types::result_mode_fits(self.reference, signature.reference)
-            && (self.reflected.is_some()
-                || ordinary == given.len()
-                    && given.iter().zip(bound).all(|(given, place)| {
-                        matches!(*place, Place::Parameter(index)
-                            if !signature.parameters[index].configuration
-                                && agree(given.ty(), &signature.parameters[index].ty))
-                    }))
+        (self.reflected.is_some()
+            || ordinary == given.len()
+                && given.iter().zip(bound).all(|(given, place)| {
+                    matches!(*place, Place::Parameter(index)
+                        if !signature.parameters[index].configuration
+                            && agree(given.ty(), &signature.parameters[index].ty))
+                }))
             && match (result, &signature.result) {
                 (Some(expected), Some(actual)) => {
                     agree(expected, actual)
