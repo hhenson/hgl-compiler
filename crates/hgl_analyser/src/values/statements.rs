@@ -940,6 +940,11 @@ impl<'a> Typer<'a> {
         } else {
             self.expression(place, None)
         };
+        // TYPE-14, TYPE-16: the `?` of a window's field marks that it may be
+        // left out, and is no part of what is published.
+        if is_out && matches!(target.ty.omission_removed(), Type::RollingWindow { .. }) {
+            target.ty = target.ty.omission_removed().clone();
+        }
         // A hook reads `out` of an atomic as its whole V (`read_local`);
         // as the root of a place it is the atomic it is declared, a part
         // that publishes whole (TYPE-9).
