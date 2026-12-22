@@ -1219,6 +1219,84 @@ fn an_expansion_fits_with_one_length_and_the_packs_bounds() {
     );
 }
 
+/// GEN-10c, GEN-10d: two packs that are each spread twice add an even number
+/// of types, whatever their lengths are, and a count that no lengths give
+/// rejects at the struct's name.
+#[test]
+fn the_lengths_of_several_packs_are_judged_together() {
+    let declared = "struct Two<...Ts{2}, const n: i64> { x: i64 }\n\
+                    struct Three<...Ts{3}, const n: i64> { x: i64 }\n\
+                    struct Row<...Ts{3}> { x: i64 }\n";
+    each(
+        declared,
+        &[
+            "const fn f<...Us{1:2}, ...Vs{0:1}>(t: Two<...Us, ...Us, 3, ...Vs>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Two<...Us, ...Us, ...Vs, ...Vs, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Row<...Us, ...Us, str, ...Vs, ...Vs>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Row<...Us, ...Us, ...Vs>) -> i64 => 1\n",
+        ],
+        &[
+            (
+                "const fn f<...Us{1:2}, ...Vs{0:1}>(t: Three<...Us, ...Us, 3, ...Vs>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Three<3, ...Us, ...Us, ...Vs, ...Vs>) -> i64 => 1\n",
+                "type/generic.argument_count Three",
+            ),
+            (
+                "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Row<...Us, ...Us, ...Vs, ...Vs>) -> i64 => 1\n",
+                "type/generic.argument_count Row",
+            ),
+        ],
+    );
+    let checked = common::module(
+        "struct Three<...Ts{3}, const n: i64> { x: i64 }\n\
+         const fn f<...Us{0:1}, ...Vs{0:1}>(t: Three<3, ...Us, ...Us, ...Vs, ...Vs>) -> i64 => 1\n",
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "`Three` takes 4 arguments, and 1, 2 for each type of `Us` and 2 for each type of `Vs` \
+         are given"
+    );
+}
+
+/// GEN-10d, GEN-14: a list that spreads many packs twice is judged as a short
+/// one is, with no number of packs past which it is accepted.
+#[test]
+fn many_packs_spread_twice_are_still_judged() {
+    let packs: Vec<String> = (0..40).map(|at| format!("U{at}")).collect();
+    let bounded: Vec<String> = packs.iter().map(|at| format!("...{at}{{0:1}}")).collect();
+    let spread: Vec<String> = packs.iter().map(|at| format!("...{at}")).collect();
+    let (bounded, spread) = (bounded.join(", "), spread.join(", "));
+    each(
+        "struct R<A, ...Ts, const n: i64> { x: A }\n",
+        &[&format!(
+            "const fn f<{bounded}>(t: R<{spread}, {spread}, 3>) -> i64 => 1\n"
+        )],
+        &[(
+            &format!("const fn f<{bounded}>(t: R<{spread}, 3, {spread}>) -> i64 => 1\n"),
+            "type/generic.argument_kind U0",
+        )],
+    );
+}
+
+/// GEN-13, GEN-14: a parameter whose kind its own declaration does not
+/// tell may be a type or a value among the arguments.
+#[test]
+fn a_name_of_no_known_kind_fits_either_place() {
+    let declared = "struct Tagged<...Ts, const n: i64> { x: i64 }\n\
+                    struct Front<const a: i64, T, ...Ts, const n: i64> { x: T }\n";
+    each(
+        declared,
+        &[
+            "const fn f<T, ...Us{0:1}>(x: T, t: Tagged<T, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<T, ...Us{0:1}>(x: T, t: Front<1, ...Us, T, 3>) -> i64 => 1\n",
+        ],
+        &[],
+    );
+}
+
 /// GEN-10d, EXPR-5: an expansion of no types leaves the pack's others known,
 /// and one that begins before the pack, or ends after it, does not.
 #[test]

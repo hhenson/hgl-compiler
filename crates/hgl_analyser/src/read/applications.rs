@@ -1,7 +1,5 @@
 //! Resolves named types and reads generic arguments and constants.
 
-use std::collections::HashSet;
-
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
@@ -14,6 +12,7 @@ use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Ty
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms};
+use super::lengths::{Range as Beside, Stretch, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
@@ -41,28 +40,54 @@ struct Slots {
     holds: Beside,
 }
 
-/// The fewest and the most arguments on one side of an argument, where
-/// `None` is no limit.
-type Beside = (u64, Option<u64>);
-
 /// A written argument: its own kind, unknown where nothing tells it, the
 /// pack it spreads, and how many arguments it stands for.
 type Written = (Kind, Option<Location>, Beside);
 
-/// One way to give the arguments read so far to the parameters.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Placement {
-    /// How many parameters other than the pack have an argument.
-    filled: usize,
-    /// How many arguments the pack has.
-    held: Beside,
-    /// The length taken for each pack that is spread again later.
-    lengths: Vec<(Location, Beside)>,
+/// The packs that a list of arguments spreads (GEN-10d).
+struct Spread {
+    /// How many types each pack may hold.
+    lengths: Vec<Beside>,
+    /// For each argument the place in `lengths` of the pack it spreads, or
+    /// `None` where it is one argument.
+    sources: Vec<Option<usize>>,
 }
 
-/// The most placements [`Slots::placed`] follows at once. Past it the
-/// arguments are not judged, so that a list of many spreads costs little.
-const PLACEMENTS: usize = 4096;
+impl Spread {
+    /// Reads each argument's pack, and how many arguments it stands for.
+    fn of(list: impl Iterator<Item = (Option<Location>, Beside)>) -> Spread {
+        let mut packs = Vec::new();
+        let mut lengths = Vec::new();
+        let sources = list
+            .map(|(source, length)| {
+                let source = source?;
+                let known = packs.iter().position(|pack| *pack == source);
+                Some(known.unwrap_or_else(|| {
+                    packs.push(source);
+                    lengths.push(length);
+                    packs.len() - 1
+                }))
+            })
+            .collect();
+        Spread { lengths, sources }
+    }
+
+    /// The arguments in `places`, which must be `takes` in number.
+    fn stretch(&self, places: std::ops::Range<usize>, takes: Beside) -> Stretch {
+        let mut stretch = Stretch {
+            single: 0,
+            times: vec![0; self.lengths.len()],
+            takes,
+        };
+        for source in &self.sources[places] {
+            match source {
+                Some(pack) => stretch.times[*pack] += 1,
+                None => stretch.single += 1,
+            }
+        }
+        stretch
+    }
+}
 
 impl Slots {
     /// The place of each parameter an argument may be given to, with
@@ -99,116 +124,78 @@ impl Slots {
     /// True where some number of types for each pack that `list` spreads
     /// gives every parameter an argument, one of its kind where `kinds`,
     /// and the pack a number it takes. A pack spread twice has one length
-    /// (GEN-10d). For arguments with parameters after the pack.
+    /// (GEN-10d, condition 4). For arguments with parameters after the pack.
     fn placed(&self, list: &[Written], kinds: bool) -> bool {
-        // From this many types on, one more only adds to the pack.
-        let fixed = self.parameters.len() - 1;
-        let mut open = HashSet::from([Placement {
-            filled: 0,
-            held: (0, Some(0)),
-            lengths: Vec::new(),
-        }]);
-        for (index, &(kind, source, (least, greatest))) in list.iter().enumerate() {
-            let again = source.filter(|_| {
-                let mut later = list[index + 1..].iter();
-                later.any(|(_, other, _)| *other == source)
-            });
-            let (end, more) = match greatest {
-                Some(most) if most <= fixed as u64 => (most + 1, None),
-                _ => (fixed as u64, Some((least.max(fixed as u64), greatest))),
-            };
-            let lengths: Vec<Beside> = (least..end)
-                .map(|length| (length, Some(length)))
-                .chain(more)
-                .collect();
-            let mut next = HashSet::new();
-            for placement in &open {
-                let taken = placement.lengths.iter().find(|(at, _)| Some(*at) == source);
-                let one = taken.map(|(_, length)| [*length]);
-                for &length in one
-                    .as_ref()
-                    .map_or(lengths.as_slice(), |one| one.as_slice())
-                {
-                    let mut lengths = placement.lengths.clone();
-                    lengths.retain(|(at, _)| Some(*at) != source);
-                    lengths.extend(again.map(|at| (at, length)));
-                    for (filled, held) in self.give(placement, length, kind, kinds) {
-                        next.insert(Placement {
-                            filled,
-                            held,
-                            lengths: lengths.clone(),
-                        });
-                    }
+        let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
+        let fixed = self.parameters.len() as u64 - 1;
+        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
+        let whole = spread.stretch(0..list.len(), (fixed.saturating_add(self.holds.0), most));
+        if !kinds {
+            return some_lengths_fit(&spread.lengths, &[whole]);
+        }
+        self.matched(list, &spread, (0, 0), &mut vec![whole])
+    }
+
+    /// True where the values of `list` from the first of `next` on can be
+    /// given, in their order, to the value parameters from the second on,
+    /// for lengths that also fit `stretches`.
+    ///
+    /// Every value goes to a value parameter and every value parameter has
+    /// one, so the two match one to one, and what is before a value, or
+    /// behind it, has exactly the arguments that its parameter has there.
+    /// An argument or a parameter whose kind nothing tells may be either.
+    fn matched(
+        &self,
+        list: &[Written],
+        spread: &Spread,
+        (argument, parameter): (usize, usize),
+        stretches: &mut Vec<Stretch>,
+    ) -> bool {
+        // What the matches so far leave no lengths for needs no more tried.
+        if !some_lengths_fit(&spread.lengths, stretches) {
+            return false;
+        }
+        let may_be_value = |kind| matches!(kind, Kind::Value | Kind::Unknown);
+        // Up to the first that must be matched, each may be the next one.
+        let until = |kinds: &mut dyn Iterator<Item = Kind>, from: usize| {
+            let must = kinds.skip(from).position(|kind| kind == Kind::Value);
+            must.map(|at| from + at)
+        };
+        let last_argument = until(&mut list.iter().map(|(kind, ..)| *kind), argument);
+        let last_parameter = until(
+            &mut self.parameters.iter().map(|(_, kind)| *kind),
+            parameter,
+        );
+        if last_argument.is_none() && last_parameter.is_none() {
+            return true;
+        }
+        let arguments = argument..last_argument.map_or(list.len(), |last| last + 1);
+        let parameters = parameter..last_parameter.map_or(self.parameters.len(), |last| last + 1);
+        for at in arguments {
+            if !may_be_value(list[at].0) {
+                continue;
+            }
+            for to in parameters.clone() {
+                let kind = self.parameters[to].1;
+                // Two of no known kind match anything as they are.
+                if !may_be_value(kind) || (kind, list[at].0) == (Kind::Unknown, Kind::Unknown) {
+                    continue;
                 }
-                if next.len() > PLACEMENTS {
+                let (beside, count) = if self.pack.is_some_and(|pack| to > pack) {
+                    (at + 1..list.len(), self.parameters.len() - 1 - to)
+                } else {
+                    (0..at, to)
+                };
+                let count = count as u64;
+                stretches.push(spread.stretch(beside, (count, Some(count))));
+                let fits = self.matched(list, spread, (at + 1, to + 1), stretches);
+                stretches.pop();
+                if fits {
                     return true;
                 }
             }
-            open = next;
         }
-        open.iter()
-            .any(|end| end.filled == fixed && end.held.1.is_none_or(|most| most >= self.holds.0))
-    }
-
-    /// Each way to give `length` arguments of one kind to the parameters
-    /// after those of `placement`: how many parameters other than the pack
-    /// then have one, and how many the pack has. A length that is a range
-    /// is at least the number of those parameters.
-    fn give(
-        &self,
-        placement: &Placement,
-        (least, greatest): Beside,
-        kind: Kind,
-        kinds: bool,
-    ) -> Vec<(usize, Beside)> {
-        let pack = self.pack.unwrap_or(self.parameters.len());
-        let value = |kind| match kind {
-            Kind::Unknown => None,
-            kind => Some(kind == Kind::Value),
-        };
-        let takes = |at: usize| {
-            let both = value(self.parameters[at].1).zip(value(kind));
-            !kinds || both.is_none_or(|(takes, given)| takes == given)
-        };
-        let count = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
-        // The parameters before the pack are given theirs first.
-        let filled = placement.filled;
-        let front = pack.saturating_sub(filled).min(count(least));
-        if !(filled..filled + front).all(takes) {
-            return Vec::new();
-        }
-        let filled = filled + front;
-        let least = least - front as u64;
-        let greatest = greatest.map(|most| most - front as u64);
-        if filled < pack {
-            return vec![(filled, placement.held)];
-        }
-        // Then the pack, and the parameters after it. Once one of those has
-        // an argument, the pack takes no more.
-        let left = (pack + self.after - filled).min(count(least));
-        (0..=left)
-            .take_while(|last| *last == 0 || takes(filled + last))
-            .filter_map(|last| {
-                let rest = (least - last as u64, greatest.map(|most| most - last as u64));
-                if rest == (0, Some(0)) {
-                    return Some((filled + last, placement.held));
-                }
-                if filled > pack || !takes(pack) {
-                    return None;
-                }
-                let held = placement.held.0.saturating_add(rest.0);
-                let most = placement.held.1.zip(rest.1);
-                let most = most.and_then(|(most, more)| most.checked_add(more));
-                // Only whether the bounds are met tells two numbers apart.
-                self.holds.1.is_none_or(|limit| held <= limit).then(|| {
-                    let held = self.holds.1.map_or(0, |_| held);
-                    (
-                        filled + last,
-                        (held, most.filter(|most| *most < self.holds.0)),
-                    )
-                })
-            })
-            .collect()
+        false
     }
 
     /// The first of `places`, where each is of a kind `is` admits.
@@ -685,34 +672,23 @@ impl Reader<'_> {
                 // which is a range until the pack is resolved.
                 let mut given_fewest: u64 = 0;
                 let mut given_most: Option<u64> = Some(0);
-                // GEN-10d, condition 4: expansions of one pack give as many
-                // types each, so `...list<Ts>, ...Ts` gives twice its length.
-                let mut fixed: u64 = 0;
-                let mut spread: Vec<(Location, (u64, Option<u64>), u64)> = Vec::new();
-                for argument in list
+                let sources: Vec<(Option<Location>, Beside)> = list
                     .entries
                     .iter()
-                    .copied()
                     // ERR-9: recovery tokens occupy no GEN-8 slot.
-                    .filter(|argument| self.form(*argument) != WrittenForm::Error)
-                {
-                    let source = self.pack_source(argument);
-                    match source {
-                        Some((pack, bounds)) => {
-                            match spread.iter_mut().find(|(at, ..)| *at == pack) {
-                                Some((_, _, times)) => *times += 1,
-                                None => spread.push((pack, bounds, 1)),
-                            }
-                        }
-                        None => fixed += 1,
-                    }
-                    let (minimum, maximum) = source.map_or((1, Some(1)), |(_, bounds)| bounds);
-                    given_fewest = given_fewest.saturating_add(minimum);
+                    .filter(|argument| self.form(**argument) != WrittenForm::Error)
+                    .map(|&argument| match self.pack_source(argument) {
+                        Some((pack, bounds)) => (Some(pack), bounds),
+                        None => (None, (1, Some(1))),
+                    })
+                    .collect();
+                for (_, (minimum, maximum)) in &sources {
+                    given_fewest = given_fewest.saturating_add(*minimum);
                     // `zip` gives `None`, no limit, when either has
                     // none; a sum past the largest `u64` is no limit
                     // either.
                     given_most = given_most
-                        .zip(maximum)
+                        .zip(*maximum)
                         .and_then(|(most, more)| most.checked_add(more));
                 }
                 // Rejected only when no length the packs may have fits.
@@ -720,21 +696,16 @@ impl Reader<'_> {
                 // the pass that resolves it.
                 let too_many = most.is_some_and(|most| given_fewest > most);
                 let too_few = given_most.is_some_and(|given_most| given_most < fewest);
-                // One pack spread more than once: no length of it may give
-                // a count the struct takes.
-                let unfitting = match spread.as_slice() {
-                    [(_, (least, greatest), times)] if *times > 1 => {
-                        !fits_some_length(fixed, *times, (*least, *greatest), (fewest, most))
-                    }
-                    _ => false,
-                };
-                if unfitting && !too_many && !too_few {
-                    let times = spread[0].2;
-                    let given = if fixed == 0 {
-                        format!("{times} for each type of one pack are")
-                    } else {
-                        format!("{fixed} and {times} for each type of one pack are")
-                    };
+                // GEN-10d, condition 4: expansions of one pack give as many
+                // types each, so `...list<Ts>, ...Ts` gives twice its length,
+                // and a count between the fewest and the most may be none.
+                let spread = Spread::of(sources.iter().copied());
+                let whole = spread.stretch(0..sources.len(), (fewest, most));
+                if !too_many
+                    && !too_few
+                    && !some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole))
+                {
+                    let given = self.each_given(&whole, &sources);
                     let problem =
                         format!("`{}` takes {takes}, and {given} given", declaration.name);
                     self.diagnostics.emit(
@@ -773,6 +744,37 @@ impl Reader<'_> {
             )
             .with_related(declaration.at, "declared here"),
         );
+    }
+
+    /// How many arguments a list gives for each type of the packs it
+    /// spreads: `1 and 2 for each type of one pack are`, and with several
+    /// packs each by its name.
+    fn each_given(&self, whole: &Stretch, sources: &[(Option<Location>, Beside)]) -> String {
+        let mut parts = Vec::new();
+        if whole.single > 0 {
+            parts.push(whole.single.to_string());
+        }
+        if let [times] = whole.times.as_slice() {
+            parts.push(format!("{times} for each type of one pack"));
+        } else {
+            let mut named: Vec<Location> = Vec::new();
+            for pack in sources.iter().filter_map(|(source, _)| *source) {
+                if named.contains(&pack) {
+                    continue;
+                }
+                let times = whole.times[named.len()];
+                named.push(pack);
+                let pack = self.generics.iter().find(|generic| generic.at == pack);
+                let name = pack.map_or("", |pack| pack.name.as_str());
+                parts.push(format!("{times} for each type of `{name}`"));
+            }
+        }
+        let last = parts.pop().unwrap_or_default();
+        if parts.is_empty() {
+            format!("{last} are")
+        } else {
+            format!("{} and {last} are", parts.join(", "))
+        }
     }
 
     /// The type pack of the declaration being read that a generic argument
@@ -1227,8 +1229,8 @@ impl Reader<'_> {
                 arguments.push(Argument::Type(ty));
             }
             let own_kind = match arguments.get(argument_index) {
-                Some(Argument::Constant(_)) => Kind::Value,
                 _ if source.is_some() => Kind::Type,
+                Some(Argument::Constant(_)) => Kind::Value,
                 Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
                     Kind::Type
                 }
@@ -1791,21 +1793,4 @@ impl Reader<'_> {
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
-}
-
-/// GEN-10d, condition 4: whether `fixed` arguments and `times` of each
-/// type of a pack that holds from `least` to `greatest` may be a count
-/// from `fewest` to `most`, for some length of the pack.
-fn fits_some_length(
-    fixed: u64,
-    times: u64,
-    (least, greatest): (u64, Option<u64>),
-    (fewest, most): (u64, Option<u64>),
-) -> bool {
-    // The least length that reaches `fewest`.
-    let needed = fewest.saturating_sub(fixed).div_ceil(times).max(least);
-    if greatest.is_some_and(|greatest| needed > greatest) {
-        return false;
-    }
-    most.is_none_or(|most| fixed.saturating_add(times.saturating_mul(needed)) <= most)
 }
