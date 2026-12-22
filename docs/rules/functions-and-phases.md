@@ -207,6 +207,7 @@ analyser: partial
 lowering: partial
 
 - Says how each lifted connection supplies its argument (`hgl_lower::wire::lifting`).
+- Whether an input admits null is asked of the type the call gives the parameter: a bare `T` given an `i64?` does (UNIT-8, #2322).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

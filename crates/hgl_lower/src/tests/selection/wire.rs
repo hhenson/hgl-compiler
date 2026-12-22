@@ -480,3 +480,39 @@ fn contextual_reads_are_placed_once() {
 mod mapping;
 
 mod comprehension;
+
+/// FN-11, UNIT-8: an input "whose value contract admits null" is asked of
+/// the type the call gives the parameter. `T` is an `i64?` in both calls,
+/// so an absent input is its null and the node is not held for it; `T` as
+/// an `i64` is waited for (#2322).
+#[test]
+fn a_generic_input_given_a_nullable_type_admits_null() {
+    const SOURCE: &str = r#"module m
+const fn keep<T>(a: i64, b: T) -> i64 => a
+operator tell<T>(a: i64, b: T) -> i64
+impl const fn tell<T>(a: i64, b: T) -> i64 => a
+fn inferred(x: i64, y: i64?) -> i64 => keep(x, y)
+fn written(x: i64, y: i64) -> i64 => keep<i64?>(x, y)
+fn candidate(x: i64, y: i64?) -> i64 => tell(x, y)
+fn plain(x: i64, y: i64) -> i64 => keep(x, y)
+"#;
+    let program = program(&[("m.hgl", SOURCE)]);
+    for (name, admits) in [
+        ("inferred", true),
+        ("written", true),
+        ("candidate", true),
+        ("plain", false),
+    ] {
+        let run = steps(&program, name);
+        let Some(Step::Wire(Wire {
+            what: Wired::Lifted { lifted },
+            ..
+        })) = run.last()
+        else {
+            panic!("{name} is lifted")
+        };
+        let fallback = |at: usize| lifted.admits[at].as_ref().unwrap().fallback.is_some();
+        assert!(!fallback(0), "{name}");
+        assert_eq!(fallback(1), admits, "{name}");
+    }
+}
