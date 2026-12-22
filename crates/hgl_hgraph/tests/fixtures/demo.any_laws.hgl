@@ -187,3 +187,23 @@ test negative_bool_guarantee_rejects_true {
     # expect-error(constraint, "requires.unmet")
     assert negative_bool_forward{enabled: true}(difference, 5, 2) == -3
 }
+
+# GEN-7c, GEN-18b: a stated law and another stated condition are judged together.
+const fn twice<T>(f: const fn(T, T) -> T, a: T) -> T
+    requires T in {i64, f64} && associative(f) => f(a, a)
+const fn twice_relay<T>(f: const fn(T, T) -> T, a: T) -> T
+    requires T in {i64, f64} && associative(f) => twice(f, a)
+
+# GEN-7c, GEN-16, GEN-18b: so are a stated law and an operator requirement.
+const fn twice_added<T>(f: const fn(T, T) -> T, a: T) -> T
+    requires associative(f) && add_(T, T) -> T => f(a, a + a)
+const fn twice_added_relay<T>(f: const fn(T, T) -> T, a: T) -> T
+    requires T in {i64, f64} && associative(f) => twice_added(f, a)
+
+/** GEN-7c, GEN-18: each instance gives its function and its type on. */
+test forwarded_law_and_type {
+    assert twice_relay(mul_, 3) == 9
+    assert twice_relay(add_, 1.5) == 3.0
+    assert twice_added_relay(mul_, 3) == 18
+    assert twice_added_relay(add_, 1.5) == 4.5
+}
