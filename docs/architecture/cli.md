@@ -236,8 +236,9 @@ together is a convention for readers. The language does not define a file
 layout, so this is a compiler rule (owner decision, 2026-11-13).
 
 `hgl check` does this. A root is a directory, searched with its
-subdirectories, or a single file. Linked directories are followed. A file
-reached twice is read once. A module that an import names must be under
+subdirectories, or a single file. Linked directories are followed. A link
+with no target, such as an editor's lock, is skipped, and one named `*.hgl`
+is named on standard error. A file reached twice is read once. A module that an import names must be under
 one of the roots given: nothing is searched for elsewhere.
 
 Core's module is the exception. Core is the part of the language every

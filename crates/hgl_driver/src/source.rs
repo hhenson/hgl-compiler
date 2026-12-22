@@ -105,9 +105,24 @@ fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool>
         let mut kind = entry.file_type();
         let path = entry.into_path();
         if kind.is_symlink() {
-            kind = fs::metadata(&path)
-                .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))?
-                .file_type();
+            kind = match fs::metadata(&path) {
+                Ok(target) => target.file_type(),
+                // A link to nothing is no source file: an editor's lock
+                // (`.#m.hgl`) is one. A source that was moved is named.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    if is_source_name(&path) {
+                        progress::end();
+                        eprintln!("hgl: skipped {}: its link has no target", path.display());
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!("{}: {err}", path.display()),
+                    ));
+                }
+            };
             if kind.is_dir() {
                 let target = path.canonicalize()?;
                 let parent = path
@@ -130,12 +145,17 @@ fn walk_sources(root: &Path, mut visit: impl FnMut(PathBuf)) -> io::Result<bool>
                 walks.push((parent, entries(&path)));
             }
         }
-        if kind.is_file() && path.extension().is_some_and(|ext| ext == "hgl") {
+        if kind.is_file() && is_source_name(&path) {
             found = true;
             visit(path);
         }
     }
     Ok(found)
+}
+
+/// Whether a directory's entry is named as a source file is.
+fn is_source_name(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "hgl")
 }
 
 /// A program read for checking.

@@ -386,6 +386,42 @@ fn linked_source_directories_report_a_loop() {
     assert!(message.contains("nested/linked/back"), "{message}");
 }
 
+/// A link to nothing is no `.hgl` file under a root (`docs/architecture/cli.md`),
+/// whatever its name. One named as a source is said to be skipped.
+#[cfg(unix)]
+#[test]
+fn a_link_with_no_target_is_no_source() {
+    let root = scratch("linked_source_missing");
+    write(
+        &root,
+        "src/m.hgl",
+        "module m\n\nexport const fn f(x: i64) -> i64 => x\n",
+    );
+    let directory = root.join("src");
+    let source = argument(&directory);
+    let link = |name: &str| {
+        std::os::unix::fs::symlink("user@host.4242:1766000000", directory.join(name)).unwrap();
+    };
+    link("notes.txt");
+    let output = hgl(&["check", &source]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(!text(&output.stderr).contains("notes.txt"));
+    link(".#m.hgl");
+    let output = hgl(&["check", "--json", &source]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(text(&output.stderr).contains(".#m.hgl: its link has no target"));
+    assert!(
+        text(&output.stdout).starts_with('{'),
+        "{}",
+        text(&output.stdout)
+    );
+
+    std::fs::remove_file(directory.join("m.hgl")).unwrap();
+    let output = hgl(&["check", &source]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains("hgl: no .hgl file under"));
+}
+
 /// TST-13, TST-17: rejected integration tests keep their kind even though
 /// their declarations are omitted from the surviving program.
 #[test]
