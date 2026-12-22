@@ -108,7 +108,8 @@ analyser: partial
 - In a hook a `return` with no value is accepted where a result is declared, and one with a value is of the result's type
 - A call that gives no result reports `type.mismatch` where its value is required (GEN-1).
 - No value of a type is a function: a call of one, `plus_one(x)()`, `[x][0]()` or `(1 + 2)()`, is `type.mismatch`
-- The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context.
+- The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
+- Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and a `return` with no value `type.mismatch`. A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 
 lowering: partial
@@ -168,7 +169,7 @@ analyser: partial
 - An `inject` in an anonymous function written in composition — a graph, however deep the callback nests, or the call an eval takes (TST-5) — given where a `const fn` is expected, is rejected too (`node.in_value_function`): the function type gives the callback its kind (FN-17), and a value function injects none
 - An application injects `global_state`, for the statements before its run statement (UNIT-14), and `run_config` (RUN-6), and no other
 - A graph injects it alone too, and a call on it there is given no connection (`connection.as_constant`). An instance checks arguments whose categories were unsettled at the declaration (GEN-7).
-- `scheduled()` in a value function or a graph, which has no schedule of its own (TIME-9), is `scheduled.outside_node`; so is one in an anonymous function written there, and `scheduled<T>()`
+- `scheduled()` in a value function or a graph, which has no schedule of its own (TIME-9), is `scheduled.outside_node`; so is one in an anonymous function, whatever function encloses it, and `scheduled<T>()`
 
 lowering: partial
 
@@ -251,7 +252,7 @@ analyser: done
 - What an anonymous function may use from around it
 - An enclosing `var` parameter follows the same capture rule as a `var` local (`name.captured`). An anonymous function may read a `let` holding the parameter's value.
 - A call's callee is read as any expression is, so an anonymous function chosen by an `if` or taken from a list reads the node's inputs where it is written (TIME-1)
-- An endpoint operation in one, `scheduled()` among them, is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
+- An endpoint operation in one is judged where the function is written, in a hook, an initialiser, a source, a value function, a graph or a test (TIME-9). `scheduled()` in one is always `scheduled.outside_node` (FN-9); the guards of TIME-4 and the phases of TIME-5 hold in it as around it
 
 ## FN-15
 
@@ -404,7 +405,7 @@ analyser: partial
 - Binds configuration only by name in the braces. Checks defaults, missing and misplaced arguments, naming conflicts, and forbidden parameter modes. An entry the list recovered, such as a pack's ellipsis, keeps its origin and its `ref`, `var` or pack report.
 - Holds omitted operator configuration defaults to the selected candidate's parameter types in the operator's defining scope (GEN-6, UNIT-7, UNIT-8).
 - Fits supplied configuration of a required operator call to the selected candidate's parameters when instantiating the caller (GEN-16, EXPR-5).
-- Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8).
+- Configuration and named generic options go in braces when a dependent pack takes the callback's arguments in parentheses (FN-8). A name or a position written after the callback is the callback's own, also where the declaration has a parameter of that name or one still to fill.
 - A callback can have defaulted configuration. Its function type and reflected pack omit those slots.
 - Supplied configuration keeps its parameter slots in the written order (`call_inputs::runtime_arguments`). The hgraph target passes scalar configuration to value functions, hooks and value candidates, connected configuration to temporal declarations where their own parameter rules admit it (EXPR-14), and a static function parameter's callback defaults (FN-17). Only its test fixtures name FN-18, so it has no `hgraph` entry yet (#1988).
 

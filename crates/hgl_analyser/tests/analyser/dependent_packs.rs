@@ -482,3 +482,98 @@ fn an_empty_reflection_is_checked_against_the_pack_bound() {
         checked.report
     );
 }
+
+/// FN-18, FN-8b: "every argument in the parentheses after that function is
+/// the function's own", so no name of its parameters collides with one of
+/// the declaration's, in a named call and in an operator's.
+#[test]
+fn a_name_after_the_function_is_the_functions_own() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn lead<R, ...Ps, ...As>(\n",
+        "    n: i64, g: const fn(...{Ps}) -> R, args: ...{As for g},\n",
+        ") -> R => g(...args)\n",
+        "operator led<R, ...Ps, ...As>(\n",
+        "    n: i64, g: const fn(...{Ps}) -> R, args: ...{As for g},\n",
+        ") -> R\n",
+        "impl const fn led<R, ...Ps, ...As>(\n",
+        "    n: i64, g: const fn(...{Ps}) -> R, args: ...{As for g},\n",
+        ") -> R => g(...args)\n",
+        "const fn passed<R, ...Ps, ...As>(h: const fn(...{Ps}) -> R, args: ...{As for h}) -> R =>\n",
+        "    lead(1, h, ...args)\n",
+    );
+    let accepted = module(&format!(
+        "{declared}{}",
+        concat!(
+            "test own {\n",
+            "    assert lead(1, leaf, n: 5, g: 2) == 3\n",
+            "    assert lead(1, leaf, 5, g: 2) == 3\n",
+            "    assert led(1, leaf, n: 5, g: 2) == 3\n",
+            "    assert lead(n: 1, g: leaf, n: 5, g: 2) == 3\n",
+            "    assert passed(leaf, n: 5, g: 2) == 3\n",
+            "}\n",
+            "fn scale(price: f64, f: f64) -> f64 => price * f\n",
+            "fn scaled(prices: dict<str, f64>, factors: dict<str, f64>) -> dict<str, f64> =>\n",
+            "    map(scale, prices, f: factors)\n",
+        )
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    // The function's own name is still given once, and a name it has no
+    // parameter for is unknown to it.
+    for (call, code) in [
+        ("lead(1, leaf, n: 5, n: 6, g: 2)", "name/argument.duplicate"),
+        ("led(1, leaf, n: 5, n: 6, g: 2)", "name/argument.duplicate"),
+        ("lead(1, leaf, 5, 2, rate: 1)", "name/argument.unknown"),
+    ] {
+        let checked = module(&format!("{declared}const fn c() -> i64 => {call}\n"));
+        assert!(
+            checked.findings.iter().any(|found| found.code == code),
+            "{call}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-18: so is a position. A parameter the declaration writes after the
+/// function takes none: its default stands, and one with none is missing.
+#[test]
+fn a_position_after_the_function_is_the_functions_own() {
+    let declared = concat!(
+        "const fn leaf(n: i64, g: i64) -> i64 => n - g\n",
+        "const fn kept<R, ...Ps, ...As>(\n",
+        "    g: const fn(...{Ps}) -> R, k: i64 = 7, args: ...{As for g},\n",
+        ") -> i64 => g(...args) * 10 + k\n",
+        "operator keeps<R, ...Ps, ...As>(\n",
+        "    g: const fn(...{Ps}) -> R, k: i64 = 7, args: ...{As for g},\n",
+        ") -> i64\n",
+        "impl const fn keeps<R, ...Ps, ...As>(\n",
+        "    g: const fn(...{Ps}) -> R, k: i64 = 7, args: ...{As for g},\n",
+        ") -> i64 => g(...args) * 10 + k\n",
+        "const fn two<R, ...Ps, ...As>(\n",
+        "    g: const fn(...{Ps}) -> R, k: i64, args: ...{As for g},\n",
+        ") -> R => g(...args)\n",
+        "const fn passed<...Ts>(xs: ...Ts) -> i64 => kept(leaf, ...xs)\n",
+        "const fn passes<...Ts>(xs: ...Ts) -> i64 => keeps(leaf, ...xs)\n",
+    );
+    let accepted = module(&format!(
+        "{declared}{}",
+        concat!(
+            "test own {\n",
+            "    assert kept(leaf, 5, 2) == 37\n",
+            "    assert kept(leaf, 5, g: 2) == 37\n",
+            "    assert keeps(leaf, 5, 2) == 37\n",
+            "    assert keeps(leaf, 5, g: 2) == 37\n",
+            "    assert passed(5, 2) == 37\n",
+            "    assert passes(5, 2) == 37\n",
+            "}\n",
+        )
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    for call in ["two(leaf, 5, 2)", "two(leaf, 5, g: 2)"] {
+        let checked = module(&format!("{declared}const fn c() -> i64 => {call}\n"));
+        let [found] = checked.findings.as_slice() else {
+            panic!("{call}: {}", checked.report);
+        };
+        assert_eq!(found.code, "type/argument.missing", "{call}");
+    }
+}

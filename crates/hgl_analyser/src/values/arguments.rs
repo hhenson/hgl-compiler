@@ -89,8 +89,7 @@ impl<'a> Typer<'a> {
                 // argument, `delta_value<i64>(out)`, is the form it is
                 // without one, and is held to the same rules; so is one
                 // named through an alias of core, `c::valid<i64>(a)`.
-                if self.modes.hook.is_some()
-                    && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                if let Some(operation) = self.hook_operation(name.text.as_ref())
                     && self.language_name(node)
                 {
                     let read = self.endpoint(operation, &name, &list);
@@ -104,9 +103,8 @@ impl<'a> Typer<'a> {
                 // So is `scheduled<T>()` where no hook stands: it is
                 // judged as `scheduled()` is there (`call_read`), and
                 // takes no generic argument.
-                if self.modes.hook.is_none()
-                    && EndpointOperation::language_form(name.text.as_ref())
-                        == Some(EndpointOperation::Scheduled)
+                if EndpointOperation::language_form(name.text.as_ref())
+                    == Some(EndpointOperation::Scheduled)
                     && self.language_name(node)
                 {
                     self.scheduled_outside_hooks(node.at());
@@ -654,6 +652,7 @@ impl<'a> Typer<'a> {
 
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
+    /// `dependent` is that pack's slot and its function's.
     /// Also return whether a computed spread still has entries to supply
     /// so inference checks the same partial assignment (FN-19).
     pub(super) fn assign_dependent(
@@ -663,8 +662,10 @@ impl<'a> Typer<'a> {
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
-        dependent: Option<usize>,
+        dependent: Option<(usize, Option<usize>)>,
     ) -> (Vec<Assigned>, bool) {
+        let (dependent, function) = dependent.unzip();
+        let function = function.flatten();
         let what = takes.noun();
         let callee_at = if list.view().keyed() {
             list.list_at()
@@ -688,6 +689,8 @@ impl<'a> Typer<'a> {
         // Which slots have been given a value.
         let mut filled = vec![false; slots.len()];
         let mut named_seen = false;
+        // Whether the parentheses have given the function (FN-18).
+        let mut function_given = false;
         // Whether a constructor was given an argument with no name. Which
         // field it was meant for is not known, so no field is then
         // reported as missing (ERR-9).
@@ -766,9 +769,11 @@ impl<'a> Typer<'a> {
                         ));
                     }
                     // The first positional slot not yet filled, then
-                    // the pack captures what follows (FN-8).
+                    // the pack captures what follows (FN-8), and all that
+                    // follows the function it is for (FN-18).
                     let next = slots.iter().enumerate().find_map(|(index, slot)| {
-                        (!filled[index] && slot.takes_position()).then_some(index)
+                        (!function_given && !filled[index] && slot.takes_position())
+                            .then_some(index)
                     });
                     if next.is_none() && !has_positional_pack && dependent.is_none() {
                         let fixed = slots.iter().filter(|slot| slot.takes_position()).count();
@@ -802,7 +807,9 @@ impl<'a> Typer<'a> {
                                 && slot.configuration == configuration
                         })
                     };
-                    let found = named(brace).or_else(|| named(!brace));
+                    let found = named(brace)
+                        .or_else(|| named(!brace))
+                        .filter(|_| brace || !function_given);
                     let configuration = found.is_some_and(|index| slots[index].configuration);
                     // EXPR-10: configuration names bind first, then
                     // generic value parameters, then ordinary ones.
@@ -869,6 +876,7 @@ impl<'a> Typer<'a> {
                     }
                 }
             };
+            function_given |= !brace && slot.is_some() && slot == function;
             let pack = slot.and_then(|index| {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {

@@ -13,7 +13,7 @@ use super::candidates::{
     CallbackOption, CallbackOptionSource, CallbackRequest, Chosen, Given, Key, Wanted, in_instance,
 };
 use super::dependent_packs::PackTypes;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{open, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{ExplicitGenerics, infer, mentions, tuple_pack_bindings, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
@@ -22,7 +22,7 @@ use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
-    Form, LocalId, Node, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
+    Form, LocalId, TypePackArgument, Value, ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
 use crate::types::{
@@ -1810,42 +1810,19 @@ impl<'a> Typer<'a> {
         );
         self.modes.value_code = value_code;
         self.modes.graph = graph;
-        let super::anonymous::AnonymousDefinition {
-            mut body,
-            captures,
-            pack_captures,
-            ..
-        } = definition?;
+        // FN-17 and GEN-2: known inputs can settle the body's result, even
+        // if the enclosing call still needs that type.
+        let (
+            super::anonymous::AnonymousDefinition {
+                mut body,
+                captures,
+                pack_captures,
+                ..
+            },
+            settled,
+        ) = definition?;
+        actual.result = settled;
         super::record(self.env.program, &mut body, !template.value);
-        if result.as_ref().is_some_and(|ty| !whole(ty)) {
-            // FN-17 and GEN-2: known inputs can settle the body's
-            // result, even if the enclosing call still needs that type.
-            let mut inferred: Option<Expr> = None;
-            walk_statement_nodes(&body.statements, &mut |node| {
-                if let Node::Statement(Stmt::Return {
-                    value: Some(value), ..
-                }) = node
-                {
-                    if let Some(earlier) = &mut inferred {
-                        let mut value = value.clone();
-                        if is_integer_literal(&value) && accepts_float(&earlier.ty) {
-                            value = self.fit(value, &earlier.ty, "the function's result");
-                        } else if is_integer_literal(earlier) && accepts_float(&value.ty) {
-                            *earlier =
-                                self.fit(earlier.clone(), &value.ty, "the function's result");
-                        }
-                        earlier.ty = self.one_type(earlier, &mut value);
-                    } else {
-                        inferred = Some(value.clone());
-                    }
-                }
-            });
-            if let Some(inferred) = inferred {
-                actual.result = Some(inferred.ty);
-            } else if infer_result {
-                actual.result = None;
-            }
-        }
         let callee = Callee::Anonymous(Box::new(AnonymousFunction {
             at: node.at(),
             template: actual.clone(),
