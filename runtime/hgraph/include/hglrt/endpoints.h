@@ -587,6 +587,20 @@ void fn_invalidate(const E& endpoint) {
     static_cast<void>(endpoint.begin_mutation(endpoint.evaluation_time()).invalidate());
 }
 
+/// `invalidate(out)` of a set's result (END-4): clears its validity and its
+/// members.
+template <class K>
+void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
+}
+
+/// `invalidate(out)` of a dictionary's result (END-4): clears its validity
+/// and its entries.
+template <class K, class V>
+void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
+}
+
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current
 /// activity of the node's direct input, whether a publication of it wakes
 /// the node, read while it is not valid too.

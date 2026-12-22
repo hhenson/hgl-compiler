@@ -711,6 +711,33 @@ fn ancestors(program: &Program, (module, declaration): (usize, usize)) -> Vec<Ty
     found
 }
 
+/// True where the struct type `ty` inherits from `ancestor`, with the
+/// arguments `ty` gives it (TYPE-3).
+pub(in crate::emit) fn inherits(program: &Program, ty: &Type, ancestor: &Type) -> bool {
+    let Type::Named {
+        module,
+        declaration,
+        arguments,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return false;
+    };
+    let Some(Detail::Struct(read)) = program.modules[*module].details.get(*declaration) else {
+        return false;
+    };
+    let bindings: Vec<_> = read
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    ancestors(program, (*module, *declaration))
+        .iter()
+        .any(|parent| program.checked_layout_type(parent, &bindings) == *ancestor)
+}
+
 /// How a struct's generic parameters take a type pack (GEN-10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PackShape {

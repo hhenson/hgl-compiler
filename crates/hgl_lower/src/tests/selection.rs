@@ -714,63 +714,6 @@ fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
     }
 }
 
-/// CTRL-2, FN-9, RUN-4, TYPE-8 (#2126): either operand of a wiring-time
-/// comparison may hold a box, including inside a field or collection.
-#[test]
-fn boxed_equality_in_an_arm_defers_it() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-struct Box<T> { item: T }
-struct Link {
-    next: Link? = null
-    item: any
-}
-fn flag(n: i64, const yes: bool) -> i64 { when { return n } }
-fn lhs(open: bool, n: i64, const x: any) -> i64 {
-    if open { return flag(n, x == 1) }
-    return n
-}
-fn rhs(open: bool, n: i64, const x: any) -> i64 {
-    if open { return flag(n, 1 != x) }
-    return n
-}
-fn nullable(open: bool, n: i64, const x: any?) -> i64 {
-    if open { return flag(n, x == null) }
-    return n
-}
-fn nested(open: bool, n: i64, const x: list<Box<any>>?) -> i64 {
-    if open { return flag(n, x != null) }
-    return n
-}
-fn linked(open: bool, n: i64, const x: Link?) -> i64 {
-    if open { return flag(n, x == null) }
-    return n
-}
-fn scalar(open: bool, n: i64, const x: i64?) -> i64 {
-    if open { return flag(n, x == 1) }
-    return flag(n, 1 != x)
-}
-fn plain(open: bool, n: i64, const x: list<Box<i64>>?) -> i64 {
-    if open { return flag(n, x == null) }
-    return flag(n, x != null)
-}
-"#,
-    )]);
-    for name in [
-        "lhs", "rhs", "nullable", "nested", "linked", "plain", "scalar",
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].body.built.on_activation(),
-            !matches!(name, "plain" | "scalar"),
-            "{name}"
-        );
-        assert!(!selection.branches[1].body.built.on_activation(), "{name}");
-    }
-}
-
 /// CTRL-2, FN-9, RUN-4, UNIT-7, TYPE-5 (#2125): a construction in an arm
 /// that leaves out a field whose default may fail (a literal naming a zone,
 /// LEX-12; a non-empty `set<any>`, TYPE-1; an enum made from a number,

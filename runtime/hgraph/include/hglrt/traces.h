@@ -317,7 +317,7 @@ bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
 template <class T, class D>
 bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
     if constexpr (publishes_whole<T>) {
-        return eq__T_T(D(cell), *seen.published);
+        return eq__T_T(hglrt::detail::published_value<D>(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
             return eq__T_T(std::get<0>(cell), *seen.published);
@@ -703,7 +703,7 @@ class Publisher {
   public:
     delta_t<T> operator()(const Cell<T>& cell) {
         if constexpr (publishes_whole<T>) {
-            return delta_t<T>(cell);
+            return hglrt::detail::published_value<delta_t<T>>(cell);
         } else if (cell.index() == 0) {
             return std::get<0>(cell);
         } else if constexpr (hglrt::detail::is_optional<T>::value) {
@@ -870,7 +870,7 @@ template <class T>
 delta_t<T> whole_delta(const T& value, std::size_t size) {
     if constexpr (publishes_whole<T>) {
         static_cast<void>(size);
-        return delta_t<T>(value);
+        return hglrt::detail::published_value<delta_t<T>>(value);
     } else if constexpr (requires { whole_publication<T>::delta(value); }) {
         static_cast<void>(size);
         return whole_publication<T>::delta(value);
@@ -920,8 +920,8 @@ class Writer {
             // arrival, even where D, an `any`, could box the list.
             static_cast<void>(value);
             window_written_whole();
-        } else if constexpr (std::is_constructible_v<D, const T&>) {
-            return D(value);
+        } else if constexpr (hglrt::detail::publishes_value<D, T>) {
+            return hglrt::detail::published_value<D>(value);
         } else if constexpr (hglrt::detail::is_recursive<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
             // TYPE-6, TYPE-16: a nullable that holds itself, `recursive<P>`,
             // records a null published, or its payload published whole,

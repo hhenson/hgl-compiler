@@ -793,46 +793,6 @@ fn walk_built_nodes<'a>(
     });
 }
 
-/// TYPE-8, OPS-2: equality can reach a box through a compound value.
-/// Visit each applied struct once, including recursive fields (TYPE-6).
-fn may_hold_any(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-    match ty {
-        Type::Scalar(Scalar::Any)
-        | Type::Parameter { .. }
-        | Type::PackMember { .. }
-        | Type::Unknown => true,
-        Type::Named {
-            kind: hgl_analyser::NamedKind::Struct,
-            module,
-            declaration,
-            ..
-        } => {
-            if seen.contains(ty) {
-                return false;
-            }
-            seen.push(ty.clone());
-            // A descendant may add a field absent from its parent.
-            crate::types::inherited(program, *module, *declaration)
-                || program.field_types(ty).is_some_and(|fields| {
-                    fields
-                        .iter()
-                        .any(|field| may_hold_any(program, field, seen))
-                })
-        }
-        Type::Set(inner)
-        | Type::Delta(inner)
-        | Type::Atomic(inner)
-        | Type::RollingWindow { value: inner, .. } => may_hold_any(program, inner, seen),
-        Type::Dict { key, value } => {
-            may_hold_any(program, key, seen) || may_hold_any(program, value, seen)
-        }
-        _ => program
-            .equality_parts(ty)
-            .iter()
-            .any(|part| may_hold_any(program, part, seen)),
-    }
-}
-
 /// FN-9, ERR-5: follow ordinary fallible composition through graphs called
 /// at build time, visiting each lowered specialization once. A node's hook
 /// runs later and is not traversed. A graph with an `expect` line is
@@ -844,8 +804,6 @@ fn computed_in(
     tails: &[&Expr],
     composed: &mut Vec<GraphIdentity>,
 ) -> Option<Location> {
-    use hgl_analyser::hir::BinaryOperator;
-
     let mut found = None;
     let mut graphs = Vec::new();
     let mut visit = |node: Node| {
@@ -889,18 +847,6 @@ fn computed_in(
                         .role()
                         == Some(hgl_analyser::Role::Temporal)
                 })
-            }
-            // CTRL-2, FN-9, RUN-4, TYPE-8: a boxed value may lack equality.
-            // Only the selected arm may try the comparison.
-            ExprKind::Binary {
-                operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
-                left,
-                right,
-                ..
-            } => {
-                let mut seen = Vec::new();
-                may_hold_any(program, &left.ty, &mut seen)
-                    || may_hold_any(program, &right.ty, &mut seen)
             }
             // ERR-12, ERR-15, TYPE-7: a null read, a raised result and an
             // enum made from its number or name are checked as the graph
