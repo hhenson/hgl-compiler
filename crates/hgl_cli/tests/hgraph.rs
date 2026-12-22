@@ -1,9 +1,7 @@
-//! Runs `hgl emit`, `hgl test` and `hgl run` with `--target hgraph` the way
-//! a user would.
+//! Runs `hgl emit`, `hgl test` and `hgl run` with `--target hgraph` as a user would.
 //!
-//! The tests that build and run C++ need hgraph's C++ SDK, which the
-//! environment variables `HGL_HGRAPH_SDK` and `HGL_HGRAPH_DEPS` name.
-//! Run all SDK tests with `cargo test -p hgl_cli --test hgraph -- --ignored`.
+//! The tests that build and run C++ need hgraph's C++ SDK, which `HGL_HGRAPH_SDK` and
+//! `HGL_HGRAPH_DEPS` name. Run all with `cargo test -p hgl_cli --test hgraph -- --ignored`.
 //! The SDK script's `--gate` selects the names in `hgraph/gate.txt`. Other
 //! subprocess tests here use `cfg` so `--ignored` selects only SDK tests.
 //! Without an SDK, they report the missing prerequisite and skip the native checks.
@@ -78,6 +76,8 @@ mod parent_order;
 mod part_equality;
 #[path = "hgraph/progress.rs"]
 mod progress;
+#[path = "hgraph/providers.rs"]
+mod providers;
 #[path = "hgraph/rebind_place.rs"]
 mod rebind_place;
 #[path = "hgraph/recursive_nullable.rs"]

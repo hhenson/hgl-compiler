@@ -270,12 +270,28 @@ impl Emitter<'_> {
                     };
                     (name, declared_signature)
                 }
+                // NATIVE-7: a native of the program's own is called in its
+                // module's provider.
+                DeclarationKind::NativeFunction(Role::Value) if Some(module) != program.core() => {
+                    match self.natives.function(program, module, declaration) {
+                        Ok(name) => {
+                            self.piece.natives.insert(module);
+                            (name, declared_signature)
+                        }
+                        Err(why) => {
+                            return self.missing_reason(
+                                at,
+                                reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &why]),
+                            );
+                        }
+                    }
+                }
                 DeclarationKind::NativeFunction(Role::Value) => {
                     let (name, first) = names::native_function(declared);
-                    if Some(module) != program.core() || !(self.provides)(&name) {
+                    if !(self.provides)(&name) {
                         return self.missing_reason(
                             at,
-                            reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name]),
+                            reasons::with(&reasons::NATIVE_FUNCTION, &[&declared.name, &""]),
                         );
                     }
                     let name = names::native(&name);

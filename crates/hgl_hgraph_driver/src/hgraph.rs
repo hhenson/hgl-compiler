@@ -11,6 +11,7 @@ mod commands;
 mod debug_tests;
 mod plan;
 mod prepare;
+mod providers;
 mod results;
 mod sdk;
 mod stamp;
@@ -39,6 +40,7 @@ use hgl_driver::progress::{self, Phase};
 use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use plan::{Action, NativeTest, TestCase};
+use providers::{Files, Providers};
 use results::{Said, read_results};
 
 use sdk::{Description, Toolchain};
@@ -56,13 +58,14 @@ impl TargetDriver for Hgraph {
         &self,
         program: &Program,
         sources: &SourceMap,
-        _trees: &SourceTrees,
+        trees: &SourceTrees,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
         let lowered = hgl_lower::lower(program, self.callable_limits(), &mut diagnostics);
-        let files = hgl_hgraph::transpile(&lowered, &file_name, &mut diagnostics).files;
+        let root = |at: Location| providers::root(trees, at);
+        let files = hgl_hgraph::transpile(&lowered, &file_name, &root, &mut diagnostics).files;
         let name = hgl_hgraph::TARGET;
         progress::end();
         if diagnostics.has_errors() {
@@ -146,6 +149,14 @@ pub(super) struct BuildSession {
     cache: PathBuf,
     debug: bool,
     jobs: Option<String>,
+    /// The files of the program's providers as its key was made.
+    files: Files,
+}
+
+/// What the target wrote for a program, with its providers.
+pub(super) struct Written {
+    output: Output,
+    providers: Providers,
 }
 
 /// The run information belonging to a successful program build.
@@ -210,17 +221,20 @@ impl BuildSession {
             cache,
             debug,
             jobs,
+            files: Files::default(),
         })
     }
 
     pub(super) fn key(
-        &self,
+        &mut self,
         sources: &ProgramSources,
         limits: LimitArgs,
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
+        self.files = Files::of(&sources.trees);
         let key = stamp::key(
             sources,
+            &self.files,
             limits,
             &self.toolchain_key,
             &self.cache,
@@ -266,22 +280,24 @@ impl BuildSession {
     fn finish_build(
         &self,
         key: &str,
-        output: &Output,
+        written: &Written,
         program: &plan::Program,
         interrupt: &Interrupt,
     ) -> Result<Description, String> {
-        self.finish_native(key, output, program, interrupt, None)
+        self.finish_native(key, written, program, interrupt, None)
     }
 
     fn finish_native(
         &self,
         key: &str,
-        output: &Output,
+        written: &Written,
         program: &plan::Program,
         interrupt: &Interrupt,
         debug_tests: Option<&BTreeSet<&str>>,
     ) -> Result<Description, String> {
         interrupt.check()?;
+        let Written { output, providers } = written;
+        providers.check_headers()?;
         let ninja = self.toolchain.ninja()?;
         let description = self.toolchain.prepare(
             &self.cache,
@@ -291,8 +307,13 @@ impl BuildSession {
         );
         interrupt.check()?;
         let description = description?;
-        self.workspace
-            .write(output, &description, program.tests.is_some())?;
+        self.workspace.write(
+            output,
+            providers,
+            &self.files,
+            &description,
+            program.tests.is_some(),
+        )?;
         let debug_sources: Vec<String> = output
             .files
             .iter()
@@ -307,10 +328,11 @@ impl BuildSession {
         let artifacts = match debug_tests {
             Some(stems) => self
                 .workspace
-                .build_debug_tests(ninja, output, stems, jobs, previous, interrupt),
+                .build_debug_tests(ninja, output, providers, stems, jobs, previous, interrupt),
             None => self.workspace.build_program(
                 ninja,
                 output,
+                providers,
                 program.tests.is_some(),
                 jobs,
                 previous,
@@ -324,6 +346,9 @@ impl BuildSession {
         artifacts.extend(debug_sources);
         if self.toolchain.key() != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
+        }
+        if !self.files.unchanged() {
+            return Err("a provider's files changed during the build: build again".to_string());
         }
         let retained = debug_tests.and(previous);
         let stamp = Stamp::describe(
@@ -368,6 +393,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         sources,
         files,
         diagnostics,
+        trees,
         ..
     } = match super::parse_sources(&inputs, arguments.limits.limits(), None, true) {
         Ok(parsed) => parsed,
@@ -382,11 +408,15 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     progress::begin(Phase::Lowering);
     // The lowered program holds every specialised body; it is dropped once
     // transpiled, before the native build starts.
+    let root = |at: Location| providers::root(&trees, at);
     let output = {
         let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut unwritten);
-        hgl_hgraph::transpile(&lowered, &file_name, &mut unwritten)
+        hgl_hgraph::transpile(&lowered, &file_name, &root, &mut unwritten)
     };
-    let program = plan::Program::new(&output, Some(&prepared.report), &sources);
+    let providers = Providers::new(&output, &sources, &trees);
+    let written = Written { output, providers };
+    let output = &written.output;
+    let program = plan::Program::new(output, Some(&prepared.report), &sources);
     let cases = program.tests.as_deref().unwrap_or_default();
     let chosen = match select_tests(cases, selection) {
         Ok(chosen) => chosen,
@@ -409,7 +439,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         return print_cases(&chosen, Err("the target gave it no outcome"));
     }
     match session {
-        Ok((session, key)) => match session.finish_build(&key, &output, &program, &interrupt) {
+        Ok((session, key)) => match session.finish_build(&key, &written, &program, &interrupt) {
             Ok(description) => print_cases(&chosen, Ok((&session, &description))),
             Err(reason) => print_cases(&chosen, Err(&reason)),
         },

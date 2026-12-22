@@ -526,15 +526,31 @@ pieces until each unit fits or holds one piece. Further units use suffixes
 The linker takes all units of each reachable module and view.
 
 `hgl build --compile-commands` writes `compile_commands.json` in the
-workspace using `ninja -t compdb` for its module and entry rules.
+workspace using `ninja -t compdb` for its module, entry and provider rules.
 The version 1 JSON description includes its absolute path as
 `compileCommands` when requested. A reused build can restore the
 database without compiling. An unchanged database keeps its timestamp,
 and a command without the flag leaves it alone.
 
+The providers of the program's own native functions
+([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
+assembler writes `modules/check-MODULE.cpp` for each, which takes the address
+of each function. A unit that calls one includes the author's header by its
+absolute path (LIB-15f), and repeats its declarations in a comment, so that
+it is compiled again when one changes. The driver (`hgraph/providers.rs`)
+validates the author's files, and writes
+`modules/prov-MODULE.inputs`, a digest of what the provider is compiled
+from, which its object depends on: Ninja compares times, and a file put back
+can have an earlier one. With a provider, Ninja runs twice: for every
+object, and then for the links. In between, the undefined names of the check
+object are looked for among the provider object's, which says what is missing
+without reading the linker's words. Both are compiled without link-time
+optimisation, whose objects hold no names.
+
 After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
-core, the HGL compiler version and executable contents, the prepared
+core, every file under `native/hgraph/` of each tree the sources are in, the
+HGL compiler version and executable contents, the prepared
 toolchain and flags, and any application replacements. The inventory
 records whether the tests were built. `hgl run` and `hgl test` reuse the
 build when its key matches and its artifacts pass content verification.
