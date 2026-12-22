@@ -5,7 +5,7 @@
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
-/// The issue's programs, the candidates' reader variants (ERR-15), and
+/// The issue's programs, the candidates' reader variants (ERR-12), and
 /// the controls: candidates without `state`, a generic beside a concrete
 /// one, and two that schedule a wake at a `datetime`. The tests share one process, so one that follows another
 /// meets the states that one registered.

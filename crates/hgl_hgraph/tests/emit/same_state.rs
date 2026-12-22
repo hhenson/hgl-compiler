@@ -73,7 +73,7 @@ fn both() -> i64 => beat(3) + beat("a")
     );
 }
 
-/// ERR-15: a candidate's reader variant, for an argument whose payload it
+/// ERR-12: a candidate's reader variant, for an argument whose payload it
 /// reads, holds a state beside the candidate's own.
 #[test]
 fn reader_variants_of_candidates_register_their_own_state() {
