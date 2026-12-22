@@ -83,7 +83,7 @@ consteval std::string_view trait_type_id() {
     return std::source_location::current().function_name();
 }
 
-/// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). Each distinct
+/// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). For each tag,
 /// type `T` instantiates one `trait_node_holder` regardless of how many paths
 /// reach it, avoiding exponential specialization on diamond struct graphs.
 /// Visited nodes are keyed by `source_location::function_name()` rather than
@@ -96,8 +96,8 @@ struct trait_node {
     std::span<const trait_node* const> (*children)();
 };
 
-template <bool Target>
-consteval bool trait_reach(const trait_node* start) {
+template <bool Target, class Test = decltype(&trait_node::base)>
+consteval bool trait_reach(const trait_node* start, Test test = &trait_node::base) {
     std::vector<const trait_node*> stack;
     std::vector<const trait_node*> visited;
     stack.push_back(start);
@@ -115,7 +115,7 @@ consteval bool trait_reach(const trait_node* start) {
             continue;
         }
         visited.push_back(current);
-        if (current->base == Target) {
+        if (std::invoke(test, *current) == Target) {
             return Target;
         }
         for (const trait_node* child : current->children()) {
@@ -164,11 +164,10 @@ struct member_edges {
     static constexpr std::span<const trait_node* const> value{};
 };
 
+// TYPE-6: form the span only when reading the children. Two structs in
+// the same traversal may share a still-initializing array of field types.
 template <class Tag, class S, class... Member>
-struct member_edges<Tag, std::tuple<Member S::*...>> {
-    static constexpr std::span<const trait_node* const> value{
-        trait_edge_holder<Tag, Member...>::value};
-};
+struct member_edges<Tag, std::tuple<Member S::*...>> : trait_edge_holder<Tag, Member...> {};
 
 template <class T>
 struct is_trait_compound : std::false_type {};
@@ -200,9 +199,9 @@ struct is_trait_compound<std::expected<V, E>> : std::true_type {};
 template <class T>
 struct trait_base<eq_tag, T> {
     static constexpr bool value = [] {
-        // TYPE-8: checking a compound's defaulted equality can instantiate
-        // an invalid comparison before the graph reaches its children.
-        if constexpr (is_trait_compound<T>::value) {
+        // TYPE-3, TYPE-8: a struct's defaulted equality can instantiate
+        // an invalid compound comparison before we reach its children.
+        if constexpr (is_trait_compound<T>::value || requires { fields<T>::members; }) {
             return true;
         } else {
             return std::equality_comparable<T>;
@@ -385,11 +384,85 @@ constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
 
-/// True when `T` and its parts support `==` without instantiating an
-/// ill-formed container or struct body (for example `list<NoEqual>`).
+// TYPE-3, TYPE-6, TYPE-8: check operators in the field graph, including
+// the payloads of indirect containers, before an enclosing operator can
+// instantiate a dependent exception specification.
+struct eq_operator_tag {};
+
+template <class Owner>
+struct eq_dependency_tag {};
+
+template <class From, class To>
+inline constexpr bool equality_reaches = trait_reach<true>(
+    &trait_node_holder<eq_tag, From>::value,
+    [](const trait_node& node) { return node.id == trait_type_id<To>(); });
+
+// Within a cycle there is no child-first order. A wrapper may still
+// need its argument's operator (including a missing or deleted one).
+// These dependencies only go from a specialization to its arguments.
+template <class Owner, class T>
+struct equality_argument : std::false_type {};
+
 template <class T>
-struct can_equal
-    : std::bool_constant<trait_reach<false>(&trait_node_holder<eq_tag, std::remove_cvref_t<T>>::value)> {};
+struct equality_payload {
+    using type = T;
+};
+
+template <class T>
+struct equality_payload<recursive<T>> : equality_payload<T> {};
+
+template <template <class...> class F, class... Args, class T>
+struct equality_argument<F<Args...>, T>
+    : std::bool_constant<(std::same_as<typename equality_payload<Args>::type, T> || ...)> {};
+
+template <template <class, auto...> class F, class Arg, auto... Values, class T>
+    requires(sizeof...(Values) != 0)
+struct equality_argument<F<Arg, Values...>, T>
+    : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
+
+// Walk the whole cycle with trait_reach's visited set. Only recurse into
+// a separate operator check for an outgoing edge or a stored argument.
+template <class Owner, class T>
+struct trait_node_holder<eq_dependency_tag<Owner>, T> {
+    static constexpr bool in_cycle = equality_reaches<T, Owner>;
+    static constexpr bool ready = [] {
+        if constexpr (!in_cycle || equality_argument<Owner, T>::value) {
+            return trait_base<eq_operator_tag, T>::value;
+        } else {
+            return true;
+        }
+    }();
+
+    static constexpr std::span<const trait_node* const> children() {
+        if constexpr (in_cycle) {
+            return trait_children<eq_dependency_tag<Owner>, T>();
+        } else {
+            return {};
+        }
+    }
+
+    static constexpr trait_node value{ready, trait_type_id<T>(), &children};
+};
+
+template <class T>
+struct trait_base<eq_operator_tag, T> {
+    static constexpr bool value = [] {
+        if constexpr (trait_reach<false>(&trait_node_holder<eq_dependency_tag<T>, T>::value)) {
+            return std::equality_comparable<T>;
+        } else {
+            return false;
+        }
+    }();
+};
+
+/// TYPE-1, TYPE-8: skip the operator walk entirely if any reachable leaf
+/// lacks equality or any stored key lacks a hash.
+template <class Tag, class T>
+struct equality_walk
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<Tag, std::remove_cvref_t<T>>::value)> {};
+
+template <class T>
+struct can_equal : std::conjunction<equality_walk<eq_tag, T>, equality_walk<eq_operator_tag, T>> {};
 
 /// True when `T` and its parts can be hashed by `hglrt::hash_of` without
 /// triggering a hard compile error on containers or generated structs whose
