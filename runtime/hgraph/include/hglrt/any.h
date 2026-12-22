@@ -212,9 +212,6 @@ struct trait_base<eq_tag, T> {
 };
 
 template <class T>
-struct trait_base<eq_operator_tag, T> : std::bool_constant<std::equality_comparable<T>> {};
-
-template <class T>
 struct trait_base<hash_tag, T> {
     static constexpr bool value = [] {
         if constexpr (is_trait_compound<T>::value || std::same_as<T, any>) {
@@ -388,6 +385,40 @@ template <class Tag, class T>
 constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
+
+// TYPE-3, TYPE-6, TYPE-8: a defaulted comparison or its noexcept can need
+// a member's operator just to form the expression. Check inline children
+// first. Indirect storage (recursive, list, set, dict) can close a cycle,
+// so leave its payload to the cycle-safe walk below.
+template <class T>
+consteval bool inline_equality_ready() {
+    if constexpr (is_fixed_list<T>::value) {
+        if constexpr (std::tuple_size_v<T> == 0) {
+            return true;
+        }
+    }
+    if constexpr ((!is_trait_compound<T>::value && requires { fields<T>::members; }) ||
+                  is_tuple<T>::value || is_optional<T>::value || is_fixed_list<T>::value ||
+                  is_nullable_delta<T>::value || is_expected<T>::value) {
+        for (const trait_node* child : trait_children<eq_operator_tag, T>()) {
+            if (!child->base) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+template <class T>
+struct trait_base<eq_operator_tag, T> {
+    static constexpr bool value = [] {
+        if constexpr (inline_equality_ready<T>()) {
+            return std::equality_comparable<T>;
+        } else {
+            return false;
+        }
+    }();
+};
 
 // Keep each walk in a class template so std::conjunction can skip the
 // operator checks entirely if a leaf lacks equality or a key lacks a hash.

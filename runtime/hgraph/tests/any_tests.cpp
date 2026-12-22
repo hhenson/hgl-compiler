@@ -74,6 +74,15 @@ struct ReflectedNoEqual {
     i64 value;
 };
 
+template <class T>
+struct Checked {
+    T value;
+
+    friend bool operator==(const Checked& a, const Checked& b) noexcept(noexcept(a.value == b.value)) {
+        return a.value == b.value;
+    }
+};
+
 class Shape {
   public:
     struct of_ : hglrt::held_value {
@@ -333,6 +342,11 @@ struct std::hash<CyclicAnyB> {
 template <>
 struct hglrt::fields<ReflectedNoEqual> {
     static constexpr auto members = std::tuple{&ReflectedNoEqual::value};
+};
+
+template <class T>
+struct hglrt::fields<Checked<T>> {
+    static constexpr auto members = std::tuple{&Checked<T>::value};
 };
 
 template <>
@@ -680,6 +694,10 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     static_assert(hglrt::detail::trait_base<hglrt::detail::eq_tag, ReflectedNoEqual>::value);
     check_missing_equality(ReflectedNoEqual{1});
     check_missing_equality(hglrt::list<ReflectedNoEqual>{ReflectedNoEqual{1}});
+
+    // TYPE-8: probing Checked's exception specification needs its child's operator.
+    check_missing_equality(Wrap<Checked<ReflectedNoEqual>>{{{1}}});
+    CHECK(any{Wrap<Checked<i64>>{{1}}} == any{Wrap<Checked<i64>>{{1}}});
 
     using Comparable = Wrap<hglrt::list<i64>>;
     static_assert(hglrt::detail::can_equal<Comparable>::value);
