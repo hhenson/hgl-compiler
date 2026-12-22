@@ -1,6 +1,6 @@
 === fixture runs/app/m.hgl
 === instances 8
---- core instance 0 `record` @4:20115..20121 line 702
+--- core instance 0 `record` @4:20208..20214 line 703
   suffix:
     "i64"
   key:
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "input",
-          at: @4:20125..20130,
+          at: @4:20218..20223,
           configuration: false,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "key",
-          at: @4:20141..20144,
+          at: @4:20234..20237,
           configuration: false,
           constant: true,
           var: false,
@@ -49,7 +49,7 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `join` @4:138532..138536 line 3702
+--- core instance 1 `join` @4:139800..139804 line 3721
   suffix:
     "arguments_1_0__list_str_"
   key:
@@ -70,7 +70,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @4:138537..138546,
+          at: @4:139805..139814,
           configuration: true,
           constant: false,
           var: false,
@@ -82,7 +82,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @4:138559..138565,
+          at: @4:139827..139833,
           configuration: false,
           constant: false,
           var: false,
@@ -466,7 +466,7 @@ run @0:644..676 sequenced simulation
               operator_generics: [],
               operator_type_packs: [],
               module: 0,
-              declaration: 270,
+              declaration: 271,
               generics: [
                 Constant(
                   Constant {
@@ -528,7 +528,7 @@ run @0:644..676 sequenced simulation
                 operator_generics: [],
                 operator_type_packs: [],
                 module: 0,
-                declaration: 252,
+                declaration: 253,
                 generics: [],
                 type_packs: [],
                 requirements: [],
@@ -612,7 +612,7 @@ run @0:644..676 sequenced simulation
                         operator_generics: [],
                         operator_type_packs: [],
                         module: 0,
-                        declaration: 259,
+                        declaration: 260,
                         generics: [],
                         type_packs: [],
                         requirements: [],
