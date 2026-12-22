@@ -94,6 +94,7 @@ impl Builder {
         let header = FileHeader {
             file: parsed.file,
             source,
+            supplied_configuration: parsed.supplied_configuration,
             root: OriginId(0),
             module: None,
             imports: Vec::new(),

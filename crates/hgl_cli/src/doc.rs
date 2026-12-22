@@ -75,6 +75,7 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
         .project
         .roots
         .iter()
+        .map(|root| &root.path)
         .filter(|root| root.is_dir())
         .filter_map(|root| {
             Some(DirectoryRoot {

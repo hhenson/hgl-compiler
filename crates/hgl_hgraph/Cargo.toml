@@ -14,12 +14,12 @@ nightly = []
 [dependencies]
 hgl_diagnostics.workspace = true
 hgl_analyser.workspace = true
+hgl_lexer.workspace = true
 hgl_lower.workspace = true
 
 [dev-dependencies]
 proc-macro2.workspace = true
 hgl_source.workspace = true
-hgl_lexer.workspace = true
 hgl_parser.workspace = true
 
 [lints]
