@@ -397,39 +397,80 @@ inline constexpr bool equality_reaches = trait_reach<true>(
     &trait_node_holder<eq_tag, From>::value,
     [](const trait_node& node) { return node.id == trait_type_id<To>(); });
 
-// Within a cycle there is no child-first order. A wrapper may still
-// need its argument's operator (including a missing or deleted one).
-// These dependencies only go from a specialization to its arguments.
-template <class Owner, class T>
-struct equality_argument : std::false_type {};
+// A cycle has no child-first order. Look for declarations without
+// selecting a comparison and instantiating its exception specification.
+// For lhs == probe, the fallback converts lhs and T's operator converts
+// probe. A declaration makes the call ambiguous, even when deleted.
+template <class Owner, auto Target>
+struct equality_probe {
+    using T = std::remove_pointer_t<decltype(Target)>;
+    operator const T&() const;
 
-template <class T>
-struct equality_payload {
-    using type = T;
+    struct from_value {
+        from_value(const T&);
+    };
+    friend bool operator==(from_value, equality_probe) { return false; }
+
+    struct from_probe {
+        from_probe(const equality_probe&);
+    };
+    friend bool operator==(from_probe, from_probe) { return false; }
 };
 
 template <class T>
-struct equality_payload<recursive<T>> : equality_payload<T> {};
+consteval bool equality_declared() {
+    if constexpr (is_trait_compound<T>::value || !requires { fields<T>::members; }) {
+        return true;
+    } else if constexpr (requires(const T& lhs, equality_probe<T, static_cast<T*>(nullptr)> p) {
+                             lhs == p;
+                         }) {
+        // A free operator template can need two T operands for deduction.
+        return std::equality_comparable<T>;
+    } else {
+        return true;
+    }
+}
 
-template <template <class...> class F, class... Args, class T>
-struct equality_argument<F<Args...>, T>
-    : std::bool_constant<(std::same_as<typename equality_payload<Args>::type, T> || ...)> {};
+// For two probes the fallback converts both operands. Argument-dependent
+// lookup (ADL) includes Owner's type arguments, in any position. Pass T
+// by a pointer constant to keep T itself out of the associated classes.
+template <class Owner, class T>
+concept equality_visible = std::same_as<Owner, T> ||
+    !requires(equality_probe<Owner, static_cast<T*>(nullptr)> p) { operator==(p, p); };
 
-template <template <class, auto...> class F, class Arg, auto... Values, class T>
-    requires(sizeof...(Values) != 0)
-struct equality_argument<F<Arg, Values...>, T>
-    : std::bool_constant<std::same_as<typename equality_payload<Arg>::type, T>> {};
+template <class A, class B>
+struct eq_subset_tag {};
+
+template <class A, class B, class T>
+struct trait_base<eq_subset_tag<A, B>, T>
+    : std::bool_constant<!equality_visible<A, T> || equality_visible<B, T>> {};
+
+// Check a peer first only when it sees a strict subset of the cycle's
+// declarations. This orders a deleted ancestor before its wrapper without
+// allowing mutual lookups to read an unfinished constant (TYPE-6).
+template <class T, class Owner>
+consteval bool equality_precedes() {
+    if constexpr (equality_visible<Owner, T> && !equality_visible<T, Owner>) {
+        return trait_reach<false>(&trait_node_holder<eq_subset_tag<T, Owner>, T>::value);
+    } else {
+        return false;
+    }
+}
 
 // Walk the whole cycle with trait_reach's visited set. Only recurse into
-// a separate operator check for an outgoing edge or a stored argument.
+// a separate operator check for an outgoing edge or an earlier peer.
 template <class Owner, class T>
 struct trait_node_holder<eq_dependency_tag<Owner>, T> {
     static constexpr bool in_cycle = equality_reaches<T, Owner>;
     static constexpr bool ready = [] {
-        if constexpr (!in_cycle || equality_argument<Owner, T>::value) {
+        if constexpr (!in_cycle) {
+            return trait_base<eq_operator_tag, T>::value;
+        } else if constexpr (std::same_as<T, Owner>) {
+            return true;
+        } else if constexpr (equality_precedes<T, Owner>()) {
             return trait_base<eq_operator_tag, T>::value;
         } else {
-            return true;
+            return equality_declared<T>();
         }
     }();
 
