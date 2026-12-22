@@ -47,10 +47,10 @@ struct Attempt {
     }
 };
 
-/// The graph the compiler writes for `capture(attempt, value)`; `final`, as
-/// a child written by hand may be.
+/// The graph the compiler writes for `capture(attempt, value)`; `final`, and
+/// named by a string, as a child written by hand may be.
 struct CapturedAttempt final {
-    static constexpr auto name = "test::capture(attempt)";
+    inline static const std::string name{"test::capture(attempt)"};
 
     static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring,
                                                  hgraph::Port<hgraph::TS<i64>> value) {

@@ -41,13 +41,13 @@ auto scalar_part(const A& argument) {
 }
 
 /// The name of the child graph `G`, where it has one: hgraph takes a graph's
-/// name as optional.
+/// name as optional. A reference, as a name need not be a constant expression.
 template <class G>
 struct named {};
 template <class G>
     requires requires { G::name; }
 struct named<G> {
-    static constexpr auto name = G::name;
+    static constexpr auto& name = G::name;
 };
 
 /// The child graph `G`, whose result always has a source. A position of an
