@@ -75,12 +75,16 @@ struct Defaults<'a> {
     pack_conditions_only: bool,
     /// Enclosing body-instance paths, needed only if a default rejects.
     making_paths: Option<&'a dyn Fn() -> Vec<Vec<MakingCall>>>,
+    /// What the declarations report, where an instance collects its own.
+    declared: Option<&'a Diagnostics>,
 }
 
 struct PendingDefault {
     value: Expr,
     path: Rc<MakingPath>,
-    dependent_calls: Vec<Location>,
+    /// `None` for a field's: the walk of the struct's own instance
+    /// follows the calls its defaults make.
+    dependent_calls: Option<Vec<Location>>,
 }
 
 #[derive(PartialEq)]
@@ -131,12 +135,14 @@ fn follow_defaults(
     defaults.visit(program, value, diagnostics);
     defaults.pack_conditions_only = false;
     while let Some(default) = defaults.pending.pop() {
-        concrete_default_calls(
-            program,
-            &default.value,
-            (&default.path, &default.dependent_calls),
-            made,
-        );
+        if let Some(dependent_calls) = &default.dependent_calls {
+            concrete_default_calls(
+                program,
+                &default.value,
+                (&default.path, dependent_calls),
+                made,
+            );
+        }
         defaults.containing_default = Some(default.path);
         default
             .value
@@ -158,6 +164,7 @@ impl Defaults<'_> {
                 check_declared_defaults(program, self, (callee, value.at), supplied, diagnostics);
                 check_inherited_defaults(program, self, (callee, value.at), supplied, diagnostics);
             }
+            ExprKind::Construct { .. } => self.check_field_defaults(program, value, diagnostics),
             ExprKind::StaticCallable(callee)
                 if let Callee::Anonymous(function) = callee.as_ref() =>
             {
@@ -201,7 +208,11 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
     let Some(Some(body)) = unit.bodies.get(declaration) else {
         return false;
     };
-    fn in_body(body: &Body, has_default: &dyn Fn((usize, usize)) -> bool) -> bool {
+    fn in_body(
+        program: &Program,
+        body: &Body,
+        has_default: &dyn Fn((usize, usize)) -> bool,
+    ) -> bool {
         let mut found = false;
         hir::walk_statements(&body.statements, &mut |value| {
             if found {
@@ -233,17 +244,21 @@ pub(super) fn selects_configuration(program: &Program, unit: &Module, declaratio
                 ExprKind::Call { callee, .. } => {
                     found = callee.declaration().is_some_and(has_default);
                 }
+                ExprKind::Construct { .. } => {
+                    found = omitted_fields(program, value)
+                        .any(|(_, field)| program.reads_field_default_per_application(field));
+                }
                 ExprKind::StaticCallable(callee)
                     if let Callee::Anonymous(function) = callee.as_ref() =>
                 {
-                    found = in_body(&function.body, has_default);
+                    found = in_body(program, &function.body, has_default);
                 }
                 _ => {}
             }
         });
         found
     }
-    in_body(body, &has_default)
+    in_body(program, body, &has_default)
 }
 
 /// UNIT-8: uses the specialized body's actual candidate and argument slots.
@@ -263,7 +278,10 @@ pub(super) fn check_instance(
     }
     let mut reports = instance.faults().placing.clone();
     instance.checked.walk_calls(&mut |value| {
-        if matches!(value.kind, ExprKind::Call { .. }) {
+        if matches!(
+            value.kind,
+            ExprKind::Call { .. } | ExprKind::Construct { .. }
+        ) {
             follow_defaults(
                 program,
                 value,
@@ -271,6 +289,7 @@ pub(super) fn check_instance(
                 &mut reports,
                 Defaults {
                     making_paths: Some(making_paths),
+                    declared: Some(diagnostics),
                     ..Defaults::default()
                 },
             );
@@ -424,7 +443,164 @@ fn check_inherited_defaults(
     }
 }
 
+/// The fields a construction leaves out that have a default, each with
+/// its place among the struct's fields (TYPE-5).
+fn omitted_fields<'a>(
+    program: &'a Program,
+    value: &'a Expr,
+) -> impl Iterator<Item = (usize, crate::types::FieldRef)> + 'a {
+    let (members, arguments) = match &value.kind {
+        ExprKind::Construct {
+            module,
+            declaration,
+            arguments,
+            ..
+        } => match program.modules[*module].details.get(*declaration) {
+            Some(Detail::Struct(read)) => (&read.members[..], &arguments[..]),
+            _ => (&[][..], &[][..]),
+        },
+        _ => (&[][..], &[][..]),
+    };
+    members
+        .iter()
+        .enumerate()
+        .filter(|(slot, _)| {
+            !arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(*slot))
+        })
+        .filter_map(|(slot, member)| Some((slot, member.default?)))
+}
+
 impl Defaults<'_> {
+    /// TYPE-5, UNIT-8: a construction evaluates the default of each field
+    /// it leaves out, a value of the field's type, with the struct's
+    /// arguments in place. One the construction gives is not evaluated,
+    /// so nothing is asked of it.
+    fn check_field_defaults(
+        &mut self,
+        program: &Program,
+        value: &Expr,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = &value.ty
+        else {
+            return;
+        };
+        // A generic body's construction is checked in each instance.
+        if self.pack_conditions_only
+            || !arguments
+                .iter()
+                .all(super::requirements::resolved_default_argument)
+        {
+            return;
+        }
+        let omitted: Vec<_> = omitted_fields(program, value)
+            .filter(|(_, field)| program.reads_field_default_per_application(*field))
+            .collect();
+        if omitted.is_empty() {
+            return;
+        }
+        let Some(types) = program.field_types(&value.ty) else {
+            return;
+        };
+        for (slot, field) in omitted {
+            let expected = program.resolve_instance_type(types[slot].clone());
+            let Some(applied) = program
+                .field_arguments(field, &value.ty)
+                .filter(|_| whole(&expected) && !names_parameter(&expected))
+            else {
+                continue;
+            };
+            let Some(default) = program.declared_field_default(field) else {
+                continue;
+            };
+            let use_key = DefaultUse {
+                at: default.value.at,
+                owner: (field.module, field.declaration),
+                generics: applied,
+                type_packs: Vec::new(),
+                expected,
+            };
+            if self.seen.len() >= crate::INSTANCES || self.seen.contains(&use_key) {
+                continue;
+            }
+            let mut reports = Diagnostics::new();
+            let read = program.read_field_default(
+                field,
+                &use_key.generics,
+                &use_key.expected,
+                &mut reports,
+            );
+            self.seen.push(use_key);
+            let path = MakingPath::new(
+                MakingCall::new(program, (*module, *declaration), arguments, &[], value.at),
+                self.containing_default.clone(),
+            );
+            for report in reports.as_slice() {
+                // ERR-9: what the declaration rejects, whatever the
+                // arguments are, is not told again.
+                let told = |earlier: &Diagnostics| {
+                    earlier.as_slice().iter().any(|earlier| {
+                        earlier.code == report.code && earlier.primary == report.primary
+                    })
+                };
+                if told(diagnostics) || self.declared.is_some_and(told) {
+                    continue;
+                }
+                if report.code == Code::Catalogued(codes::CONSTANT_FAILURE) {
+                    // Its place is the expression that fails (UNIT-8), as
+                    // a parameter's default has it.
+                    diagnostics.emit(
+                        report
+                            .clone()
+                            .with_related(value.at, "this construction leaves the field out"),
+                    );
+                } else {
+                    self.report_at_omission(&path, report.clone(), diagnostics);
+                }
+            }
+            if let Some(read) = read {
+                self.pending.push(PendingDefault {
+                    value: read.value,
+                    path,
+                    dependent_calls: None,
+                });
+            }
+        }
+    }
+
+    /// GEN-7: the call or the construction that leaves the default out,
+    /// with any enclosing instance calls, decides what the default is, so
+    /// it is where the default's fault is reported.
+    fn report_at_omission(
+        &self,
+        here: &MakingPath,
+        report: hgl_diagnostics::Diagnostic,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let mut paths = self.making_paths.map_or_else(Vec::new, |paths| paths());
+        if paths.is_empty() {
+            paths.push(here.calls().cloned().collect());
+        } else {
+            for outer in &mut paths {
+                *outer = here.calls().cloned().chain(std::mem::take(outer)).collect();
+            }
+        }
+        let paths: Vec<&[MakingCall]> = paths.iter().map(Vec::as_slice).collect();
+        emit_labeled_instance_report(
+            report,
+            &paths,
+            diagnostics,
+            "the omitted default is checked here",
+        );
+    }
+
     /// Check a default in its defining scope and follow the calls it uses.
     fn specialize(
         &mut self,
@@ -497,8 +673,40 @@ impl Defaults<'_> {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
-        for report in reports.as_slice() {
+        // GEN-7l: a rule that rejects a constant for its value reads the
+        // default again where an argument gives the value. The reading
+        // above did so where it needed the parameter's type.
+        let by_value = reports.as_slice().len();
+        if !reports.has_errors()
+            && reads_generic_value(default)
+            && !default.needs_contextual_specialization(&parameter.ty)
+            && generics
+                .iter()
+                .all(super::requirements::resolved_default_argument)
+        {
+            let own: Vec<_> = match &program.modules[owner.0].details[owner.1] {
+                Detail::Callable(signature) => signature.generics.iter().map(|g| g.at).collect(),
+                _ => Vec::new(),
+            };
+            let map: Vec<_> = own.into_iter().zip(generics).collect();
+            super::constants::reread_parameter_default(
+                program,
+                owner,
+                default,
+                super::constants::ParameterDefaultRead::Specialization {
+                    arguments: generics,
+                    type_packs: &[],
+                    project: &|ty| program.specialize_type(ty, &map),
+                },
+                &mut reports,
+            );
+        }
+        for (index, report) in reports.as_slice().iter().enumerate() {
             let mut report = report.clone();
+            if index >= by_value {
+                self.report_at_omission(&path(), report, diagnostics);
+                continue;
+            }
             if pack_condition {
                 let selected = report.primary;
                 report.primary = at;
@@ -507,24 +715,7 @@ impl Defaults<'_> {
                 && !generics.is_empty()
                 && report.code == Code::Catalogued(codes::TYPE_MISMATCH)
             {
-                // GEN-7: the call, including any enclosing instance
-                // calls, decides the omitted default's expected type.
-                let here = path();
-                let mut paths = self.making_paths.map_or_else(Vec::new, |paths| paths());
-                if paths.is_empty() {
-                    paths.push(here.calls().cloned().collect());
-                } else {
-                    for outer in &mut paths {
-                        *outer = here.calls().cloned().chain(std::mem::take(outer)).collect();
-                    }
-                }
-                let paths: Vec<&[MakingCall]> = paths.iter().map(Vec::as_slice).collect();
-                emit_labeled_instance_report(
-                    report,
-                    &paths,
-                    diagnostics,
-                    "the omitted default is checked here",
-                );
+                self.report_at_omission(&path(), report, diagnostics);
                 continue;
             }
             if !diagnostics.as_slice().contains(&report) {
@@ -542,7 +733,7 @@ impl Defaults<'_> {
             self.pending.push(PendingDefault {
                 value: specialized.value,
                 path: path(),
-                dependent_calls,
+                dependent_calls: Some(dependent_calls),
             });
         }
     }
