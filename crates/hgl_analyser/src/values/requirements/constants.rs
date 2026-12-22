@@ -4,7 +4,7 @@
 use super::Condition;
 use crate::types::{Argument, ConstantValue, Type};
 
-pub(super) fn resolved_default_constant(value: &ConstantValue) -> bool {
+fn resolved_default_constant(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Member(member) => member.of.is_some(),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
@@ -66,4 +66,23 @@ pub(super) fn compared(
         of.unvalued.set(true);
     }
     told
+}
+
+/// GEN-3: "the membership of a constant in a set of constants": it holds
+/// where `value` is one of `members`, and does not where it is known to be
+/// none. A member that is `None` is not known.
+pub(super) fn one_of(
+    value: &ConstantValue,
+    members: impl Iterator<Item = Option<ConstantValue>>,
+    of: &Condition,
+) -> Option<bool> {
+    let mut found = Some(false);
+    for member in members {
+        match member.and_then(|member| compared(value, &member, of)) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => found = None,
+        }
+    }
+    found
 }

@@ -5556,6 +5556,74 @@ fn recovered_disjunction_can_accept_a_resolved_pack() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-3, GEN-17a: a key a quantifier binds is a constant, so a set that
+/// holds one is a set of constants, whatever constant is sought in it. A
+/// function's call and an operator's are each judged by the membership.
+#[test]
+fn a_constants_membership_in_a_set_of_pack_keys_is_judged() {
+    // The quantifier and its test, the value parameter and what a call
+    // gives it, a call the condition holds for, and one it does not.
+    let named = [
+        ("any", "w in {k}", "str = \"v\"", "v: 1", "a: 1"),
+        ("any", "C in {k}", "", "v: 1", "a: 1"),
+        ("any", "\"a\" in {k, \"zz\"}", "", "a: 1", "b: 1"),
+        ("each", "!(w in {k})", "str = \"v\"", "a: 1", "a: 1, v: 1"),
+        ("any", "\"a\" in {k, w}", "str = \"b\"", "a: 1", "c: 1"),
+        ("any", "w in {k, C}", "str = \"q\"", "q: 1", "a: 1"),
+        (
+            "any",
+            "w in {k} && Ps[k] in {i64}",
+            "str = \"v\"",
+            "v: 1",
+            "v: \"s\"",
+        ),
+    ];
+    let positional = [
+        ("any", "w in {k}", "i64 = 1", "1, 2", "1"),
+        ("any", "P in {k}", "", "1, 2", "1"),
+        ("any", "1 in {k, 7}", "", "1, 2", "1"),
+        ("each", "!(w in {k})", "i64 = 1", "1", "1, 2"),
+    ];
+    let cases = (named.iter().map(|case| ("...{Ps}", case)))
+        .chain(positional.iter().map(|case| ("...Ps", case)));
+    for (pack, &(quantifier, test, value, holds, fails)) in cases {
+        let (parameter, given) = match value.split_once(" = ") {
+            Some((ty, given)) => (format!(", const w: {ty}"), format!("{{w: {given}}}")),
+            None => (String::new(), String::new()),
+        };
+        let head = format!("f<...Ps{parameter}>(args: {pack}) -> i64");
+        let body = format!("requires {quantifier} k in arg_keys(Ps) {{ {test} }} => 1");
+        let function = format!("const fn {head} {body}");
+        let operator = format!("operator {head}\nimpl const fn {head} {body}");
+        for (declared, code) in [
+            (&function, "constraint/requires.unmet"),
+            (&operator, "operator/operator.no_candidate"),
+        ] {
+            let call = |args: &str| {
+                module(&format!(
+                    "const C: str = \"v\"\nconst P: i64 = 1\n{declared}\n\
+                     const fn caller() -> i64 => f{given}({args})\n"
+                ))
+            };
+            let accepted = call(holds);
+            assert_eq!(
+                accepted.summary(),
+                NONE,
+                "{declared}: {holds}\n{}",
+                accepted.report
+            );
+            let refused = call(fails);
+            let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+            assert_eq!(codes, [code], "{declared}: {fails}\n{}", refused.report);
+            assert!(
+                !refused.report.contains("not known to hold"),
+                "{declared}: {fails}\n{}",
+                refused.report
+            );
+        }
+    }
+}
+
 /// GEN-3: a false surviving operand settles a recovered conjunction.
 #[test]
 fn recovered_conjunction_can_reject_a_call() {

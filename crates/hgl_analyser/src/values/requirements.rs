@@ -13,7 +13,7 @@ mod rejections;
 mod solving;
 mod type_pass;
 pub(super) use constants::resolved_default_argument;
-use constants::{compared, resolved_default_constant, unworked};
+use constants::{compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -6676,6 +6676,20 @@ fn holds_with_packs(
                     return known.equals(&other).map(|same| same == equal);
                 }
             }
+            // GEN-3, GEN-17a: a key a quantifier binds is a constant, and a
+            // set that holds one is a set of constants: `w in {k}`, `"a" in
+            // {k, "b"}`. What is sought is then no type, though a value
+            // parameter is read as the type it stands for below.
+            if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
+                let constant = |operand: &SourceUse| {
+                    key(operand)
+                        .cloned()
+                        .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
+                        .or_else(|| (scope?.constant)(operand, None))
+                };
+                let members = right.parts().map(|part| constant(&part));
+                return one_of(&constant(left)?, members, of);
+            }
             let written = |operand: &SourceUse| {
                 (of.annotation)(operand)
                     .or_else(|| (scope?.value_type)(operand))
@@ -6792,15 +6806,7 @@ fn holds_with_packs(
                 // GEN-3: "the membership of a constant in a set of
                 // constants": it holds where it is one of them, and does
                 // not where it is known to be none.
-                let mut found = Some(false);
-                for member in right.parts() {
-                    match operand(&member, name).and_then(|member| compared(&value, &member, of)) {
-                        Some(true) => return Some(true),
-                        Some(false) => {}
-                        None => found = None,
-                    }
-                }
-                found
+                one_of(&value, right.parts().map(|part| operand(&part, name)), of)
             } else {
                 None
             }
