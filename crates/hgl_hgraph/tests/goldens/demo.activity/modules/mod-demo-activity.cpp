@@ -115,6 +115,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.activity::same_twice"};
         return ::hgl::demo_hgl::activity_hgl::m_::w_::bindings_hgl(wiring_, value_hgl, value_hgl);
     }
 };
@@ -135,6 +136,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.activity::listening"};
         const auto port_00_ = ::hglrt::constant<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(wiring_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
         return ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, port_00_, data_hgl);
     }

@@ -57,6 +57,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::observed"};
         return switch_00_::wire_(wiring_, select_hgl, input_hgl);
     }
 };
@@ -119,6 +120,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose"};
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, limit_hgl);
     }
 };
@@ -174,6 +176,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::choose_field"};
         return switch_00_::wire_(wiring_, select_hgl, quote_hgl, limit_hgl);
     }
 };
@@ -229,6 +232,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::element"};
         return switch_00_::wire_(wiring_, select_hgl, values_hgl, limit_hgl);
     }
 };
@@ -319,6 +323,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"audit.raise_temporal_branch::nested"};
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, inner_hgl, limit_hgl);
     }
 };
