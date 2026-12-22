@@ -32,7 +32,7 @@ analyser: partial
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
 - An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
-- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, a local code, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383).
+- A graph that always calls itself, directly or through other graphs, is `graph.recursive`, whether or not anything calls it (hgl_spec#551, #2439). A call counts unless it stands in a branch of an ordinary `if`, a case of an ordinary `switch`, a loop's body, an anonymous function's body or an operand of `type`, or after a `return` that can skip it; every branch and case of a temporal choice counts, and a `return` there ends that arm alone. No condition's value is looked at. An operator's call counts where the declaration fixes a graph candidate: the one selected where the call is written, so a test's candidate closes no round through a graph of its module (TST-1). Graphs that reach one another have one report, in the first by declaration. A round never crosses a module: one that another module's or an application's candidate closes is accepted here and is wiring's to bound (#2383).
 - A round that an ordinary value never ends is accepted here; wiring bounds it, with `graph.depth_limit` (#2383, hgraph below).
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10). Graph iteration over changing membership remains under CTRL-7 and CTRL-15 (#373).
 
@@ -505,3 +505,9 @@ analyser: planned
 analyser: planned
 
 - Proposed: allows a less specific `requires` alternative to select a candidate or resolve a generic when a more specific one contradicts known input or result types.
+
+## FN-24
+
+analyser: planned
+
+- Proposed: two anonymous functions written separately are two functions where FN-3 compares calls (#2033).

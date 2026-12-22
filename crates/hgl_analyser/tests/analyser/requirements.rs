@@ -2890,7 +2890,16 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     ));
     assert_eq!(checked.summary(), NONE);
     assert_eq!(answers(&checked, "identity_sum"), ["none"]);
-    for (caller, expected) in [("wired", "add_(f64, f64)"), ("texts", "add_(str, str)")] {
+    // Core has a candidate of its own for a type whose literal can take its
+    // type from the other operand, as an `f64`'s can and a `str`'s cannot.
+    for (caller, expected, selected) in [
+        (
+            "wired",
+            "add_(f64, f64)",
+            "literal_operand(f64), add_(f64, f64)",
+        ),
+        ("texts", "add_(str, str)", "same_operand(T), add_(str, str)"),
+    ] {
         let Some(Stmt::Return {
             value: Some(value), ..
         }) = body(&checked, caller).statements.last()
@@ -2920,7 +2929,7 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
             hgl_analyser::InstanceInputs::default(),
         )
         .expect("identity_sum has a body");
-        assert_eq!(answers_in(&checked, &instance), [expected]);
+        assert_eq!(answers_in(&checked, &instance), [selected]);
     }
 }
 

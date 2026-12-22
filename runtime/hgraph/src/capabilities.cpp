@@ -77,7 +77,7 @@ LogLevel Logger::level() const noexcept {
     return LogLevel::error;
 }
 
-void fn_log(const Logger& logger, LogLevel level, std::string_view message) {
+void fn_log_message(const Logger& logger, LogLevel level, std::string_view message) {
     logger.view().log(spdlog_levels[static_cast<int>(level)], message);
 }
 

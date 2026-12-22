@@ -93,16 +93,13 @@ the compiler bounds nesting. The analyser lists its local codes in
 `generic.length_limit` (GEN-10), those of
 [services and adaptors](architecture/analyser.md#services-and-adaptors)
 (hhenson/hgl_spec#479), `services.unsupported` (SVC-11, SVC-13,
-SVC-28, SVC-30), `application.value` (UNIT-14) and `graph.recursive`
-(FN-3). `generic.choice_limit` bounds overlapping parser alternatives
-during lowering. `generic.length_limit` bounds the search for lengths of
+SVC-28, SVC-30) and `application.value` (UNIT-14).
+`generic.choice_limit` bounds overlapping parser alternatives during lowering. `generic.length_limit` bounds the search for lengths of
 the type packs spread in a list of generic arguments: 10,000 failed tries
 for each application. `services.unsupported` marks each channel, native adaptor
 and `bind`, which the parser reads and the analyser does not check yet
 (#1996). `application.value` marks a module's constant or default that two
-applications of one program would give different values. `graph.recursive`
-marks a graph that always calls itself; hgl_spec#551 settles it, and the
-pinned catalogue has no row for it yet. The separate
+applications of one program would give different values. The separate
 `reading.limit` (EXPR-5) is catalogued. The commands that check or build
 a program report two of their own for its rejection cases
 (`hgl_driver::checked`): `annotation.invalid` (TST-12, TST-14), and

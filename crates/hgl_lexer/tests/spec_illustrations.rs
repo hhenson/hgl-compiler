@@ -454,6 +454,17 @@ fn an_offset_of_a_whole_day_is_rejected() {
 }
 
 #[test]
+fn an_instant_outside_the_calendar_is_rejected() {
+    // The two rejections of LEX-19: one microsecond early, one late.
+    for text in [
+        "@0001-01-01T00:59:59.999999+01",
+        "@9999-12-31T23:00-01[UTC]",
+    ] {
+        rejected(text, literal::codes::DATE_TIME_INSTANT_RANGE, "LEX-19");
+    }
+}
+
+#[test]
 fn a_float_that_rounds_to_infinity_is_rejected() {
     rejected("1e400", literal::codes::NUMBER_FLOAT_RANGE, "LEX-20");
 }

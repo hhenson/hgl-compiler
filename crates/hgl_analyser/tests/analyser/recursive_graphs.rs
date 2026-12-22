@@ -18,7 +18,7 @@ fn found(items: &str) -> Vec<String> {
 /// Checks that `items` has the one report, at `place`.
 #[track_caller]
 fn rejects(items: &str, place: &str) {
-    let expected = format!("m.hgl:{place} local:type/graph.recursive FN-3");
+    let expected = format!("m.hgl:{place} type/graph.recursive FN-3");
     assert_eq!(found(items), [expected], "{items}");
 }
 
@@ -155,8 +155,8 @@ fn each_module_reports_its_own_rounds() {
         ("b.hgl", "module b\nfn f(x: i64) -> i64 => f(x)\n"),
     );
     let expected = [
-        "a.hgl:2:24 local:type/graph.recursive FN-3",
-        "b.hgl:2:24 local:type/graph.recursive FN-3",
+        "a.hgl:2:24 type/graph.recursive FN-3",
+        "b.hgl:2:24 type/graph.recursive FN-3",
     ];
     assert_eq!(check(&[a, b]).summary(), expected);
     assert_eq!(check(&[b, a]).summary(), expected);
@@ -182,7 +182,7 @@ fn a_candidate_an_instance_selects_does_not_count() {
 fn a_tests_candidate_closes_a_round_among_its_own_graphs_alone() {
     let lib = "module lib\nexport operator o<T>(x: T) -> T\nimpl fn o<T>(x: T) -> T => x\nexport fn w(x: i64) -> i64 => o(x)\n";
     let own = "test own {\n    fn tw(x: i64) -> i64 => o(x)\n    impl fn o(x: i64) -> i64 => tw(x)\n    assert true\n}\n";
-    let expected = ["lib.hgl:6:29 local:type/graph.recursive FN-3"];
+    let expected = ["lib.hgl:6:29 type/graph.recursive FN-3"];
     assert_eq!(
         check(&[("lib.hgl", &format!("{lib}{own}"))]).summary(),
         expected
@@ -216,7 +216,7 @@ fn an_applications_candidate_closes_a_round_among_its_own_graphs_alone() {
     for (q, rejected) in [(&through_module, false), (&own, true)] {
         for (order, file) in [([&p, q], "2.hgl"), ([q, &p], "1.hgl")] {
             let files = [("lib.hgl", lib), ("1.hgl", order[0]), ("2.hgl", order[1])];
-            let expected = format!("{file}:3:29 local:type/graph.recursive FN-3");
+            let expected = format!("{file}:3:29 type/graph.recursive FN-3");
             let expected = if rejected { vec![expected] } else { Vec::new() };
             assert_eq!(check(&files).summary(), expected);
         }
