@@ -370,7 +370,9 @@ struct trait_children_spec<Tag, dict_delta<K, V, D>> {
 template <class Tag, class V, class E>
 struct trait_children_spec<Tag, std::expected<V, E>> {
     static constexpr std::span<const trait_node* const> value() {
-        if constexpr (std::is_void_v<V>) {
+        // ERR-2, TYPE-3, TYPE-8: a void success stores no value, but
+        // spelling result<V, E> still requires names for both arguments.
+        if constexpr (std::is_void_v<V> && !std::same_as<Tag, name_tag>) {
             return trait_edge_holder<Tag, E>::value;
         } else {
             return trait_edge_holder<Tag, V, E>::value;
@@ -417,6 +419,15 @@ struct has_hgl_name
 // Check names separately so a type used only in a name needs no field text.
 template <class T>
 struct trait_base<text_tag, T> : has_hgl_name<T> {};
+
+// TYPE-8, ERR-2: these renderers print their children without spelling
+// the enclosing type. The child edges still check each value's text.
+// Structs and deltas print their names and keep the check above.
+template <class T>
+    requires(is_optional<T>::value || is_recursive<T>::value || is_tuple<T>::value ||
+             is_list<T>::value || is_fixed_list<T>::value || is_hgl_set<T>::value ||
+             is_hgl_dict<T>::value || is_expected<T>::value)
+struct trait_base<text_tag, T> : std::true_type {};
 
 template <class T>
 struct can_text

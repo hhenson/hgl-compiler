@@ -185,7 +185,10 @@ hgraph: partial
   Equality of sets, dictionaries and their deltas requires hashable keys.
 - Boxed struct text checks the values it renders across recursive fields
   (TYPE-3, TYPE-6). A generic argument used only in the name needs its
-  type name alone. A missing name selects the existing fallback text.
+  type name alone. A struct or delta that names `result<T, E>` uses fallback
+  text if either argument lacks a name. Tuples, collections, nullables and
+  results check only the values they render, so a C++ void success prints
+  as `ok()` both alone and inside a tuple (ERR-2).
 - `any::get_if<T>` strips top-level cv-qualifiers before matching and casting.
 - `value_form<type_value>` supplies `Type`'s name, hash and text (TYPE-18) so
   boxed `Type` values work with `any::text()`.
