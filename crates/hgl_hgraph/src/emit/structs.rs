@@ -55,6 +55,7 @@ use hgl_analyser::{
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
+use super::endpoints::declared_child;
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::names;
@@ -694,13 +695,17 @@ impl Family for Structs {
                 }
                 scope.read = true;
                 scope.acted = true;
-                Some(emitter.temporal_read(&value.ty, &view, value.at))
+                let ty = child_type(emitter, scope, value);
+                Some(emitter.temporal_read(&ty, &view, value.at))
             }
             // TIME-9: an operation on a child is given the child's view.
             ExprKind::ChildEndpoint { operation, child } if hook => {
                 let (view, _) = child_view(emitter, scope, child)?;
                 scope.acted = true;
-                Some(child_operation(emitter, *operation, &view, child, false))
+                let ty = child_type(emitter, scope, child);
+                Some(child_operation(
+                    emitter, *operation, &view, &ty, child.at, false,
+                ))
             }
             ExprKind::ChildEndpointOf(child) if hook => {
                 let (view, _) = child_view(emitter, scope, child)?;
@@ -718,11 +723,13 @@ impl Family for Structs {
                 };
                 let (view, _) = child_view(emitter, scope, child)?;
                 scope.acted = true;
+                let ty = child_type(emitter, scope, child);
                 Some(child_operation(
                     emitter,
                     EndpointOperation::DeltaValue,
                     &view,
-                    child,
+                    &ty,
+                    child.at,
                     true,
                 ))
             }
@@ -779,7 +786,8 @@ impl Family for Structs {
             return true;
         }
         let written = emitter.expression(scope, value);
-        let published = emitter.temporal_publish(&place.ty, &view, &written, *at);
+        let ty = child_type(emitter, scope, place);
+        let published = emitter.temporal_publish(&ty, &view, &written, *at);
         text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
         true
     }
@@ -787,7 +795,7 @@ impl Family for Structs {
 
 /// The type of the endpoint `local` of `locals`: a temporal input's own,
 /// or the node's result for `out`.
-fn endpoint_type(
+pub(super) fn endpoint_type(
     emitter: &Emitter,
     locals: &[hgl_analyser::hir::Local],
     local: usize,
@@ -806,66 +814,22 @@ fn endpoint_type(
 /// `quotes[0].bid`, `book.levels[1]` (TIME-1 admits that child alone). A
 /// direct element of the input, `parts[1]`, is the lists' family's.
 fn below_a_list(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
-    declared_child(emitter, scope, value)
-        .is_some_and(|child| child.crosses_a_list && child.steps > 1)
-}
-
-/// A child of an input, found from the types the program declares.
-struct DeclaredChild {
-    /// The type the child is declared with.
-    ty: Type,
-    /// The number of fields and positions from the input to the child.
-    steps: usize,
-    /// Whether one of those steps is an element of a list.
-    crosses_a_list: bool,
-}
-
-/// The child `value` of an input, through structs, tuples and lists. `None`
-/// for a part of what an atomic, a window or a nullable holds, which is no
-/// endpoint (TYPE-9, TYPE-11, TYPE-14).
-fn declared_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<DeclaredChild> {
-    if let Some(local) = value.local_read() {
-        return (emitter.role(local) == Role::Input).then(|| DeclaredChild {
-            ty: scope.body.locals[local].ty.clone(),
-            steps: 0,
-            crosses_a_list: false,
-        });
+    let mut crosses = false;
+    let mut part = value;
+    while let ExprKind::Field { base, .. } | ExprKind::Index { base, .. } = &part.kind {
+        if matches!(base.ty, Type::Dict { .. }) {
+            return false;
+        }
+        crosses |= matches!(part.kind, ExprKind::Index { .. })
+            && matches!(base.ty, Type::List { .. })
+            && !(std::ptr::eq(part, value) && base.local_read().is_some());
+        part = base;
     }
-    let (parent, ty) = match &value.kind {
-        ExprKind::Field { base, member } => {
-            let parent = declared_child(emitter, scope, base)?;
-            let ty = emitter
-                .program
-                .field_types(&parent.ty)?
-                .get(*member)
-                .cloned()?;
-            (parent, ty)
-        }
-        ExprKind::Index { base, index } => {
-            let mut parent = declared_child(emitter, scope, base)?;
-            let ty = match &parent.ty {
-                Type::List { element, .. } => {
-                    let element = (**element).clone();
-                    parent.crosses_a_list = true;
-                    element
-                }
-                Type::Tuple(positions) => {
-                    let ExprKind::Literal(Value::Int(position)) = index.kind else {
-                        return None;
-                    };
-                    positions.get(usize::try_from(position).ok()?).cloned()?
-                }
-                _ => return None,
-            };
-            (parent, ty)
-        }
-        _ => return None,
-    };
-    Some(DeclaredChild {
-        ty,
-        steps: parent.steps + 1,
-        crosses_a_list: parent.crosses_a_list,
-    })
+    crosses
+        && part
+            .local_read()
+            .is_some_and(|local| emitter.role(local) == Role::Input)
+        && declared_child(emitter, scope, value).is_some()
 }
 
 /// The view of `value`, a temporal input, `out`, or a field of a struct
@@ -880,7 +844,7 @@ fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(Str
     }
     match &value.kind {
         ExprKind::Field { base, member } => {
-            let base_type = whole_type(emitter, scope, base)?;
+            let base_type = parent_type(emitter, scope, base)?;
             if !matches!(form(emitter, &base_type)?, Form::Struct(_)) {
                 return None;
             }
@@ -891,7 +855,7 @@ fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(Str
             ))
         }
         ExprKind::Index { base, index } => {
-            let base_type = whole_type(emitter, scope, base)?;
+            let base_type = parent_type(emitter, scope, base)?;
             if !matches!(form(emitter, &base_type)?, Form::Tuple(_)) {
                 return None;
             }
@@ -908,23 +872,34 @@ fn child_view(emitter: &mut Emitter, scope: &Scope, value: &Expr) -> Option<(Str
     }
 }
 
-/// The type of the endpoint `value` is, where it names one: an input's
+/// The type of the endpoint `value`, the parent of a child: an input's
 /// declared type, the node's result for `out`, and a child's own.
-fn whole_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
+fn parent_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<Type> {
     match value.local_read() {
         Some(local) => endpoint_type(emitter, &scope.body.locals, local),
-        None => Some(value.ty.clone()),
+        None => Some(child_type(emitter, scope, value)),
     }
 }
 
-/// The operation `operation` on the child of view `view`, `child` as the
-/// analyser read it (TIME-9, END-8); its `delta_value` in the form where
+/// The type whose form the child `value` has: `atomic<S>` where it is
+/// declared so, one endpoint of the whole struct though it reads as an S
+/// and takes one (TYPE-9, TIME-7), and any other's as it is read.
+fn child_type(emitter: &Emitter, scope: &Scope, value: &Expr) -> Type {
+    match declared_child(emitter, scope, value) {
+        Some(declared @ Type::Atomic(_)) => declared,
+        _ => value.ty.clone(),
+    }
+}
+
+/// The operation `operation` on the child of view `view`, of type `ty`, read
+/// at `at` (TIME-9, END-8); its `delta_value` in the form where
 /// its place takes a `result` where `checked` (ERR-14).
 fn child_operation(
     emitter: &mut Emitter,
     operation: EndpointOperation,
     view: &str,
-    child: &Expr,
+    ty: &Type,
+    at: Location,
     checked: bool,
 ) -> String {
     let native = |name: &str| format!("::{}::{name}({view})", runtime::NAMESPACE);
@@ -933,8 +908,8 @@ fn child_operation(
         EndpointOperation::Modified => native("fn_modified"),
         EndpointOperation::LastModified => native("fn_last_modified"),
         EndpointOperation::AllValid => native("fn_all_valid"),
-        EndpointOperation::DeltaValue => emitter.temporal_delta(&child.ty, view, checked, child.at),
-        _ => emitter.missing(child.at, &format!("`{}` of a field", operation.name())),
+        EndpointOperation::DeltaValue => emitter.temporal_delta(ty, view, checked, at),
+        _ => emitter.missing(at, &format!("`{}` of a field", operation.name())),
     }
 }
 

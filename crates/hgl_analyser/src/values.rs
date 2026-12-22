@@ -119,6 +119,8 @@ mod function_arguments;
 // Fits destinations whose graph values become known only in an instance (GEN-7).
 mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
+// The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
+mod held;
 // What a call's generic parameters stand for (GEN-2, GEN-8, GEN-12).
 mod inference;
 // One pack a call's function arguments and its tuple both name (GEN-17, GEN-10).

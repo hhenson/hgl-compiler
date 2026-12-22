@@ -4,6 +4,8 @@
 //! pass ([`super`]); [`Typer::expression`] hands every other form to the
 //! module that reads it.
 
+use std::borrow::Cow;
+
 use super::{SourceUse, Written};
 use crate::body::{
     Term, Use,
@@ -18,6 +20,7 @@ use super::fit::{
     accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
     is_integer_literal, not_null, nullable, open, whole,
 };
+use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::results::proof_binding;
@@ -85,6 +88,16 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        // TYPE-9: outside a graph a place takes an ordinary value, and a
+        // literal written there is one.
+        let ordinary = expected.map(|expected| {
+            if self.modes.graph {
+                Cow::Borrowed(expected)
+            } else {
+                ordinary_place(self.env.program, expected)
+            }
+        });
+        let expected = ordinary.as_deref();
         // GEN-5, EXPR-5: a call whose result its place cannot shape is
         // read once, whatever its place (#1039). Reject other shapes at
         // dispatch before looking up or retaining a trial operand.
@@ -1205,7 +1218,13 @@ impl<'a> Typer<'a> {
         // argument, its payload, as a hook does (FN-12, TYPE-11).
         let payload = self.modes.hook.is_some() || self.node_condition();
         let ty = if payload && endpoint {
-            hook_payload_type(&ty)
+            // The base of a child, and an endpoint that is named, keep the
+            // types of their parts, which are endpoints themselves.
+            if self.modes.naming == Some(at) || self.continues_chain(node.view(), &ty) {
+                hook_payload_type(&ty)
+            } else {
+                held_type(self.env.program, ty.omission_removed())
+            }
         } else {
             ty
         };

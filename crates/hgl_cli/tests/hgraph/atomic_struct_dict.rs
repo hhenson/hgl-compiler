@@ -48,3 +48,35 @@ fn a_loop_over_atomics_and_windows_binds_values_on_the_sdk() {
     let passed = "executable cases: 6 passed, 0 failed, 0 not run";
     assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
 }
+
+/// TYPE-9, TYPE-11, ERR-14 (#2402): a value read whole holds values.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn an_atomic_or_a_window_inside_a_value_is_its_value_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("inner-values");
+    let program = include_str!("../fixtures/demo.inner_values.hgl");
+    let file = write(&root, "inner_values.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 7 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
+}
+
+/// TYPE-9, TIME-1, TIME-7 (#2433): a struct's atomic field is one endpoint.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_field_of_an_atomic_struct_is_one_endpoint_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("atomic-fields");
+    let program = include_str!("../fixtures/demo.atomic_fields.hgl");
+    let file = write(&root, "atomic_fields.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 11 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
+}

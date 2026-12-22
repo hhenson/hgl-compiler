@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 94
+largest_cycle = 95
 modes_writers = 14
 program_writers = 23
 results_writers = 12
@@ -90,6 +90,7 @@ results_writers = 12
 "values/typer" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/held" = 8
 "values/forms" = 8
 "values/deltas" = 8
 "values/sizes" = 8

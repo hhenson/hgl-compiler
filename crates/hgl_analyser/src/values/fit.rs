@@ -13,6 +13,7 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
+use super::held::ordinary_place;
 use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
@@ -213,6 +214,13 @@ impl<'a> Typer<'a> {
             self.conforms(&outside, expected, value.at, what);
             return value;
         }
+        // TYPE-9: an ordinary value is held to the V of each atomic in the
+        // place. A graph's connection is held to the atomic itself, and so
+        // is a value whose own type is not yet settled past it.
+        let ordinary = (!self.modes.graph && !self.admits(expected, &value.ty))
+            .then(|| ordinary_place(self.env.program, expected));
+        let expected = ordinary.as_deref().unwrap_or(expected);
+        let value = self.relayed(value, expected);
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();
@@ -664,7 +672,7 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
     }
 }
 
-/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to or read from a
+/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to a
 /// struct field of type `ty` is held to. An `atomic<V>` field holds an
 /// ordinary value of `V` (so `atomic<W?>` holds `W?`, including `null`),
 /// and an optional `atomic<V>?` field holds `V?`.
