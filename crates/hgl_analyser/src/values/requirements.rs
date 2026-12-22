@@ -17,6 +17,7 @@ pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
+pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
@@ -6496,26 +6497,6 @@ fn queried_type(
             let value = (of.value_of)(&name)?;
             crate::constant::ordinary_type(of.program, &value)
         })
-}
-
-/// GEN-3: a disjunction of category memberships of one operand, written
-/// the same in each, as that operand and the categories it names.
-pub(super) fn category_disjunction(node: &SourceUse) -> Option<(SourceUse, Categories)> {
-    let node = &node.condition_term();
-    match node.predicate() {
-        Some(Predicate::Or) => {
-            let (left, right) = node.predicate_pair()?;
-            let (left, categories) = category_disjunction(&left)?;
-            let (right, more) = category_disjunction(&right)?;
-            super::written::same_operand(left.view(), right.view())
-                .then(|| (left, categories.union(more)))
-        }
-        Some(Predicate::Membership) => {
-            let (left, right) = node.predicate_pair()?;
-            (right.category_operand()).then(|| (left, Categories::written(&right)))
-        }
-        _ => None,
-    }
 }
 
 /// GEN-3, GEN-13: whether the type `left` writes or describes is in one
