@@ -144,6 +144,10 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<const a: i64, const c: i64 = 1>(x: i64) -> i64 requires a != 0\n",
         "impl const fn op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 => b\n",
     );
+    let guarded_public = concat!(
+        "operator op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires a != 0\n",
+        "impl const fn op<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+    );
     // GEN-6g: a default of the operator's own parameters.
     let inherited = concat!(
         "operator op<T, const a: i64 = 2, const b: i64 = 10 // a>(x: T) -> i64\n",
@@ -167,6 +171,8 @@ fn a_request_works_out_the_defaults_it_takes() {
         (undeclared, "op<3, 4>", one(&[3])),
         (guarded, "op<0>", vec![]),
         (guarded, "op<5>", one(&[5, 2])),
+        (guarded_public, "op<0>", vec![]),
+        (guarded_public, "op<5>", one(&[5, 2])),
         (inherited, "op<i64>", vec![vec![None, Some(5)]]),
         (inherited, "op<i64, 5>", vec![vec![None, Some(2)]]),
         (output, "op<f64>", vec![vec![None, Some(3)]]),
