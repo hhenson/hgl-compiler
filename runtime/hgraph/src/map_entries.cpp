@@ -8,6 +8,7 @@
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <vector>
@@ -275,7 +276,44 @@ void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInpu
     }
 }
 
+/// Whether the entry at `slot` had a value before this cycle, of which `changed`
+/// says whether the dictionary records any change.
+bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool changed) {
+    return (changed && dictionary.slot_removed(slot)) ||
+           (dictionary.slot_published(slot) && !(changed && dictionary.slot_added(slot)));
+}
+
 } // namespace
+
+std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
+    std::vector<hgraph::Value> lost;
+    // The input's own end of the binding, which knows the dictionary before.
+    const auto endpoint = view.base().input_data_view();
+    const auto* link = hgraph::detail::target_link_storage(endpoint);
+    if (link == nullptr || !link->structural_transition_active()) {
+        for (const auto& [key, child] : view.removed_items()) {
+            lost.emplace_back(key);
+        }
+        return lost;
+    }
+    // hgraph's own `removed_items` leaves out a key that is still there.
+    const auto before = link->previous_target_view();
+    if (!before.valid()) {
+        return lost;
+    }
+    const auto entries = before.as_dict();
+    const bool changed = entries.structural_delta_current(view.evaluation_time());
+    const auto size = entries.slot_capacity();
+    for (std::size_t slot = 0; slot < size; ++slot) {
+        if (entries.slot_occupied(slot) && had_value(entries, slot, changed)) {
+            const auto key = entries.key_at_slot(slot);
+            if (!view.contains(key) || !view.at(key).valid()) {
+                lost.emplace_back(key);
+            }
+        }
+    }
+    return lost;
+}
 
 void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
                     const hgraph::TSSInputView& keys) {

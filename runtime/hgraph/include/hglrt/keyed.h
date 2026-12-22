@@ -397,6 +397,11 @@ struct endpoint_read<hgraph::TSS<K>> {
 };
 
 namespace keyed_detail {
+/// TIME-7, TIME-10: the keys that had a value in the dictionary `view` followed
+/// before this cycle's switch and have none in the one it follows now, whether
+/// or not the key is there (SET-1).
+std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
+
 /// Give `take` each key of the dictionary `view` that lost its value in the
 /// cycle (TIME-7, END-5). A key without a value can leave, which loses none,
 /// and an entry can lose its value while its key stays (SET-1, MAP-10), so
@@ -405,10 +410,8 @@ template <class D, class F>
 void each_lost_key(const D& view, F&& take) {
     if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
         if (view.base().delta_is_sampled_rebind()) {
-            // Against the dictionary followed before (TIME-10). hgraph gives
-            // only the entries that had a value there.
-            for (const auto& [key, child] : view.removed_items()) {
-                take(key);
+            for (const auto& key : keys_lost_by_a_switch(view)) {
+                take(key.view());
             }
             return;
         }

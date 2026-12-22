@@ -87,7 +87,7 @@ fn entries_that_lose_a_value_or_their_source_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 20 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

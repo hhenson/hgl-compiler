@@ -22,7 +22,7 @@ crates/hgl_cli/tests/fixtures/demo.lifted_functions.hgl	8	compiler	the lifted no
 crates/hgl_cli/tests/fixtures/demo.list_child_guards.hgl	15	compiler	Hgraph endpoint paths of a guarded child below a list, and where a path stops at a held value #2221
 crates/hgl_cli/tests/fixtures/demo.loop_items.hgl	6	compiler	Hgraph loop bindings over keyed children held as atomic structs or windows #2235
 crates/hgl_cli/tests/fixtures/demo.map_boundaries.hgl	7	compiler	Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
-crates/hgl_cli/tests/fixtures/demo.map_child_changes.hgl	17	compiler	Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043
+crates/hgl_cli/tests/fixtures/demo.map_child_changes.hgl	20	compiler	Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508
 crates/hgl_cli/tests/fixtures/demo.map_child_clear.hgl	9	compiler	Hgraph published and membership cursors of a map result as live children clear their values; the documented cases move to Core with hgl_core#678 #2192
 crates/hgl_cli/tests/fixtures/demo.map_child_clear_routes.hgl	11	compiler	Hgraph copies of a cleared map entry through windows, joins, references, switches and nested maps #2192
 crates/hgl_cli/tests/fixtures/demo.map_child_routes.hgl	34	compiler	Hgraph key and value clocks of a map result copied through nested maps, switch branches, split adapters and references #2043
