@@ -5331,6 +5331,26 @@ fn instance<'s>(
             *ty = placed(substitute_within(ty, &map), &own);
         }
     }
+    // GEN-2b, GEN-5: a candidate is admitted only where what the call's
+    // types say a value parameter is has the type it declares. A value the
+    // call writes, or a default, is held to that type where it is read.
+    for (index, generic) in taken.generics.iter().enumerate() {
+        let written = bound.contains(&Place::Generic(index))
+            || defaulted.contains(&index)
+            || wanted.callback.as_ref().is_some_and(|callback| {
+                callback
+                    .values
+                    .iter()
+                    .any(|value| value.name == generic.name)
+            });
+        if !written
+            && let GenericKind::Value(expected) = &generic.kind
+            && let Argument::Constant(value) = &resolved[index]
+            && typer.unfit_inferred(&value.value, expected).is_some()
+        {
+            return None;
+        }
+    }
     taken.result = taken
         .result
         .as_ref()

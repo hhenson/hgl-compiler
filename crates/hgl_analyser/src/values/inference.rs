@@ -22,14 +22,14 @@ use super::shared_packs::{
     open_pack, partial_packs, reopen, without_later_parts, without_partial_packs,
 };
 use super::{Fact, Typer, Written};
-use crate::constant::Fault;
+use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Expr, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, GenericKind, GenericParameter, Pack,
+    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
     Parameter, Signature, Type,
 };
 use crate::{Program, codes, error};
@@ -660,6 +660,104 @@ impl<'a> Typer<'a> {
                 defaulted,
                 found,
             );
+        }
+    }
+
+    /// The type of `value`, a constant an argument's type gives: of one
+    /// that forwards a value parameter of the declaration being read, or
+    /// names a module's constant, the type declared for it (TYPE-11).
+    fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
+        match value {
+            ConstantValue::Parameter { at, .. } => {
+                let generics = &self.env.signature.generics;
+                generics.iter().find_map(|generic| match &generic.kind {
+                    GenericKind::Value(ty) if generic.at == *at => Some(ty.clone()),
+                    _ => None,
+                })
+            }
+            ConstantValue::Named {
+                module,
+                declaration,
+            } => match &self.env.program.modules[*module].details[*declaration] {
+                Detail::Constant(ty) => Some(ty.clone()),
+                _ => None,
+            },
+            value => crate::constant::ordinary_type(self.env.program, value),
+        }
+    }
+
+    /// GEN-2b, TYPE-11: whether `value`, which a type says a generic value
+    /// parameter is, is of the type `expected` declared for the parameter;
+    /// what it is instead, for a message, where it is not. One whose type
+    /// is not known here fits.
+    pub(super) fn unfit_inferred(&self, value: &ConstantValue, expected: &Type) -> Option<String> {
+        let read = Typed::of(value.clone(), self.inferred_value_type(value));
+        let described = crate::constant::described(&read);
+        crate::constant::fit(read, Some(expected), self.env.program)
+            .is_err()
+            .then_some(described)
+    }
+
+    /// GEN-2b: reports the first generic value parameter that the call's
+    /// place or an argument's type gives a value of another type than it
+    /// declares, where that is given: at `at` for the place, at the
+    /// argument otherwise. `place` is the result and the type expected of
+    /// it, and `inputs` are each parameter's pattern with what it is given.
+    pub(super) fn check_inferred_values(
+        &mut self,
+        at: Location,
+        generics: &[GenericParameter],
+        place: Option<(&Type, &Type)>,
+        inputs: &[(usize, &Type, Type, Location)],
+        found: &[Option<Argument>],
+    ) {
+        let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
+        for (index, generic) in generics.iter().enumerate() {
+            let (GenericKind::Value(declared), Some(Argument::Constant(value))) =
+                (&generic.kind, &found[index])
+            else {
+                continue;
+            };
+            let expected = generic_value_place(declared, &own, found);
+            let Some(described) = self.unfit_inferred(&value.value, &expected) else {
+                continue;
+            };
+            let gives = |bind: &dyn Fn(&mut [Option<Argument>])| {
+                let mut said = vec![None; generics.len()];
+                bind(&mut said);
+                said[index].is_some()
+            };
+            let by_place = place.is_some_and(|(result, expected)| {
+                gives(&|said| {
+                    infer_from_place(result, expected, false, generics, said);
+                })
+            });
+            let source = if by_place {
+                Some(at)
+            } else {
+                inputs
+                    .iter()
+                    .filter(|(_, pattern, actual, _)| {
+                        gives(&|said| infer(pattern, actual, generics, said))
+                    })
+                    .min_by_key(|(slot, ..)| *slot)
+                    .map(|(.., at)| *at)
+            };
+            // What the call writes is held to its type as it is read.
+            let Some(source) = source else {
+                continue;
+            };
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                source,
+                format!(
+                    "this gives `{}` a value that is {described}, and `{}` is `{expected}`",
+                    generic.name, generic.name
+                ),
+                "GEN-2",
+            ));
+            return;
         }
     }
 

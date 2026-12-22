@@ -366,3 +366,60 @@ fn a_value_parameter_after_a_pack_holds_its_body_sizes() {
         checked.report
     );
 }
+
+/// GEN-2, TYPE-11: a value parameter that the arguments or the place give
+/// a value takes one of its own type, as a written one does. A window's
+/// `3s` is no `const n: i64`, and an operator's candidate that declares
+/// one is not admitted (GEN-5) (#2339).
+#[test]
+fn an_inferred_value_is_held_to_its_parameters_type() {
+    let checked = module(concat!(
+        "struct Wrap<const n: i64> { w: rolling_window<i64, n> }\n",
+        "fn ticks<const n: i64>(x: rolling_window<i64, n>) -> i64 { when { return n } }\n",
+        "fn span<const n: duration>(x: rolling_window<i64, n>) -> i64 { when { return 1 } }\n",
+        "fn made<const n: i64>(x: i64) -> rolling_window<i64, n> { when { return x } }\n",
+        "fn all(x: rolling_window<i64, 3s>, y: rolling_window<i64, 3>) {\n",
+        "    let a = ticks(x)\n",
+        "    let b = span(y)\n",
+        "    let c: rolling_window<i64, 3s> = made(1)\n",
+        "    let d = Wrap(w: x)\n",
+        "    let e = ticks(y)\n",
+        "    let f = span(x)\n",
+        "    let g = Wrap(w: y)\n",
+        "}\n",
+        "fn forwarded<const d: duration>(x: rolling_window<i64, d>) -> i64 => ticks(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:19 type/type.mismatch GEN-2",
+            "m.hgl:8:18 type/type.mismatch GEN-2",
+            "m.hgl:9:38 type/type.mismatch GEN-2",
+            "m.hgl:10:21 type/type.mismatch GEN-2",
+            "m.hgl:15:76 type/type.mismatch GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked)[0],
+        "this gives `n` a value that is a `duration`, and `n` is `i64`"
+    );
+
+    let selected = module(concat!(
+        "operator size<N>(x: rolling_window<i64, N>) -> str\n",
+        "impl fn size<const n: i64>(x: rolling_window<i64, n>) -> str { when { return \"ticks\" } }\n",
+        "impl fn size<const n: duration>(x: rolling_window<i64, n>) -> str { when { return \"span\" } }\n",
+        "operator ticks<N>(x: rolling_window<i64, N>) -> str\n",
+        "impl fn ticks<const n: i64>(x: rolling_window<i64, n>) -> str { when { return \"ticks\" } }\n",
+        "fn by_ticks(x: rolling_window<i64, 3>) -> str => size(x)\n",
+        "fn by_span(x: rolling_window<i64, 3s>) -> str => size(x)\n",
+        "fn no_span(x: rolling_window<i64, 3s>) -> str => ticks(x)\n",
+    ));
+    assert_eq!(
+        selected.summary(),
+        ["m.hgl:9:50 operator/operator.no_candidate GEN-5"],
+        "{}",
+        selected.report
+    );
+}
