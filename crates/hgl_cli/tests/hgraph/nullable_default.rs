@@ -89,3 +89,47 @@ fn an_omitted_nullable_default_runs_on_the_sdk() {
 /// the target declines (#1742).
 #[path = "delta_tuple_comparison.rs"]
 mod delta_tuple_comparison;
+
+/// FN-11, UNIT-8: a lifted call that gives a bare `T` an `i64?`, inferred,
+/// written or by an operator's candidate, does not wait for that input: it
+/// is evaluated with a null while the input is absent (#2322).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_generic_input_given_a_nullable_type_is_not_waited_for_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable-generic-sdk");
+    let source = write(
+        &root,
+        "audit.pnullable_generic.hgl",
+        concat!(
+            "module audit.pnullable_generic\n",
+            "const fn gen<T>(a: i64, b: T) -> str => format(\"{}:{}\", a, b)\n",
+            "operator tell<T>(a: i64, b: T) -> str\n",
+            "impl const fn tell<T>(a: i64, b: T) -> str => format(\"{}:{}\", a, b)\n",
+            "fn inferred(x: i64, y: i64?) -> str => gen(x, y)\n",
+            "fn written(x: i64, y: i64) -> str => gen<i64?>(x, y)\n",
+            "fn candidate(x: i64, y: i64?) -> str => tell(x, y)\n",
+            "fn plain(x: i64, y: i64) -> str => gen(x, y)\n",
+            "test absent {\n",
+            "    assert eval inferred(x: [1, 2, 3], y: [_, null, 3]) == [\"1:null\", \"2:null\", \"3:3\"]\n",
+            "    assert eval written(x: [1, 2], y: [_, 2]) == [\"1:null\", \"2:2\"]\n",
+            "    assert eval candidate(x: [1, 2, 3], y: [_, null, 3]) == [\"1:null\", \"2:null\", \"3:3\"]\n",
+            "    assert eval plain(x: [1, 2], y: [_, 2]) == [_, \"2:2\"]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &source, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
