@@ -894,7 +894,10 @@ fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
         || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
 }
 
-fn split_generic_arguments<'a>(
+/// `arguments` bound to `generics`: each fixed parameter with the argument
+/// it takes, those after a type pack from the back, and the pack with the
+/// types its neighbours leave (GEN-10).
+pub(crate) fn split_generic_arguments<'a>(
     generics: &'a [crate::types::GenericParameter],
     arguments: &'a [Argument],
 ) -> (
@@ -905,13 +908,23 @@ fn split_generic_arguments<'a>(
         .iter()
         .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         .unwrap_or(generics.len());
-    let map: Vec<(Location, &Argument)> = generics[..fixed_count]
+    let mut map: Vec<(Location, &Argument)> = generics[..fixed_count]
         .iter()
         .map(|generic| generic.at)
         .zip(arguments)
         .collect();
-    let type_packs = if fixed_count < generics.len() && arguments.len() >= fixed_count {
-        let types: Option<Vec<Type>> = arguments[fixed_count..]
+    let after = generics.get(fixed_count + 1..).unwrap_or_default();
+    let end = arguments.len().checked_sub(after.len());
+    let type_packs = if fixed_count < generics.len()
+        && let Some(end) = end.filter(|end| *end >= fixed_count)
+    {
+        map.extend(
+            after
+                .iter()
+                .map(|generic| generic.at)
+                .zip(&arguments[end..]),
+        );
+        let types: Option<Vec<Type>> = arguments[fixed_count..end]
             .iter()
             .map(|arg| match arg {
                 Argument::Type(ty) => Some(ty.clone()),

@@ -1699,6 +1699,14 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
         "}\n",
         "const fn given(x: Bag<i64?>) -> i64 => 1\n",
         "fn graph(x: i64?) -> i64 => within(x)\n",
+        "struct Tail<...Ts, K> {\n",
+        "    tag: tuple<...Ts>\n",
+        "    items: set<K>\n",
+        "}\n",
+        "const fn tail(x: Tail<str, bool, i64?>) -> i64 => 1\n",
+        "const fn alone(x: Tail<i64?>) -> i64 => 1\n",
+        "const fn head(x: Tail<i64?, i64>) -> i64 => 1\n",
+        "const fn unstable(x: Tail<str, bool, f64>) -> i64 => 1\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -1714,6 +1722,9 @@ fn an_inferred_or_substituted_key_is_never_nullable() {
             "m.hgl:21:13 type/nullable.key TYPE-14",
             "m.hgl:23:19 type/nullable.key TYPE-14",
             "m.hgl:24:29 type/nullable.key TYPE-14",
+            "m.hgl:29:18 type/nullable.key TYPE-14",
+            "m.hgl:30:19 type/nullable.key TYPE-14",
+            "m.hgl:32:22 type/key.unstable TYPE-1",
         ],
         "{}",
         checked.report
