@@ -360,6 +360,29 @@ fn a_private_adaptor_is_not_imported() {
     beside_market("use lib.market::{ own } #! module/import.private UNIT-2\n");
 }
 
+/// SVC-2 item 6: "An interface is declared where a function is, in a
+/// module or an application", and an adaptor there too.
+#[test]
+fn an_application_declares_interfaces_and_adaptors() {
+    marked(&[
+        ("market.hgl", MARKET),
+        (
+            "live.hgl",
+            r#"application live.app
+use lib.market as market
+feed own() -> i64
+subscribe priced(key: f64) -> i64 #! type/key.unstable SVC-42
+adaptor desk serves market::ticks, own {
+    own = 1
+    market::ticks = own.keys #! local:name/adaptor.member SVC-10
+}
+fn beat() -> i64 => market::ticks() + own()
+run beat()
+"#,
+        ),
+    ]);
+}
+
 /// TST-1, SVC-2 item 7: a test declares an adaptor of its own, held to
 /// the same rules.
 #[test]
