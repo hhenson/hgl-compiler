@@ -831,8 +831,11 @@ fn add_refuses_a_shareless_unc_even_with_a_local_repository() {
     // Redirect the mistaken drive-root path to a fixture without writing at the drive root.
     let project = world.project().canonicalize().unwrap();
     let ordinary = project.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
-    let local = Path::new(ordinary).join(r"\\rates");
-    let local = local.to_str().unwrap();
+    // Join by text: `Path::join` with a rooted path is what Clippy rejects, and
+    // the drive-root address must keep the doubled separator.
+    let drive = ordinary.get(..2).filter(|drive| drive.ends_with(':'));
+    let local = format!(r"{}\\rates", drive.expect("a drive path"));
+    let local = local.as_str();
     world.git(
         &world.project(),
         &[
