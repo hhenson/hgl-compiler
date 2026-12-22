@@ -9,11 +9,15 @@
 // and an ordinary input given a `REF` output observes what it designates,
 // as hgraph binds them. What the generated code reads of a reference is
 // what it designates, here, which it publishes to a `ref` result whole;
-// it never reads the endpoint designated through it.
+// it never reads the endpoint designated through it. An operation on a child
+// of a reference is an operation on the reference (`ReferenceChild`).
 #pragma once
 
 #include <hglrt/checked.h>
 #include <hglrt/endpoints.h>
+#include <hglrt/keyed.h>
+#include <hglrt/list_endpoints.h>
+#include <hglrt/structs.h>
 #include <hglrt/values.h>
 
 #include <hgraph/types/generated.h>
@@ -22,7 +26,9 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <source_location>
+#include <type_traits>
 #include <utility>
 
 namespace hglrt {
@@ -53,6 +59,133 @@ void follow_designation(const In& input, const Out& out) {
     } else if (out.valid()) {
         fn_invalidate(out);
     }
+}
+
+// ---- A child of a reference (FN-16, TIME-10) -------------------------------
+//
+// FN-16: "A `ref` parameter and its children, `xs[i]` and `quote.bid`, are
+// endpoints, not values: the endpoint operations take them". TIME-10 has the
+// operations "observe the reference, not the endpoint: `valid` of a `ref`
+// parameter is whether a reference is present, whatever the endpoint it
+// designates holds, and nothing of that endpoint is seen through it". So a
+// child of a reference is valid, modified and last modified as the reference
+// is, and whether a growing list or a dictionary has the child is not seen.
+
+namespace detail {
+
+/// The schema `S` that a `REF<S>` designates an endpoint of.
+template <class S>
+struct referenced : std::false_type {};
+template <class S>
+struct referenced<hgraph::REF<S>> : std::true_type {
+    using type = S;
+};
+template <class E>
+using referenced_t = typename referenced<schema_of<E>>::type;
+
+/// An endpoint that holds a reference, or a child of one.
+template <class E>
+concept reference_endpoint = referenced<schema_of<E>>::value;
+
+/// The schema of a dictionary's entries.
+template <class S>
+struct entries : std::false_type {};
+template <class K, class V>
+struct entries<hgraph::TSD<K, V>> : std::true_type {
+    using type = V;
+};
+
+} // namespace detail
+
+/// A child, of schema `S`, of what the reference held by `E` designates. It
+/// is copied freely, and is used while the node's own `E` is there.
+template <class S, class E>
+class ReferenceChild {
+  public:
+    using schema = hgraph::REF<S>;
+
+    explicit ReferenceChild(const E& reference) : reference_(&reference) {}
+
+    /// The same reference, for a child of this child.
+    template <class T>
+    [[nodiscard]] ReferenceChild<T, E> of() const {
+        return ReferenceChild<T, E>{*reference_};
+    }
+
+    [[nodiscard]] bool valid() const { return fn_valid(*reference_); }
+    [[nodiscard]] bool modified() const { return fn_modified(*reference_); }
+    [[nodiscard]] auto last_modified_time() const { return reference_->last_modified_time(); }
+
+  private:
+    const E* reference_;
+};
+
+namespace detail {
+
+/// The child of schema `S` of the reference `parent`.
+template <class S, class E>
+auto reference_child(const E& parent) {
+    if constexpr (requires { parent.template of<S>(); }) {
+        return parent.template of<S>();
+    } else {
+        return ReferenceChild<S, E>{parent};
+    }
+}
+
+} // namespace detail
+
+/// `quote.bid` or `pair[1]` of a reference.
+template <std::size_t I, class E>
+    requires detail::reference_endpoint<E>
+auto child(const E& parent) {
+    return detail::reference_child<typename detail::field_of<I, detail::referenced_t<E>>::schema>(parent);
+}
+
+/// `items[index]` of a reference. The size of a fixed list is its type's, so
+/// an index outside one fails as it does for any fixed list (EXPR-3).
+template <class E>
+    requires(detail::reference_endpoint<E> && detail::list_schema<detail::referenced_t<E>>::value)
+auto child(const E& parent, i64 index, std::source_location where = std::source_location::current()) {
+    using Shape = detail::list_schema<detail::referenced_t<E>>;
+    if constexpr (!Shape::growing) {
+        static_cast<void>(detail::list_position(index, Shape::size, where));
+    }
+    return detail::reference_child<typename Shape::element>(parent);
+}
+
+/// `book[key]` of a reference.
+template <class E, class K>
+    requires(detail::reference_endpoint<E> && detail::entries<detail::referenced_t<E>>::value)
+auto keyed_child(const E& parent, const K&) {
+    return detail::reference_child<typename detail::entries<detail::referenced_t<E>>::type>(parent);
+}
+template <class E, class K>
+    requires detail::reference_endpoint<E>
+bool keyed_entry_valid(const E& parent, const K&) {
+    return fn_valid(parent);
+}
+template <class E, class K>
+    requires detail::reference_endpoint<E>
+bool keyed_entry_modified(const E& parent, const K&) {
+    return fn_modified(parent);
+}
+template <class E, class K>
+    requires detail::reference_endpoint<E>
+std::optional<datetime> keyed_entry_last_modified(const E& parent, const K&) {
+    return fn_last_modified(parent);
+}
+template <class E, class K>
+    requires detail::reference_endpoint<E>
+bool keyed_entry_all_valid(const E& parent, const K&) {
+    return fn_valid(parent);
+}
+
+/// `all_valid` of a reference or a child of one: whether a reference is
+/// present, as `valid` of it is. No child of the endpoint is seen through it.
+template <class E>
+    requires detail::reference_endpoint<E>
+bool fn_all_valid(const E& reference) {
+    return fn_valid(reference);
 }
 
 /// `index`, the position of a fixed list of `size` elements that a `ref`

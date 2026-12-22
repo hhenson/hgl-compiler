@@ -12,6 +12,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `ref low: i64`, a `ref` parameter | hgraph's `REF` input of the parameter's temporal form, `::hgraph::In<"low", ::hgraph::REF<::hgraph::TS<::hgraph::Int>>>`: active where a handler subscribes to it, which wakes the node where it is given a designation, and valid where a reference is present (TIME-10); required only by a header that asks `valid` of it (`admission`), so that one holding no reference, returned, gives the result the empty reference; its wiring function takes a connection of T |
+//! | `valid(pair.left)`, `modified(items[idx])`, `all_valid(pair)` of a `ref` parameter | the call written for any endpoint, which the library answers of the reference itself: nothing of the endpoint it designates is seen through it (TIME-10; `::hglrt::ReferenceChild`) |
 //! | `-> ref i64`, a `ref` result | hgraph's `REF` output, `::hgraph::Out<::hgraph::REF<...>>`; the wiring function gives it as a connection of T, `.as<::hgraph::TS<...>>()`, to which an ordinary reader is bound as hgraph binds a reader of a `REF` |
 //! | `return low` of a whole `ref` parameter | `out_.set(::hglrt::designation(low));`: what it designates as the `return` runs, which the result keeps until the node writes it again |
 //! | `return price` of an input that is no `ref` parameter | the input is given to the node again as an active `REF` input (`designated_00_`). The node keeps its choice in state (`designates_`) and mirrors the reference's binding and invalidation (`::hglrt::follow_designation`) without running a handler for that wake |
