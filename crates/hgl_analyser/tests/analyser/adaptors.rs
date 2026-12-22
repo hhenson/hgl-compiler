@@ -201,6 +201,21 @@ fn outside() -> i64 => size(scaled.keys) #! local:name/adaptor.member SVC-10
     );
 }
 
+/// SVC-10 items 1 and 3, UNIT-8: a member is read in the body, and in no
+/// default or condition of the adaptor's header.
+#[test]
+fn a_member_is_read_in_the_body_alone() {
+    adaptors(
+        r#"adaptor cold{seed: set<i64> = scaled.keys} serves scaled { scaled = {:} } #! local:name/adaptor.member SVC-10
+adaptor called{n: dict<i64, i64> = tenfold(scaled.keys)} serves scaled { scaled = {:} } #! local:name/adaptor.member SVC-10
+adaptor inner serves scaled {
+    let read = fn() => scaled.keys
+    scaled = tenfold(scaled.keys)
+}
+"#,
+    );
+}
+
 /// SVC-10 items 4 to 6, SVC-38: each output "is assigned exactly once",
 /// "takes no index, member or compound operator there", and "stands in no
 /// block inside" the body.
@@ -330,7 +345,8 @@ fn beside_market(text: &str) {
 }
 
 /// SVC-3, SVC-10 items 4, 5 and 7: an interface is one by its module and
-/// name, however it is written.
+/// name, however it is written, and its output's name "is written as
+/// `serves` writes it".
 #[test]
 fn an_interface_is_served_through_its_module() {
     beside_market(
@@ -341,7 +357,8 @@ adaptor qualified serves market::ticks, market::quotes {
     market::quotes = market::none(market::quotes.keys)
 }
 adaptor imported serves ticks { ticks = 3 }
-adaptor mixed serves market::ticks { ticks = 3 }
+adaptor mixed serves market::ticks { ticks = 3 } #! local:type/adaptor.output SVC-10
+adaptor alone serves ticks { market::ticks = 3 } #! local:type/adaptor.output SVC-10
 adaptor both serves market::quotes, quotes {
     quotes = 1
     market::quotes = market::none(market::quotes.keys)
@@ -581,4 +598,65 @@ adaptor open<N> serves tagged<N> { tagged = 1 } #! constraint/requires.unmet GEN
 adaptor real serves tagged<1.5> { tagged = 1 } #! constraint/requires.unmet GEN-3
 "#,
     );
+}
+
+/// SVC-35 item 1: "a value parameter has that parameter's type", which
+/// may be another of the interface's parameters, the adaptor's own as
+/// the two pair off.
+#[test]
+fn a_value_parameter_of_a_paired_type_is_accepted() {
+    generic_adaptors(
+        r#"feed of<T, const n: T>() -> T
+feed many<T, const n: list<T>>() -> T
+adaptor same<T, const n: T> serves of<T, n> { of = n }
+adaptor other<U, const m: U> serves of<U, m> { of = m }
+adaptor inferred<U, m> serves of<U, m> { of = m }
+adaptor swapped<const m: U, U> serves of<U, m> { of = m }
+adaptor nested<U, const m: list<U>> serves many<U, m> { many = quiet(1) }
+adaptor both<U, m> serves of<U, m>, again<m, U> { of = m
+ again = m }
+feed again<const k: V, V>() -> V
+adaptor narrow<U, const m: i64> serves of<U, m> { of = quiet(1) } #! local:type/adaptor.generics SVC-35
+adaptor shape<U, const m: U> serves many<U, m> { many = quiet(1) } #! local:type/adaptor.generics SVC-35
+"#,
+    );
+}
+
+/// SVC-35, GEN-8b: the arguments from a pack's place on are the pack's,
+/// so that a parameter after it is left to a default or to nothing.
+#[test]
+fn a_parameter_after_a_pack_has_no_argument() {
+    generic_adaptors(
+        r#"feed tail<...Ts, const n: i64 = 1>() -> tuple<...Ts>
+feed typed<...Ts, K>() -> dict<str, K>
+adaptor a serves tail<i64, str> { tail = 42 } #! local:type/adaptor.generics SVC-35
+adaptor b serves typed<i64, str> { typed = quiet(1) } #! local:type/adaptor.generics SVC-35
+adaptor c serves tail<i64, str, 2> { tail = quiet(1) } #! type/generic.argument_kind GEN-14
+adaptor e serves packed<i64, str> { packed = 42 } #! type/type.mismatch EXPR-5
+"#
+        .replace("feed first", "feed firsts")
+        .as_str(),
+    );
+}
+
+/// SVC-9, SVC-42 item 1: the value type of a key is that of the type the
+/// generic arguments give it, V where that is an `atomic<V>`.
+#[test]
+fn a_generic_keys_value_type_is_its_arguments() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair { x: i64 }
+subscribe q<K>(k: K) -> i64
+subscribe held<K>(k: atomic<K>) -> i64
+request r<Q>{timeout: duration = 1s}(k: Q) -> response<Q, i64>
+const fn answer(keys: set<Pair>) -> dict<Pair, i64> => {:}
+fn reply(sent: dict<tuple<requestor_id, request_id>, atomic<Pair>>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> => map(done, sent)
+fn done(p: atomic<Pair>) -> result<i64, error> => ok(1)
+adaptor a serves q<atomic<Pair>> { q = answer(q.keys) }
+adaptor b serves held<Pair> { held = answer(held.keys) }
+adaptor c serves q<i64> { q = answer(q.keys) } #! type/type.mismatch EXPR-5; type/type.mismatch EXPR-5
+adaptor d serves r<atomic<Pair>> { r = reply(r.requests) }
+"#,
+    )]);
 }

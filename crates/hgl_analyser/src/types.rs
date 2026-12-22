@@ -396,10 +396,24 @@ impl Type {
         test: &dyn Fn(&Type) -> bool,
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
+        self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// [`Type::any_part`] that looks inside a part only where `enter`
+    /// says so. A part it does not enter is tested itself.
+    pub(crate) fn any_part_within(
+        &self,
+        test: &dyn Fn(&Type) -> bool,
+        constant: &dyn Fn(&Constant) -> bool,
+        enter: &dyn Fn(&Type) -> bool,
+    ) -> bool {
         if test(self) {
             return true;
         }
-        let part = |inner: &Type| inner.any_part(test, constant);
+        if !enter(self) {
+            return false;
+        }
+        let part = |inner: &Type| inner.any_part_within(test, constant, enter);
         match self {
             Type::Named { arguments, .. } => arguments.iter().any(|argument| match argument {
                 Argument::Type(argument) => part(argument),

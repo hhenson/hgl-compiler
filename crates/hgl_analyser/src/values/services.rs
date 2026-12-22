@@ -7,10 +7,11 @@
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
+use super::constants::default_at;
 use super::operands::SourceUse;
 use super::{Selected, Typer, Written};
 use crate::body::terms::{NameKey, Term};
-use crate::body::{Site, TokenSite};
+use crate::body::{Site, Slot, TokenSite};
 use crate::constant::Fault;
 use crate::hir::{Expr, ExprKind, ServiceMember, Stmt, TypePackArgument, ValueCategory};
 use crate::pack_types::PackTypes;
@@ -68,6 +69,12 @@ impl ServedArguments {
         })
     }
 
+    /// The type of the parameter of the interface, with the arguments in
+    /// place: what SVC-9's table asks the value type of (SVC-42 item 1).
+    fn sent(&self, signature: &Signature) -> Type {
+        sent(signature).map_or(Type::Unknown, |sent| self.project(signature, &sent.ty))
+    }
+
     /// `ty` of the interface's signature, with the arguments in place.
     fn project(&self, signature: &Signature, ty: &Type) -> Type {
         let map: Vec<(Location, &Argument)> = signature
@@ -114,37 +121,36 @@ fn by_request(program: &Program, value: Type) -> Type {
     }
 }
 
-/// The type of `member` of an interface of `kind` with `signature`, by
-/// SVC-9's table. `None` where the kind has no such member.
+/// The type of `member` of an interface of `kind` whose parameter is of
+/// type `sent`, the generic arguments in place, by SVC-9's table. `None`
+/// where the kind has no such member.
 fn member_type(
     program: &Program,
     kind: InterfaceKind,
-    signature: &Signature,
+    sent: &Type,
     member: ServiceMember,
 ) -> Option<Type> {
-    let sent = || sent(signature).map_or(Type::Unknown, |parameter| parameter.ty.clone());
     match (kind, member) {
         (InterfaceKind::Subscribe, ServiceMember::Keys) => {
-            Some(Type::Set(Box::new(value_type(&sent()).clone())))
+            Some(Type::Set(Box::new(value_type(sent).clone())))
         }
-        (InterfaceKind::Request, ServiceMember::Requests) => Some(by_request(program, sent())),
+        (InterfaceKind::Request, ServiceMember::Requests) => {
+            Some(by_request(program, sent.clone()))
+        }
         _ => None,
     }
 }
 
-/// The type of the output of an interface of `kind` with `signature`, by
-/// SVC-9's table. `None` for a channel, which stage 1c checks.
-fn output_type(program: &Program, kind: InterfaceKind, signature: &Signature) -> Option<Type> {
-    let result = signature.result.clone().unwrap_or(Type::Unknown);
+/// The type of the output of an interface of `kind` whose parameter is
+/// of type `sent` and whose result `result`, the generic arguments in
+/// place, by SVC-9's table. `None` for a channel, which stage 1c checks.
+fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type) -> Option<Type> {
     match kind {
         InterfaceKind::Feed => Some(result),
-        InterfaceKind::Subscribe => {
-            let key = sent(signature).map_or(Type::Unknown, |sent| value_type(&sent.ty).clone());
-            Some(Type::Dict {
-                key: Box::new(key),
-                value: Box::new(result),
-            })
-        }
+        InterfaceKind::Subscribe => Some(Type::Dict {
+            key: Box::new(value_type(sent).clone()),
+            value: Box::new(result),
+        }),
         InterfaceKind::Request => {
             let reply = services::response(program, &result)
                 .map_or(Type::Unknown, |(_, reply)| reply.clone());
@@ -324,11 +330,25 @@ impl<'a> Typer<'a> {
             );
             return unread;
         };
+        // A default and a `requires` are cold: no connection is read there
+        // (UNIT-8).
+        if base.body().parents.root(base.used.term) != Some(Slot::Body) {
+            reject(
+                self.results.diagnostics,
+                format!(
+                    "`{declared}.{word}` is a connection, and only the body of `{reader}` reads it"
+                ),
+            );
+            return unread;
+        }
         let signature = signature_of(program, interface)?;
+        // What does not match is reported where it is declared (SVC-35).
+        let sent = ServedArguments::of(served, signature)
+            .map_or(Type::Unknown, |given| given.sent(signature));
         let read = [ServiceMember::Keys, ServiceMember::Requests]
             .into_iter()
             .filter(|member| member.as_str() == word)
-            .find_map(|member| Some((member, member_type(program, kind, signature, member)?)));
+            .find_map(|member| Some((member, member_type(program, kind, &sent, member)?)));
         let Some((member, ty)) = read else {
             let has = match kind {
                 InterfaceKind::Subscribe => "gives an adaptor `keys`",
@@ -344,11 +364,9 @@ impl<'a> Typer<'a> {
             );
             return unread;
         };
-        // What does not match is reported where it is declared (SVC-35).
-        let Some(given) = ServedArguments::of(served, signature) else {
+        if sent == Type::Unknown {
             return unread;
-        };
-        let ty = given.project(signature, &ty);
+        }
         Some((
             ExprKind::ServiceMember {
                 interface,
@@ -380,9 +398,16 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|served| served.interface == Some(interface))?;
         let signature = signature_of(program, interface)?;
-        let ty = output_type(program, kind_of(program, interface)?, signature)?;
-        let ty = ServedArguments::of(served, signature)
-            .map_or(Type::Unknown, |given| given.project(signature, &ty));
+        let kind = kind_of(program, interface)?;
+        let ty = match ServedArguments::of(served, signature) {
+            Some(given) => {
+                let result = signature.result.as_ref();
+                let result = result.map_or(Type::Unknown, |ty| given.project(signature, ty));
+                output_type(program, kind, &given.sent(signature), result)?
+            }
+            None if kind == InterfaceKind::Channel => return None,
+            None => Type::Unknown,
+        };
         let value = self.expression(value, Some(&ty));
         let value = self.fit_result(value, &ty, &format!("the output of `{}`", served.name));
         Some(Stmt::Output {
@@ -452,6 +477,76 @@ impl<'a> Typer<'a> {
                 // in the instance.
                 self.defer_value_check(&value, node.view());
             }
+        }
+    }
+
+    /// [`Typer::omitted_timeout`] for a call given `arguments`.
+    pub(super) fn call_timeout(
+        &mut self,
+        (at, id): (Location, Id),
+        arguments: &[crate::hir::Argument],
+        generics: &[Argument],
+    ) {
+        let written = signature_of(self.env.program, id).is_some_and(|signature| {
+            arguments
+                .iter()
+                .filter_map(|argument| signature.parameters.get(argument.parameter?))
+                .any(|parameter| parameter.configuration && parameter.name == REQUEST_TIMEOUT)
+        });
+        if !written {
+            self.omitted_timeout(at, id, generics);
+        }
+    }
+
+    /// Holds the `timeout` the request `id` declares to more than zero
+    /// where a call or a reference at `at` leaves it out, and `generics`
+    /// are its generic arguments (SVC-7 item 4). One that is not, whatever
+    /// they are, is reported where it is declared.
+    pub(super) fn omitted_timeout(&mut self, at: Location, id: Id, generics: &[Argument]) {
+        let program = self.env.program;
+        if generics.is_empty() || kind_of(program, id) != Some(InterfaceKind::Request) {
+            return;
+        }
+        let declaration = &program.modules[id.0].declarations[id.1];
+        let Some(signature) = signature_of(program, id) else {
+            return;
+        };
+        let Some((timeout, default)) = signature
+            .parameters
+            .iter()
+            .find(|parameter| parameter.configuration && parameter.name == REQUEST_TIMEOUT)
+            .and_then(|timeout| Some((timeout, default_at(program, declaration, timeout)?)))
+        else {
+            return;
+        };
+        let read = |generics: &[Argument]| {
+            self.instance_default_value(default, &timeout.ty, (&signature.generics, generics))
+                .ok()
+        };
+        if read(&[]).is_some_and(|value| services::short_timeout(&value, at).is_some()) {
+            return;
+        }
+        let Some(value) = read(generics) else {
+            return;
+        };
+        let given = self.env.instance();
+        let value = value.substituted(&|at| {
+            given
+                .iter()
+                .find_map(|(declared, argument)| match argument {
+                    Argument::Constant(given) if *declared == at => Some(given.value.clone()),
+                    _ => None,
+                })
+        });
+        if let Some(report) = services::short_timeout(&value, at) {
+            self.results.diagnostics.emit(report);
+        } else if self.names_open_parameter(&value) {
+            // GEN-7l: judged in each instance of this declaration.
+            program.defer_body_to_instances(
+                self.env.declaration.typing_owner(),
+                crate::obligations::Entry::ValueCheck,
+                at,
+            );
         }
     }
 
@@ -549,14 +644,10 @@ impl<'a> Typer<'a> {
                     format!("`{}` is a channel, and is given to no parameter", name.text),
                     "SVC-3a",
                 ),
-                None if node.configuration().next().is_some() => (
-                    codes::local::SERVICE_REFERENCE,
-                    format!(
-                        "`{}` is no service, and only one is given with options",
-                        name.text
-                    ),
-                    "SVC-3a",
-                ),
+                None if node.configuration().next().is_some() => {
+                    self.options_of_no_service(node, name);
+                    return true;
+                }
                 _ => return false,
             }
         };
@@ -564,6 +655,21 @@ impl<'a> Typer<'a> {
             .diagnostics
             .emit(local_error(Category::Type, code, node.at(), message, rule));
         true
+    }
+
+    /// Reports the options `node` writes for `name`, a function that is no
+    /// service (SVC-3a item 3).
+    pub(super) fn options_of_no_service(&mut self, node: &SourceUse, name: &TokenSite) {
+        self.results.diagnostics.emit(local_error(
+            Category::Type,
+            codes::local::SERVICE_REFERENCE,
+            node.at(),
+            format!(
+                "`{}` is no service, and only one is given with options",
+                name.text
+            ),
+            "SVC-3a",
+        ));
     }
 
     /// SVC-10 item 8: "An adaptor is no function. It is not called and is

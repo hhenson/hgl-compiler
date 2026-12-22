@@ -484,14 +484,7 @@ impl<'a> Typer<'a> {
     /// and is left to each instance, which reads the body again with the
     /// argument in place. True where it is left so.
     pub(super) fn defer_value_check(&self, value: &ConstantValue, node: Written<'_>) -> bool {
-        let given = self.env.instance();
-        let own: Vec<Location> = self
-            .env
-            .generic_locations()
-            .into_iter()
-            .filter(|at| !given.iter().any(|(declared, _)| declared == at))
-            .collect();
-        let deferred = value.names_one_of(&own);
+        let deferred = self.names_open_parameter(value);
         if deferred {
             self.env.program.defer_to_instances(
                 self.env.declaration.typing_owner(),
@@ -501,6 +494,19 @@ impl<'a> Typer<'a> {
             );
         }
         deferred
+    }
+
+    /// True where `value` names a generic parameter of the declaration
+    /// that the instance being read, if one is, gives no argument (GEN-7).
+    pub(super) fn names_open_parameter(&self, value: &ConstantValue) -> bool {
+        let given = self.env.instance();
+        let own: Vec<Location> = self
+            .env
+            .generic_locations()
+            .into_iter()
+            .filter(|at| !given.iter().any(|(declared, _)| declared == at))
+            .collect();
+        value.names_one_of(&own)
     }
 
     /// Read a public operator default in its definition scope, with the

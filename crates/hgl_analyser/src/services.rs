@@ -27,6 +27,8 @@ use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, ServiceKind, Slot, Term, Use};
 use crate::constant::{Constants, Scope};
+use crate::declared::substitute_within;
+use crate::key_types;
 use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, Declaration, DeclarationKind, INTERFACE_PATH, InterfaceKind, Module, Program,
@@ -129,6 +131,21 @@ pub(crate) fn response<'t>(program: &Program, ty: &'t Type) -> Option<(&'t Type,
 
 // ---- The types of an adaptor's generic parameters (SVC-35) ----
 
+/// The type `given`'s interface has for its value parameter `place`,
+/// with the arguments `given` writes in place: the interface's `T` in
+/// `const n: T` is what the `serves` gives T (SVC-35 item 1).
+fn served_value_type(program: &Program, given: &Served, place: usize) -> Option<Type> {
+    let interface = given.interface?;
+    let ty = generic_value_type(program, interface, place)?;
+    let map: Vec<(Location, &Argument)> = signature_of(program, interface)?
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(given.arguments.iter().map(|(_, argument)| argument))
+        .collect();
+    Some(substitute_within(&ty, &map))
+}
+
 /// Gives each generic parameter an adaptor writes with no type the type
 /// of the interface's parameter it is written for (SVC-35 item 1). Its
 /// kind was settled as its `serves` was read.
@@ -144,12 +161,11 @@ pub(crate) fn settle(program: &mut Program) {
                     continue;
                 }
                 let given = served.iter().find_map(|served| {
-                    let interface = served.interface?;
                     let at = served
                         .arguments
                         .iter()
                         .position(|(_, argument)| lone_parameter(argument) == Some(generic.at))?;
-                    generic_value_type(program, interface, at)
+                    served_value_type(program, served, at)
                 });
                 if let Some(ty) = given {
                     settled.push(((module, index), place, ty));
@@ -521,7 +537,12 @@ impl<'a> Shape<'a> {
             return;
         }
         let sent = self.sent().next().map(|parameter| &parameter.ty);
-        let unknown = |ty: &Type| *ty == Type::Unknown;
+        // One that is not read whole is reported where it is written.
+        let unknown = |ty: &Type| {
+            ty.any_part(&|part| *part == Type::Unknown, &|size| {
+                size.value.same(&size.value) != Some(true)
+            })
+        };
         let fits = match response(self.program, result) {
             Some((request, _)) => {
                 sent.is_none_or(|sent| request == sent || unknown(request) || unknown(sent))
@@ -616,13 +637,17 @@ pub(crate) struct ParameterFault {
     /// The catalogued code a set of the key has; `None` for the local one.
     code: Option<&'static str>,
     ty: Type,
-    why: &'static str,
+    /// What is wrong; `None` where the type is too large to say (GEN-13).
+    why: Option<&'static str>,
 }
 
 impl ParameterFault {
     /// The fault reported at `at`; `what` is what has the type.
     pub(crate) fn report(&self, at: Location, what: &str) -> Diagnostic {
-        let message = format!("{what} is `{}`: {}", self.ty, self.why);
+        let Some(why) = self.why else {
+            return key_types::storage_limit(at);
+        };
+        let message = format!("{what} is `{}`: {why}", self.ty);
         match self.code {
             Some(code) => error(Category::Type, code, at, message, "SVC-42"),
             None => local_error(
@@ -649,11 +674,12 @@ pub(crate) fn parameter_fault(
         Some(ParameterFault {
             code: code.filter(|_| key),
             ty: ty.clone(),
-            why,
+            why: Some(why),
         })
     };
     let value = value_type(ty);
-    let not_ordinary = value.any_part(
+    // TYPE-12: "the argument of `delta` [is] any type".
+    let not_ordinary = value.any_part_within(
         &|part| {
             matches!(
                 part,
@@ -661,7 +687,11 @@ pub(crate) fn parameter_fault(
             )
         },
         &|_| false,
+        &|part| !matches!(part, Type::Delta(_)),
     );
+    // A type with no children is its own atomic (TYPE-9).
+    let composite =
+        !matches!(ty, Type::Atomic(_)) && matches!(Type::atomic(ty.clone()), Type::Atomic(_));
     match ty {
         // A function is the declaration's to report (SVC-2 item 5).
         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::Function(_) => {
@@ -685,16 +715,29 @@ pub(crate) fn parameter_fault(
             "it is never null and takes no `?`",
         );
     }
-    if Type::atomic(ty.clone()) != *ty {
+    if composite {
+        // TYPE-16: a delta "stays as written until T is known", and only
+        // then is it atomic or not.
+        if matches!(ty, Type::Delta(_)) {
+            return None;
+        }
         return fault(None, "it is one atomic argument: write `atomic<...>`");
     }
-    if key && program.holds_unstable_float(value).unwrap_or(false) {
-        return fault(
+    if !key {
+        return None;
+    }
+    match program.holds_unstable_float(value) {
+        Ok(false) => None,
+        Ok(true) => fault(
             Some(codes::KEY_UNSTABLE),
             "a key holds no `f64`, whose equality is no key's",
-        );
+        ),
+        Err(_) => Some(ParameterFault {
+            code: None,
+            ty: ty.clone(),
+            why: None,
+        }),
     }
-    None
 }
 
 /// Tests the parameter of the interface `callee` with the generic
@@ -795,7 +838,7 @@ fn adaptor(program: &Program, store: &BodyStore, id: Id, diagnostics: &mut Diagn
         }
     }
     served_generics(program, id, served, diagnostics);
-    outputs(program, store, id, &named, diagnostics);
+    outputs(program, store, id, (served, &named), diagnostics);
 }
 
 /// The generic arguments each served interface is written with (SVC-35).
@@ -876,6 +919,18 @@ fn written_arguments(served: &Served, public: &Signature) -> Problem {
         ));
     }
     match public.generics.get(fixed).map(|generic| &generic.kind) {
+        // GEN-8b: "The types a call writes for a type pack are the pack,
+        // whole", so none is written for a parameter after it.
+        Some(GenericKind::Pack { .. }) if public.generics.len() > fixed + 1 => Some((
+            served.at,
+            format!(
+                "`serves {}` writes no argument for `{}`, which follows the pack `{}`, and leaves \
+                 none to a default",
+                served.name,
+                public.generics[fixed + 1].name,
+                public.generics[fixed].name
+            ),
+        )),
         Some(GenericKind::Pack { minimum, maximum }) => {
             let held = (given - fixed) as u64;
             (held < *minimum || maximum.is_some_and(|most| held > most)).then(|| {
@@ -990,7 +1045,7 @@ fn untyped_arguments(
         if !matches!(theirs.kind, GenericKind::Value(_)) || *ty == Type::Unknown {
             continue;
         }
-        match generic_value_type(program, interface, place) {
+        match served_value_type(program, each, place) {
             Some(wanted) if wanted == *ty || wanted == Type::Unknown => {}
             Some(wanted) => {
                 return Some((
@@ -1004,14 +1059,12 @@ fn untyped_arguments(
             None => {
                 let other = served.iter().find(|other| {
                     other.interface != each.interface
-                        && other.interface.is_some_and(|id| {
-                            other
-                                .arguments
-                                .iter()
-                                .position(|(_, given)| lone_parameter(given) == Some(parameter.at))
-                                .and_then(|place| generic_value_type(program, id, place))
-                                .is_some()
-                        })
+                        && other
+                            .arguments
+                            .iter()
+                            .position(|(_, given)| lone_parameter(given) == Some(parameter.at))
+                            .and_then(|place| served_value_type(program, other, place))
+                            .is_some()
                 });
                 let why = other.map_or(String::new(), |other| {
                     format!(", which `{}` gives it", other.name)
@@ -1181,7 +1234,7 @@ fn outputs(
     program: &Program,
     store: &BodyStore,
     id: Id,
-    served: &[(Id, Location)],
+    (written, served): (&[Served], &[(Id, Location)]),
     diagnostics: &mut Diagnostics,
 ) {
     let module = &program.modules[id.0];
@@ -1220,7 +1273,23 @@ fn outputs(
             // `serves` that names it is reported.
             continue;
         }
-        if output.projected || output.compound {
+        // The name `serves` writes the interface with, where this is
+        // another.
+        let named = |each: &&Served| each.interface == Some(output.binding);
+        let renamed = written
+            .iter()
+            .find(named)
+            .filter(|_| !written.iter().filter(named).any(|each| each.name == *name));
+        if let Some(each) = renamed {
+            diagnostics.emit(output_report(
+                output.at,
+                format!(
+                    "an output is named as `serves` writes it, and this is `{name}` for `{}`",
+                    each.name
+                ),
+                "SVC-10",
+            ));
+        } else if output.projected || output.compound {
             let what = if output.projected {
                 "a member or an element of it"
             } else {

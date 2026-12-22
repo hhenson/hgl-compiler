@@ -345,6 +345,75 @@ fn bad(k: f64) -> i64 => outer(k) #! type/key.unstable SVC-42
     )]);
 }
 
+/// SVC-42 items 1 and 2 with TYPE-12: "A dictionary's value and the
+/// argument of `delta` are any type", so a delta that is a type of its
+/// own is a key and a request whatever it is of.
+#[test]
+fn a_delta_of_any_type_is_an_ordinary_key() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"subscribe changed(key: delta<atomic<list<i64>?>>) -> i64
+request sent{timeout: duration = 1s}(value: delta<atomic<list<i64>?>>) -> response<delta<atomic<list<i64>?>>, i64>
+subscribe inside(key: atomic<list<delta<atomic<list<i64>?>>>>) -> i64
+subscribe windowed(key: atomic<dict<str, rolling_window<i64, 5>>>) -> i64 #! type/type.not_ordinary TYPE-9
+subscribe unstable(key: delta<atomic<list<f64>?>>) -> i64 #! type/key.unstable SVC-42
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// SVC-42 item 5 with TYPE-16: a delta of a generic parameter "stays as
+/// written until T is known", so whether it is atomic is each
+/// instantiation's.
+#[test]
+fn a_delta_of_a_generic_parameter_is_tested_in_each_instantiation() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"subscribe changed<T>(key: delta<T>) -> i64
+subscribe arrived<T>(key: delta<atomic<T>>) -> i64
+request sent<T>{timeout: duration = 1s}(value: delta<T>) -> response<delta<T>, i64>
+fn scalar(k: i64) -> i64 => changed<i64>(k) + arrived<i64>(k) + sent<i64>(k).outcome
+fn listed(k: delta<list<i64>>) -> i64 => changed<list<i64>>(k)
+fn unstable(k: f64) -> i64 => changed<f64>(k) #! type/key.unstable SVC-42
+fn composite(k: tuple<i64?, i64?>) -> i64 => changed<tuple<i64, i64>>(k) #! local:type/interface.parameter SVC-42
+fn whole(k: Pair) -> i64 => arrived<Pair>(k) #! local:type/interface.parameter SVC-42
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// GEN-13: a key too large to be read is reported, and is not taken for
+/// one that holds no `f64`.
+#[test]
+fn a_key_past_the_instance_bound_is_reported() {
+    let types = vec!["i64"; 5_000].join(", ");
+    let text = format!(
+        "module m\nstruct Pick<const i: i64, ...Ts> {{ value: Ts[i] }}\n\
+         subscribe wide(key: atomic<Pick<0, f64, {types}>>) -> i64 #! type/generic.instance_limit GEN-13\n\
+         subscribe few(key: atomic<Pick<0, f64, i64>>) -> i64 #! type/key.unstable SVC-42\n\
+         request sent{{timeout: duration = 1s}}(value: atomic<Pick<0, f64, i64>>) -> response<atomic<Pick<0, f64, i64>>, i64>\n"
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// TYPE-10, OPS-1: a size in an interface's header is checked as one in a
+/// function's is.
+#[test]
+fn a_size_in_an_interfaces_header_is_checked() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+fn plain(x: list<i64, 6us // 2>) -> i64 => 1 #! operator/operator.no_candidate OPS-1
+feed held() -> list<i64, 6us // 2> #! operator/operator.no_candidate OPS-1
+subscribe key(k: atomic<list<i64, 6us // 2>>) -> i64 #! operator/operator.no_candidate OPS-1
+request option{timeout: duration = 1s}(k: atomic<list<i64, 6us // 2>>) -> response<atomic<list<i64, 6us // 2>>, i64> #! operator/operator.no_candidate OPS-1; operator/operator.no_candidate OPS-1
+feed free<T>() -> i64
+adaptor served serves free<list<i64, 6us // 2>> { free = 1 } #! operator/operator.no_candidate OPS-1
+adaptor chosen{n: list<i64, 6us // 2>} serves free<i64> { free = 1 } #! operator/operator.no_candidate OPS-1
+"#,
+    )]);
+}
+
 // ---- Clients (SVC-3 to SVC-7) ----
 
 /// The interfaces the client tests call.
@@ -454,6 +523,56 @@ fn instances(v: i64) -> i64 => generic<1s>(v) + generic<0s>(v) #! local:type/ser
     );
 }
 
+/// SVC-7 item 4: a declared `timeout` a generic argument decides is
+/// judged where a call or a reference leaves the option out, and in each
+/// instance of a generic caller (GEN-7).
+#[test]
+fn an_omitted_timeout_is_judged_with_the_generic_arguments() {
+    clients(
+        r#"request held<const W: duration>{timeout: duration = W}(x: i64) -> response<i64, i64>
+request less<const W: duration>{timeout: duration = W - 1s}(x: i64) -> response<i64, i64>
+request hurried{timeout: duration = 0s}(x: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
+request ever<T>{timeout: duration = 0s}(x: T) -> response<T, i64> #! local:type/service.timeout SVC-7
+fn long(x: i64) -> i64 => held<1s>(x).outcome + less<2s>(x).outcome
+fn short(x: i64) -> i64 => held<0s>(x).outcome #! local:type/service.timeout SVC-7
+fn shorter(x: i64) -> i64 => less<1s>(x).outcome #! local:type/service.timeout SVC-7
+fn given(x: i64) -> i64 => held<0s>{timeout: 1s}(x).outcome
+fn declared(x: i64) -> i64 => ever<i64>(x).outcome
+fn wrap<const W: duration>(x: i64) -> i64 => held<W>(x).outcome
+fn outer<const W: duration>(x: i64) -> i64 => wrap<W>(x)
+fn good(x: i64) -> i64 => outer<1s>(x)
+fn bad(x: i64) -> i64 => outer<0s>(x) #! local:type/service.timeout SVC-7
+fn mapped(xs: list<i64>) -> list<response<i64, i64>> => map(held<1s>, xs)
+fn hasty(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>, xs) #! local:type/service.timeout SVC-7
+fn patient(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>{timeout: 1s}, xs)
+"#,
+    );
+}
+
+/// SVC-3 item 1, EXPR-10: braces give the option `path`, and parentheses
+/// a key of that name.
+#[test]
+fn a_key_named_path_is_not_the_option() {
+    clients(
+        r#"subscribe at(path: str) -> i64
+subscribe by<const path: str>(key: str) -> i64
+fn placed(s: str) -> i64 => at{path: "venue"}(s)
+fn both(s: str) -> i64 => at{path: "venue"}(path: s)
+fn named(s: str) -> i64 => at(path: s)
+fn missing() -> i64 => at{path: "venue"}() #! type/argument.missing EXPR-2
+fn varying(s: str) -> i64 => at{path: s}(s) #! phase/connection.as_constant FN-3
+fn twice(s: str) -> i64 => at{path: "a", path: "b"}(s) #! name/argument.duplicate EXPR-2
+fn option(s: str) -> i64 => quotes_at(path: s) #! name/argument.unknown FN-18; type/argument.missing EXPR-2
+subscribe quotes_at(symbol: str) -> i64
+fn mapped(ss: list<str>) -> list<i64> => map(at{path: "venue"}, ss)
+fn generic(s: str) -> i64 => by<"k">{path: "venue"}(s)
+fn by_name(s: str) -> i64 => by(s, path: "k")
+fn callback(f: fn(path: str) -> i64, s: str) -> i64 => f(path: s)
+fn passed(s: str) -> i64 => callback(at{path: "venue"}, s)
+"#,
+    );
+}
+
 /// SVC-3b item 7: "A call ... whose generic arguments do not meet an
 /// interface's `requires` rejects as a call of such a function does."
 #[test]
@@ -541,6 +660,20 @@ fn named() -> i64 {
     return 1
 }
 fn given(x: i64) -> i64 => once(wire, x) #! local:type/service.reference SVC-3a
+"#,
+    );
+}
+
+/// SVC-3a item 3: only a service is given with options, and a function
+/// parameter is none, whatever is given for it.
+#[test]
+fn a_function_parameter_is_given_no_options() {
+    clients(
+        r#"fn take(f: fn() -> i64) -> i64 => f()
+fn plain(g: fn() -> i64) -> i64 => take(g)
+fn forward(g: fn() -> i64) -> i64 => take(g{path: "x"}) #! local:type/service.reference SVC-3a
+fn each(g: fn(i64) -> i64, xs: list<i64>) -> list<i64> => map(g{path: "x"}, xs) #! local:type/service.reference SVC-3a
+fn used() -> i64 => plain(limit)
 "#,
     );
 }

@@ -277,8 +277,8 @@ These rejections have no row of the catalogue, so each has a local code
 | Generic arguments of a `serves` that do not pair off | `adaptor.generics` | SVC-35 |
 | A binding that hides a served interface or its alias | `adaptor.hides_served` | SVC-43 |
 | A node's construct or a `return` in an adaptor's body | `adaptor.body` | SVC-10 |
-| An output never assigned, assigned twice, in a block, in part, or outside its adaptor | `adaptor.output` | SVC-10, SVC-38 |
-| A member the interface does not give there | `adaptor.member` | SVC-10 |
+| An output never assigned, assigned twice, in a block, in part, outside its adaptor, or by a name `serves` does not write | `adaptor.output` | SVC-10, SVC-38 |
+| A member the interface does not give, or read outside the adaptor's body | `adaptor.member` | SVC-10 |
 
 Channels, native adaptors and `bind` are `services.unsupported` (#1996).
 Nothing of a service is lowered yet.

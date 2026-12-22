@@ -758,15 +758,27 @@ impl<'a> Typer<'a> {
                     let name_at = name
                         .as_ref()
                         .map_or(at, |name| Location::new(self.env.file, name.span));
-                    let found = slots
-                        .iter()
-                        .position(|slot| slot.pack.is_none() && slot.name == text);
+                    // EXPR-10, SVC-3: a service has the option `path`
+                    // whatever its key is named, so one name can be an
+                    // option, which braces give, and a parameter, which
+                    // the parentheses do.
+                    let named = |configuration: bool| {
+                        slots.iter().position(|slot| {
+                            slot.pack.is_none()
+                                && slot.name == text
+                                && slot.configuration == configuration
+                        })
+                    };
+                    let found = named(brace).or_else(|| named(!brace));
                     let configuration = found.is_some_and(|index| slots[index].configuration);
                     // EXPR-10: configuration names bind first, then
                     // generic value parameters, then ordinary ones.
                     // FN-18: the parentheses of a declaration with
                     // a dependent pack supply that callback's arguments.
-                    if !configuration && (brace || dependent.is_none()) && aside.contains(&text) {
+                    if !(configuration && brace)
+                        && (brace || dependent.is_none())
+                        && aside.contains(&text)
+                    {
                         if forwarded.is_some() {
                             self.report_forwarded_generic_value(callee, text, name_at);
                         }

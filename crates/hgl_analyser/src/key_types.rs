@@ -305,21 +305,25 @@ fn holds_or_report(
                 report.primary == at
                     && report.code == hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT)
             }) {
-                diagnostics.emit(error(
-                    Category::Type,
-                    codes::INSTANCE_LIMIT,
-                    at,
-                    format!(
-                        "checking stored generic types exceeds the compiler's {}-instance or \
-                         type-size bound",
-                        crate::INSTANCES
-                    ),
-                    "GEN-13",
-                ));
+                diagnostics.emit(storage_limit(at));
             }
             false
         }
     }
+}
+
+/// The report at `at` of a type too large to say what it stores (GEN-13).
+pub(crate) fn storage_limit(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::INSTANCE_LIMIT,
+        at,
+        format!(
+            "checking stored generic types exceeds the compiler's {}-instance or type-size bound",
+            crate::INSTANCES
+        ),
+        "GEN-13",
+    )
 }
 
 fn key_message(ty: &Type, dict: bool) -> String {

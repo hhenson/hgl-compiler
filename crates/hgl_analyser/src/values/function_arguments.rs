@@ -24,7 +24,7 @@ use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
     Form, LocalId, Node, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
 };
-use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
 use crate::types::{
     Argument, CallArguments, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, Pack, Parameter, Signature, Type,
@@ -606,6 +606,10 @@ impl<'a> Typer<'a> {
             if let Some(local) = self.source_local(node)
                 && let Type::Function(actual) = &self.flow.locals[local].ty
             {
+                if node.configuration().next().is_some() {
+                    self.options_of_no_service(node, &name);
+                    return None;
+                }
                 let callee = Callee::Parameter {
                     parameter: local,
                     temporal: !actual.value,
@@ -785,6 +789,12 @@ impl<'a> Typer<'a> {
         if matched {
             let target = (module, declaration);
             let at = node.at();
+            if !node
+                .configuration()
+                .any(|(option, _)| &*option.text == REQUEST_TIMEOUT)
+            {
+                self.omitted_timeout(at, target, &generics);
+            }
             // GEN-3, FN-17: the callback's bindings settle once its own
             // inputs and result do, though the template's result is
             // still open, as `R` in `const fn(...{Ps}) -> R`.

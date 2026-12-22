@@ -31,8 +31,8 @@ parser: done
 
 analyser: partial
 
-- Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares.
-- SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel and options on another function are the local `service.reference`.
+- Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
+- SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`).
 - Left: the instances a run calls and how a `bind` chooses among generic adaptors (items 3 and 4, SVC-3b items 2, 4 to 6 and 8; #1996).
 
@@ -70,7 +70,7 @@ hgraph: planned
 
 analyser: partial
 
-- Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it.
+- Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them.
 - Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2).
 
 hgraph: planned
@@ -87,7 +87,7 @@ hgraph: planned
 
 analyser: partial
 
-- Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place.
+- Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
 - Left: what is sent on a channel and its output (#1996), and a `publish`'s member (#2009).
 
 ## SVC-10
@@ -99,7 +99,7 @@ parser: done
 
 analyser: partial
 
-- Items 1 to 8 for the three services: options fixed when the graph is built; a composition body (local `adaptor.body`); members (local `adaptor.member`) and outputs, each assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- Items 1 to 8 for the three services: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
 - Left: a channel's `status`, `error` and output (#1996), and a `publish` (#2009).
 
 ## SVC-11
@@ -268,7 +268,7 @@ hgraph: planned
 
 analyser: partial
 
-- Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument (local `adaptor.generics`).
+- Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument, and none can be written after a type pack (GEN-8b; local `adaptor.generics`).
 - Left: an instance a generic binding does not admit fails admission (#1996).
 
 ## SVC-36
@@ -315,7 +315,7 @@ analyser: planned
 
 analyser: partial
 
-- Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call or a `serves` gives.
+- Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call or a `serves` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
 - Left: an instantiation a `bind` gives (item 5; #1996).
 
 ## SVC-43
