@@ -568,7 +568,10 @@ impl Typer<'_> {
         // atomic child's value is its complete ordinary payload. TIME-7:
         // "`inject out` exposes that same result for reads": a window or
         // atomic child of `out` is read as its payload too.
-        if (matches!(value.ty, Type::RollingWindow { .. }) || is_atomic_field(&value.ty))
+        // The place an assignment names is not read, and a window there is
+        // the window, which takes an arrival.
+        let window = matches!(value.ty, Type::RollingWindow { .. });
+        if (window && self.modes.naming != Some(value.at) || is_atomic_field(&value.ty))
             && self.rooted_at_out(&value)
         {
             return Expr {

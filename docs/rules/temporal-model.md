@@ -148,7 +148,7 @@ analyser: partial
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
-- A window that is a child of `out` is read as the `list<V>` it holds (TYPE-11)
+- A window that is a child of `out` is read as the `list<V>` it holds, and assigned a V, which arrives, or a nullable V's delta (TYPE-11)
 - What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
 - A `ref` result takes no value: a `return` to it, and `out =` of it, names an endpoint, which it designates, and `out` of it is as a `ref` parameter is (FN-16)
 

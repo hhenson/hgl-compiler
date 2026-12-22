@@ -929,7 +929,17 @@ impl<'a> Typer<'a> {
                 self.flow.locals[local].kind,
                 LocalKind::Var | LocalKind::State | LocalKind::Cache
             );
-        let mut target = self.expression(place, None);
+        // TIME-7, TYPE-11: a window that is a part of `out` is named here,
+        // and not read as the list it holds. A compound assignment reads it.
+        let mut target = if is_out && operator.is_none() {
+            self.with_position(
+                |modes| &mut modes.naming,
+                Some(place.at()),
+                |typer| typer.expression(place, None),
+            )
+        } else {
+            self.expression(place, None)
+        };
         // A hook reads `out` of an atomic as its whole V (`read_local`);
         // as the root of a place it is the atomic it is declared, a part
         // that publishes whole (TYPE-9).
@@ -984,6 +994,10 @@ impl<'a> Typer<'a> {
             };
         }
         let value = match operator {
+            // TIME-7: such a window takes what a window result takes.
+            None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
+                self.published(value, &target.ty, "the place").0
+            }
             None => {
                 let value = self.expression(value, Some(&target.ty));
                 self.fit(value, &target.ty, "the type of the place")
