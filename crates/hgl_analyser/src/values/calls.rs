@@ -2095,6 +2095,13 @@ impl<'a> Typer<'a> {
             );
         }
 
+        if !faulty && self.results.diagnostics.len() == reported {
+            let inputs = self.pattern_inputs((listed, &arguments), |slot| &patterns[slot]);
+            let place = signature.result.as_ref().zip(expected);
+            let at = Location::new(self.env.file, name.span);
+            self.check_inferred_values(at, generics, place, &inputs, &found);
+        }
+
         if !faulty && self.results.diagnostics.len() == reported && !unknown {
             let resolved_map: Vec<(Location, &Argument)> = generics
                 .iter()
@@ -2399,6 +2406,42 @@ impl<'a> Typer<'a> {
                 ),
             );
         }
+    }
+
+    /// Each argument given to a parameter: the parameter, its pattern, the
+    /// type the argument infers from, and where the argument stands.
+    fn pattern_inputs<'t>(
+        &self,
+        (listed, arguments): (bool, &[hir::Argument]),
+        pattern: impl Fn(usize) -> &'t Type,
+    ) -> Vec<(usize, &'t Type, Type, Location)> {
+        arguments
+            .iter()
+            .filter_map(|argument| {
+                let slot = argument.parameter?;
+                let actual = self.inferred_from(listed, &argument.value, Takes::Parameters);
+                Some((slot, pattern(slot), actual, argument.value.at))
+            })
+            .collect()
+    }
+
+    /// GEN-2b: [`Typer::check_inferred_values`] of a call that has settled
+    /// as `resolved`, where nothing is reported of it since `before`.
+    fn check_settled_values(
+        &mut self,
+        before: usize,
+        at: Location,
+        signature: &Signature,
+        (listed, arguments): (bool, &[hir::Argument]),
+        resolved: &[Argument],
+    ) {
+        if self.results.diagnostics.len() != before {
+            return;
+        }
+        let inputs =
+            self.pattern_inputs((listed, arguments), |slot| &signature.parameters[slot].ty);
+        let found: Vec<_> = resolved.iter().cloned().map(Some).collect();
+        self.check_inferred_values(at, &signature.generics, None, &inputs, &found);
     }
 
     /// GEN-2 and GEN-12: settled argument types can complete a named
@@ -2733,6 +2776,7 @@ impl<'a> Typer<'a> {
                 };
             }
         }
+        self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
         let callee = (*module, *declaration);
         self.instance_parts((call.at, &declared.name), callee, (&own, &resolved, &packs));
         // GEN-10: the same quantified check applies when a graph

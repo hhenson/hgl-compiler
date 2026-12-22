@@ -1668,3 +1668,81 @@ fn indexed_pack_member_keys_and_instantiate_specializations_are_checked() {
         "expected `tuple<f64, i64>` in diagnostics: {messages:?}"
     );
 }
+
+/// TYPE-14: "A set's element and a dictionary's key are never null and
+/// take no `?`" (`nullable.key`): one that a literal's values infer, or
+/// that a type argument or a call's instance makes of a generic
+/// declaration, is held to it as a written one is (#2340).
+#[test]
+fn an_inferred_or_substituted_key_is_never_nullable() {
+    let checked = module(concat!(
+        "struct Bag<T> { items: set<T> }\n",
+        "abstract struct Base<T> { items: set<T> }\n",
+        "struct Kid: Base<i64?> { x: i64 }\n",
+        "const fn one<T>(x: T) -> set<T> => {x,}\n",
+        "const fn within<T>(x: T) -> i64 {\n",
+        "    let s = {x,}\n",
+        "    return 1\n",
+        "}\n",
+        "const fn open<T>(x: T?) -> i64 {\n",
+        "    let s = {x,}\n",
+        "    return 1\n",
+        "}\n",
+        "const fn all(x: i64?) {\n",
+        "    let a = {x,}\n",
+        "    let b = {x: 1}\n",
+        "    let c = {1, null}\n",
+        "    let d = one(x)\n",
+        "    let e = one<i64?>(x)\n",
+        "    let f = within(x)\n",
+        "    let g = Bag<i64?>(items: [])\n",
+        "}\n",
+        "const fn given(x: Bag<i64?>) -> i64 => 1\n",
+        "fn graph(x: i64?) -> i64 => within(x)\n",
+        "struct Tail<...Ts, K> {\n",
+        "    tag: tuple<...Ts>\n",
+        "    items: set<K>\n",
+        "}\n",
+        "const fn tail(x: Tail<str, bool, i64?>) -> i64 => 1\n",
+        "const fn alone(x: Tail<i64?>) -> i64 => 1\n",
+        "const fn head(x: Tail<i64?, i64>) -> i64 => 1\n",
+        "const fn unstable(x: Tail<str, bool, f64>) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:13 type/nullable.key TYPE-14",
+            "m.hgl:11:13 type/nullable.key TYPE-14",
+            "m.hgl:15:13 type/nullable.key TYPE-14",
+            "m.hgl:16:13 type/nullable.key TYPE-14",
+            "m.hgl:17:13 type/nullable.key TYPE-14",
+            "m.hgl:18:13 type/nullable.key TYPE-14",
+            "m.hgl:19:13 type/nullable.key TYPE-14",
+            "m.hgl:20:13 type/nullable.key TYPE-14",
+            "m.hgl:21:13 type/nullable.key TYPE-14",
+            "m.hgl:23:19 type/nullable.key TYPE-14",
+            "m.hgl:24:29 type/nullable.key TYPE-14",
+            "m.hgl:29:18 type/nullable.key TYPE-14",
+            "m.hgl:30:19 type/nullable.key TYPE-14",
+            "m.hgl:32:22 type/key.unstable TYPE-1",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let admitted = module(concat!(
+        "struct Quote { note: str? }\n",
+        "struct Bag<T> { items: set<T> }\n",
+        "struct Row<T> { items: list<T?> }\n",
+        "const fn one<T>(x: T) -> set<T> => {x,}\n",
+        "const fn all(q: Quote, x: i64?) {\n",
+        "    let a: set<i64> = {x,}\n",
+        "    let b = {q,}\n",
+        "    let c = Bag(items: {q,})\n",
+        "    let d = Row<i64>(items: [null])\n",
+        "    let e = one(q)\n",
+        "    let f: dict<str, i64?> = {\"a\": null}\n",
+        "}\n",
+    ));
+    assert!(admitted.summary().is_empty(), "{}", admitted.report);
+}

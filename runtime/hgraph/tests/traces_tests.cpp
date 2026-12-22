@@ -190,7 +190,7 @@ TEST_CASE("a tuple's cells are its delta or a whole value (TST-5, TYPE-16)") {
     // A nullable position written null in a whole value publishes a null.
     using Mixed = std::tuple<Maybe, i64>;
     CHECK(std::get<1>(hglrt::testing::replay_items(Dense<Mixed>{Whole<Mixed>{{Maybe{}, 4}}}, start)[0]) ==
-          hglrt::delta_t<Mixed>{Maybe{}, 4});
+          hglrt::delta_t<Mixed>{hglrt::delta_t<Maybe>{}, 4});
 }
 
 TEST_CASE("a list's cells are its delta or a whole value, which replaces what it held (TST-5, TST-9)") {
