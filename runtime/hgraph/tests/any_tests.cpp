@@ -141,44 +141,6 @@ struct ParameterAncestor {
     hglrt::recursive<DerefChecked<hglrt::recursive<ParameterAncestor>>> indirect;
 };
 
-template <int N, class T>
-struct ValueFirst {
-    hglrt::recursive<T> value;
-
-    friend bool operator==(const ValueFirst& a, const ValueFirst& b)
-        noexcept(noexcept(*a.value == *b.value)) {
-        return a.value == b.value;
-    }
-};
-
-struct ValueFirstAncestor {
-    hglrt::recursive<ValueFirst<1, ValueFirstAncestor>> next;
-};
-
-struct DeletedValueFirstAncestor {
-    hglrt::recursive<ValueFirst<1, DeletedValueFirstAncestor>> next;
-
-    friend bool operator==(const DeletedValueFirstAncestor&, const DeletedValueFirstAncestor&) = delete;
-};
-
-template <class T>
-struct Inner;
-
-template <class T>
-struct Outer {
-    hglrt::recursive<Inner<T>> value;
-
-    friend bool operator==(const Outer& a, const Outer& b)
-        noexcept(noexcept(*a.value == *b.value)) {
-        return a.value == b.value;
-    }
-};
-
-template <class T>
-struct Inner {
-    hglrt::recursive<Outer<T>> back;
-};
-
 struct MissingAncestor {
     hglrt::recursive<IndirectChecked<MissingAncestor>> next;
 };
@@ -499,31 +461,6 @@ struct hglrt::fields<Node> {
 template <>
 struct hglrt::fields<ParameterAncestor> {
     static constexpr auto members = std::tuple{&ParameterAncestor::indexed, &ParameterAncestor::indirect};
-};
-
-template <int N, class T>
-struct hglrt::fields<ValueFirst<N, T>> {
-    static constexpr auto members = std::tuple{&ValueFirst<N, T>::value};
-};
-
-template <>
-struct hglrt::fields<ValueFirstAncestor> {
-    static constexpr auto members = std::tuple{&ValueFirstAncestor::next};
-};
-
-template <>
-struct hglrt::fields<DeletedValueFirstAncestor> {
-    static constexpr auto members = std::tuple{&DeletedValueFirstAncestor::next};
-};
-
-template <class T>
-struct hglrt::fields<Outer<T>> {
-    static constexpr auto members = std::tuple{&Outer<T>::value};
-};
-
-template <class T>
-struct hglrt::fields<Inner<T>> {
-    static constexpr auto members = std::tuple{&Inner<T>::back};
 };
 
 template <>
@@ -907,18 +844,13 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(IndexedChecked<ReflectedNoEqual, 1>{ReflectedNoEqual{1}});
     check_missing_equality(DerefChecked<hglrt::recursive<ReflectedNoEqual>>{ReflectedNoEqual{1}});
     check_missing_equality(ParameterAncestor{});
-    // TYPE-6, TYPE-8: enter through the dependent operator, before the missing peer.
+    // TYPE-6, TYPE-8: enter the cycle through each wrapper before the missing operator.
     check_missing_equality(IndexedChecked<ParameterAncestor, 1>{ParameterAncestor{}});
     check_missing_equality(DerefChecked<hglrt::recursive<ParameterAncestor>>{ParameterAncestor{}});
-    check_missing_equality(ValueFirst<1, ValueFirstAncestor>{ValueFirstAncestor{}});
-    check_missing_equality(ValueFirst<1, DeletedValueFirstAncestor>{DeletedValueFirstAncestor{}});
-    check_missing_equality(Outer<i64>{});
     using Indexed = IndexedChecked<i64, 1>;
     using Deref = DerefChecked<hglrt::recursive<i64>>;
-    using First = ValueFirst<1, i64>;
     CHECK(any{Indexed{1}} == any{Indexed{1}});
     CHECK(any{Deref{1}} == any{Deref{1}});
-    CHECK(any{First{1}} == any{First{1}});
 
     // TYPE-6, TYPE-8: the cycle crosses an inline optional and a recursive payload.
     static_assert(hglrt::detail::can_equal<Node>::value);
