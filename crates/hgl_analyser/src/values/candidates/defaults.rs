@@ -6,7 +6,7 @@ use crate::values::inference::failing_default;
 
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
-pub(super) struct TakenDefault {
+pub(in crate::values) struct TakenDefault {
     /// One that fails for the call: one its admission reads, if any does.
     pub(super) failed: Option<FailedDefault>,
     /// Whether the candidate's admission reads `failed`.
@@ -18,7 +18,7 @@ pub(super) struct TakenDefault {
 }
 
 /// A default a call takes that fails when it is evaluated for that call.
-pub(super) struct FailedDefault {
+pub(in crate::values) struct FailedDefault {
     /// The parameter left to it.
     name: String,
     /// The default as it is written.
@@ -29,7 +29,7 @@ pub(super) struct FailedDefault {
 }
 
 /// A candidate and the operator it is of, each with its signature.
-pub(super) type Implementation<'c> = (
+pub(in crate::values) type Implementation<'c> = (
     (&'c Declaration, &'c Signature),
     (&'c Declaration, &'c Signature),
 );
@@ -101,7 +101,7 @@ impl Typer<'_> {
     /// candidate does not declare, with the operator's arguments as `asked`
     /// gives them. `required` says whether admission reads the parameter of
     /// a name.
-    pub(super) fn taken_default(
+    pub(in crate::values) fn taken_default(
         &self,
         implementation: Implementation<'_>,
         (generics, defaulted): (&[Argument], &[usize]),
@@ -242,21 +242,31 @@ impl TakenDefault {
             self.left_required |= required();
         }
     }
+
+    /// The default that fails, where admission reads it.
+    pub(in crate::values) fn required_failure(self) -> Option<FailedDefault> {
+        self.failed.filter(|_| self.required)
+    }
+}
+
+impl FailedDefault {
+    /// GEN-2d, GEN-8c: the rejection of the call or the request at `at`
+    /// for it. The candidate may not be the one a reader expects, so the
+    /// report names it.
+    pub(in crate::values) fn report(&self, at: Location) -> Diagnostic {
+        let (operator, candidate) = &self.candidate;
+        failing_default(&self.name, &self.text, at).with_related(
+            *candidate,
+            format!("this candidate of `{operator}` takes the default"),
+        )
+    }
 }
 
 impl Chosen<'_> {
-    /// GEN-2d, GEN-8c: the rejection of the call at `at` for the default
-    /// it takes with the candidate, where that fails. The candidate may not
-    /// be the one a reader expects, so the report names it.
+    /// [`FailedDefault::report`] of the default this call takes with the
+    /// candidate, where it fails.
     pub(in crate::values) fn default_fault(&self, at: Location) -> Option<Diagnostic> {
-        let failed = self.default.failed.as_ref()?;
-        let (operator, candidate) = &failed.candidate;
-        Some(
-            failing_default(&failed.name, &failed.text, at).with_related(
-                *candidate,
-                format!("this candidate of `{operator}` takes the default"),
-            ),
-        )
+        Some(self.default.failed.as_ref()?.report(at))
     }
 }
 

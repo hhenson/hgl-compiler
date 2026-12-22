@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
 mod defaults;
+pub(super) use defaults::FailedDefault;
 mod report;
 mod sequence_readings;
 use super::nullable_ties::{CandidateTrial, TieFrame};

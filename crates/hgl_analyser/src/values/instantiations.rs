@@ -6,34 +6,44 @@
 //! `key_types`. Once all bodies, signatures, and `requires` clauses are ready,
 //! this pass resolves each valid request to the concrete generic functions or
 //! matching generic operator candidates that lowering should instantiate
-//! without generating a call or an export. Open `_` slots and omitted trailing
-//! parameters retain their generic parameters and only materialize candidates
+//! without generating a call or an export. A value parameter the request does
+//! not write takes its default, as in a call (GEN-2d), and one whose default
+//! fails rejects the request. Open `_` slots, and omitted parameters without a
+//! default, retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
 use std::cell::RefCell;
 
-use hgl_diagnostics::{Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 
 use crate::declared::substitute_within;
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Scalar,
-    Signature, Type,
+    Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
+    Scalar, Signature, Type,
 };
 
+use super::candidates::FailedDefault;
 use super::fit::whole;
-use super::inference::{infer, placed};
+use super::inference::{
+    default_fails, defaulted_argument, failing_default, generic_value_place, infer, mentions,
+};
 use super::operands::generic_default;
 use super::{Typer, tables};
 
 /// Populates [`crate::Module::instantiation_requests`] for every module in `program`
-/// from its valid `instantiate` declarations (GEN-8).
-pub(crate) fn materialize(program: &mut Program, diagnostics: &Diagnostics) {
+/// from its valid `instantiate` declarations (GEN-8), and reports a request
+/// that leaves a parameter to a default it cannot take (GEN-2d).
+pub(crate) fn materialize(program: &mut Program, diagnostics: &mut Diagnostics) {
     let mut collected: Vec<Vec<InstantiationRequest>> = Vec::with_capacity(program.modules.len());
+    let mut faults = Vec::new();
     for module_index in 0..program.modules.len() {
-        let requests = materialize_module(program, module_index, diagnostics);
+        let requests = materialize_module(program, module_index, diagnostics, &mut faults);
         collected.push(requests);
+    }
+    for fault in faults {
+        diagnostics.emit(fault);
     }
     for (module, requests) in program.modules.iter_mut().zip(collected) {
         module.instantiation_requests = requests;
@@ -44,6 +54,7 @@ fn materialize_module(
     program: &Program,
     module_index: usize,
     diagnostics: &Diagnostics,
+    faults: &mut Vec<Diagnostic>,
 ) -> Vec<InstantiationRequest> {
     let module = &program.modules[module_index];
     if module.instantiation_checks.is_empty() {
@@ -99,9 +110,14 @@ fn materialize_module(
 
         match callee_decl.kind {
             DeclarationKind::Function(_) => {
-                if let Some(request) =
-                    materialize_function(&mut typer, check.at, check.callee, signature, &arguments)
-                {
+                if let Some(request) = materialize_function(
+                    &mut typer,
+                    check.at,
+                    check.callee,
+                    signature,
+                    &arguments,
+                    faults,
+                ) {
                     push_unique(&mut requests, request);
                 }
             }
@@ -115,6 +131,7 @@ fn materialize_module(
                     },
                     signature,
                     &arguments,
+                    faults,
                 ) {
                     push_unique(&mut requests, request);
                 }
@@ -225,6 +242,7 @@ fn materialize_function(
     callee: (usize, usize),
     signature: &Signature,
     arguments: &[Argument],
+    faults: &mut Vec<Diagnostic>,
 ) -> Option<InstantiationRequest> {
     let program = typer.env.program;
     if signature.generics.is_empty()
@@ -239,9 +257,13 @@ fn materialize_function(
         .iter()
         .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
     let fixed_count = first_pack.unwrap_or(signature.generics.len());
-    if arguments.len() < fixed_count {
-        return None;
-    }
+    let completed;
+    let arguments = if arguments.len() < fixed_count {
+        completed = with_defaults(typer, at, callee, signature, arguments, faults)?;
+        &completed[..]
+    } else {
+        arguments
+    };
     if !arguments[..fixed_count].iter().all(is_concrete_argument) {
         return None;
     }
@@ -296,6 +318,33 @@ fn materialize_function(
     })
 }
 
+/// GEN-2d: the arguments of a request of a function, with what a call that
+/// writes the same ones takes for the parameters left out: what `requires`
+/// binds, and then the defaults. `None` where one stays open, or its default
+/// fails or is not of its type here, which is reported.
+fn with_defaults(
+    typer: &mut Typer<'_>,
+    at: Location,
+    callee: (usize, usize),
+    signature: &Signature,
+    arguments: &[Argument],
+    faults: &mut Vec<Diagnostic>,
+) -> Option<Vec<Argument>> {
+    let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
+    found.resize(signature.generics.len(), None);
+    let reported = typer.results.diagnostics.len();
+    typer.complete_function_bindings(at, callee, signature, (&[], &[]), &mut found, None);
+    let new = &typer.results.diagnostics.as_slice()[reported..];
+    if !new.is_empty() {
+        faults.extend(new.iter().cloned());
+        return None;
+    }
+    let first_pack = (signature.generics.iter())
+        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+    found.truncate(first_pack.unwrap_or(signature.generics.len()));
+    found.into_iter().collect()
+}
+
 /// Materializes every non-test generic candidate of `operator` whose own
 /// generic parameters are completely fixed by `arguments` and whose `requires`
 /// hold (GEN-6, GEN-8).
@@ -305,6 +354,7 @@ fn materialize_operator(
     operator: OperatorRef,
     public: &Signature,
     arguments: &[Argument],
+    faults: &mut Vec<Diagnostic>,
 ) -> Vec<InstantiationRequest> {
     let program = typer.env.program;
     if public
@@ -318,6 +368,8 @@ fn materialize_operator(
     let mut pub_map: Vec<(Location, &Argument)> = Vec::new();
     let mut open_public: Vec<Location> = Vec::new();
     let mut op_values: Vec<(&str, &Argument)> = Vec::new();
+    // GEN-8a: `_` retains a parameter, which then takes no default.
+    let mut retained: Vec<&GenericParameter> = Vec::new();
     for (index, generic) in public.generics.iter().enumerate() {
         match arguments.get(index) {
             Some(argument) if is_concrete_argument(argument) => {
@@ -326,7 +378,12 @@ fn materialize_operator(
                     op_values.push((generic.name.as_str(), argument));
                 }
             }
-            _ => open_public.push(generic.at),
+            written => {
+                open_public.push(generic.at);
+                if written.is_some() {
+                    retained.push(generic);
+                }
+            }
         }
     }
 
@@ -349,11 +406,15 @@ fn materialize_operator(
         .iter()
         .map(|parameter| substitute_within(&parameter.ty, &pub_map))
         .collect();
-    let requested_result: Option<Type> = public
-        .result
-        .as_ref()
-        .map(|result| substitute_within(result, &pub_map));
-
+    let operator_declaration = &program.modules[operator.module].declarations[operator.declaration];
+    let declared = (operator_declaration, public);
+    let requested_result = match requested_output(typer, declared, arguments, &pub_map, at) {
+        Ok(requested) => requested,
+        Err(fails) => {
+            faults.push(*fails);
+            return Vec::new();
+        }
+    };
     let mut requests = Vec::new();
     for (cand_module_index, cand_module) in program.modules.iter().enumerate() {
         for (cand_decl_index, candidate) in cand_module.declarations.iter().enumerate() {
@@ -384,21 +445,39 @@ fn materialize_operator(
                 continue;
             }
 
-            let Some(cand_generics) = bind_candidate_generics(
+            let implementation = ((candidate, cand_sig), (operator_declaration, public));
+            let Some((cand_generics, failed)) = bind_candidate_generics(
                 typer,
-                candidate,
-                public,
-                cand_sig,
+                implementation,
                 &requested_params,
                 requested_result.as_ref(),
                 &op_values,
-                &open_public,
+                (&open_public, &retained),
             ) else {
                 continue;
             };
 
             let target = (cand_module_index, cand_decl_index);
-            if !requires_satisfied(typer, target, &cand_generics, &[]) {
+            if let Some(failed) = failed {
+                // GEN-5, GEN-2d: a candidate its `requires` drops takes no
+                // default.
+                if !matches!(
+                    typer.requires_told_with_packs(target, &cand_generics, &[], None),
+                    Some((_, Some(false), _))
+                ) {
+                    faults.push(failed.report(at));
+                    return Vec::new();
+                }
+                continue;
+            }
+            if !requires_satisfied(typer, target, &cand_generics, &[])
+                || !operator_admits_defaults(
+                    typer,
+                    (operator, public),
+                    arguments,
+                    (cand_sig, &cand_generics),
+                )
+            {
                 continue;
             }
             let requirements = typer.answers(cand_module_index, cand_decl_index, &cand_generics);
@@ -414,21 +493,82 @@ fn materialize_operator(
     requests
 }
 
-/// Binds every generic parameter of `cand_sig` from the operator's requested
+/// GEN-8d: the output a call that writes `arguments` and has no place asks
+/// for. The operator's defaults for the parameters left out take part in
+/// it, so what its result names is not left to the candidate's own. The
+/// rejection of the request at `at` where one of those fails (GEN-2d).
+fn requested_output(
+    typer: &Typer<'_>,
+    (operator, public): (&Declaration, &Signature),
+    arguments: &[Argument],
+    given: &[(Location, &Argument)],
+    at: Location,
+) -> Result<Option<Type>, Box<Diagnostic>> {
+    let Some(result) = &public.result else {
+        return Ok(None);
+    };
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let mut found: Vec<_> = arguments.iter().cloned().map(Some).collect();
+    found.resize(own.len(), None);
+    for (index, generic) in public.generics.iter().enumerate().skip(arguments.len()) {
+        let Some(default) = typer.default_constant(operator, generic) else {
+            continue;
+        };
+        if !default_fails(&default, &own, &found) {
+            found[index] = defaulted_argument(typer.env.program, default, index, &own, &found);
+        } else if mentions(result, &[generic.at]) {
+            return Err(Box::new(failing_default(&generic.name, &default.text, at)));
+        }
+    }
+    let defaults = (own.iter().copied().zip(&found).skip(arguments.len()))
+        .filter_map(|(at, taken)| Some((at, taken.as_ref()?)))
+        .filter(|(_, taken)| is_concrete_argument(taken));
+    let map: Vec<_> = given.iter().copied().chain(defaults).collect();
+    Ok(Some(substitute_within(result, &map)))
+}
+
+/// GEN-15: whether the operator's own `requires` may hold of a request that
+/// leaves parameters to the defaults the candidate takes for them. One that
+/// writes them all was judged before its candidates.
+fn operator_admits_defaults(
+    typer: &mut Typer<'_>,
+    (operator, public): (OperatorRef, &Signature),
+    arguments: &[Argument],
+    (cand_sig, cand_generics): (&Signature, &[Argument]),
+) -> bool {
+    if arguments.len() == public.generics.len() {
+        return true;
+    }
+    let mut all = arguments.to_vec();
+    for generic in &public.generics[arguments.len()..] {
+        let taken = (cand_sig.generics.iter()).position(|own| own.name == generic.name);
+        let Some(taken) = taken else {
+            return true;
+        };
+        all.push(cand_generics[taken].clone());
+    }
+    let target = (operator.module, operator.declaration);
+    !all.iter().all(is_concrete_argument)
+        || !matches!(
+            typer.requires_told_with_packs(target, &all, &[], None),
+            Some((_, Some(false), _))
+        )
+}
+
+/// Binds every generic parameter of the candidate from the operator's requested
 /// parameter/result types and named value generics, returning `None` if any
 /// candidate parameter stays open or if the candidate's signature does not
-/// match the request (GEN-6, GEN-8).
-#[allow(clippy::too_many_arguments)]
+/// match the request (GEN-6, GEN-8). A default it takes that fails for the
+/// request is given with them, and its parameter is then of no known value.
 fn bind_candidate_generics(
     typer: &Typer<'_>,
-    candidate: &Declaration,
-    public: &Signature,
-    cand_sig: &Signature,
+    implementation: ((&Declaration, &Signature), (&Declaration, &Signature)),
     requested_params: &[Type],
     requested_result: Option<&Type>,
     op_values: &[(&str, &Argument)],
-    open_public: &[Location],
-) -> Option<Vec<Argument>> {
+    (open_public, retained): (&[Location], &[&GenericParameter]),
+) -> Option<(Vec<Argument>, Option<FailedDefault>)> {
+    let ((_, cand_sig), (_, public)) = implementation;
     let mut found: Vec<Option<Argument>> = vec![None; cand_sig.generics.len()];
 
     // 1. Bind matching generic value parameters shared with the operator.
@@ -497,42 +637,39 @@ fn bind_candidate_generics(
         }
     }
 
-    // 4. Fill any remaining candidate-owned generic value parameters from
-    // their declared defaults (GEN-6, GEN-8).
+    // 4. Fill any remaining generic value parameters from the candidate's
+    // defaults, or the operator's where it writes none (GEN-2d, GEN-6g),
+    // each worked out from what the parameters before it take.
     let own: Vec<Location> = cand_sig.generics.iter().map(|generic| generic.at).collect();
-    for (index, generic) in cand_sig.generics.iter().enumerate() {
-        if found[index].is_some() {
-            continue;
-        }
-        let GenericKind::Value(declared) = &generic.kind else {
-            continue;
-        };
-        let Some(default) = generic_default(typer.env.program, candidate, generic) else {
-            continue;
-        };
-        if crate::laws::predicate(default.body(), default.used).is_some() {
-            continue;
-        }
-        let resolved: Vec<Argument> = found
-            .iter()
-            .map(|slot| slot.clone().unwrap_or(Argument::Type(Type::Unknown)))
-            .collect();
-        let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
-        let expected = placed(substitute_within(declared, &map), &own);
-        if let Some(Ok(value)) = typer.unfit_default(&default, &expected, declared) {
-            found[index] = Some(Argument::Constant(Constant {
-                text: default.text().trim().to_string(),
-                value,
-            }));
-        }
-    }
+    let defaulted = fill_defaults(typer, implementation, &mut found, (open_public, retained));
 
     // Every generic parameter of the candidate must now be concretely bound
     // and free of open operator parameters.
     let cand_generics: Vec<Argument> = found.into_iter().collect::<Option<Vec<_>>>()?;
-    if !cand_generics
-        .iter()
-        .all(|argument| is_concrete_argument(argument) && !mentions_any(argument, open_public))
+    // A request asks for every candidate it matches, so each one's default
+    // is required.
+    let failed = typer
+        .taken_default(
+            implementation,
+            (&cand_generics, &defaulted),
+            || {
+                let mut asked: Vec<_> = vec![Argument::Type(Type::Unknown); public.generics.len()];
+                for (slot, generic) in asked.iter_mut().zip(&public.generics) {
+                    if let Some((_, value)) =
+                        op_values.iter().find(|(name, _)| *name == generic.name)
+                    {
+                        *slot = (*value).clone();
+                    }
+                }
+                asked
+            },
+            &|name| retained.iter().all(|open| open.name != name),
+        )
+        .required_failure();
+    if failed.is_none()
+        && !cand_generics
+            .iter()
+            .all(|argument| is_concrete_argument(argument) && !mentions_any(argument, open_public))
     {
         return None;
     }
@@ -554,7 +691,61 @@ fn bind_candidate_generics(
         }
     }
 
-    Some(cand_generics)
+    Some((cand_generics, failed))
+}
+
+/// Gives each generic value parameter of the candidate that nothing has
+/// resolved the default it takes, and tells which those are. One that fails
+/// is of no known value.
+fn fill_defaults(
+    typer: &Typer<'_>,
+    implementation: ((&Declaration, &Signature), (&Declaration, &Signature)),
+    found: &mut [Option<Argument>],
+    (open_public, retained): (&[Location], &[&GenericParameter]),
+) -> Vec<usize> {
+    let (candidate, cand_sig) = implementation.0;
+    let mut defaulted = Vec::new();
+    let own: Vec<Location> = cand_sig.generics.iter().map(|generic| generic.at).collect();
+    for (index, generic) in cand_sig.generics.iter().enumerate() {
+        // One inferred as the operator's open parameter is not resolved.
+        if (found[index].as_ref()).is_some_and(|argument| !mentions_any(argument, open_public)) {
+            continue;
+        }
+        let GenericKind::Value(declared) = &generic.kind else {
+            continue;
+        };
+        if retained.iter().any(|open| open.name == generic.name) {
+            continue;
+        }
+        let constant = if let Some(default) = generic_default(typer.env.program, candidate, generic)
+        {
+            if crate::laws::predicate(default.body(), default.used).is_some() {
+                continue;
+            }
+            let expected = generic_value_place(declared, &own, found);
+            let Some(Ok(value)) = typer.unfit_default(&default, &expected, declared) else {
+                continue;
+            };
+            Constant {
+                text: default.text().trim().to_string(),
+                value,
+            }
+        } else if let Some(theirs) = typer.candidate_default_constant(implementation, generic) {
+            theirs
+        } else {
+            continue;
+        };
+        defaulted.push(index);
+        found[index] = if default_fails(&constant, &own, found) {
+            Some(Argument::Constant(Constant {
+                value: ConstantValue::Unknown,
+                ..constant
+            }))
+        } else {
+            defaulted_argument(typer.env.program, constant, index, &own, found)
+        };
+    }
+    defaulted
 }
 
 /// Replaces `any` with `Type::Unknown` before candidate inference so a public
