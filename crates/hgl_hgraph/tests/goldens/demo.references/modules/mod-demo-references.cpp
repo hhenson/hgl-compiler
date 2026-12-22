@@ -76,6 +76,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, low_hgl, high_hgl);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_00_);
     }
@@ -186,6 +187,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_hgl(wiring_, flag_hgl, low_hgl, high_hgl);
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::i_::sampled_hgl::of_i64_hgl(wiring_, take_hgl, port_00_);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_01_);
@@ -308,6 +310,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> sel_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::pick_hgl(wiring_, sel_hgl, a_hgl, b_hgl);
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::choose_hgl(wiring_, flag_hgl, port_00_, high_hgl);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_01_);
@@ -476,6 +479,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> idx_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_slot_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_slot_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> high_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto argument_00_ = flag_hgl;
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, low_slot_hgl, low_hgl);
         const auto port_02_ = ::hgl::demo_hgl::references_hgl::m_::w_::set_item_hgl(wiring_, high_slot_hgl, high_hgl);
@@ -550,6 +554,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
         const auto port_02_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_02_);
@@ -617,6 +622,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
         const auto port_02_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, key_hgl).as<::hgraph::TS<::hgraph::Int>>();
         return ::hgl::demo_hgl::references_hgl::m_::w_::present_item_hgl(wiring_, probe_hgl, port_02_);
@@ -657,6 +663,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> changed_key_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::write_entry_hgl(wiring_, changed_key_hgl, price_hgl);
         const auto port_02_ = ::hglrt::constant<::hgraph::Str>(wiring_, ::hgraph::Str{"A"});
         const auto port_03_ = ::hgraph::wire<selected_00_>(wiring_, port_01_, port_02_).as<::hgraph::TS<::hgraph::Int>>();
@@ -744,6 +751,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::withdrawn_hgl(wiring_, on_hgl, low_hgl);
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_hgl(wiring_, take_hgl, port_00_);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_01_);
@@ -799,6 +807,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::withdrawn_hgl(wiring_, on_hgl, low_hgl);
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_if_valid_hgl(wiring_, take_hgl, port_00_);
         return ::hgl::demo_hgl::references_hgl::m_::w_::follow_hgl(wiring_, port_01_);
@@ -854,6 +863,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::withdrawn_hgl(wiring_, on_hgl, low_hgl);
         return ::hgl::demo_hgl::references_hgl::m_::w_::holds_one_hgl(wiring_, take_hgl, port_00_);
     }
@@ -892,6 +902,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::withdrawn_hgl(wiring_, on_hgl, low_hgl);
         const auto port_01_ = ::hgl::demo_hgl::references_hgl::m_::w_::handed_hgl(wiring_, take_hgl, port_00_);
         return ::hgraph::wire<lifted_02_>(wiring_, port_01_, static_cast<::hgraph::Int>(2));
@@ -954,6 +965,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> chooses_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> take_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> on_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> low_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::references_hgl::m_::w_::withdrawn_hgl(wiring_, on_hgl, low_hgl);
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> given_hgl = ::hgl::demo_hgl::references_hgl::m_::w_::handed_hgl(wiring_, take_hgl, port_00_);
         const auto port_02_ = switch_01_::wire_(wiring_, chooses_hgl, low_hgl, given_hgl);
