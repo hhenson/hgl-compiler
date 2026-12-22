@@ -322,6 +322,7 @@ parser: done
 analyser: partial
 
 - A compiler limit on overlapping alternatives reports local `generic.choice_limit` at the enclosing expression.
+- A generic call directly inside a chosen comparison is checked as an ordinary call.
 - The original name decides which subtree to check. Comparisons use ordinary operator typing, including when a comma supplies another argument to the enclosing call. A generic binding checks each argument against its parameter’s kind without fallback. Rejects an invalid application when `<` touches a generic function or operator name. A generic type name used in a comparison also rejects. A deferred unqualified operator call replays through its constructor arm in an undecided run; a run with no constructor arm has no unqualified name to replay and stays deferred (partial, GEN-7).
 - A contextual `Type` argument supplies the descriptor in a known type slot and uses ordinary value lookup in a value slot. Callable signatures and constraints settle their declared slots before call arguments are read, including operator and pack slots. Where the call supplies the kind, module/imported constants and local value bindings take precedence over the descriptor fallback. Value-only lookup diagnostics are retained only on the value path; GEN-8 still requires a constant.
 - With no value named `Type`, a known value slot rejects the descriptor as the wrong argument kind, including struct annotations and constructors.

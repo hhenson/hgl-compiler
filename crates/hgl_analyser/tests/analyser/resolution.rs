@@ -2258,6 +2258,55 @@ fn angle_reading_nested_and_sibling_choices() {
     }
 }
 
+/// GEN-14, condition 2: a generic call directly inside a chosen
+/// comparison is checked as it is with spaces around the comparison.
+#[test]
+fn angle_reading_checks_a_generic_call_inside_a_comparison() {
+    let summary = |call: &str| {
+        let checked = module(&format!(
+            "struct V {{ n: i64 }}\n\
+             const fn one<T>(x: T) -> i64 => 1\n\
+             const fn pick<T>(x: T, y: i64) -> i64 => y\n\
+             const fn only<T>(x: T) -> i64 requires T in {{i64}} => 1\n\
+             const fn both(a: bool, b: bool) -> bool => a && b\n\
+             const fn read(a: i64, b: V, c: i64) -> bool => {call}\n"
+        ));
+        checked
+            .findings
+            .iter()
+            .map(|finding| format!("{} {}", finding.code, finding.primary))
+            .collect::<Vec<_>>()
+    };
+    for call in [
+        "a<one<V>(b) && c>(a)",
+        "a<1 + one<V>(b) && c>(a)",
+        "both(a<one<V>(b), c>(a))",
+        "a<(one<V>(b)) && c>(a)",
+    ] {
+        assert_eq!(summary(call), NONE, "{call}");
+    }
+    for (call, spaced, code) in [
+        (
+            "a<pick<V>(b, \"no\") && c>(a)",
+            "a < pick<V>(b, \"no\") && c > (a)",
+            "type/type.mismatch \"no\"",
+        ),
+        (
+            "a<pick<V>(b, 2, 3) && c>(a)",
+            "a < pick<V>(b, 2, 3) && c > (a)",
+            "type/argument.unexpected 3",
+        ),
+        (
+            "a<only<V>(b) && c>(a)",
+            "a < only<V>(b) && c > (a)",
+            "constraint/requires.unmet only<V>(b)",
+        ),
+    ] {
+        assert_eq!(summary(call), [code], "{call}");
+        assert_eq!(summary(spaced), [code], "{spaced}");
+    }
+}
+
 /// GEN-14, EXPR-1, EXPR-2, EXPR-8, EXPR-9: the inner split can
 /// change the outermost call, tuple or list.
 #[test]
