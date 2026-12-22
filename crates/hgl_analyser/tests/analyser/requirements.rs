@@ -2973,7 +2973,8 @@ fn a_positive_type_equality_checks_the_declaration_body() {
 }
 
 /// GEN-2: positive equalities propagate fallback values and decide a generic
-/// before a contextual argument is checked against its default.
+/// before a default does. GEN-8d: a default is "the last thing tried", so
+/// what the entries of a written list say of `N` stands before it.
 #[test]
 fn positive_value_equalities_resolve_default_interactions() {
     let checked = module(concat!(
@@ -2985,7 +2986,7 @@ fn positive_value_equalities_resolve_default_interactions() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        ["m.hgl:6:24 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );
@@ -3038,53 +3039,36 @@ fn positive_value_equalities_recompute_dependent_defaults() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: a dependent default uses the equality-resolved size
-/// when the argument is checked.
+/// GEN-8d, EXPR-9: a written list says what `M` is, and the dependent
+/// default the equality resolves is not taken.
 #[test]
-fn equality_resolved_dependent_list_rejects_a_short_input() {
+fn a_written_list_decides_a_dependent_size_before_its_default() {
     let checked = module(concat!(
         "const fn sized<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
-        "test rejected { assert sized([1, 2]) == 2 }\n",
+        "test shorter { assert sized([1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:30 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: a dependent default follows an equality chain before
-/// the argument is checked.
+/// GEN-8d, EXPR-9: the same where the default follows an equality chain.
 #[test]
-fn equality_chained_dependent_list_checks_the_final_size() {
+fn a_written_list_decides_a_chained_size_before_its_default() {
     let checked = module(concat!(
         "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
         "test accepted { assert chained([1, 2, 3]) == 3 }\n",
-        "test rejected { assert chained([1, 2]) == 2 }\n",
+        "test shorter { assert chained([1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:32 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: an argument already checked against N does not allow a
-/// sibling argument to retain the provisional dependent default for M.
+/// GEN-8d, EXPR-9: each of two written lists says what its own size is.
 #[test]
-fn equality_resolved_dependent_pair_rejects_a_short_second_input() {
+fn each_written_list_decides_its_own_size_before_a_default() {
     let checked = module(concat!(
         "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
-        "test rejected { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
+        "test shorter { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:40 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-3: "A call of a function whose `requires` does not hold with

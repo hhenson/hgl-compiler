@@ -1872,7 +1872,7 @@ impl<'a> Typer<'a> {
                     && this.modes.hook.is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
-                let actual = this.inferred_from(listed, value, takes);
+                let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
                 let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
                 let field_pattern =
                     (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
@@ -2080,10 +2080,9 @@ impl<'a> Typer<'a> {
             );
         }
         // GEN-8: "A generic value parameter the call does not give takes
-        // its default, when it has one." Nothing has said what it is,
-        // and it is its default before any argument is held to its
-        // place: `sized([1, 2, 3])` for `sized<const N: i64 = 2>(items:
-        // list<i64, N>)` gives three entries to a list of two.
+        // its default, when it has one", last of all (GEN-8d): the call,
+        // its place and its arguments have not said what it is, and it is
+        // its default before any argument is held to its place.
         let mut defaulted = Vec::new();
         let mut defaultable = Vec::new();
         for (index, default) in defaults.iter().enumerate() {
@@ -3628,6 +3627,82 @@ pub(super) fn tuple_pack_bindings(
         }
     }
     packs
+}
+
+/// The number of `entries` written out, as a list's size.
+fn entry_count(entries: &[Expr]) -> Option<Constant> {
+    let count = i64::try_from(entries.len()).ok()?;
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(count),
+    })
+}
+
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, with each list written out that `pattern` gives a sized place given
+/// the number of its entries for its size, at any depth of lists and tuples
+/// written out: `[1, 2, 3]` for a `list<T, N>` is a `list<i64, 3>`. TYPE-10
+/// and EXPR-9: "The annotation selects the collection type. So does the
+/// type of a parameter or a field, whether or not its element types are
+/// bound". A list that is not written there, a local's `list<i64>`, has no
+/// count to give, and stays as it is.
+pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    match (pattern, &value.kind, actual) {
+        (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        (
+            Type::List {
+                element: pattern,
+                size,
+            },
+            hir::ExprKind::Sequence(entries),
+            Type::List {
+                element,
+                size: None,
+            },
+        ) => {
+            // The entries are of one type, which the first that is itself
+            // written out gives its sizes. The others are held to it when
+            // they are read again at the place's type.
+            let element = match entries.iter().find(|entry| {
+                matches!(
+                    entry.kind,
+                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
+                )
+            }) {
+                Some(entry) => counted(pattern, entry, *element),
+                None => *element,
+            };
+            Type::list(element, size.as_ref().and_then(|_| entry_count(entries)))
+        }
+        // Entries that give no one type of their own, `[]` or two structs
+        // of one abstract, are counted all the same.
+        (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
+            Type::list(Type::Unknown, entry_count(entries))
+        }
+        // CTRL-10: a block is its value, and an `if` its branches, each
+        // held to the place when it is read again.
+        (
+            _,
+            hir::ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        )
+        | (_, hir::ExprKind::If { then: value, .. }, actual) => counted(pattern, value, actual),
+        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
 }
 
 /// Finds what generic parameters stand for from a field's type,

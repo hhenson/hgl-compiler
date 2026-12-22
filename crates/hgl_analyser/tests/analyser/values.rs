@@ -3328,7 +3328,8 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
         // What `fallback` is given says `T` is an `i64`, before the
         // argument is held to it: a `null` is no `i64`.
         "    let absent = hold(null, fallback: 1)\n",
-        // The default says what `N` is before the entries are counted.
+        // GEN-8d: a default is "the last thing tried", after the
+        // arguments, and the entries say what `N` is.
         "    let pair = sized([1, 2])\n",
         "    let triple = sized([1, 2, 3])\n",
         "}\n",
@@ -3343,7 +3344,6 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
             "m.hgl:10:28 name/argument.unknown EXPR-2",
             "m.hgl:12:16 type/type.mismatch GEN-13",
             "m.hgl:13:23 type/type.mismatch TYPE-14",
-            "m.hgl:15:24 type/type.mismatch TYPE-10",
         ]
     );
     assert_eq!(
