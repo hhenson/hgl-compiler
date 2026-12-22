@@ -5929,3 +5929,43 @@ fn a_pack_key_in_a_set_of_constants_is_judged() {
         checked.report
     );
 }
+
+/// GEN-7c: `calls` in a generic body, each with whether the body makes the
+/// callee's `requires` hold. A refusal is one `requires.unmet`.
+fn assert_body_calls(cases: &[(String, bool)]) {
+    for (text, accepted) in cases {
+        let checked = module(text);
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        if *accepted {
+            assert!(codes.is_empty(), "{text}\n{}", checked.report);
+        } else {
+            assert_eq!(codes, ["constraint/requires.unmet"], "{text}");
+        }
+    }
+}
+
+/// GEN-3, GEN-7c: a member that is the caller's own type parameter is not
+/// told, and leaves the others to settle the set, in either order.
+#[test]
+fn a_set_membership_holds_by_a_member_after_an_unknown_one() {
+    let call = |condition: &str| {
+        format!(
+            "const fn inner<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n\
+             const fn outer<U>(x: U) -> i64 => inner(1, x)\n"
+        )
+    };
+    assert_body_calls(&[
+        (call("A in {B, i64}"), true),
+        (call("A in {i64, B}"), true),
+        (call("A == B || A == i64"), true),
+        (call("A in {f64, B}"), false),
+        (call("A in {B, f64}"), false),
+        (call("!(A in {B, f64})"), false),
+        (
+            "const fn inner<const A: i64, const B: i64>() -> i64 requires A in {B, 1} => 1\n\
+             const fn outer<const U: i64>() -> i64 => inner<1, U>()\n"
+                .to_string(),
+            true,
+        ),
+    ]);
+}

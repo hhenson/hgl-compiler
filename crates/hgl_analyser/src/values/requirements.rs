@@ -4264,7 +4264,8 @@ fn holds_with_packs(
                     let mut found = Some(false);
                     let mut remaining = false;
                     for member in right.parts() {
-                        let Some(member_ty) = written(&member) else {
+                        let member_ty = written(&member);
+                        if member_ty.is_none() {
                             // GEN-3: an alternative that names
                             // `strip_null(T)` where T is not resolved
                             // supplies no type, at any depth; the set
@@ -4282,10 +4283,11 @@ fn holds_with_packs(
                             }) {
                                 continue;
                             }
-                            return None;
-                        };
+                        }
                         remaining = true;
-                        match typed_alike(&member_ty, ty, of) {
+                        // One not told, a generic parameter of the caller,
+                        // leaves the members after it to settle the set.
+                        match member_ty.and_then(|member| typed_alike(&member, ty, of)) {
                             Some(true) => return Some(true),
                             Some(false) => {}
                             None => found = None,
