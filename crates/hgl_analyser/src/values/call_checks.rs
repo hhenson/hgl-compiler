@@ -11,7 +11,7 @@ use super::arguments::Takes;
 use super::evals::holds_trace;
 use super::fit::whole;
 use super::inference::placed;
-use super::statements::child_loop_write;
+use super::places::child_loop_write;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -21,7 +21,8 @@ use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls keep their sites through the call checks.
+/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
+/// through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
     /// No source check on this call.
@@ -34,15 +35,16 @@ pub(super) enum CheckedArguments {
 }
 
 impl CheckedArguments {
-    /// Only native renderers and schedule have a source-based call check.
+    /// Only native renderers, schedule and a service have a source-based
+    /// call check.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
-        let checked = Some(module) == program.core()
-            && matches!(
-                program.modules[module].declarations[declaration]
-                    .name
-                    .as_str(),
-                "schedule" | "format" | "_format" | "_format_value"
-            );
+        let declared = &program.modules[module].declarations[declaration];
+        let checked = declared.kind.interface().is_some()
+            || Some(module) == program.core()
+                && matches!(
+                    declared.name.as_str(),
+                    "schedule" | "format" | "_format" | "_format_value"
+                );
         if checked {
             Self::Bound(Vec::new())
         } else {
@@ -151,6 +153,7 @@ impl<'a> Typer<'a> {
             }
         };
         self.wake_durations(&selected, &sites);
+        self.service_options(&selected, &sites);
         self.format_arguments(kind, &sites);
     }
 

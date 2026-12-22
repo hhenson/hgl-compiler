@@ -86,6 +86,18 @@ impl Reader<'_> {
                         signal: true,
                         ..Position::PACK
                     }
+                } else if parameter.policy == Policy::Configuration
+                    && matches!(
+                        body.declaration.role,
+                        OwnerRole::Interface | OwnerRole::Adaptor
+                    )
+                {
+                    // Fixed when the graph is built, marked or not.
+                    if body.declaration.role == OwnerRole::Adaptor {
+                        Position::value("an option of an adaptor", "SVC-10")
+                    } else {
+                        Position::value("an option of an interface", "SVC-7")
+                    }
                 } else if parameter.passing == Passing::Const {
                     // FN-1: "Parameter-level `const` instead fixes
                     // configuration."
@@ -578,7 +590,7 @@ impl Reader<'_> {
             };
         }
         let count = Type::Scalar(Scalar::I64);
-        let read = self.typed_constant(used, Some(&count));
+        let read = self.typed_list_size(used);
         // Operator expressions (`date + tenor`, `duration // i64`) whose
         // fallback type is not `i64` may resolve to a user candidate in the
         // expected count context during `values`.

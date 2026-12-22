@@ -593,6 +593,8 @@ fn an_anonymous_function_uses_only_what_fn_14_admits() {
             "m.hgl:13:29 name/name.captured FN-14",
             "m.hgl:14:24 name/name.duplicate UNIT-12",
             "m.hgl:14:31 name/name.duplicate UNIT-12",
+            // FN-17: a function is no result.
+            "m.hgl:15:31 type/function.value FN-17",
             "m.hgl:15:48 name/name.captured FN-14",
         ]
     );

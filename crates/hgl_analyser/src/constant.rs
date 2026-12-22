@@ -38,7 +38,9 @@
 //!   sum, difference, negation and scaling of tenors (TEN-2); `+` of two
 //!   strings; `==`, `!=` and the order of numbers and durations; `&&`
 //!   and `||`;
-//! * a list, a tuple and a `set<str>` written out, of constants.
+//! * a list, a tuple and a `set<str>` written out, of constants;
+//! * a field of, and an entry at a constant index of, a constant or a
+//!   generic value parameter (FN-1), read by [`parts`].
 //!
 //! The reader reads the body tree (`crate::body`, slice 4 of #1254): it
 //! is given an owner and the use of the expression in that owner's body,
@@ -52,7 +54,7 @@
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostic, Location};
@@ -79,6 +81,8 @@ use crate::types::{
     Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
     Type,
 };
+
+mod parts;
 
 // ---- What a reading is given ----
 
@@ -132,6 +136,11 @@ pub(crate) struct Constants {
     /// The values worked out, by module and declaration. A constant many
     /// others name is read once.
     known: RefCell<HashMap<(usize, usize), Result<Typed, Fault>>>,
+    /// The fields and entries of constants worked out, by the owner and
+    /// the use of each read ([`parts`]).
+    parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
+    /// How many of those reads are being worked out inside one another.
+    depth: Cell<usize>,
 }
 
 impl Constants {
@@ -815,6 +824,8 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             }
         }
         WrittenForm::Member => qualified_member(at, scope),
+        // FN-1: "an entry at a constant index of, a constant".
+        WrittenForm::Index => parts::part(at, scope),
         WrittenForm::Call => constructed_member(at, scope),
         WrittenForm::PackKeyMembership if !scope.type_packs.is_empty() => {
             pack_key_membership(at, scope)
@@ -1154,6 +1165,29 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
             }
             _ => Err(Fault::NotConstant),
         },
+    }
+}
+
+/// The constant of a module that `at` names.
+fn names_constant_of(at: At, scope: &Scope) -> Option<(usize, usize)> {
+    if !matches!(at.term(), Term::Ref(_)) {
+        return None;
+    }
+    let Binding::Declarations {
+        module,
+        declarations,
+    } = bound(at, scope)?.1
+    else {
+        return None;
+    };
+    match declarations.as_slice() {
+        [declaration]
+            if scope.program.modules[*module].declarations[*declaration].kind
+                == DeclarationKind::Constant =>
+        {
+            Some((*module, *declaration))
+        }
+        _ => None,
     }
 }
 
@@ -1554,16 +1588,13 @@ fn constant_expression(
     let Some(expression) = expression else {
         return Err(Fault::Reported);
     };
+    let expression = At {
+        owner,
+        body,
+        used: expression,
+    };
     // Its own expression is read from its top.
-    match value(
-        At {
-            owner,
-            body,
-            used: expression,
-        },
-        ty.as_ref(),
-        &inner,
-    ) {
+    match value(expression, ty.as_ref(), &inner) {
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
@@ -1572,13 +1603,21 @@ fn constant_expression(
             // it is no value a generic value argument may be given
             // (GEN-8), as the same expression written in place is not.
             Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
+            // A part of a constant that a call computes: this one is
+            // held by its name too.
+            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named),
             Ok(value) => Ok(Typed::of(value, ty)),
             Err(Fault::NotConstant) => Ok(named),
             // What is wrong with a constant's own value is reported
             // where it is declared.
             Err(_) => Err(Fault::Reported),
         },
-        Err(Fault::NotConstant) => Ok(named),
+        Err(Fault::NotConstant) => {
+            // A struct, a dictionary or a call: the parts of other
+            // constants it reads are worked out now, and those are known.
+            parts::work_out(expression, &inner);
+            Ok(named)
+        }
         Err(_) => Err(Fault::Reported),
     }
 }
@@ -1844,8 +1883,8 @@ fn qualified_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .filter(|base| !base.missing())
         .ok_or(Fault::Reported)?;
     let Some(of) = names_enum(base, scope) else {
-        // A field of a value is known only when the program runs.
-        return Err(Fault::NotConstant);
+        // FN-1: "a field of ... a constant".
+        return parts::part(at, scope);
     };
     // The member's name is the last token: any word (LEX-9).
     let member = walk::tokens(at.body, at.used)
@@ -1939,6 +1978,8 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         given @ (ConstantValue::Parameter { .. }
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
+        | ConstantValue::Field(..)
+        | ConstantValue::Entry(..)
         | ConstantValue::Constructed { .. }) => {
             return Ok(Typed::of(
                 ConstantValue::Constructed {
@@ -2455,8 +2496,9 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
 /// fails when it is evaluated, and not because this reader does not
 /// work it out: an `i64` result outside the `i64`s (NUM-2: "An
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
-/// of two `i64` under the default `.fail` (NUM-12), a duration outside
-/// its range (OPS-10), and a tenor sum of two forms (TEN-2).
+/// of two `i64`, two durations or a duration by an `i64` under the
+/// default `.fail` (NUM-12), a duration outside its range (OPS-10), and
+/// a tenor sum of two forms (TEN-2).
 fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -2466,8 +2508,11 @@ fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) 
             Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo,
             V::Int(_),
             V::Int(_)
-        ) | (Op::Add | Op::Subtract, V::Duration(_), V::Duration(_))
-            | (Op::Multiply, V::Duration(_), V::Int(_))
+        ) | (
+            Op::Add | Op::Subtract | Op::FloorDivide | Op::Modulo,
+            V::Duration(_),
+            V::Duration(_)
+        ) | (Op::Multiply | Op::Divide, V::Duration(_), V::Int(_))
             | (Op::Multiply, V::Int(_), V::Duration(_))
             | (Op::Add | Op::Subtract, V::Tenor(_), V::Tenor(_))
             | (Op::Multiply, V::Tenor(_), V::Int(_))
@@ -2679,6 +2724,8 @@ pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> 
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Field(..)
+            | V::Entry(..)
             | V::RangeLength(..),
         ) => {
             return V::Unary(operator, Box::new(value.clone()));
@@ -2724,7 +2771,9 @@ pub(crate) fn combined(
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
-            | V::Binary(..) => true,
+            | V::Binary(..)
+            | V::Field(..)
+            | V::Entry(..) => true,
             V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
             _ => false,
         }
@@ -2735,10 +2784,18 @@ pub(crate) fn combined(
     // `binary` holds to a `bool`. One not worked out stays so: it may
     // be an operation of no type (`1 + "a"`) as well as one that fails.
     match (operator, left, right) {
-        (Op::And, V::Bool(false), V::Parameter { .. } | V::Named { .. }) => {
+        (
+            Op::And,
+            V::Bool(false),
+            V::Parameter { .. } | V::Named { .. } | V::Field(..) | V::Entry(..),
+        ) => {
             return V::Bool(false);
         }
-        (Op::Or, V::Bool(true), V::Parameter { .. } | V::Named { .. }) => return V::Bool(true),
+        (
+            Op::Or,
+            V::Bool(true),
+            V::Parameter { .. } | V::Named { .. } | V::Field(..) | V::Entry(..),
+        ) => return V::Bool(true),
         _ => {}
     }
     if matches!(left, V::Unknown) || matches!(right, V::Unknown) {
@@ -2874,6 +2931,21 @@ pub(crate) fn combined(
         | (Op::Multiply, V::Int(right), V::Duration(left)) => {
             left.checked_mul(*right).map(V::Duration)
         }
+        (Op::Divide, V::Duration(left), V::Int(right)) => {
+            rounded_quotient(*left, *right).map(V::Duration)
+        }
+        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
+        // "the duration left by the floor of their quotient" (OPS-13):
+        // the count of microseconds two `i64` counts give.
+        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
+            return combined(operator, &V::Int(*left), &V::Int(*right));
+        }
+        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
+            match combined(operator, &V::Int(*left), &V::Int(*right)) {
+                V::Int(count) => Some(V::Duration(count)),
+                _ => None,
+            }
+        }
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
@@ -2889,6 +2961,20 @@ pub(crate) fn combined(
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// A duration of `count` microseconds divided by `divisor`: "the exact
+/// result rounded to the nearest duration the type holds, a tie to the
+/// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
+/// and for a quotient out of range.
+fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+    // An `i128` holds every step, the least `i64` by -1 included.
+    let sign = i128::from(divisor.signum());
+    let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
+    let floor = count.checked_div_euclid(divisor)?;
+    let twice = 2 * count.rem_euclid(divisor);
+    let up = twice > divisor || (twice == divisor && floor % 2 != 0);
+    i64::try_from(floor + i128::from(up)).ok()
 }
 
 /// `left / right` of two `i64`, true division (NUM-3): the `f64`
@@ -3124,12 +3210,12 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            worked_out(operand)
-        }
-        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-            worked_out(left) && worked_out(right)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => worked_out(operand),
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right)
+        | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(worked_out),
         _ => true,
     }
@@ -3209,6 +3295,16 @@ pub(crate) fn fails_when_given(
                 && matches!(
                     operand,
                     ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
+                )
+        }
+        ConstantValue::Field(from, _) => fails_when_given(from, given),
+        // EXPR-7: an index outside a list "fails where it is evaluated".
+        ConstantValue::Entry(of, key) => {
+            fails_when_given(of, given)
+                || fails_when_given(key, given)
+                || matches!(
+                    of.substituted(given).entry(&key.substituted(given)),
+                    parts::Selected::Outside
                 )
         }
         // TYPE-7: an enum constructed from what names none of its members.
@@ -3321,6 +3417,8 @@ impl ConstantValue {
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
             }
+            ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
+            ConstantValue::Entry(of, key) => Self::entry_of(&part(of), &part(key)),
             // TYPE-7: one that names no member is rejected where it is
             // called, and has no value here.
             ConstantValue::Constructed { of, members, from } => {

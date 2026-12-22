@@ -560,6 +560,7 @@ impl<'a> Typer<'a> {
             let argument = node.ungrouped();
             ready.is_none()
                 && argument.reference()
+                && !argument.bare_function()
                 && self.env.call_of(argument.owner, argument.used).is_none()
                 && matches!(
                     self.env.written_of(argument.owner, argument.used),
@@ -2271,7 +2272,7 @@ impl<'a> Typer<'a> {
     /// complete an operator or a bare generic function.
     fn uses_callback_evidence(&self, node: &SourceUse) -> bool {
         let node = ungrouped(node.clone());
-        let bare = node.is_name();
+        let bare = node.bare_function();
         if !(bare || node.reference()) || self.source_local(&node).is_some() {
             return false;
         }
@@ -2572,8 +2573,13 @@ impl<'a> Typer<'a> {
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
         let all = self.modes.graph || self.modes.value_code;
-        self.selection
-            .candidates(self.env.program, operator, all, self.env.test_candidates)
+        self.selection.candidates(
+            self.env.program,
+            self.env.declaration,
+            operator,
+            all,
+            self.env.test_candidates,
+        )
     }
 
     /// One argument of an operator's call, read with nothing expected

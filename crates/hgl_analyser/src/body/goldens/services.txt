@@ -1,53 +1,91 @@
 file 0 SourceFile@0..367/70 module demo.services ModuleDecl@0..20/2
-  items=[o0, o1] examples=[]
+  items=[o0, o1, o2, o3, o4] examples=[]
   #0 SourceFile@0..367/70 order=0
   #1 ModuleDecl@0..20/2 order=1 keyword="module"@0..6
   #2 ModulePath@7..20/1 order=2 name="demo"@7..11 dot="."@11..12 name="services"@12..20
-  #3 InterfaceDecl@22..48/4 order=3 modifier="export"@22..28 name="feed"@29..33 name="ticks"@34..39
-  #4 ParamList@39..41/1 order=4 open="("@39..40 close=")"@40..41
-  #5 ReturnType@42..48/2 order=5 arrow="->"@42..44
-  #6 ScalarType@45..48/1 order=6 keyword="i64"@45..48
-  #7 InterfaceDecl@49..79/6 order=7 name="channel"@49..56 name="wire"@57..61
-  #8 ParamList@61..72/3 order=8 open="("@61..62 close=")"@71..72
-  #9 Param@62..71/2 order=9 name="send"@62..66 colon=":"@66..67
-  #10 ScalarType@68..71/1 order=10 keyword="i64"@68..71
-  #11 ReturnType@73..79/2 order=11 arrow="->"@73..75
-  #12 ScalarType@76..79/1 order=12 keyword="i64"@76..79
-  #13 AdaptorDecl@81..199/28 order=13 modifier="export"@81..87 name="adaptor"@88..95 name="fix"@96..99
-  #14 ConfigParamList@99..115/4 order=14 open="{"@99..100 close="}"@114..115
-  #15 Param@100..114/3 order=15 name="depth"@100..105 colon=":"@105..106 equals="="@111..112
-  #16 ScalarType@107..110/1 order=16 keyword="i64"@107..110
-  #17 Integer@113..114/1 order=17 literal="1"@113..114
-  #18 ServesClause@116..141/5 order=18 name="serves"@116..122 comma=","@128..129
-  #19 Served@123..128/1 order=19 name="ticks"@123..128
-  #20 Served@130..141/3 order=20 name="latest"@130..136
-  #21 GenericArgs@136..141/2 order=21 open="<"@136..137 close=">"@140..141
-  #22 ScalarType@137..140/1 order=22 keyword="i64"@137..140
-  #23 Block@142..199/18 order=23 open="{"@142..143 close="}"@198..199
-  #24 Assign@148..197/17 order=24 equals="="@154..155
-  #25 Name@148..153/1 order=25 name="ticks"@148..153
-  #26 Call@156..197/15 order=26
-  #27 Name@156..160/1 order=27 name="wire"@156..160
-  #28 ArgList@160..197/13 order=28 open="("@160..161 close=")"@196..197
-  #29 Arg@161..196/12 order=29
-  #30 Call@161..196/11 order=30
-  #31 Name@161..164/1 order=31 name="map"@161..164
-  #32 ArgList@164..196/9 order=32 open="("@164..165 comma=","@182..183 close=")"@195..196
-  #33 Arg@165..182/5 order=33
-  #34 InterfaceReference@165..182/4 order=34 name="latest"@165..171
-  #35 OperatorConfig@171..182/3 order=35 open="{"@171..172 close="}"@181..182
-  #36 ConfigArg@172..181/2 order=36 name="path"@172..176 colon=":"@176..177
-  #37 String@178..181/1 order=37 literal="\"b\""@178..181
-  #38 Arg@184..195/3 order=38
-  #39 Member@184..195/2 order=39 dot="."@190..191 name="keys"@191..195
-  #40 Name@184..190/1 order=40 name="latest"@184..190
-  #41 NativeAdaptorDecl@201..252/6 order=41 modifier="export"@201..207 name="native"@208..214 name="adaptor"@215..222 name="socket"@223..229
-  #42 ConfigParamList@229..240/3 order=42 open="{"@229..230 close="}"@239..240
-  #43 Param@230..239/2 order=43 name="host"@230..234 colon=":"@234..235
-  #44 ScalarType@236..239/1 order=44 keyword="str"@236..239
-  #45 ServesClause@241..252/2 order=45 name="serves"@241..247
-  #46 Served@248..252/1 order=46 name="wire"@248..252
-owner o0 demo.services.one function file=0 FnDecl@254..280/6 name="one"@263..266 modifier="const"@254..259
+  #3 NativeAdaptorDecl@201..252/6 order=41 modifier="export"@201..207 name="native"@208..214 name="adaptor"@215..222 name="socket"@223..229
+  #4 ConfigParamList@229..240/3 order=42 open="{"@229..230 close="}"@239..240
+  #5 Param@230..239/2 order=43 name="host"@230..234 colon=":"@234..235
+  #6 ScalarType@236..239/1 order=44 keyword="str"@236..239
+  #7 ServesClause@241..252/2 order=45 name="serves"@241..247
+  #8 Served@248..252/1 order=46 name="wire"@248..252
+owner o0 demo.services.ticks interface file=0 InterfaceDecl@22..48/4 name="ticks"@34..39 modifier="export"@22..28 modifier="feed"@29..33
+  result=n0
+n0 Ref builtin(i64) ScalarType@45..48/1
+  #0 InterfaceDecl@22..48/4 order=3 scope=#0 modifier="export"@22..28 modifier="feed"@29..33 name="ticks"@34..39
+  #1 ParamList@39..41/1 order=4 scope=#0 open="("@39..40 close=")"@40..41
+  #2 ReturnType@42..48/2 order=5 scope=#0 wrapped=#3 arrow="->"@42..44
+  #3 ScalarType@45..48/1 order=6 scope=#0 keyword="i64"@45..48
+owner o1 demo.services.wire interface file=0 InterfaceDecl@49..79/6 name="wire"@57..61 modifier="channel"@49..56
+  param[0] "send"@62..66 type=n0
+  result=n1
+n0 Ref builtin(i64) ScalarType@68..71/1
+n1 Ref builtin(i64) ScalarType@76..79/1
+  #0 InterfaceDecl@49..79/6 order=7 scope=#0 modifier="channel"@49..56 name="wire"@57..61
+  #1 ParamList@61..72/3 order=8 scope=#0 open="("@61..62 close=")"@71..72
+  #2 Param@62..71/2 order=9 scope=#0 name="send"@62..66 colon=":"@66..67
+  #3 ScalarType@68..71/1 order=10 scope=#0 keyword="i64"@68..71
+  #4 ReturnType@73..79/2 order=11 scope=#0 wrapped=#5 arrow="->"@73..75
+  #5 ScalarType@76..79/1 order=12 scope=#0 keyword="i64"@76..79
+owner o2 demo.services.fix adaptor file=0 AdaptorDecl@81..199/28 name="fix"@96..99 modifier="export"@81..87 modifier="adaptor"@88..95
+  config[0] "depth"@100..105 type=n0 default=n1
+  served[0]=n2 served[1]=n4 body=n7
+n0 Ref builtin(i64) ScalarType@107..110/1
+n1 Atom integer("1") Integer@113..114/1
+n2 Apply instantiate Served@123..128/1
+  target -> n3
+n3 Ref lexical(ticks) Served@123..128/1
+n4 Apply instantiate Served@130..141/3
+  target -> n5   generic -> n6
+n5 Ref lexical(latest) Served@130..141/3
+n6 Ref builtin(i64) ScalarType@137..140/1
+n7 Region Block@142..199/18 open="{"@142..143 close="}"@198..199 steps=[n8]
+n8 Apply store Assign@148..197/17
+  place:place -> n9   value -> n10
+n9 Ref lexical(ticks) Name@148..153/1
+n10 Apply callable(n11) Call@156..197/15
+  positional -> n12 Arg@161..196/12
+n11 Ref lexical(wire) Name@156..160/1
+n12 Apply callable(n13) Call@161..196/11
+  positional -> n14 Arg@165..182/5   positional -> n17 Arg@184..195/3
+n13 Ref lexical(map) Name@161..164/1
+n14 Apply specialize InterfaceReference@165..182/4
+  callee -> n15   config "path"@172..176 -> n16 ConfigArg@172..181/2
+n15 Ref lexical(latest) InterfaceReference@165..182/4
+n16 Atom string("\"b\"") String@178..181/1
+n17 Apply identity(getattr_) Member@184..195/2
+  base -> n18   key -> n19
+n18 Ref lexical(latest) Name@184..190/1
+n19 Atom member("keys") Member@184..195/2
+  #0 AdaptorDecl@81..199/28 order=13 scope=#0 modifier="export"@81..87 modifier="adaptor"@88..95 name="fix"@96..99
+  #1 ConfigParamList@99..115/4 order=14 scope=#0 open="{"@99..100 close="}"@114..115
+  #2 Param@100..114/3 order=15 scope=#0 name="depth"@100..105 colon=":"@105..106 equals="="@111..112
+  #3 ScalarType@107..110/1 order=16 scope=#0 keyword="i64"@107..110
+  #4 Integer@113..114/1 order=17 scope=#0 literal="1"@113..114
+  #5 ServesClause@116..141/5 order=18 scope=#0 keyword="serves"@116..122 comma=","@128..129
+  #6 Served@123..128/1 order=19 scope=#0 name="ticks"@123..128
+  #7 Served@130..141/3 order=20 scope=#0 name="latest"@130..136
+  #8 GenericArgs@136..141/2 order=21 scope=#0 open="<"@136..137 close=">"@140..141
+  #9 ScalarType@137..140/1 order=22 scope=#0 keyword="i64"@137..140
+  #10 Block@142..199/18 order=23 scope=#0 open="{"@142..143 close="}"@198..199
+  #11 Assign@148..197/17 order=24 scope=#11 equals="="@154..155
+  #12 Name@148..153/1 order=25 scope=#11 name="ticks"@148..153
+  #13 Call@156..197/15 order=26 scope=#11
+  #14 Name@156..160/1 order=27 scope=#11 name="wire"@156..160
+  #15 ArgList@160..197/13 order=28 scope=#11 open="("@160..161 close=")"@196..197
+  #16 Arg@161..196/12 order=29 scope=#11 wrapped=#17
+  #17 Call@161..196/11 order=30 scope=#11
+  #18 Name@161..164/1 order=31 scope=#11 name="map"@161..164
+  #19 ArgList@164..196/9 order=32 scope=#11 open="("@164..165 comma=","@182..183 close=")"@195..196
+  #20 Arg@165..182/5 order=33 scope=#11 wrapped=#21
+  #21 InterfaceReference@165..182/4 order=34 scope=#11 name="latest"@165..171
+  #22 OperatorConfig@171..182/3 order=35 scope=#11 open="{"@171..172 close="}"@181..182
+  #23 ConfigArg@172..181/2 order=36 scope=#11 wrapped=#24 label="path"@172..176 colon=":"@176..177
+  #24 String@178..181/1 order=37 scope=#11 literal="\"b\""@178..181
+  #25 Arg@184..195/3 order=38 scope=#11 wrapped=#26
+  #26 Member@184..195/2 order=39 scope=#11 dot="."@190..191 name="keys"@191..195
+  #27 Name@184..190/1 order=40 scope=#11 name="latest"@184..190
+owner o3 demo.services.one function file=0 FnDecl@254..280/6 name="one"@263..266 modifier="const"@254..259
   result=n0 body=n1
 n0 Ref builtin(i64) ScalarType@272..275/1
 n1 Region ArrowBody@276..280/2 arrow="=>"@276..278 steps=[] tail=n2
@@ -58,7 +96,7 @@ n2 Atom integer("1") Integer@279..280/1
   #3 ScalarType@272..275/1 order=50 scope=#0 keyword="i64"@272..275
   #4 ArrowBody@276..280/2 order=51 scope=#4 arrow="=>"@276..278
   #5 Integer@279..280/1 order=52 scope=#4 literal="1"@279..280
-owner o1 demo.services.stubbed test file=0 TestDecl@282..366/17 name="stubbed"@287..294
+owner o4 demo.services.stubbed test file=0 TestDecl@282..366/17 name="stubbed"@287..294
   body=n0
 n0 Region Block@295..366/16 open="{"@295..296 close="}"@365..366 steps=[n1, n2]
 n1 Gap Bind@301..342/9 surviving=[]

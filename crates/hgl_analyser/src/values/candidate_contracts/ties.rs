@@ -18,6 +18,7 @@ use crate::hir::{Expr, ExprKind, Local, TypePackArgument, ValueCategory};
 use crate::program::{
     Binding, Declaration, DeclarationKind, ImportKind, LocalKind, OperatorRef, Program, Role,
 };
+use crate::test_candidates::declares_test_candidates;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
     Scalar, Signature, Type,
@@ -55,10 +56,12 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
     let test_scopes: Vec<_> = program
         .modules
         .iter()
-        .filter(|_| tests)
-        .filter_map(|module| TestCandidateScope::of(program, module))
+        .filter(|module| tests && declares_test_candidates(module))
+        .filter_map(|module| TestCandidateScope::of(program, module, true))
         .map(|scope| (scope, test_body_uses(program, scope.module())))
         .collect();
+    // UNIT-14: the candidates of two applications are never in one call.
+    let applications: Vec<_> = TestCandidateScope::applications(program).collect();
     let core = program.core();
 
     for ((module, declaration), candidates) in operators {
@@ -89,13 +92,15 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics, tests: boo
                 || uses.contains(&(module, declaration)))
             .then_some(*scope)
         });
-        for test_scope in std::iter::once(None).chain(reachable_scopes.map(Some)) {
-            let scope = test_scope.map(TestCandidateScope::module);
+        for test_scope in std::iter::once(None)
+            .chain(reachable_scopes.map(Some))
+            .chain(applications.iter().copied().map(Some))
+        {
             let visible: Vec<_> = candidates
                 .iter()
                 .copied()
                 .filter(|&candidate| {
-                    declared(candidate).test_owner.is_none() || scope == Some(candidate.0)
+                    TestCandidateScope::sees(program, test_scope, candidate.0, declared(candidate))
                 })
                 .collect();
             if visible.len() >= 2 {
@@ -1751,13 +1756,13 @@ impl<'a> DomainContext<'a> {
             for (declaration_index, (declaration, detail)) in
                 module.declarations.iter().zip(&module.details).enumerate()
             {
-                let test_visible = declaration.test_owner.is_none()
-                    || self
-                        .typer
-                        .env
-                        .test_candidates
-                        .is_some_and(|scope| scope.module() == module_index);
-                if !test_visible || !(declaration.exported || module_sees) {
+                let visible = TestCandidateScope::sees(
+                    program,
+                    self.typer.env.test_candidates,
+                    module_index,
+                    declaration,
+                );
+                if !visible || !(declaration.exported || module_sees) {
                     continue;
                 }
                 match (declaration.kind, detail) {

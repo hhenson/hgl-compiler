@@ -397,10 +397,24 @@ impl Type {
         test: &dyn Fn(&Type) -> bool,
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
+        self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// [`Type::any_part`] that looks inside a part only where `enter`
+    /// says so. A part it does not enter is tested itself.
+    pub(crate) fn any_part_within(
+        &self,
+        test: &dyn Fn(&Type) -> bool,
+        constant: &dyn Fn(&Constant) -> bool,
+        enter: &dyn Fn(&Type) -> bool,
+    ) -> bool {
         if test(self) {
             return true;
         }
-        let part = |inner: &Type| inner.any_part(test, constant);
+        if !enter(self) {
+            return false;
+        }
+        let part = |inner: &Type| inner.any_part_within(test, constant, enter);
         match self {
             Type::Named { arguments, .. } => arguments.iter().any(|argument| match argument {
                 Argument::Type(argument) => part(argument),
@@ -748,6 +762,14 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// A field of a struct that has no value here: of a generic value
+    /// parameter, `N.width`, or of a constant that a call computes
+    /// (FN-1). It is one constant with the same field of the same.
+    Field(Box<ConstantValue>, String),
+    /// An entry at a constant index or key, `N[0]`, of what has no value
+    /// here or at one that has none (FN-1). It is worked out once a
+    /// parameter in it is given a value.
+    Entry(Box<ConstantValue>, Box<ConstantValue>),
     /// The number of passes of a range with generic value bounds (EXPR-17).
     RangeLength(Box<ConstantValue>, Box<ConstantValue>),
     /// A constant expression whose value depends on a `type(...)` query
@@ -915,7 +937,11 @@ impl fmt::Display for Type {
                     f.write_str("const ")?;
                 }
                 f.write_str("fn(")?;
-                for (index, parameter) in function.parameters.iter().enumerate() {
+                let written = function
+                    .parameters
+                    .iter()
+                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+                for (index, parameter) in written.enumerate() {
                     if index != 0 {
                         f.write_str(", ")?;
                     }
@@ -1019,6 +1045,9 @@ pub struct InstantiationRequest {
     pub type_packs: Vec<crate::hir::TypePackArgument>,
     /// Answers to `target`'s `requires` clauses (GEN-16).
     pub requirements: Vec<crate::hir::Answer>,
+    /// The view of the program's candidates its body is read in, that of
+    /// the application the request is written in (UNIT-14).
+    pub test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// The generic arguments a call writes after its callee's name,
@@ -1222,6 +1251,13 @@ impl Parameter {
         generics.iter().position(|generic| {
             generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
         })
+    }
+
+    /// True for the option `path` that every interface has and none
+    /// writes (SVC-3 item 1): it stands at an empty place, the end of the
+    /// interface's name, and no listing of a signature writes it.
+    pub fn unwritten(&self) -> bool {
+        self.configuration && self.at.span.start == self.at.span.end
     }
 }
 
@@ -1453,12 +1489,13 @@ impl fmt::Display for Signature {
             comma_separated(f, &self.generics)?;
             f.write_str(">")?;
         }
-        let configuration_count = self
+        let written: Vec<&Parameter> = self
             .parameters
             .iter()
-            .take_while(|p| p.configuration)
-            .count();
-        let (configuration, parameters) = self.parameters.split_at(configuration_count);
+            .filter(|parameter| !parameter.unwritten())
+            .collect();
+        let configuration_count = written.iter().take_while(|p| p.configuration).count();
+        let (configuration, parameters) = written.split_at(configuration_count);
         if !configuration.is_empty() {
             f.write_str("{")?;
             comma_separated(f, configuration)?;

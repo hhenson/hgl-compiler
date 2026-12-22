@@ -27,7 +27,8 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::type_parts::{symbolic, too_large};
+use crate::type_facts::symbolic;
+use crate::type_parts::too_large;
 
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
@@ -102,6 +103,16 @@ impl Typer<'_> {
                         | Slot::Result
                         | Slot::Requires
                         | Slot::PropertyDomain(_)
+                ),
+                // SVC-2, SVC-10: the same header, with what is served.
+                OwnerRole::Interface | OwnerRole::Adaptor => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::ConfigType(_)
+                        | Slot::ParamType(_)
+                        | Slot::Result
+                        | Slot::Served(_)
+                        | Slot::Requires
                 ),
                 _ => false,
             })

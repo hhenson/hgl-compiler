@@ -83,7 +83,7 @@ use crate::constant::Fault;
 use crate::declared::{
     agree, bind_result, names_parameter, substitute_with_members, substitute_within, weight,
 };
-use crate::hir::{self, Callee, Expr, ExprKind, Form};
+use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
@@ -2715,6 +2715,7 @@ impl<'a> Typer<'a> {
             let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
+        let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
@@ -2837,7 +2838,9 @@ impl<'a> Typer<'a> {
             },
             unvalued: &unvalued,
         };
-        match holds(&condition, &condition_of) {
+        let held = holds(&condition, &condition_of);
+        typer.borrow_mut().condition_read(before, held);
+        match held {
             Some(true) => Admits::Yes,
             Some(false) if option_guard || quantified => Admits::Guarded,
             Some(false) => Admits::No,
@@ -3977,6 +3980,27 @@ impl<'a> Typer<'a> {
         ))
     }
 
+    /// Fits `value` to `place`, what a graph gives out: its result, or
+    /// the output an adaptor assigns (SVC-10).
+    pub(super) fn fit_result(&mut self, value: Expr, result: &Type, place: &str) -> Expr {
+        // A graph may already admit the provisional connection, while
+        // a nullable result still decides how it reads the selected call.
+        if self.modes.graph && matches!(result, Type::Nullable(_)) {
+            self.record_result_read(&value, Some((result, place)));
+        }
+        // A projected field can be known nullable before its inferred
+        // constructor arguments decide the payload. The graph instance
+        // fits that result once the payload and category settle (EXPR-5).
+        if self.modes.graph
+            && self.modes.hook.is_none()
+            && matches!(&value.ty, Type::Nullable(payload) if **payload == Type::Unknown)
+            && self.category(&value) == ValueCategory::Unsettled
+        {
+            return value;
+        }
+        self.fit_input(value, result, place)
+    }
+
     /// ERR-12 and ERR-15: the nullable destination or null comparison
     /// that will read the eventually selected result.
     pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
@@ -4086,7 +4110,8 @@ impl<'a> Typer<'a> {
             }
             let why = if crate::constant::fails_when_given(&value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero or names no member of its enum"
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -4850,8 +4875,6 @@ pub(super) struct Wanted<'w> {
 
 /// A callback must have the template's actual types before ranking (FN-17).
 pub(super) struct CallbackRequest<'w> {
-    /// Whether the template expects a designation as its result.
-    pub(super) reference: bool,
     /// The operator's compile-time options taken by a candidate that uses them.
     pub(super) values: &'w [CallbackOption<'w>],
     /// A reflected callback can leave these parameters for its caller (FN-8).
@@ -4961,14 +4984,13 @@ impl CallbackRequest<'_> {
             .iter()
             .filter(|parameter| !parameter.configuration)
             .count();
-        self.reference == signature.reference
-            && (self.reflected.is_some()
-                || ordinary == given.len()
-                    && given.iter().zip(bound).all(|(given, place)| {
-                        matches!(*place, Place::Parameter(index)
-                            if !signature.parameters[index].configuration
-                                && agree(given.ty(), &signature.parameters[index].ty))
-                    }))
+        (self.reflected.is_some()
+            || ordinary == given.len()
+                && given.iter().zip(bound).all(|(given, place)| {
+                    matches!(*place, Place::Parameter(index)
+                        if !signature.parameters[index].configuration
+                            && agree(given.ty(), &signature.parameters[index].ty))
+                }))
             && match (result, &signature.result) {
                 (Some(expected), Some(actual)) => {
                     agree(expected, actual)
@@ -5700,22 +5722,8 @@ fn candidate_bindings(
             // from the number of entries in the written sequence.
             let fixed;
             let held;
-            let input = if given.by_place
-                && matches!(parameter.ty, Type::List { size: Some(_), .. })
-                && let ExprKind::Sequence(entries) = &given.value.kind
-                && let Type::List {
-                    element,
-                    size: None,
-                } = actual
-            {
-                let len = i64::try_from(entries.len()).ok()?;
-                fixed = Type::list(
-                    element.as_ref().clone(),
-                    Some(Constant {
-                        text: len.to_string(),
-                        value: ConstantValue::Int(len),
-                    }),
-                );
+            let input = if given.by_place {
+                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
                 &fixed
             } else if value_candidate && matches!(actual, Type::RollingWindow { .. }) {
                 // TYPE-11, FN-12: a value candidate's parameter binds a

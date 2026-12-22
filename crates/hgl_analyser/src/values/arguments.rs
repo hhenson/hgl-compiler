@@ -14,7 +14,8 @@ use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
 use super::inference::{
-    Inferred, Places, has_tuple_equation, infer_complete, mentions, placed, revisit_tuple_inputs,
+    Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
+    revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use crate::declared::is_optional;
@@ -272,9 +273,16 @@ impl<'a> Typer<'a> {
                     defaulted,
                     type_packs,
                     contextual,
+                    reopened,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
-                if read.generics.iter().any(is_pack) {
+                // GEN-1c, GEN-7: the graph instance decides these.
+                for (generic, found) in read.generics.iter().zip(&mut found) {
+                    if reopened.contains(&generic.at) {
+                        *found = None;
+                    }
+                }
+                if !reopened.is_empty() || read.generics.iter().any(is_pack) {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
                     pending.width = self.modes.graph
@@ -389,7 +397,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-2: finish inference for a constructor whose supplied fields
     /// included an unsettled value. As with source inference, the first
-    /// eligible field in written order decides each argument.
+    /// eligible field in declared order decides each argument (GEN-2e).
     pub(super) fn infer_settled_fields(
         &self,
         ty: Type,
@@ -461,6 +469,16 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-1c: what an earlier field decided once the field `value`, of type
+    /// `later`, is read. `None` while its type can still widen it (GEN-7).
+    fn widened_by(&self, decided: &Type, later: Option<Type>, value: &Expr) -> Option<Type> {
+        match later {
+            Some(later) if self.widens(decided, &later) => Some(later),
+            None if self.may_widen(decided) && waiting_for_input(self, value) => None,
+            _ => Some(decided.clone()),
+        }
+    }
+
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
     /// from its children. None means the field still needs a graph pass.
     pub(super) fn infer_fields_with(
@@ -518,8 +536,14 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
+        // GEN-2e, GEN-1c: the first field declared decides, and a later one
+        // of an abstract parent widens what a field decided, not what the
+        // construction already had.
+        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
+        let mut order: Vec<_> = fields.iter().enumerate().collect();
+        order.sort_by_key(|(_, field)| field.parameter.unwrap_or(usize::MAX));
         let mut tuples = Vec::new();
-        for (position, field) in fields.iter().enumerate() {
+        for (position, field) in order {
             let Some(pattern) = field
                 .parameter
                 .and_then(|slot| structure.members.get(slot))
@@ -537,6 +561,15 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
+            if let Some(index) = bare_parameter(pattern, generics)
+                && inferred_here[index]
+                && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
+            {
+                let later = input(&field.value);
+                let widened = self.widened_by(decided, later, &field.value)?;
+                found[index] = Some(Argument::Type(widened));
+                continue;
+            }
             if !mentions(pattern, &unfound) {
                 continue;
             }
@@ -757,15 +790,27 @@ impl<'a> Typer<'a> {
                     let name_at = name
                         .as_ref()
                         .map_or(at, |name| Location::new(self.env.file, name.span));
-                    let found = slots
-                        .iter()
-                        .position(|slot| slot.pack.is_none() && slot.name == text);
+                    // EXPR-10, SVC-3: a service has the option `path`
+                    // whatever its key is named, so one name can be an
+                    // option, which braces give, and a parameter, which
+                    // the parentheses do.
+                    let named = |configuration: bool| {
+                        slots.iter().position(|slot| {
+                            slot.pack.is_none()
+                                && slot.name == text
+                                && slot.configuration == configuration
+                        })
+                    };
+                    let found = named(brace).or_else(|| named(!brace));
                     let configuration = found.is_some_and(|index| slots[index].configuration);
                     // EXPR-10: configuration names bind first, then
                     // generic value parameters, then ordinary ones.
                     // FN-18: the parentheses of a declaration with
                     // a dependent pack supply that callback's arguments.
-                    if !configuration && (brace || dependent.is_none()) && aside.contains(&text) {
+                    if !(configuration && brace)
+                        && (brace || dependent.is_none())
+                        && aside.contains(&text)
+                    {
                         if forwarded.is_some() {
                             self.report_forwarded_generic_value(callee, text, name_at);
                         }

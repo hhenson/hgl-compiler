@@ -140,9 +140,9 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use declared::substitute_within;
 pub use program::{
-    Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, Import, ImportKind,
-    Injectable, LocalKind, Module, ModuleFile, NameUse, OperatorRef, PartEquality, Phase,
-    PreludeName, Program, Role, Test,
+    Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, INTERFACE_PATH,
+    Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile, NameUse,
+    OperatorRef, PartEquality, Phase, PreludeName, Program, Role, Test,
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
@@ -701,19 +701,88 @@ pub mod codes {
         /// (GEN-10).
         pub const LENGTH_LIMIT: &str = "generic.length_limit";
 
-        /// An interface, adaptor, native adaptor, `bind`, interface
-        /// reference or assignment to a qualified name (SVC-2, SVC-3a,
-        /// SVC-10, SVC-11, SVC-30): parsed, and not checked yet. See
-        /// issues #1995 and #1996.
+        /// A channel, a native adaptor or a `bind` (SVC-11, SVC-13,
+        /// SVC-30): read, and not checked yet. See issue #1996.
         pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
 
+        /// A module's constant or default selects another candidate in one
+        /// application of the program than in another (UNIT-14, GEN-5).
+        /// This compiler keeps one value of it.
+        pub const APPLICATION_VALUE: &str = "application.value";
+
+        /// A graph always calls itself, directly or through other graphs:
+        /// no ordinary `if`, `switch` or loop decides a call on the way
+        /// round (FN-3). Settled in hgl_spec#551; the pinned catalogue has
+        /// no row for it yet.
+        pub const GRAPH_RECURSIVE: &str = "graph.recursive";
+
+        /// An interface declared in a form its kind does not have
+        /// (SVC-2, SVC-3, SVC-7).
+        pub const INTERFACE_FORM: &str = "interface.form";
+
+        /// The parameter of a `subscribe` or a `request` that is not one
+        /// atomic argument with no `?` (SVC-42).
+        pub const INTERFACE_PARAMETER: &str = "interface.parameter";
+
+        /// The `path` of a call that is no compile-time constant (SVC-3).
+        pub const SERVICE_PATH: &str = "service.path";
+
+        /// A `timeout` of zero or less (SVC-7).
+        pub const SERVICE_TIMEOUT: &str = "service.timeout";
+
+        /// Options given in braces after a name that is no service's, or
+        /// a channel given to a parameter (SVC-3a).
+        pub const SERVICE_REFERENCE: &str = "service.reference";
+
+        /// An adaptor called, given to a parameter or read as a value
+        /// (SVC-10).
+        pub const ADAPTOR_USE: &str = "adaptor.use";
+
+        /// A `serves` that names no interface, or one twice (SVC-10).
+        pub const ADAPTOR_SERVES: &str = "adaptor.serves";
+
+        /// Generic arguments of a `serves` that do not pair with the
+        /// interface's parameters (SVC-35).
+        pub const ADAPTOR_GENERICS: &str = "adaptor.generics";
+
+        /// A binding of an adaptor that takes a name its `serves` is
+        /// written with (SVC-43).
+        pub const ADAPTOR_HIDES_SERVED: &str = "adaptor.hides_served";
+
+        /// A node-only construct or a `return` in an adaptor's body
+        /// (SVC-10).
+        pub const ADAPTOR_BODY: &str = "adaptor.body";
+
+        /// The output of a served interface assigned other than once, by
+        /// `name = expression`, in the adaptor's body itself (SVC-10,
+        /// SVC-38).
+        pub const ADAPTOR_OUTPUT: &str = "adaptor.output";
+
+        /// A member read through an interface that has none of that name
+        /// there (SVC-10).
+        pub const ADAPTOR_MEMBER: &str = "adaptor.member";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 5] = [
+        pub const ALL: [&str; 19] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
             SERVICES_UNSUPPORTED,
+            APPLICATION_VALUE,
+            GRAPH_RECURSIVE,
+            INTERFACE_FORM,
+            INTERFACE_PARAMETER,
+            SERVICE_PATH,
+            SERVICE_TIMEOUT,
+            SERVICE_REFERENCE,
+            ADAPTOR_USE,
+            ADAPTOR_SERVES,
+            ADAPTOR_GENERICS,
+            ADAPTOR_HIDES_SERVED,
+            ADAPTOR_BODY,
+            ADAPTOR_OUTPUT,
+            ADAPTOR_MEMBER,
         ];
     }
 }

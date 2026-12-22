@@ -13,14 +13,23 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use crate::declared::{agree, agree_with_input_pattern, names_one_of};
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
+
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
@@ -356,7 +365,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
@@ -426,6 +435,42 @@ impl<'a> Typer<'a> {
             && self.inherits(decided, later)
     }
 
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
+    }
+
+    /// `expected` and `ty` with each generic value parameter the
+    /// declaration's `requires` equates put in place as what it is equal
+    /// to. `None` where neither names one. GEN-7, D1: the body is judged
+    /// with "each generic parameter standing for what the `requires` says
+    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
+    /// are one type there, and under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`.
+    fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
+        let equated = &self.flow.equated;
+        if equated.is_empty() {
+            return None;
+        }
+        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
+        let names =
+            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        if !names(expected) && !names(ty) {
+            return None;
+        }
+        let map: Vec<(Location, &Argument)> = equated
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some((
+            substitute_within(expected, &map),
+            substitute_within(ty, &map),
+        ))
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); or a struct where an abstract
@@ -455,6 +500,12 @@ impl<'a> Typer<'a> {
         {
             self.results.defer_type_fit();
             return true;
+        }
+        // GEN-7: a constant the `requires` equates with another is that
+        // one. A type so rewritten names none of them, or one further
+        // along, so the second reading ends.
+        if let Some((expected, ty)) = self.as_required(expected, ty) {
+            return self.admits(&expected, &ty);
         }
         match expected {
             // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`

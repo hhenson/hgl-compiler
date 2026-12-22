@@ -325,12 +325,13 @@ fn outer_deep_presence(flag: bool, a: dict<str, tuple<tuple<i64, i64>, i64>>,
     map{join: .outer}(deep_present, choose_nested_pairs(flag, a, b), pulse)
 
 # TIME-10, END-10: no initial tick, no tick on removal, and one on return.
+# TIME-9: the result has no value while its only entry has none.
 test missing_tuple_under_explicit_keys {
     assert eval fixed_pair(items: [{"a": (10, 20)},
         delta<dict<str, tuple<i64, i64>>>(removed: ["a"]), {"a": (10, 20)}]) ==
         [{"a": 1}, _, {"a": 2}]
     assert eval fixed_deep(flag: [true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
-        [{:}, {"a": 1}]
+        [_, {"a": 1}]
     assert eval fixed_deep(flag: [false, true, false], a: [{"a": ((10, 20), 0)}], b: [{:}]) ==
         [{"a": 1}, _, {"a": 2}]
     assert eval fixed_deep_presence(flag: [true, false, true, false],
@@ -340,7 +341,7 @@ test missing_tuple_under_explicit_keys {
 
 test missing_tuple_under_outer_join {
     assert eval outer_deep(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
-        b: [{:}], anchor: [{"a": 1}]) == [{:}, {"a": 1}, _, {"a": 2}]
+        b: [{:}], anchor: [{"a": 1}]) == [_, {"a": 1}, _, {"a": 2}]
     assert eval outer_deep_presence(flag: [true, false, true, false], a: [{"a": ((10, 20), 0)}],
         b: [{:}], pulse: [{"a": 0}, {"a": 1}, {"a": 2}, {"a": 3}]) ==
         [{"a": false}, {"a": true}, {"a": false}, {"a": true}]

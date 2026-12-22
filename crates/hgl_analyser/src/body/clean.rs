@@ -14,9 +14,9 @@
 //! stats line. The workspace's corpus test runs it over every accepted
 //! program that parses cleanly.
 //!
-//! What a construct of the services chapter holds is left out: the
-//! builder lowers each to a gap on purpose, and the analyser reports it
-//! as not supported yet (`crate::services`, hgl-compiler#1994).
+//! What a native adaptor or a `bind` holds is left out: the builder
+//! lowers each to a gap on purpose, and the analyser reports it as not
+//! supported yet (`crate::services`, hgl-compiler#1996).
 
 use std::collections::HashSet;
 
@@ -84,8 +84,8 @@ pub(crate) fn counts(store: &BodyStore) -> Counts {
     counts
 }
 
-/// True when `span` of `body`'s file lies in a construct of the services
-/// chapter (`FileHeader::services`).
+/// True when `span` of `body`'s file lies in a native adaptor or a `bind`
+/// (`FileHeader::services`).
 fn in_service(store: &BodyStore, body: &OwnerBody, span: Span) -> bool {
     store.files[body.key.file as usize]
         .services

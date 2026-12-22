@@ -76,8 +76,9 @@ test join_read_by_key_in_first_cycle {
 }
 
 # A child already there when the outside window takes its first value: an arrival.
+# TIME-9: until then the dictionary has an entry and no value.
 test window_starts_after_child {
-    assert eval parent(members: [{1: 7}, _, _], w: [_, 2, 3]) == [null, 2, 3]
+    assert eval parent(members: [{1: 7}, _, _], w: [_, 2, 3]) == [_, 2, 3]
 }
 
 test window_starts_after_late_child {
@@ -137,7 +138,7 @@ fn sampled_books(members: dict<i64, i64>, x: i64) -> i64? => arrival(map(outer_b
 test book_join_and_rejoin {
     assert eval sampled_books(members: [{1: 7}, {:}, {1: 8}, _], x: [10, 20, 30, 40]) == [null, null, null, 40]
     assert eval sampled_books(members: [{:}, _, _, {1: 7}, _], x: [10, 20, 30, 40, 50]) == [null, _, _, null, 50]
-    assert eval sampled_books(members: [{1: 7}, _, _], x: [_, 20, 30]) == [null, 20, 30]
+    assert eval sampled_books(members: [{1: 7}, _, _], x: [_, 20, 30]) == [_, 20, 30]
 }
 
 fn choose(open: bool, left: dict<i64, rolling_window<i64, 3, 1>>, right: dict<i64, rolling_window<i64, 3, 1>>) -> dict<i64, rolling_window<i64, 3, 1>> {

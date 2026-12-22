@@ -1,0 +1,89 @@
+# FN-16, FN-17b: a function with a plain result where the type writes
+# `-> ref T`: its own output is what the result designates.
+module demo.result_marks
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn plain(x: i64) -> i64 { when { return x + 1 } }
+fn held(x: i64) -> i64 { when modified(x) && valid(x) { if x > 1 { return x } } }
+fn whole(x: Quote) -> Quote { when all_valid(x) { return x } }
+fn marked(x: i64) -> ref i64 { when { return x } }
+const fn value(x: i64) -> i64 => x + 1
+const fn asked(x: i64) -> bool => x > 1
+fn graph(x: i64) -> i64 => plain(plain(x))
+fn same(x: i64) -> i64 => x
+operator chosen(x: i64) -> i64
+impl fn chosen(x: i64) -> i64 { when { return x + 5 } }
+
+fn ap(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)
+fn apr<R>(f: fn(i64) -> ref R, x: i64) -> R => f(x)
+fn apq(f: fn(Quote) -> ref Quote, x: Quote) -> i64 => f(x).ask
+fn pass(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)
+fn follow(ref x: i64) -> bool { when { return valid(x) } }
+fn read(x: i64) -> i64 { when { return x * 10 } }
+fn into(f: fn(i64) -> ref i64, x: i64) -> i64 => read(f(x))
+fn seen(f: fn(i64) -> ref i64, x: i64) -> bool => follow(f(x))
+fn later(f: fn(i64) -> ref i64, x: i64) -> i64 => ap(f, x)
+
+fn a_node(x: i64) -> i64 => ap(plain, x)
+fn a_quiet(x: i64) -> i64 => ap(held, x)
+fn a_graph(x: i64) -> i64 => ap(graph, x)
+fn a_same(x: i64) -> i64 => ap(same, x)
+fn a_value(x: i64) -> i64 => ap(value, x)
+fn a_lambda(x: i64) -> i64 => ap(fn(a) => plain(a), x)
+fn a_body(x: i64) -> i64 => ap(fn(a) => a + 1, x)
+fn a_op(x: i64) -> i64 => ap(chosen, x)
+fn a_open(x: i64) -> i64 => apr(plain, x)
+fn a_open_value(x: i64) -> bool => apr(asked, x)
+fn a_open_lambda(x: i64) -> i64 => apr(fn(a) => plain(a), x)
+fn a_marked(x: i64) -> i64 => ap(marked, x)
+fn a_whole(x: Quote) -> i64 => apq(whole, x)
+fn a_pass(x: i64) -> i64 => pass(plain, x)
+fn a_into(x: i64) -> i64 => into(plain, x)
+fn a_seen(x: i64) -> bool => seen(plain, x)
+fn a_later(x: i64) -> i64 => later(plain, x)
+
+operator given<T>(x: T) -> T
+impl fn given(x: i64) -> i64 { when { return x + 7 } }
+fn a_explicit(x: i64) -> i64 => ap(given<i64>, x)
+operator over<R>(f: R, x: i64) -> i64
+impl fn over(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x) + 100
+impl fn over<T>(f: fn(T) -> T, x: i64) -> i64 => 0
+fn a_over(x: i64) -> i64 => over(plain, x)
+fn a_over_marked(x: i64) -> i64 => over(marked, x)
+
+test runs {
+    assert eval a_node([1, 2]) == [2, 3]
+    assert eval a_quiet([1, 2, _, 3]) == [_, 2, _, 3]
+    assert eval a_graph([1, 2]) == [3, 4]
+    assert eval a_same([1, 2]) == [1, 2]
+}
+test values {
+    assert eval a_value([1, 2]) == [2, 3]
+    assert eval a_lambda([1, 2]) == [2, 3]
+    assert eval a_body([1, 2]) == [2, 3]
+    assert eval a_op([1, 2]) == [6, 7]
+}
+test opened {
+    assert eval a_open([1, 2]) == [2, 3]
+    assert eval a_open_value([1, 2]) == [false, true]
+    assert eval a_open_lambda([1, 2]) == [2, 3]
+    assert eval a_marked([1, 2]) == [1, 2]
+    assert eval a_whole([Quote(bid: 1, ask: 2), _, Quote(bid: 1, ask: 5)]) == [2, _, 5]
+}
+test routes {
+    assert eval a_pass([1, 2]) == [2, 3]
+    assert eval a_into([1, 2]) == [20, 30]
+    assert eval a_seen([1, 2]) == [true, _]
+    assert eval a_later([1, 2]) == [2, 3]
+}
+test references {
+    assert eval a_explicit([1, 2]) == [8, 9]
+}
+test overloads {
+    assert eval a_over([1, 2]) == [102, 103]
+    assert eval a_over_marked([1, 2]) == [101, 102]
+}

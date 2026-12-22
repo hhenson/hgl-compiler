@@ -15,7 +15,8 @@ use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
 use crate::program_tables::{FloatStorage, StoredFloats};
-use crate::type_parts::{key_parameters, symbolic, too_large};
+use crate::type_facts::symbolic;
+use crate::type_parts::{key_parameters, too_large};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,
@@ -295,21 +296,25 @@ fn holds_or_report(
                 report.primary == at
                     && report.code == hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT)
             }) {
-                diagnostics.emit(error(
-                    Category::Type,
-                    codes::INSTANCE_LIMIT,
-                    at,
-                    format!(
-                        "checking stored generic types exceeds the compiler's {}-instance or \
-                         type-size bound",
-                        crate::INSTANCES
-                    ),
-                    "GEN-13",
-                ));
+                diagnostics.emit(storage_limit(at));
             }
             false
         }
     }
+}
+
+/// The report at `at` of a type too large to say what it stores (GEN-13).
+pub(crate) fn storage_limit(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::INSTANCE_LIMIT,
+        at,
+        format!(
+            "checking stored generic types exceeds the compiler's {}-instance or type-size bound",
+            crate::INSTANCES
+        ),
+        "GEN-13",
+    )
 }
 
 fn key_message(ty: &Type, dict: bool) -> String {
@@ -638,7 +643,8 @@ pub(crate) fn call_keys(
 }
 
 /// Generic declarations whose body (or forwarded signature) forms a `set` or
-/// `dict` key depending on generic parameters or packs.
+/// `dict` key depending on generic parameters or packs, and the services
+/// whose key or request each instance tests (SVC-42).
 pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
@@ -653,7 +659,8 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
             if !generic {
                 continue;
             }
-            if program.has_inferred_key_exprs((module, declaration))
+            if crate::services::tests_instances(program, (module, declaration))
+                || program.has_inferred_key_exprs((module, declaration))
                 || declaration_key_inputs(program, (module, declaration))
                     .any(|input| names_a_parameter(&input.ty))
                 || declaration_struct_applications(program, (module, declaration))
@@ -677,6 +684,13 @@ pub(crate) fn instance_key_types(
 ) {
     let unit = &program.modules[declaration.0];
     let declared = &unit.declarations[declaration.1];
+    // SVC-42 item 5: an instance of a service a generic body calls.
+    if let Some(report) =
+        crate::services::projected_fault(program, declaration, declared.at, &project)
+    {
+        diagnostics.emit(report);
+        return;
+    }
     let store = &program.body_tree;
     let body = store.owner(declared.typing_owner());
     let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);
