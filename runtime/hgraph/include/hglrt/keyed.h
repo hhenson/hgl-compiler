@@ -1026,6 +1026,15 @@ struct PublishedMapEntries {
                 // child never published a value.
                 remove(data.key_at_slot(slot));
             }
+            // END-4, END-5, END-9: a child can clear its window without
+            // leaving the map or marking its slot modified. Retire the
+            // published history only if the live child ended invalid.
+            for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+                 slot = data.next_removed_slot(slot)) {
+                if (data.slot_live(slot) && !input.at_slot(slot).valid()) {
+                    remove(data.key_at_slot(slot));
+                }
+            }
         }
         if (data.modified(now)) {
             for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
