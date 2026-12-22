@@ -4178,15 +4178,20 @@ fn holds_with_packs(
                     .find(|key| key.name == name)
                     .and_then(ConstraintKey::value)
             };
+            // GEN-17: a name a quantifier binds, a value parameter, or the
+            // constant written, as a value of its own type.
+            let constant = |operand: &SourceUse| {
+                key(operand)
+                    .cloned()
+                    .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
+                    .or_else(|| (scope?.constant)(operand, None))
+            };
             if within
                 && let Some((view, pack)) = pack_view(right.clone())
                 && view.bare_name() == Some("arg_keys")
             {
                 let scope = scope?;
-                let left_key = key(left)
-                    .cloned()
-                    .or_else(|| option(left).and_then(|name| (of.value_of)(name)))
-                    .or_else(|| (scope.constant)(left, None))?;
+                let left_key = constant(left)?;
                 if !matches!(left_key, ConstantValue::Str(_) | ConstantValue::Int(_)) {
                     return None;
                 }
@@ -4201,10 +4206,7 @@ fn holds_with_packs(
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
                 {
-                    let other = key(operand)
-                        .cloned()
-                        .or_else(|| (scope?.constant)(operand, None))?;
-                    return known.equals(&other).map(|same| same == equal);
+                    return known.equals(&constant(operand)?).map(|same| same == equal);
                 }
             }
             // GEN-3, GEN-17a: a key a quantifier binds is a constant, and a
@@ -4212,12 +4214,6 @@ fn holds_with_packs(
             // {k, "b"}`. What is sought is then no type, though a value
             // parameter is read as the type it stands for below.
             if within && right.constraint_set() && right.parts().any(|part| key(&part).is_some()) {
-                let constant = |operand: &SourceUse| {
-                    key(operand)
-                        .cloned()
-                        .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
-                        .or_else(|| (scope?.constant)(operand, None))
-                };
                 let value = constant(left)?;
                 return one_of((right.parts()).map(|part| compared(&value, &constant(&part)?, of)));
             }

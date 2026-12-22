@@ -5969,3 +5969,94 @@ fn a_set_membership_holds_by_a_member_after_an_unknown_one() {
         ),
     ]);
 }
+
+/// GEN-3, GEN-17: a key a quantifier binds is a constant, and its
+/// membership in a set of constants is judged as its equalities are.
+#[test]
+fn a_pack_keys_membership_is_judged() {
+    let named = |condition: &str, call: &str| {
+        format!(
+            "const fn keyed<...Ps>(args: ...{{Ps}}) -> i64 requires {condition} => 1\n\
+             const fn caller() -> i64 => keyed({call})\n"
+        )
+    };
+    let either = r#"each arg in arg_keys(Ps) { arg in {"a", "b"} }"#;
+    let positional = |call: &str| {
+        format!(
+            "const fn keyed<...Ps>(args: ...Ps) -> i64 \
+             requires each k in arg_keys(Ps) {{ k in {{0, 1}} }} => 1\n\
+             const fn caller() -> i64 => keyed({call})\n"
+        )
+    };
+    for (text, accepted) in [
+        (named(either, "a: 1, b: 2"), true),
+        (named(either, "c: 1"), false),
+        (
+            named(r#"any arg in arg_keys(Ps) { arg in {"a"} }"#, "a: 1, b: 2"),
+            true,
+        ),
+        (
+            named(r#"any arg in arg_keys(Ps) { arg in {"c"} }"#, "a: 1, b: 2"),
+            false,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { !(arg in {"c"}) }"#,
+                "a: 1, b: 2",
+            ),
+            true,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { !(arg in {"b"}) }"#,
+                "a: 1, b: 2",
+            ),
+            false,
+        ),
+        (
+            named(
+                r#"each arg in arg_keys(Ps) { arg in {"a", "b"} && Ps[arg] in {i64} }"#,
+                "a: 1",
+            ),
+            true,
+        ),
+        (positional("1, 2"), true),
+        (positional("1, 2, 3"), false),
+    ] {
+        let checked = module(&text);
+        assert_eq!(
+            checked.findings.is_empty(),
+            accepted,
+            "{text}\n{}",
+            checked.report
+        );
+        assert!(
+            accepted || checked.report.contains("does not hold for this call"),
+            "{text}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-10, GEN-17: an operator's candidate whose keys are outside the set
+/// is not admitted.
+#[test]
+fn a_candidate_is_refused_by_a_pack_keys_membership() {
+    let call = |key: &str| {
+        module(&format!(
+            "operator sel<...Ps>(args: ...{{Ps}}) -> i64\n\
+             impl const fn sel<...Ps>(args: ...{{Ps}}) -> i64 \
+             requires each arg in arg_keys(Ps) {{ arg in {{\"a\", \"b\"}} }} => 1\n\
+             const fn caller() -> i64 => sel({key}: 1)\n"
+        ))
+    };
+    assert_eq!(call("a").summary(), NONE);
+    let refused = call("c");
+    let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        refused.report
+    );
+}
