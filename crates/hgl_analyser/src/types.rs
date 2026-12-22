@@ -396,10 +396,24 @@ impl Type {
         test: &dyn Fn(&Type) -> bool,
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
+        self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// [`Type::any_part`] that looks inside a part only where `enter`
+    /// says so. A part it does not enter is tested itself.
+    pub(crate) fn any_part_within(
+        &self,
+        test: &dyn Fn(&Type) -> bool,
+        constant: &dyn Fn(&Constant) -> bool,
+        enter: &dyn Fn(&Type) -> bool,
+    ) -> bool {
         if test(self) {
             return true;
         }
-        let part = |inner: &Type| inner.any_part(test, constant);
+        if !enter(self) {
+            return false;
+        }
+        let part = |inner: &Type| inner.any_part_within(test, constant, enter);
         match self {
             Type::Named { arguments, .. } => arguments.iter().any(|argument| match argument {
                 Argument::Type(argument) => part(argument),
@@ -914,7 +928,11 @@ impl fmt::Display for Type {
                     f.write_str("const ")?;
                 }
                 f.write_str("fn(")?;
-                for (index, parameter) in function.parameters.iter().enumerate() {
+                let written = function
+                    .parameters
+                    .iter()
+                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+                for (index, parameter) in written.enumerate() {
                     if index != 0 {
                         f.write_str(", ")?;
                     }
@@ -1191,6 +1209,15 @@ pub struct Parameter {
     pub has_default: bool,
 }
 
+impl Parameter {
+    /// True for the option `path` that every interface has and none
+    /// writes (SVC-3 item 1): it stands at an empty place, the end of the
+    /// interface's name, and no listing of a signature writes it.
+    pub fn unwritten(&self) -> bool {
+        self.configuration && self.at.span.start == self.at.span.end
+    }
+}
+
 /// The two packs (FN-8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pack {
@@ -1337,12 +1364,13 @@ impl fmt::Display for Signature {
             comma_separated(f, &self.generics)?;
             f.write_str(">")?;
         }
-        let configuration_count = self
+        let written: Vec<&Parameter> = self
             .parameters
             .iter()
-            .take_while(|p| p.configuration)
-            .count();
-        let (configuration, parameters) = self.parameters.split_at(configuration_count);
+            .filter(|parameter| !parameter.unwritten())
+            .collect();
+        let configuration_count = written.iter().take_while(|p| p.configuration).count();
+        let (configuration, parameters) = written.split_at(configuration_count);
         if !configuration.is_empty() {
             f.write_str("{")?;
             comma_separated(f, configuration)?;
