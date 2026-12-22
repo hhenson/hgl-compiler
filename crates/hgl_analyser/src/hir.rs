@@ -242,7 +242,10 @@ impl DefaultExpr {
     /// need the defining scope and the arguments of the call that omitted it.
     pub fn needs_type_specialization(&self) -> bool {
         fn depends(value: &Expr) -> bool {
+            // GEN-13b: a value parameter of no stated type is of the type
+            // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;

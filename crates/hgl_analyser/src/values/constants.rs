@@ -161,6 +161,7 @@ impl<'a> Typer<'a> {
         self.flow.locals.clear();
         self.flow.declared.clear();
         self.flow.assigned.clear();
+        self.modes.default = true;
         let signature = self.env.signature;
         signature
             .parameters
@@ -396,6 +397,29 @@ impl<'a> Typer<'a> {
         self.typed_in_scope(node, expected, &|at| self.value_parameter(at), &arguments)
     }
 
+    /// GEN-13b, GEN-7a: the types a generic value parameter written
+    /// without one, the `N` of `f<N>`, can be of where the body is read:
+    /// that of the constant an instance gives it, or else those the
+    /// `requires` states. Empty where nothing says.
+    pub(super) fn untyped_parameter_types(&self, at: Location) -> Vec<Type> {
+        let mut given = self.env.instance().iter();
+        if let Some((_, given)) = given.find(|(declared, _)| *declared == at) {
+            return match given {
+                Argument::Constant(given) => {
+                    crate::constant::ordinary_type(self.env.program, &given.value)
+                        .into_iter()
+                        .collect()
+                }
+                Argument::Type(_) | Argument::NoResult => Vec::new(),
+            };
+        }
+        let mut generics = self.env.signature.generics.iter();
+        generics
+            .find(|generic| generic.at == at)
+            .and_then(|generic| generic.stated_types.clone())
+            .unwrap_or_default()
+    }
+
     /// The declared type of a generic value parameter of the declaration
     /// being read, by where it is declared.
     fn value_parameter(&self, at: Location) -> Option<Type> {
@@ -405,6 +429,14 @@ impl<'a> Typer<'a> {
             .iter()
             .find(|generic| generic.at == at)
             .and_then(|generic| match &generic.kind {
+                // GEN-13b: one written without a type is of the type its
+                // argument, or the `requires`, gives it.
+                GenericKind::Value(Type::Unknown) if !generic.inferred_list_size => {
+                    match self.untyped_parameter_types(at).as_slice() {
+                        [ty] => Some(ty.clone()),
+                        _ => Some(Type::Unknown),
+                    }
+                }
                 GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             })

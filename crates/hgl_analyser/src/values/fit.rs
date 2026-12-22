@@ -157,6 +157,18 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
+        // GEN-3b, GEN-7d: of a value parameter whose type is one of those
+        // `type(N) in {i64, str}` lists, the place admits every one.
+        if let ExprKind::GenericValue { at, .. } = value.kind
+            && value.ty == Type::Unknown
+            && let Some(outside) = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .find(|ty| !self.admits(expected, ty))
+        {
+            self.conforms(&outside, expected, value.at, what);
+            return value;
+        }
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();

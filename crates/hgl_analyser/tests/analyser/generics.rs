@@ -789,3 +789,92 @@ fn a_range_pack_reads_a_named_value_by_its_places() {
         ]
     );
 }
+
+/// GEN-13b, GEN-7a: a value parameter written without a type is of the
+/// type its `requires` states, and each use of it is checked where it is
+/// declared (EXPR-5). Under a membership every listed type fits the place
+/// (GEN-3b, GEN-7d).
+#[test]
+fn a_value_parameter_has_the_type_its_requirement_states() {
+    let checked = module(concat!(
+        "const fn whole<N>() -> i64 requires type(N) == f64 => N\n",
+        "const fn bound<N>() -> i64 requires type(N) == str {\n    let y: i64 = N\n    return y\n}\n",
+        "fn sent<N>(b: bool) -> i64 requires type(N) == f64 { when modified(b) { return N } }\n",
+        "const fn several<N>() -> i64 requires type(N) in {i64, str} => N\n",
+        "const fn takes(v: str) -> i64 => 1\n",
+        "const fn passes<N>() -> i64 requires type(N) == i64 => takes(N)\n",
+        "struct S<N> requires type(N) == str { v: i64 = N }\n",
+        "const fn plus<N>() -> i64 requires type(N) == i64 => N + 1\n",
+        "const fn used() -> i64 => plus<3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:55 type/type.mismatch EXPR-5",
+            "m.hgl:4:18 type/type.mismatch EXPR-5",
+            "m.hgl:7:80 type/type.mismatch EXPR-5",
+            "m.hgl:8:64 type/type.mismatch EXPR-5",
+            "m.hgl:10:62 type/type.mismatch EXPR-5",
+            "m.hgl:11:48 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13a, GEN-7 (D1): where nothing says the type or the kind of a
+/// parameter, the body that reads it as a value is judged where it is
+/// declared: it is of no type a place asks for, as `a` of an
+/// unconstrained `a: T` is not.
+#[test]
+fn a_parameter_nothing_types_is_judged_where_it_is_declared() {
+    let checked = module(concat!(
+        "const fn takes(v: str) -> i64 => 1\n",
+        "const fn pass<T>(v: T) -> i64 => 1\n",
+        "const fn plain<X>() -> i64 => X\n",
+        "const fn bound<X>() -> i64 {\n    let y: i64 = X\n    return y\n}\n",
+        "const fn later<X>() -> i64 {\n    let y = X\n    return y\n}\n",
+        "const fn sent<X>() -> i64 => takes(X)\n",
+        "const fn plus<X>() -> i64 => X + 1\n",
+        "const fn free<X>() -> i64 => 1\n",
+        "const fn passed<X>() -> i64 => pass(X)\n",
+        "const fn used() -> i64 => plain<3>() + plain<\"a\">() + plain<i64>()\n",
+        "const fn good() -> i64 => free<3>() + free<i64>() + passed<3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:31 type/type.mismatch EXPR-5",
+            "m.hgl:6:18 type/type.mismatch EXPR-5",
+            "m.hgl:11:12 type/type.mismatch EXPR-5",
+            "m.hgl:13:36 type/type.mismatch EXPR-5",
+            "m.hgl:14:32 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13a, GEN-7: a default is no body. One that reads a parameter
+/// nothing types is judged at the call that takes it, with the type of
+/// the constant the call gives.
+#[test]
+fn a_default_that_reads_an_untyped_parameter_is_judged_at_the_call() {
+    let checked = module(concat!(
+        "const fn left<N>(d: i64 = N) -> i64 => d\n",
+        "struct Held<N> { v: i64 = N }\n",
+        "const fn omitted() -> i64 => left<1.5>()\n",
+        "const fn kind() -> i64 => left<\"a\">()\n",
+        "const fn taken() -> i64 => left<4>() + Held<4>().v\n",
+        "const fn given() -> i64 => left<\"a\">(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:30 type/type.mismatch EXPR-5",
+            "m.hgl:5:27 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
