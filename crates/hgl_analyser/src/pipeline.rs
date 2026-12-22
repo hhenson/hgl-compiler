@@ -17,7 +17,7 @@ use hgl_source::Span;
 use crate::ParsedFile;
 use crate::{
     Program, assemble, body, cycles, declare, declared, documentation, error_codes, forms, imports,
-    key_types, phases, read, resolve, selections, services, signatures, store_keys,
+    key_types, laws, phases, read, resolve, selections, services, signatures, store_keys,
     test_candidates, values,
 };
 
@@ -161,8 +161,20 @@ fn analyse_store(
     phases::classify(&mut program, store);
     read::read(&mut program, diagnostics);
     phases::check(&program, store, diagnostics);
-    declared::check(&mut program, diagnostics);
-    signatures::check(&program, store, diagnostics, tests);
+    let structs = declared::prepare_members(&mut program, diagnostics);
+    // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
+    // after initial members are in place and before later checks use them.
+    if values::resolve_declared_type_queries(&mut program, diagnostics) {
+        declared::refresh_members(&mut program);
+    }
+    declared::check(&mut program, &structs, diagnostics);
+    signatures::check_defaults(&program, store, diagnostics);
+    laws::check_requirements(&program, store, diagnostics);
+    values::check_requirement_operands(&program, diagnostics);
+    laws::check_properties(&program, store, diagnostics);
+    signatures::check_shapes(&program, diagnostics, tests);
+    values::check_candidate_contracts(&program, diagnostics, tests);
+    signatures::check_parameters(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics, reports);

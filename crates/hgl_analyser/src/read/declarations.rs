@@ -3,16 +3,14 @@
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_lexer::literal::decode_integer;
 use hgl_source::FileId;
 
 use crate::body::terms::{
     Binder, Head, Operand, Passing, Phase, Policy, Primitive, Role, Term, TypeConstructor,
 };
 use crate::body::walk;
-use crate::body::{
-    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
-};
+use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
+pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
 use crate::declared::names_one_of;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, Program, Role as BindingRole,
@@ -149,69 +147,6 @@ pub(super) struct Evidence {
     /// True when it is given to a generic parameter of a struct whose
     /// own kind nothing settles. That says nothing of what it is.
     dependent: bool,
-}
-
-/// What a generic parameter is written as.
-pub(super) enum Form {
-    /// `T`
-    Plain,
-    /// `...Ts`, with the fewest and the most it holds.
-    Pack(u64, Option<u64>),
-    /// `const N: V`
-    Value,
-}
-
-/// The name and form of a generic parameter: its last name before its
-/// `:`, and its `...` or its `:`.
-fn generic_form<'b>(body: &'b OwnerBody, parameter: &'b Binder) -> Option<(&'b TokenSite, Form)> {
-    let name = parameter.parameter_name()?;
-    let form = if parameter.policy == Policy::GenericPack {
-        let (minimum, maximum) = cardinality(body, parameter.cardinality);
-        Form::Pack(minimum, maximum)
-    } else if parameter.policy == Policy::GenericValue {
-        Form::Value
-    } else {
-        Form::Plain
-    };
-    Some((name, form))
-}
-
-/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
-/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
-/// number. `written` is the cardinality's node, when one is written.
-pub(super) fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
-    let Some(written) = written else {
-        return (0, None);
-    };
-    let tokens = &body.origin(written).tokens;
-    let bounds: Vec<u64> = tokens
-        .iter()
-        .map(|(_, token)| token)
-        .filter(|token| token.is_integer())
-        .filter_map(|token| decode_integer(&token.text).ok())
-        .collect();
-    let colon = tokens.iter().any(|(_, token)| token.is_colon());
-    // `as_slice` lets the `match` look at how many there are and what
-    // they are in one step.
-    match (bounds.as_slice(), colon) {
-        ([exact], false) => (*exact, Some(*exact)),
-        ([minimum], true) => (*minimum, None),
-        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
-        _ => (0, None),
-    }
-}
-
-/// The generic parameters of a declaration, as written: each binder,
-/// its name and its form. One whose name recovery lost is left out.
-pub(crate) fn generic_forms(body: &OwnerBody) -> Vec<(&Binder, &TokenSite, Form)> {
-    body.declaration
-        .generics
-        .iter()
-        .filter_map(|parameter| {
-            let (name, form) = generic_form(body, parameter)?;
-            Some((parameter, name, form))
-        })
-        .collect()
 }
 
 /// The parameters a function, an operator or a native function

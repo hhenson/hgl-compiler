@@ -1,0 +1,174 @@
+//! Identify written types, constant operands and generic defaults for
+//! compile-time evaluation (layer 5). The declaration reader uses the same
+//! body-tree queries when it reads those positions.
+
+use hgl_lexer::literal::decode_integer;
+use hgl_source::FileId;
+
+use crate::body::terms::{Binder, Head, Policy, Primitive, TypeConstructor};
+use crate::body::walk::own;
+use crate::body::{OriginId, OwnerBody, OwnerId, Slot, Term, TokenSite, Use, WrittenForm};
+use crate::program::{DeclarationKind, Program};
+use crate::resolve::type_position;
+
+/// ERR-9: true for a child the parser found missing: an empty gap at an
+/// insertion site, where the parser's tree has no node. A missing child
+/// is the parser's report and no term's meaning, so the reader tells it
+/// by its origin.
+pub(crate) fn missing(body: &OwnerBody, used: Use) -> bool {
+    body.origin(used.at).form == WrittenForm::Missing
+}
+
+/// The parts written directly inside the type `used` is, in written
+/// order: the operands of a type constructor. A function type's inputs
+/// stand inside their own nodes, a pack member writes names, and a
+/// named type's arguments stand in its argument list: none of those
+/// has a part of its own.
+pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
+    let used = own(body, used);
+    match body.term(used.term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(constructor)),
+            inputs,
+        } if !matches!(
+            constructor,
+            TypeConstructor::Function(_) | TypeConstructor::PackMember
+        ) =>
+        {
+            inputs
+                .iter()
+                .map(|input| input.value)
+                .filter(|value| !missing(body, *value))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The first part of the type `used` that is a type ([`type_parts`]).
+pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
+    type_parts(body, used)
+        .into_iter()
+        .find(|part| type_position(body, *part))
+}
+
+/// `used`, where it is written and is a type.
+pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
+    used.filter(|used| !missing(body, *used) && type_position(body, *used))
+}
+
+/// The written type of a constant's declaration: of its type and its
+/// value, in written order, the first that is a type.
+pub(crate) fn constant_type(body: &OwnerBody) -> Option<Use> {
+    [body.root(Slot::Type), body.root(Slot::Value)]
+        .into_iter()
+        .find_map(|root| written_type(body, root))
+}
+
+/// The expression of a constant's declaration: of its type and its
+/// value, in written order, the first that is not its written type.
+pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
+    let written = constant_type(body);
+    [body.root(Slot::Type), body.root(Slot::Value)]
+        .into_iter()
+        .flatten()
+        .filter(|root| !missing(body, *root))
+        .find(|root| Some(*root) != written)
+}
+
+/// The written default of a binder, when one is written after its `=`.
+pub(crate) fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    binder.default.filter(|default| !missing(body, *default))
+}
+
+/// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
+/// omits `<...>`, if every generic parameter is a value parameter with a
+/// default: the struct's file and owner, and each default's use there.
+pub(crate) fn bare_struct_generic_defaults(
+    program: &Program,
+    module: usize,
+    declaration: usize,
+) -> Option<(FileId, OwnerId, Vec<Use>)> {
+    let unit = program.modules.get(module)?;
+    let declared = unit.declarations.get(declaration)?;
+    if declared.kind != DeclarationKind::Struct {
+        return None;
+    }
+    let owner = declared.owner?;
+    let body = program.body_tree.owners.get(owner.index())?;
+    let forms = generic_forms(body);
+    if forms.is_empty() {
+        return None;
+    }
+    let defaults = forms
+        .into_iter()
+        .map(|(parameter, _, form)| match form {
+            Form::Value => default_of(body, parameter),
+            Form::Plain | Form::Pack(..) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((unit.files[declared.file].file, owner, defaults))
+}
+
+/// What a generic parameter is written as.
+pub(crate) enum Form {
+    /// `T`
+    Plain,
+    /// `...Ts`, with the fewest and the most it holds.
+    Pack(u64, Option<u64>),
+    /// `const N: V`
+    Value,
+}
+
+/// The name and form of a generic parameter: its last name before its
+/// `:`, and its `...` or its `:`.
+fn generic_form<'b>(body: &'b OwnerBody, parameter: &'b Binder) -> Option<(&'b TokenSite, Form)> {
+    let name = parameter.parameter_name()?;
+    let form = if parameter.policy == Policy::GenericPack {
+        let (minimum, maximum) = cardinality(body, parameter.cardinality);
+        Form::Pack(minimum, maximum)
+    } else if parameter.policy == Policy::GenericValue {
+        Form::Value
+    } else {
+        Form::Plain
+    };
+    Some((name, form))
+}
+
+/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
+/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
+/// number. `written` is the cardinality's node, when one is written.
+pub(crate) fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
+    let Some(written) = written else {
+        return (0, None);
+    };
+    let tokens = &body.origin(written).tokens;
+    let bounds: Vec<u64> = tokens
+        .iter()
+        .map(|(_, token)| token)
+        .filter(|token| token.is_integer())
+        .filter_map(|token| decode_integer(&token.text).ok())
+        .collect();
+    let colon = tokens.iter().any(|(_, token)| token.is_colon());
+    // `as_slice` lets the `match` look at how many there are and what
+    // they are in one step.
+    match (bounds.as_slice(), colon) {
+        ([exact], false) => (*exact, Some(*exact)),
+        ([minimum], true) => (*minimum, None),
+        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
+        _ => (0, None),
+    }
+}
+
+/// The generic parameters of a declaration, as written: each binder,
+/// its name and its form. One whose name recovery lost is left out.
+pub(crate) fn generic_forms(body: &OwnerBody) -> Vec<(&Binder, &TokenSite, Form)> {
+    body.declaration
+        .generics
+        .iter()
+        .filter_map(|parameter| {
+            let (name, form) = generic_form(body, parameter)?;
+            Some((parameter, name, form))
+        })
+        .collect()
+}

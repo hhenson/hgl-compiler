@@ -4,7 +4,7 @@
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
-use crate::body::{OwnerId, Site, Use};
+use crate::body::Site;
 use crate::values::SourceUse;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1114,20 +1114,6 @@ fn evaluate_deferred_declared(
 }
 
 impl Program {
-    /// TYPE-18: a deferred value retains only its location in the public
-    /// type. Keep the read that made it and any instance-dependent queries
-    /// in that expression. A default can belong to another module.
-    pub(crate) fn keep_query_source(&self, owner: OwnerId, used: Use) {
-        let node = self.operand_use(owner, used).own();
-        let mut sources = self.query_sources.borrow_mut();
-        let saved = sources.entry(node.at()).or_insert(node.site());
-        debug_assert_eq!(*saved, node.site());
-    }
-
-    fn retained_operand(&self, at: Location) -> Option<Site> {
-        self.query_sources.borrow().get(&at).copied()
-    }
-
     /// The declaration of a deferred value, when it has one. A test
     /// or an instantiate item is read only under its own owner.
     fn declared_query(&self, at: Location) -> Option<(&crate::Module, usize, SourceUse)> {

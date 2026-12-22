@@ -44,13 +44,13 @@ use crate::body::{
     WrittenForm,
 };
 use crate::constant::Constants;
-use crate::program::{Binding, DeclarationKind, DependentPack, Module, OperatorRef, Program};
+use crate::program::{Binding, DependentPack, Module, OperatorRef, Program};
 use crate::types::{
     CallArguments, DeltaInput, Detail, GenericParameter, InstantiationCheck, KeyTypeInput, Type,
     WrittenType,
 };
 
-use self::declarations::{Evidence, Form, Kinds, declaration_kinds, generic_forms};
+use self::declarations::{Evidence, Kinds, declaration_kinds};
 
 mod applications;
 mod declarations;
@@ -357,6 +357,8 @@ impl<'a> Reader<'a> {
 
 // ---- Reading the core ----
 
+pub(crate) use crate::constant_terms::written_type;
+use crate::constant_terms::{constant_type, default_of, missing, type_input, type_parts};
 pub(crate) use crate::resolve::type_position;
 
 /// The type constructor at a direct occurrence, including under ERR-9 recovery.
@@ -371,41 +373,7 @@ fn constructor_of(body: &OwnerBody, used: Use) -> Option<TypeConstructor> {
     }
 }
 
-/// ERR-9: true for a child the parser found missing: an empty gap at an
-/// insertion site, where the parser's tree has no node. A missing child
-/// is the parser's report and no term's meaning, so the reader tells it
-/// by its origin.
-fn missing(body: &OwnerBody, used: Use) -> bool {
-    body.origin(used.at).form == WrittenForm::Missing
-}
-
-/// The parts written directly inside the type `used` is, in written
-/// order: the operands of a type constructor. A function type's inputs
-/// stand inside their own nodes, a pack member writes names, and a
-/// named type's arguments stand in its argument list: none of those
-/// has a part of its own.
-pub(crate) fn type_parts(body: &OwnerBody, used: Use) -> Vec<Use> {
-    let used = own(body, used);
-    match body.term(used.term) {
-        Term::Apply {
-            head: Head::Primitive(Primitive::Type(constructor)),
-            inputs,
-        } if !matches!(
-            constructor,
-            TypeConstructor::Function(_) | TypeConstructor::PackMember
-        ) =>
-        {
-            inputs
-                .iter()
-                .map(|input| input.value)
-                .filter(|value| !missing(body, *value))
-                .collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// [`type_parts`] by slot, for a constructor of types that each take their
+/// [`crate::constant_terms::type_parts`] by slot, for a constructor of types that each take their
 /// own place (`dict<K, V>`): an operand the parser found missing, or
 /// that is no type, is `None` in its slot, and the one after it keeps
 /// its own. The builder gives the constructor one edge for each slot.
@@ -431,71 +399,6 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
         }
         _ => Vec::new(),
     }
-}
-
-/// The first part of the type `used` that is a type ([`type_parts`]).
-pub(crate) fn type_input(body: &OwnerBody, used: Use) -> Option<Use> {
-    type_parts(body, used)
-        .into_iter()
-        .find(|part| type_position(body, *part))
-}
-
-/// `used`, where it is written and is a type.
-pub(crate) fn written_type(body: &OwnerBody, used: Option<Use>) -> Option<Use> {
-    used.filter(|used| !missing(body, *used) && type_position(body, *used))
-}
-
-/// The written type of a constant's declaration: of its type and its
-/// value, in written order, the first that is a type.
-pub(crate) fn constant_type(body: &OwnerBody) -> Option<Use> {
-    [body.root(Slot::Type), body.root(Slot::Value)]
-        .into_iter()
-        .find_map(|root| written_type(body, root))
-}
-
-/// The expression of a constant's declaration: of its type and its
-/// value, in written order, the first that is not its written type.
-pub(crate) fn constant_expression(body: &OwnerBody) -> Option<Use> {
-    let written = constant_type(body);
-    [body.root(Slot::Type), body.root(Slot::Value)]
-        .into_iter()
-        .flatten()
-        .filter(|root| !missing(body, *root))
-        .find(|root| Some(*root) != written)
-}
-
-/// The written default of a binder, when one is written after its `=`.
-fn default_of(body: &OwnerBody, binder: &Binder) -> Option<Use> {
-    binder.default.filter(|default| !missing(body, *default))
-}
-
-/// GEN-2: generic parameter defaults applied when a bare struct `NamedType`
-/// omits `<...>`, if every generic parameter is a value parameter with a
-/// default: the struct's file and owner, and each default's use there.
-pub(crate) fn bare_struct_generic_defaults(
-    program: &Program,
-    module: usize,
-    declaration: usize,
-) -> Option<(FileId, OwnerId, Vec<Use>)> {
-    let unit = program.modules.get(module)?;
-    let declared = unit.declarations.get(declaration)?;
-    if declared.kind != DeclarationKind::Struct {
-        return None;
-    }
-    let owner = declared.owner?;
-    let body = program.body_tree.owners.get(owner.index())?;
-    let forms = generic_forms(body);
-    if forms.is_empty() {
-        return None;
-    }
-    let defaults = forms
-        .into_iter()
-        .map(|(parameter, _, form)| match form {
-            Form::Value => default_of(body, parameter),
-            Form::Plain | Form::Pack(..) => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some((unit.files[declared.file].file, owner, defaults))
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

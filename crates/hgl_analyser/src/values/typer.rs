@@ -18,7 +18,6 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::anonymous::{AnonymousFlow, ImmediateBindings};
 use super::candidates::Selecting;
-use super::dependent_packs::PackTypes;
 use super::env::Env;
 use super::modes::Modes;
 use super::operands::{Read, ReadSources};
@@ -32,6 +31,7 @@ use super::{calls, children, nullable_ties, readings};
 use super::{read_results, selection};
 use crate::body::{OwnerId, Site as WrittenSite, Use};
 use crate::hir::{self, Local, LocalId, ValueCategory};
+use crate::pack_types::PackTypes;
 use crate::program::{Declaration, LocalKind, Module, Program};
 use crate::types::{Argument, CallArguments, Scalar, Signature, Type};
 

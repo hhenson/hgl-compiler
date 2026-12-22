@@ -38,6 +38,7 @@ use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Location};
 
+pub(crate) use crate::declared::placed;
 use crate::declared::substitute_within;
 use crate::hir::{
     AnonymousFunction, Answer, Body, Callee, ConfigurationRead, DefaultExpr, Expectations, Expr,
@@ -1470,35 +1471,5 @@ fn place_answer(answer: &mut Answer, instance: &InstanceArguments<'_>) {
             }
         }
         Answer::Unread => {}
-    }
-}
-
-/// A generic argument with what `map` gives in place: a type with its
-/// parameters replaced, a constant that is a generic value parameter
-/// replaced by the constant given for it, and one that holds such a
-/// parameter, `N + 1` or `[N]`, worked out with it.
-pub(crate) fn placed(argument: &Argument, map: &Map) -> Argument {
-    let given = |at: Location| {
-        map.iter().find_map(|(declared, given)| match given {
-            Argument::Constant(given) if *declared == at => Some(given),
-            _ => None,
-        })
-    };
-    match argument {
-        Argument::Type(ty) => Argument::Type(substitute_within(ty, map)),
-        Argument::NoResult => Argument::NoResult,
-        Argument::Constant(constant) => match &constant.value {
-            ConstantValue::Type(ty) => Argument::Constant(Constant {
-                text: constant.text.clone(),
-                value: ConstantValue::Type(Box::new(substitute_within(ty, map))),
-            }),
-            ConstantValue::Parameter { at, .. } => given(*at)
-                .map(|given| Argument::Constant(given.clone()))
-                .unwrap_or_else(|| argument.clone()),
-            value => Argument::Constant(Constant {
-                text: constant.text.clone(),
-                value: value.substituted(&|at| given(at).map(|given| given.value.clone())),
-            }),
-        },
     }
 }

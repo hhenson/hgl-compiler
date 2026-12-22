@@ -13,13 +13,14 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
+use crate::pack_types::PackTypes;
 use crate::program_tables::{FloatStorage, StoredFloats};
+use crate::type_parts::{key_parameters, symbolic, too_large};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,
     WrittenType,
 };
-use crate::values::PackTypes;
 use crate::{Program, codes, error};
 
 /// Maximum struct-field nesting depth followed when checking generic struct
@@ -27,18 +28,6 @@ use crate::{Program, codes, error};
 const DEPTH: usize = 32;
 /// Maximum distinct struct applications visited per fault check.
 const APPLICATIONS: usize = 256;
-/// Maximum type/constant parts inspected per struct application.
-const PARTS: usize = 4096;
-
-fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
-    let found = std::cell::RefCell::new(HashSet::new());
-    key.substituted(&|at| {
-        found.borrow_mut().insert(at);
-        None
-    });
-    found.into_inner()
-}
-
 impl StoredFloats {
     fn include(&mut self, other: Self) {
         self.has_float |= other.has_float;
@@ -202,7 +191,7 @@ impl FloatStorage {
                             });
                         }
                     }
-                    let key = crate::values::bounded_instance_key(
+                    let key = crate::instance_set::bounded_instance_key(
                         (module, declaration),
                         &state,
                         &[],
@@ -819,49 +808,6 @@ fn names_a_parameter(ty: &Type) -> bool {
         &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|constant| symbolic(&constant.value),
     )
-}
-
-fn symbolic(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            symbolic(operand)
-        }
-        ConstantValue::Binary(_, left, right) => symbolic(left) || symbolic(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
-        _ => false,
-    }
-}
-
-fn too_large(ty: &Type) -> bool {
-    let count = std::cell::Cell::new(0usize);
-    ty.any_part(
-        &|_| {
-            count.set(count.get() + 1);
-            count.get() > PARTS
-        },
-        &|constant| {
-            count.set(count.get().saturating_add(value_parts(&constant.value)));
-            count.get() > PARTS
-        },
-    )
-}
-
-fn value_parts(value: &ConstantValue) -> usize {
-    1 + match value {
-        ConstantValue::Str(text) => text.len(),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            value_parts(operand)
-        }
-        ConstantValue::Binary(_, left, right) => {
-            value_parts(left).saturating_add(value_parts(right))
-        }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
-            .iter()
-            .map(value_parts)
-            .fold(0, usize::saturating_add),
-        _ => 0,
-    }
 }
 
 fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
