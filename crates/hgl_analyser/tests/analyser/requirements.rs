@@ -6497,3 +6497,40 @@ fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
         checked.report
     );
 }
+
+/// GEN-3: a struct applied in the generic arguments of a call, or of a
+/// function given by name, is held to its `requires` at that argument.
+#[test]
+fn a_struct_applied_in_a_generic_argument_is_held_to_its_requires() {
+    let checked = module(concat!(
+        "struct Price<T> requires T in {i64, f64} { value: T }\n",
+        "struct W<const n: i64> requires n in {1, 2} { v: i64 }\n",
+        "struct Box<T> { v: T? }\n",
+        "const fn count<T>(n: i64) -> i64 => n\n",
+        "const fn apply(by: const fn(i64) -> i64) -> i64 => by(1)\n",
+        "fn mk<T>(x: i64) -> i64 => x\n",
+        "const fn a() -> i64 => count<Price<str>>(1)\n",
+        "const fn b() -> i64 => count<list<Price<str>>>(1)\n",
+        "fn c(x: i64) -> i64 => mk<Price<str>>(x)\n",
+        "const fn d() -> i64 => apply(count<Price<str>>)\n",
+        "const fn e() -> i64 => count<W<9>>(1)\n",
+        "const fn f() -> i64 => count<Price<i64>>(1) + count<W<2>>(1)\n",
+        "const fn g() -> bool => Box<Price<str>>(v: null).v == null\n",
+        "const fn generic<U>() -> i64 => count<Price<U>>(1)\n",
+        "const fn h() -> i64 => generic<i64>() + generic<str>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:30 constraint/requires.unmet GEN-3",
+            "m.hgl:9:30 constraint/requires.unmet GEN-3",
+            "m.hgl:10:27 constraint/requires.unmet GEN-3",
+            "m.hgl:11:36 constraint/requires.unmet GEN-3",
+            "m.hgl:12:30 constraint/requires.unmet GEN-3",
+            "m.hgl:14:25 constraint/requires.unmet GEN-3",
+            "m.hgl:16:41 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}

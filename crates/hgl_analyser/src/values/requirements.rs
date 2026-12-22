@@ -236,41 +236,30 @@ impl<'a> Typer<'a> {
     /// taken for the default.
     pub(super) fn applications(&mut self) {
         let program = self.env.program;
-        for written in program.owner_annotations(self.env.declaration.typing_owner()) {
-            let mut found = Vec::new();
-            struct_applications(&written.ty, &mut found);
-            if !found
-                .iter()
-                .any(|(struct_, _)| required(program, *struct_).is_some())
-            {
-                continue;
-            }
-            // Each argument is held as the value it is (`crate::constant`),
-            // however the type writes it, or as the default it takes.
-            // Body-level applications whose `type(...)` arguments are still
-            // deferred are checked once `written_type_at` resolves them.
-            for (struct_, arguments) in &found {
-                if arguments.iter().any(|argument| match argument {
-                    Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
-                    Argument::Constant(constant) => {
-                        crate::constant::has_deferred_type_query(&constant.value)
-                    }
-                    Argument::NoResult => false,
-                }) {
-                    continue;
-                }
-                self.requires_met(written.at, *struct_, arguments);
-            }
+        for (at, ty) in program.owner_types(self.env.declaration.typing_owner()) {
+            self.check_struct_applications(at, ty);
         }
     }
 
-    /// GEN-3: checks `requires` on struct applications inside `ty` whose
-    /// deferred `type(...)` arguments have just resolved in a body (TYPE-18).
-    pub(super) fn check_resolved_struct_applications(&mut self, at: Location, ty: &Type) {
+    /// GEN-3: holds each struct `ty`, written at `at`, applies to its
+    /// `requires`, at any depth.
+    ///
+    /// Each argument is held as the value it is (`crate::constant`),
+    /// however the type writes it, or as the default it takes. One whose
+    /// `type(...)` is still deferred is checked once
+    /// `resolve_deferred_in_type` resolves it (TYPE-18).
+    pub(super) fn check_struct_applications(&mut self, at: Location, ty: &Type) {
         let mut found = Vec::new();
         struct_applications(ty, &mut found);
         for (struct_, arguments) in &found {
-            if required(self.env.program, *struct_).is_some() {
+            let deferred = arguments.iter().any(|argument| match argument {
+                Argument::Type(ty) => crate::constant::type_has_deferred_query(ty),
+                Argument::Constant(constant) => {
+                    crate::constant::has_deferred_type_query(&constant.value)
+                }
+                Argument::NoResult => false,
+            });
+            if !deferred && required(self.env.program, *struct_).is_some() {
                 self.requires_met(at, *struct_, arguments);
             }
         }
