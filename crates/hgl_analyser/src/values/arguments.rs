@@ -22,7 +22,9 @@ use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
-use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, Type};
+use crate::types::{
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
+};
 use crate::{RESULT_FORMS, codes, error};
 
 impl<'a> Typer<'a> {
@@ -169,9 +171,7 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let reported = given
-            .as_ref()
-            .is_some_and(|given| !applies(&read.generics, given));
+        let reported = given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
@@ -458,19 +458,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2b, GEN-10c: the bounds of the pack of `generics` judge the width a
+    /// GEN-2b, GEN-10c: the bounds of the pack of `structure` judge the width a
     /// graph settled in `arguments`.
     pub(super) fn check_settled_pack(
         &mut self,
         at: Location,
-        generics: &[GenericParameter],
+        structure: &StructType,
         arguments: &[Argument],
     ) {
-        if let Some(types) = pack_arguments(generics, arguments)
-            && let Some(pack) = generics.iter().find(|generic| is_pack(generic))
+        if let Some(slot) = only_pack(&structure.generics)
+            && let pack = &structure.generics[slot]
             && let GenericKind::Pack { minimum, maximum } = pack.kind
         {
-            let width = types.len() as u64;
+            let width = structure.taken(slot, arguments.len()).len() as u64;
             self.check_pack_count_at(at, &pack.name, (minimum, maximum), width);
         }
     }
@@ -509,23 +509,22 @@ impl<'a> Typer<'a> {
         };
         let generics = &structure.generics;
         // GEN-10d: the types of a pack stand in its place among the
-        // struct's arguments, as many as its neighbours leave.
-        let pack = generics.iter().position(is_pack);
-        let width = match pack {
-            Some(_) => pack_width(generics, arguments.len())?,
-            None if arguments.len() == generics.len() => 1,
-            None => return None,
+        // struct's arguments, as many as its neighbours leave. The
+        // arguments alone do not split between two packs.
+        let pack = only_pack(generics);
+        let fits = match pack {
+            Some(_) => arguments.len() + 1 >= generics.len(),
+            None => !generics.iter().any(is_pack) && arguments.len() == generics.len(),
         };
-        let taken = |index: usize| match pack {
-            Some(pack) if index == pack => index..index + width,
-            Some(pack) if index > pack => index + width - 1..index + width,
-            _ => index..index + 1,
-        };
+        if !fits {
+            return None;
+        }
+        let count = arguments.len();
         let mut found: Vec<_> = generics
             .iter()
             .enumerate()
             .map(|(index, generic)| {
-                let given = &arguments[taken(index)];
+                let given = &arguments[structure.taken(index, count)];
                 if is_pack(generic) {
                     let types: Vec<_> = given
                         .iter()
@@ -627,7 +626,7 @@ impl<'a> Typer<'a> {
                     types.into_iter().map(Argument::Type).collect()
                 }
                 Some(inferred) => vec![inferred],
-                None => arguments[taken(index)].to_vec(),
+                None => arguments[structure.taken(index, count)].to_vec(),
             })
             .collect();
         Some(ty)
@@ -1457,38 +1456,31 @@ impl Takes {
     }
 }
 
-/// GEN-10d: how many of a struct's `count` arguments stand in the place of
-/// its one type pack: as many as its neighbours leave. `None` where it has
-/// no such pack.
-fn pack_width(generics: &[GenericParameter], count: usize) -> Option<usize> {
-    let packs = generics.iter().filter(|generic| is_pack(generic)).count();
-    (packs == 1).then(|| (count + 1).checked_sub(generics.len()))?
+/// The position of the type pack of `generics`, where there is just one.
+fn only_pack(generics: &[GenericParameter]) -> Option<usize> {
+    let mut packs = (0..generics.len()).filter(|slot| is_pack(&generics[*slot]));
+    packs.next().filter(|_| packs.next().is_none())
 }
 
-/// GEN-10d: those of a struct's `arguments` that its type pack takes.
-fn pack_arguments<'a>(
-    generics: &[GenericParameter],
-    arguments: &'a [Argument],
-) -> Option<&'a [Argument]> {
-    let first = generics.iter().position(is_pack)?;
-    let width = pack_width(generics, arguments.len())?;
-    arguments.get(first..first + width)
-}
-
-/// True when `given` are arguments the generic parameters `generics`
-/// can be given: as many, where there is no type pack, and each a type
-/// or a value as its parameter is (GEN-2, GEN-14).
-fn applies(generics: &[GenericParameter], given: &[Argument]) -> bool {
+/// True when `given` are arguments the generic parameters of `read` can
+/// be given: as many, where there is no type pack, and each a type or a
+/// value as its parameter is (GEN-2, GEN-14).
+fn applies(read: &StructType, given: &[Argument]) -> bool {
+    let generics = &read.generics;
     let packed = generics
         .iter()
         .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
     (packed || generics.len() == given.len())
         && generics
             .iter()
-            .zip(given)
-            .all(|(generic, given)| match (&generic.kind, given) {
+            .enumerate()
+            .flat_map(|(slot, generic)| {
+                let taken = &given[read.taken(slot, given.len())];
+                taken.iter().map(move |given| (&generic.kind, given))
+            })
+            .all(|pair| match pair {
                 (GenericKind::Value(_), Argument::Type(ty)) => matches!(ty, Type::Unknown),
-                (GenericKind::Type | GenericKind::Plain, Argument::Constant(_)) => false,
-                _ => true,
+                (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
+                (_, Argument::Constant(_)) => false,
             })
 }

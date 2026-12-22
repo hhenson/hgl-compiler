@@ -17,6 +17,7 @@
 //! These are plain records. The pass in `read` fills them in; nothing
 //! here checks a rule.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -1141,6 +1142,21 @@ impl Signature {
         Some(result)
     }
 
+    /// The places among the generic parameters that a written argument
+    /// can be given to, in order: each but a named pack's, whose types
+    /// "are never written, and come with its named arguments" (GEN-8b).
+    pub(crate) fn written_generics(&self) -> Vec<usize> {
+        let named: Vec<usize> = self
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.pack == Some(Pack::Named))
+            .filter_map(|parameter| parameter.type_pack(&self.generics))
+            .collect();
+        (0..self.generics.len())
+            .filter(|index| !named.contains(index))
+            .collect()
+    }
+
     /// Maps each parameter of this operator to the candidate's index, in
     /// the operator's order. Configuration parameters match by name in
     /// the braces (FN-18); the ordinary parameters match in order
@@ -1221,6 +1237,22 @@ pub struct Parameter {
 }
 
 impl Parameter {
+    /// The place among `generics` of the type pack a value pack takes its
+    /// types from: the `Ts` of `items: ...Ts` (FN-8).
+    pub(crate) fn type_pack(&self, generics: &[GenericParameter]) -> Option<usize> {
+        self.pack?;
+        let payload = match &self.ty {
+            Type::Endpoint(payload) => payload.as_ref(),
+            ordinary => ordinary,
+        };
+        let Type::Parameter { at, .. } = payload else {
+            return None;
+        };
+        generics.iter().position(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        })
+    }
+
     /// True for the option `path` that every interface has and none
     /// writes (SVC-3 item 1): it stands at an empty place, the end of the
     /// interface's name, and no listing of a signature writes it.
@@ -1293,6 +1325,88 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+}
+
+impl StructType {
+    /// Which of the `count` arguments of the struct's application its
+    /// parameter `slot` takes. An application writes them all (GEN-10c), so
+    /// a type pack takes what the parameters on both sides of it leave:
+    /// `Tagged<i64, str, 3>` of `<...Ts, const n: i64>` gives `Ts` two.
+    /// Empty where the application gives too few, which has been reported.
+    pub(crate) fn taken(&self, slot: usize, count: usize) -> std::ops::Range<usize> {
+        let one = |at: usize| at..at + 1;
+        let Some(pack) = self
+            .generics
+            .iter()
+            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter(|pack| *pack <= slot)
+        else {
+            return if slot < count { one(slot) } else { 0..0 };
+        };
+        let after = self.generics.len() - pack - 1;
+        match count.checked_sub(pack + after) {
+            Some(held) if slot == pack => pack..pack + held,
+            Some(held) => one(slot + held - 1),
+            None => 0..0,
+        }
+    }
+
+    /// The parameter that takes the argument at `index` of the `count` of
+    /// an application ([`Self::taken`]).
+    pub(crate) fn taker(&self, index: usize, count: usize) -> Option<&GenericParameter> {
+        (0..self.generics.len())
+            .find(|&slot| self.taken(slot, count).contains(&index))
+            .map(|slot| &self.generics[slot])
+    }
+
+    /// Each parameter that is no pack, with the argument it takes.
+    pub(crate) fn single_arguments<'a>(
+        &self,
+        arguments: &'a [Argument],
+    ) -> Vec<(Location, &'a Argument)> {
+        self.first_arguments(arguments, arguments.len())
+    }
+
+    /// [`Self::single_arguments`], of the first of the `count` arguments of
+    /// an application, those read so far.
+    pub(crate) fn first_arguments<'a>(
+        &self,
+        first: &'a [Argument],
+        count: usize,
+    ) -> Vec<(Location, &'a Argument)> {
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                let argument = first.get(self.taken(slot, count).next()?)?;
+                Some((generic.at, argument))
+            })
+            .collect()
+    }
+
+    /// The arguments of an application with one for each parameter, as a
+    /// call holds them. What a pack takes is no one argument, and unknown.
+    pub(crate) fn slotted<'a>(&self, arguments: &'a [Argument]) -> Cow<'a, [Argument]> {
+        if !self
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            return Cow::Borrowed(arguments);
+        }
+        self.generics
+            .iter()
+            .enumerate()
+            .map(|(slot, generic)| match generic.kind {
+                GenericKind::Pack { .. } => Argument::Type(Type::Unknown),
+                _ => arguments[self.taken(slot, arguments.len())]
+                    .first()
+                    .cloned()
+                    .unwrap_or(Argument::Type(Type::Unknown)),
+            })
+            .collect()
+    }
 }
 
 /// A field a struct has: its own, or one from a parent.

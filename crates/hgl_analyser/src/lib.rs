@@ -696,6 +696,11 @@ pub mod codes {
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
+        /// The search for lengths of the type packs in a list of generic
+        /// arguments stopped before it could tell whether the list fits
+        /// (GEN-10).
+        pub const LENGTH_LIMIT: &str = "generic.length_limit";
+
         /// A channel, a native adaptor or a `bind` (SVC-11, SVC-13,
         /// SVC-30): read, and not checked yet. See issue #1996.
         pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
@@ -758,10 +763,11 @@ pub mod codes {
         pub const ADAPTOR_MEMBER: &str = "adaptor.member";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 18] = [
+        pub const ALL: [&str; 19] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
+            LENGTH_LIMIT,
             SERVICES_UNSUPPORTED,
             APPLICATION_VALUE,
             GRAPH_RECURSIVE,

@@ -752,12 +752,12 @@ fn resolve_type_declared(
             arguments,
             kind,
         } => {
-            let generics = match program.modules[*module].details.get(*declaration) {
-                Some(Detail::Struct(read)) => read.generics.as_slice(),
-                _ => &[],
+            let read = match program.modules[*module].details.get(*declaration) {
+                Some(Detail::Struct(read)) => Some(read),
+                _ => None,
             };
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for (slot, argument) in arguments.iter().enumerate() {
+            for (index, argument) in arguments.iter().enumerate() {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -767,15 +767,15 @@ fn resolve_type_declared(
                     )),
                     Argument::NoResult => Argument::NoResult,
                     Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
-                        let (expected, place) = match generics.get(slot) {
+                        let count = arguments.len();
+                        let map = read.map_or(Vec::new(), |read| {
+                            read.first_arguments(&resolved_args, count)
+                        });
+                        let (expected, place) = match read.and_then(|read| read.taker(index, count))
+                        {
                             Some(generic) => {
                                 let expected = match &generic.kind {
                                     GenericKind::Value(pattern) => {
-                                        let map: Vec<_> = generics
-                                            .iter()
-                                            .map(|g| g.at)
-                                            .zip(&resolved_args)
-                                            .collect();
                                         let substituted = substitute_within(pattern, &map);
                                         (!crate::declared::names_parameter(&substituted))
                                             .then_some(substituted)
@@ -788,7 +788,7 @@ fn resolve_type_declared(
                         };
                         let value = if let ConstantValue::DeferredDefaultQuery(at) = constant.value
                         {
-                            let instance = application_arguments(generics, &resolved_args);
+                            let instance = owned_arguments(&map);
                             evaluate_deferred_declared(
                                 program,
                                 (at, Some(&instance)),
@@ -961,14 +961,9 @@ fn resolve_constant_declared(
     }
 }
 
-fn application_arguments(
-    generics: &[crate::GenericParameter],
-    arguments: &[Argument],
-) -> Vec<(Location, Argument)> {
-    generics
-        .iter()
-        .map(|g| g.at)
-        .zip(arguments.iter().cloned())
+fn owned_arguments(map: &[(Location, &Argument)]) -> Vec<(Location, Argument)> {
+    map.iter()
+        .map(|&(at, argument)| (at, argument.clone()))
         .collect()
 }
 
@@ -977,12 +972,12 @@ fn application_arguments(
 pub(super) fn applied_default(
     program: &Program,
     at: Location,
-    parameters: (&[crate::GenericParameter], &[Argument]),
+    applied: &[(Location, &Argument)],
     expected: Option<&Type>,
     place: Option<&str>,
     diagnostics: &mut Diagnostics,
 ) -> ConstantValue {
-    let instance = application_arguments(parameters.0, parameters.1);
+    let instance = owned_arguments(applied);
     evaluate_deferred_declared(
         program,
         (at, Some(&instance)),
