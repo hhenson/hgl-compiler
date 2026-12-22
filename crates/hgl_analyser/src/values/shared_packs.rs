@@ -1497,6 +1497,22 @@ fn pack_parts(
     let given = (at, generics);
     match (pattern, offer) {
         (Type::Tuple(types), Type::Tuple(offers)) => {
+            let own =
+                |ty: &Type| expanded_pack(ty, generics).is_some_and(|pack| generics[pack].at == at);
+            if let Some(places) = entry_places(types, offers.len(), (generics, &[at])) {
+                let (captured, written): (Vec<_>, Vec<_>) = places
+                    .into_iter()
+                    .zip(offers)
+                    .partition(|(place, _)| own(place));
+                for (pattern, offer) in written {
+                    pack_parts(pattern, offer, given, parts);
+                }
+                if types.iter().any(own) {
+                    let captured = captured.into_iter().map(|(_, offer)| offer.clone());
+                    parts.push((Type::Tuple(captured.collect()), true));
+                }
+                return;
+            }
             let Some((before, after)) = written_sides(types, offers.len(), generics) else {
                 parts.push((offer.clone(), false));
                 return;
@@ -1507,13 +1523,10 @@ fn pack_parts(
             for (pattern, offer) in written {
                 pack_parts(pattern, offer, given, parts);
             }
-            // The range between the spreads: the pack's own where it is the
-            // only one, so that its width is known.
-            let spread = &types[before..last];
-            if spread.iter().any(|ty| mentions(ty, &[at])) {
-                let alone = matches!(spread, [ty] if expanded_pack(ty, generics)
-                    .is_some_and(|pack| generics[pack].at == at));
-                parts.push((Type::Tuple(offers[before..end].to_vec()), alone));
+            // GEN-2b: the range between two packs' spreads binds neither
+            // (proposed GEN-31.3).
+            if types[before..last].iter().any(|ty| mentions(ty, &[at])) {
+                parts.push((Type::Unknown, false));
             }
         }
         (Type::Nullable(inner), _) => {
@@ -1529,6 +1542,22 @@ fn pack_parts(
         | (Type::Set(element), Type::Set(offered)) => pack_parts(element, offered, given, parts),
         _ => parts.push((offer.clone(), false)),
     }
+}
+
+/// GEN-2, GEN-30: the types that `offer` captures for the pack at `at` in a
+/// tuple of `pattern` that spreads it beside no other, where they are whole.
+pub(super) fn captured_pack(
+    pattern: &Type,
+    offer: &Type,
+    at: Location,
+    generics: &[GenericParameter],
+) -> Option<Vec<Type>> {
+    let mut parts = Vec::new();
+    pack_parts(pattern, offer, (at, generics), &mut parts);
+    parts.into_iter().find_map(|(part, alone)| match part {
+        Type::Tuple(types) if alone && types.iter().all(whole) => Some(types),
+        _ => None,
+    })
 }
 
 /// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the
@@ -1596,10 +1625,34 @@ fn entry_places<'t>(
     let Some(index) = spread else {
         return (types.len() == count).then(|| types.iter().collect());
     };
-    let taken = expansion(types, index, count, generics)?;
-    let after = &types[index + 1..];
-    let entries = taken.map(|_| &types[index]);
-    Some(types[..index].iter().chain(entries).chain(after).collect())
+    if let Some(taken) = expansion(types, index, count, generics) {
+        let after = &types[index + 1..];
+        let entries = taken.map(|_| &types[index]);
+        return Some(types[..index].iter().chain(entries).chain(after).collect());
+    }
+    // GEN-30: one pack spread more than once has one width at each spread.
+    let pack = expanded_pack(&types[index], generics);
+    let spreads = types
+        .iter()
+        .filter(|ty| expanded_pack(ty, generics).is_some());
+    let repeated = spreads
+        .clone()
+        .all(|ty| expanded_pack(ty, generics) == pack);
+    let spreads = spreads.count();
+    let fixed = types.len() - spreads;
+    let width = count
+        .checked_sub(fixed)
+        .filter(|rest| repeated && rest % spreads == 0)?;
+    let width = width / spreads;
+    let place = |ty: &'t Type| {
+        let times = if expanded_pack(ty, generics).is_some() {
+            width
+        } else {
+            1
+        };
+        std::iter::repeat_n(ty, times)
+    };
+    Some(types.iter().flat_map(place).collect())
 }
 
 /// EXPR-5: true of a report that a value does not fit its place.
@@ -2746,7 +2799,8 @@ impl Typer<'_> {
                         Some(places) => (places.iter().zip(pairs()))
                             .any(|(place, pair)| self.two_types(place, pair, given)),
                         // GEN-30: two spreads; the types written around them
-                        // are places, and the range between is the packs'.
+                        // are places, and the range between is the packs'
+                        // where nothing is written there.
                         None => written_sides(types, first.len(), generics).is_some_and(
                             |(before, after)| {
                                 let (last, end) = (types.len() - after, first.len() - after);
@@ -2754,12 +2808,15 @@ impl Typer<'_> {
                                     .chain(&types[last..])
                                     .zip(pairs().take(before).chain(pairs().skip(end)));
                                 let mut spread = pairs().take(end).skip(before);
+                                let known = (types[before..last].iter())
+                                    .all(|ty| expanded_pack(ty, generics).is_some());
                                 written
                                     .into_iter()
                                     .any(|(place, pair)| self.two_types(place, pair, given))
-                                    || spread.any(|(first, later)| {
-                                        whole(first) && whole(later) && first != later
-                                    })
+                                    || known
+                                        && spread.any(|(first, later)| {
+                                            whole(first) && whole(later) && first != later
+                                        })
                             },
                         ),
                     }

@@ -24,7 +24,9 @@ use super::lifting::{
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
-use super::shared_packs::{is_pack, spreads_two_packs, waiting_for_input};
+use super::shared_packs::{
+    bind_packs, captured_pack, is_pack, spreads_two_packs, waiting_for_input,
+};
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
 };
@@ -843,6 +845,22 @@ impl GraphDestinations {
         {
             return;
         }
+        // GEN-30: a field that spreads a pack beside no other gives its width.
+        let generics = structure.generics.as_slice();
+        let bound = |index: usize| {
+            fields.iter().enumerate().find_map(|(position, field)| {
+                let member = structure.members.get(field.parameter?)?;
+                let offer = (contextual.iter())
+                    .find(|source| source.position == position)
+                    .and_then(|source| source.offers.as_ref());
+                let offer = offer.unwrap_or(&field.value.ty);
+                captured_pack(&member.ty, offer, generics[index].at, generics)
+            })
+        };
+        let unbound: Vec<_> = (generics.iter().enumerate())
+            .filter(|(index, generic)| open.contains(&generic.at) && bound(*index).is_none())
+            .map(|(_, generic)| generic.at)
+            .collect();
         for source in contextual {
             let Some(member) = fields[source.position]
                 .parameter
@@ -853,19 +871,13 @@ impl GraphDestinations {
             if let Some(node) = typer.contextual_source(source.at) {
                 let from = typer.results.diagnostics.len();
                 typer.index_instance_locals();
-                typer.report_missing_context(
-                    &node,
-                    &member.ty,
-                    (&structure.generics, &open),
-                    (from, false),
-                );
+                let place = bind_packs(&member.ty, generics, &bound);
+                let given = (generics, unbound.as_slice());
+                typer.report_missing_context(&node, &place, given, (from, false));
                 // GEN-10d: where one tuple spreads two packs, no position is
                 // known, and the parts there say what they lack on their own.
-                if typer.results.diagnostics.len() == from
-                    && spreads_two_packs(&member.ty, &structure.generics)
-                {
-                    let given = (structure.generics.as_slice(), open.as_slice());
-                    typer.read_unplaced(&node, &member.ty, given, from);
+                if typer.results.diagnostics.len() == from && spreads_two_packs(&place, generics) {
+                    typer.read_unplaced(&node, &place, given, from);
                 }
             }
         }

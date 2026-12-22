@@ -1500,6 +1500,13 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
             "(true, null, (chosen,))",
         ),
     ];
+    // GEN-2b: a tuple that spreads two packs binds neither, so the list
+    // decides its own (proposed GEN-31.3).
+    let joined = "const fn f<...As, ...Bs>(joined: tuple<i64?, ...As, ...Bs>, a: list<tuple<...As>>) -> bool => true";
+    for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
+        let call = format!("f((null, chosen, 1, true), [(chosen, 1.5), (chosen, {last})])");
+        assert_eq!(late_codes(joined, "1", &call), codes, "{call}");
+    }
     for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
         let list = format!("[(chosen, chosen, 1.5), (chosen, chosen, {last})]");
         check_both_codes(
@@ -1544,6 +1551,18 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
             "left: (true,), a: [(true, chosen, {entry}, null)]"
         ));
         check_both_codes(&after, &[("1", &built, codes)]);
+    }
+    // GEN-30: a width another field fixes places a type written between the
+    // spreads, so literals fit it (EXPR-8); one pack spread twice has one.
+    let written = around("i64?, ...As, f64, ...Ps");
+    let twice = "const fn f<...Ps>(a: list<tuple<...Ps, f64, ...Ps>>) -> bool => true";
+    for (last, codes) in [("chosen", &[][..]), ("\"x\"", &[MISMATCH])] {
+        let built = constructed(&format!(
+            "left: (true,), a: [(null, true, 1, chosen), (null, true, 1.5, {last})]"
+        ));
+        assert_eq!(late_codes(&written, "1", &built), codes, "{built}");
+        let call = format!("f([(chosen, 1, chosen), (chosen, 1.5, {last})])");
+        assert_eq!(late_codes(twice, "1", &call), codes, "{call}");
     }
     // EXPR-9: entries of two types between the spreads still reject.
     for (other, codes) in [("\"x\"", &[MISMATCH][..]), ("chosen", &[])] {
