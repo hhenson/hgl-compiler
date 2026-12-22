@@ -595,7 +595,7 @@ impl Emitter<'_> {
                 // FN-9: a deferred child must own its terminal, including
                 // when forwarding a boundary port. TYPE-14, CTRL-2: so does a
                 // branch whose result is a `T?` connection, as hgraph 0.9.36
-                // checks a switch branch's physical terminal against the
+                // checked a switch branch's physical terminal against the
                 // switch's output, not a widened view of a `T` producer
                 // (hgraph#2189). The view may be in a called graph, so every
                 // such branch owns its terminal, not only one that widens.

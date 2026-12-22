@@ -122,7 +122,7 @@ impl Emitter<'_> {
             return "0".to_string();
         };
         // MAP-8, MAP-10: a child can outlive a split entry or a position's value.
-        // TYPE-16c: native list pass-through loses in-place removals (hgraph#2194).
+        // TYPE-16c: native list pass-through lost in-place removals up to 0.9.36 (hgraph#2194).
         // TYPE-14: a nullable result may be a widened view of a boundary
         // input or a local field, even through another graph. hgraph checks
         // the physical source at entry, so publish the declared type.

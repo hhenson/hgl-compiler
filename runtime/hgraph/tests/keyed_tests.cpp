@@ -925,7 +925,7 @@ TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) w
           });
 }
 
-// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.36 (TIME-7, END-3) -----
+// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.38 (TIME-7, END-3) -----
 
 using IntBook = hglrt::dict<i64, i64>;
 using IntBookDelta = hglrt::dict_delta<i64, i64>;
@@ -1153,9 +1153,8 @@ TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictiona
     // hgraph 0.9.33 to 0.9.35 marked the dictionary modified and woke direct
     // subscribers with an empty delta when same-cycle writes cancelled.
     // hgraph 0.9.36 leaves it quiet (hgraph#2005), so direct replay is checked against the
-    // SDK here. KeyedEvaluation still stages a dictionary's writes for the
-    // reads within an evaluation (END-3, END-4), and a set's for the empty
-    // tick below.
+    // SDK here. KeyedEvaluation still stages the writes for the reads within
+    // an evaluation (END-3, END-4).
     {
         const auto direct = run_scalar_replay<DirectScalarReplayWriter>(ScalarReplayCase::CancelValid,
                                                                         Dense<i64>{1, 2});
@@ -1197,7 +1196,7 @@ TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictiona
     }
 }
 
-// ---- Nested and atomic dictionaries on hgraph 0.9.36 (#1812) --------------
+// ---- Nested and atomic dictionaries on hgraph 0.9.38 (#1812) --------------
 
 /// As in generated code, the atomic endpoint carries the native bundle whole.
 /// Its entry delta is Fill, not the field-by-field delta of a struct (TYPE-16).
@@ -1324,15 +1323,13 @@ struct DictionaryReplay {
         }
     };
 
-    // Only direct SDK reproducers supply their own observed wake times.
-    // Staging always checks the published transitions.
     struct Wakes {
         std::vector<datetime> dictionary;
         std::vector<datetime> keys;
     };
 
     template <bool Staged>
-    static void check(const std::vector<Step>& steps, std::optional<Wakes> sdk_wakes = std::nullopt) {
+    static void check(const std::vector<Step>& steps) {
         CAPTURE(Staged);
         script = steps;
         samples.clear();
@@ -1376,11 +1373,6 @@ struct DictionaryReplay {
             CHECK(samples[i].modified == steps[i].delta.has_value());
             CHECK(samples[i].delta == steps[i].delta);
         }
-        if constexpr (!Staged) {
-            if (sdk_wakes) {
-                expected = *sdk_wakes;
-            }
-        }
         CHECK(wakes == expected.dictionary);
         CHECK(key_wakes == expected.keys);
         CHECK(trace == expected_trace);
@@ -1412,32 +1404,24 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const Replay::Step cancel{{one, D{{}, {1}}}, V{}, std::nullopt};
     const Replay::Step publish{{one}, one, D{one, {}}};
     const Replay::Step restore{{V{}, update}, restored, update};
-    Replay::check<true>({empty, cancel, publish, restore});
-    // Direct replay records a cancelled publication and wakes keys on
-    // both cancellation and restore without invalidation (hgraph#2199).
-    const std::vector<datetime> whole_wakes{start, start + 1us, start + 2us, start + 3us};
-    Replay::check<false>({empty, {cancel.writes, V{}, D{}}, publish, restore},
-                         Replay::Wakes{whole_wakes, whole_wakes});
-
+    // Direct replay agrees since hgraph 0.9.38 (hgraph#2199).
+    Replay::both({empty, cancel, publish, restore});
 
     // Reverse order: remove by delta, then restore by whole assignment.
     Replay::both({publish, {{D{{}, {1}}, restored}, restored, update}});
 
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
     // Restoring the same keys publishes the changed entries alone. Direct
-    // replay wakes both subscribers on the first step and keys on restore,
-    // even for empty membership (hgraph#2198).
-    const std::vector<Replay::Step> invalidations{
+    // replay agrees since hgraph 0.9.38, which settles an evaluation's
+    // writes before it wakes a subscriber (hgraph#2198).
+    Replay::both({
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
         {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
         {{Replay::Invalidate{}, add, remove}, V{}, D{}},
-    };
-    Replay::check<true>(invalidations);
-    const std::vector<datetime> every_step{start, start + 1us, start + 2us, start + 3us, start + 4us, start + 5us};
-    Replay::check<false>(invalidations, Replay::Wakes{every_step, every_step});
+    });
 
     Replay::both({
         {{add, remove}, V{}, D{}},
@@ -1456,6 +1440,22 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         {{Replay::Invalidate{}, update}, V{{1, {1, 11}}}, D{update.updated, {2}}},
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{add, remove}, V{}, D{}},
+    });
+}
+
+TEST_CASE("direct scalar dictionary writes settle before subscribers wake (SET-1, END-4, END-5)") {
+    using Replay = DictionaryReplay<IntBookSchema>;
+    using D = Replay::Delta;
+    using V = Replay::Value;
+    const V seed{{1, 10}};
+    const V changed{{1, 11}};
+    // Restoring the same keys leaves the key set quiet, and a publication
+    // invalidated in the same evaluation wakes no one (hgraph#2198).
+    Replay::both({
+        {{seed, Replay::Invalidate{}}, std::nullopt, std::nullopt},
+        {{seed}, seed, D{seed, {}}},
+        {{Replay::Invalidate{}, changed}, changed, D{changed, {}}},
+        {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
     });
 }
 
@@ -1493,12 +1493,12 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     // Direct restore drops the old key 10 and names its removal (#2227).
     Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
     // Direct invalidation and republication updates the unchanged empty
-    // sibling and wakes the key-set subscriber (SET-1, hgraph#2198).
+    // sibling. The key-set subscriber stays quiet since hgraph 0.9.38
+    // (SET-1, hgraph#2198).
     const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
     Replay::check<true>({seeded, restore});
     const D with_sibling{{{1, IntBookDelta{{{12, 200}}, {10}}}, {2, {}}}, {}};
-    Replay::check<false>({seeded, {restore.writes, changed, with_sibling}},
-                         Replay::Wakes{{start, start + 1us}, {start, start + 1us}});
+    Replay::check<false>({seeded, {restore.writes, changed, with_sibling}});
 }
 
 // ---- A set's direct replay vs KeyedEvaluation (TIME-7, END-3) ---------------
@@ -1669,63 +1669,27 @@ TEST_CASE("KeyedEvaluation keeps a set whose evaluation leaves it unchanged sile
     }
 }
 
-TEST_CASE("KeyedEvaluation stays silent on set cancellation where direct replay ticks an empty "
-          "delta (TIME-7)") {
-    // Remaining SDK difference on hgraph 0.9.36 (hgraph#2188): direct replay
-    // still marks the set modified and wakes direct subscribers with an empty
-    // delta when same-cycle writes cancel, so KeyedEvaluation net staging
-    // stays required. hgraph#2005 fixed the dictionary's (above).
-    const auto expect_silent_staged = [](SetReplayCase scenario, const Dense<i64>& steps,
-                                         const std::vector<Seen<Members, MembersDelta>>& silent,
-                                         const std::vector<Seen<Members, MembersDelta>>& direct_ticks) {
-        const auto direct = run_set_replay<DirectSetReplayWriter>(scenario, steps);
-        const auto staged = run_set_replay<StagedSetReplayWriter>(scenario, steps);
+TEST_CASE("direct replay and KeyedEvaluation both stay silent on set cancellation (TIME-7)") {
+    // Up to hgraph 0.9.36 a direct replay marked the set modified and woke
+    // direct subscribers with an empty delta when same-cycle writes cancelled.
+    // hgraph 0.9.38 leaves it quiet (hgraph#2188).
+    const auto expect_silent = [](SetReplayCase scenario,
+                                  const std::vector<Seen<Members, MembersDelta>>& silent) {
+        const auto direct = run_set_replay<DirectSetReplayWriter>(scenario, Dense<i64>{1, 2});
+        const auto staged = run_set_replay<StagedSetReplayWriter>(scenario, Dense<i64>{1, 2});
         CHECK(staged.direct == silent);
         CHECK(staged.relay == silent);
-        CHECK(direct.direct == direct_ticks);
+        CHECK(direct.direct == silent);
         CHECK(direct.relay == silent);
     };
 
-    {
-        const std::vector<Seen<Members, MembersDelta>> silent{
-            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-        };
-        expect_silent_staged(SetReplayCase::UnheldAddRemove, Dense<i64>{1, 2}, silent,
-                             std::vector<Seen<Members, MembersDelta>>{
-                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
-                             });
-    }
-    {
-        const std::vector<Seen<Members, MembersDelta>> silent{
-            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-        };
-        expect_silent_staged(SetReplayCase::HeldRemoveRestore, Dense<i64>{1, 2}, silent,
-                             std::vector<Seen<Members, MembersDelta>>{
-                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
-                             });
-    }
-    {
-        const std::vector<Seen<Members, MembersDelta>> valid_empty_once{
-            {start, true, true, Members{}, MembersDelta{}},
-        };
-        expect_silent_staged(SetReplayCase::UnsetAddRemove, Dense<i64>{1, 2}, valid_empty_once,
-                             std::vector<Seen<Members, MembersDelta>>{
-                                 {start, true, true, Members{}, MembersDelta{}},
-                                 {start + 1us, true, true, Members{}, MembersDelta{}},
-                             });
-    }
-    {
-        const std::vector<Seen<Members, MembersDelta>> silent{
-            {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-        };
-        expect_silent_staged(SetReplayCase::WholeAfterDelta, Dense<i64>{1, 2}, silent,
-                             std::vector<Seen<Members, MembersDelta>>{
-                                 {start, true, true, Members{5}, MembersDelta{{5}, {}}},
-                                 {start + 1us, true, true, Members{5}, MembersDelta{}},
-                             });
-    }
+    const std::vector<Seen<Members, MembersDelta>> held_once{
+        {start, true, true, Members{5}, MembersDelta{{5}, {}}},
+    };
+    expect_silent(SetReplayCase::UnheldAddRemove, held_once);
+    expect_silent(SetReplayCase::HeldRemoveRestore, held_once);
+    expect_silent(SetReplayCase::WholeAfterDelta, held_once);
+    expect_silent(SetReplayCase::UnsetAddRemove, {{start, true, true, Members{}, MembersDelta{}}});
 }
 
 // The generated code sets the HGL file and line at each read.
