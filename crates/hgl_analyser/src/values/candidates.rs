@@ -1020,7 +1020,14 @@ impl<'a> Typer<'a> {
                     TieFrame::default()
                 };
                 let (holds, ties) = self.with_tie_frame(ties, |typer| {
-                    typer.public_requirement_holds(operator, public, &taken, wanted.place, given)
+                    let places = (&type_packs[..], &bound[..]);
+                    typer.public_requirement_holds(
+                        operator,
+                        public,
+                        (&taken, places),
+                        wanted.place,
+                        given,
+                    )
                 });
                 if !holds {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
@@ -1227,7 +1234,7 @@ impl<'a> Typer<'a> {
         &mut self,
         operator: OperatorRef,
         public: &Signature,
-        taken: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
         expected: Option<&Type>,
         given: &[Given],
     ) -> bool {
@@ -1253,20 +1260,28 @@ impl<'a> Typer<'a> {
         !fails
     }
 
-    /// [`Typer::public_arguments`], with each type pack a tuple captures
-    /// moved into its own sequence. GEN-10: a pack is a sequence, so in
+    /// [`Typer::public_arguments`], with the operator's type packs: each
+    /// one a tuple captures, moved into its own sequence, and each one a
+    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
     /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
     /// into the enclosing tuple; it is never one tuple-valued type.
     pub(super) fn public_bindings(
         &self,
         operator: OperatorRef,
         public: &Signature,
-        taken: &Signature,
+        (taken, places): (&Signature, PackPlaces<'_>),
         expected: Option<&Type>,
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
         let arguments = self.public_arguments(operator, public, taken, expected, given);
-        self.public_packs(public, arguments)
+        let (arguments, mut packs) = self.public_packs(public, arguments);
+        // A call of an operator that reflects a pack is judged with its
+        // packs, and what they bind, before its candidates are read
+        // ([`Typer::reflected_operator_call`]).
+        if !reflects(&self.env.program.modules[operator.module], public) {
+            add_value_packs(public, (taken, places), given, &mut packs);
+        }
+        (arguments, packs)
     }
 
     /// `arguments` for the operator's generic parameters, with each type
@@ -5022,6 +5037,58 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
             (Some(l), Some(r)) => taken(left, l) == taken(right, r),
             _ => true,
         })
+}
+
+/// A candidate's type packs, and the parameter of it that each argument of a
+/// call is given to, in the order they are written.
+pub(super) type PackPlaces<'a> = (&'a [hir::TypePackArgument], &'a [Place]);
+
+/// GEN-3, GEN-10: adds to `packs` the type pack that each variadic
+/// parameter of the operator, `items: ...Ts` or `named: ...{Ps}`, takes
+/// from a call, so that the operator's `requires` is told of it. A
+/// candidate has a pack where its operator has one (GEN-6a), so each
+/// argument is of the type the candidate takes it as, with its name or
+/// position (GEN-17). A pack that a tuple captures is left as it is, and
+/// one with a type not known is left out, so that a requirement that reads
+/// it is not told.
+fn add_value_packs(
+    public: &Signature,
+    (taken, (type_packs, bound)): (&Signature, PackPlaces<'_>),
+    given: &[Given],
+    packs: &mut Vec<hir::TypePackArgument>,
+) {
+    let parameters = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(taken));
+    for (parameter, slot) in parameters {
+        let Some(generic) = type_pack(parameter, &public.generics) else {
+            continue;
+        };
+        if slot.is_none() || packs.iter().any(|pack| pack.parameter == generic) {
+            continue;
+        }
+        let entries: Option<Vec<_>> = given
+            .iter()
+            .zip(bound)
+            .filter(|(_, place)| place.parameter() == slot)
+            .enumerate()
+            .map(|(position, (argument, &place))| {
+                let ty = parameter_type(taken, type_packs, place).filter(|ty| whole(ty))?;
+                let key = argument
+                    .key
+                    .name()
+                    .map_or(hir::PackKey::Position(position), |name| {
+                        hir::PackKey::Name(name.to_string())
+                    });
+                Some((key, ty.clone()))
+            })
+            .collect();
+        if let Some(entries) = entries {
+            packs.push(hir::TypePackArgument::keyed(generic, entries));
+        }
+    }
+    packs.sort_by_key(|pack| pack.parameter);
 }
 
 /// The type of one argument of the instantiated signature, including

@@ -1336,7 +1336,10 @@ impl<'t> Proof<'t> {
             Writer::Operator => typer.public_bindings(
                 self.trial.operator,
                 self.trial.public,
-                &self.taken_with(arguments),
+                (
+                    &self.taken_with(arguments),
+                    (self.trial.type_packs, self.trial.bound),
+                ),
                 self.trial.place,
                 self.trial.given,
             ),
@@ -1848,11 +1851,12 @@ impl Typer<'_> {
             ..bound_at_read(self.env.program, trial, read, call.clone())
         };
         let public = |taken: &Signature, place: Option<&Type>| {
+            let taken = (taken, (trial.type_packs, trial.bound));
             self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
-        // GEN-10: the operator's tuple-captured packs, as its own condition
-        // is judged with them. The arrow the reads change binds them as
-        // read, splitting a sequence as it does for the trial (#1902).
+        // GEN-10: the operator's packs, as its own condition is judged
+        // with them. The arrow the reads change binds them as read,
+        // splitting a sequence as it does for the trial (#1902).
         let ((whole, whole_packs), (read, read_packs)) =
             (public(trial.taken, trial.place), public(&taken, place));
         // A public parameter is read where a public parameter that names it
