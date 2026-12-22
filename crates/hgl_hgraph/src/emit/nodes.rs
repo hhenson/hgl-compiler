@@ -712,23 +712,26 @@ impl Emitter<'_> {
             ));
             checks.push_str(&self.check_read_tick(form, &view, &indent));
         }
+        // The observers `start` subscribes, those of the lists a handler
+        // subscribes to.
+        let mut subscribed: Vec<(usize, String)> = Vec::new();
         for &local in &observed {
             let parameter = &physical.parameters[local];
             let Some(schema) = self.temporal_schema(&parameter.ty, parameter.at) else {
                 return;
             };
-            // Unchecked: a quiet or invalid list does not hold the node back.
-            // Active where the list is, so a switch to a list that publishes
-            // nothing still wakes its subscriber (TIME-3, TIME-10).
-            let activity = if active.contains(&local) {
-                ""
-            } else {
-                "::hgraph::InputActivity::Passive, "
-            };
-            parameters.push(format!(
-                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, {activity}::hgraph::InputValidity::Unchecked> {}",
+            // Passive and unchecked: a quiet or invalid list does not hold the
+            // node back, and hgraph schedules no node at start for an active
+            // `REF` input (`static_node_core.h`), where nothing may be
+            // designated yet.
+            let declared = format!(
+                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> {}",
                 names::input_observer(local)
-            ));
+            );
+            parameters.push(declared.clone());
+            if active.contains(&local) {
+                subscribed.push((local, declared));
+            }
         }
         for &local in &observed {
             // The count of designations, from a node of the runtime's that
@@ -821,13 +824,23 @@ impl Emitter<'_> {
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
-        if held || start.is_some() || !starting.is_empty() {
+        if held || start.is_some() || !starting.is_empty() || !subscribed.is_empty() {
             let (statements, at) = start.unwrap_or((&[], placed_at));
             let mut hook = configs;
             let mut written = String::new();
             if held {
                 hook.push(state_parameter.clone());
                 written.push_str(&format!("{INDENT}{INDENT}{STATE}.set(state_type_{{}});\n"));
+            }
+            // TIME-3, TIME-10: subscribed here, a later designation wakes the
+            // node, though nothing under the list publishes.
+            for (local, declared) in &subscribed {
+                hook.push(declared.clone());
+                written.push_str(&format!(
+                    "{INDENT}{INDENT}::{}::fn_activate({});\n",
+                    runtime::NAMESPACE,
+                    names::input_observer(*local)
+                ));
             }
             written.push_str(&prologue(body, &local_names, &states));
             if filters_ref_start {

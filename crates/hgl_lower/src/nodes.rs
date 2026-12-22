@@ -222,8 +222,9 @@ pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usiz
 /// The inputs of the node of `signature`, whose body is `body`, whose
 /// delta it reads, whole or at a position, and which hold a fixed list of positions (TIME-10,
 /// TYPE-16e.1, END-3, END-10): each is given to the node a second time, as
-/// a `ref` input it is passive and unchecked on, so that the node knows in
-/// which cycle the list it reads was designated again. hgraph's list input
+/// an unchecked `ref` input, so that the node knows in which cycle the list it
+/// reads was designated again. The node declares it passive and subscribes it
+/// as it starts, where a handler subscribes to the list. hgraph's list input
 /// holds no history of its designation, and a reader that takes another list
 /// whole samples it, where one that keeps its list holds what it had. Such a
 /// parameter counts as given to a reference input where a call's argument is

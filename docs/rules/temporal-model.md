@@ -296,8 +296,8 @@ hgraph: partial
   dictionary entry, struct field and tuple position designations, of an ordinary input or
   a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
   the final designation of a wake.
-- A node that reads the delta of a fixed list also observes the list it designates, a passive `REF` input
-  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is active where the list is, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once. Where the observer
+- A node that reads the delta of a fixed list also observes the list it designates, a second `REF` input
+  on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is declared passive, so hgraph schedules nothing for it at start, and `start` subscribes it where a handler subscribes to the list, so a switch that publishes nothing still wakes a subscribed reader, and `modified(q)` is true of a list so given that has something valid (TIME-3); an evaluation it alone would cause with nothing valid to sample is left at once. Where the observer
   ticks, the reader was given another list whole (a `ref` result, a temporal `if`, a projection such as
   `rows[-1]` that moves as a list shrinks): `delta_value` reports each valid position as updated and none
   removed, a row of a list of lists as a whole, read by `delta_value` or recorded (TIME-10, TYPE-16e.1,

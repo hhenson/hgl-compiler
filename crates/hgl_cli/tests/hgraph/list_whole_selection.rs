@@ -797,6 +797,130 @@ test a_switch_to_nothing_valid_does_not_wake_beside_another_input {
 test a_switch_to_nothing_valid_then_valid_wakes {
     assert eval invalid_two([false, true, _], [[8, 9], _, _], [_, _, delta<list<i64, 2>>(updated: {0: 5})], [1, _, _]) == [1, _, 2]
 }
+
+# TIME-3, TIME-10, END-10: hgraph would schedule a reader at start for an active
+# observer; before any designation it publishes nothing.
+fn count_open(q: list<i64, 2>) -> i64 {
+    state n: i64 = 0
+    when valid([]) {
+        n += 1
+        if valid(q) && modified(q) {
+            let change = delta_value(q)
+        }
+        return n
+    }
+}
+fn invalid_open(go: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 => count_open(pick(go, a, b))
+test startup_before_a_designation_adds_no_evaluation {
+    assert eval invalid_open([_, true], [[8, 9], _], [[5, 6], _]) == [_, 1]
+}
+test a_first_designation_at_start_wakes_once {
+    assert eval invalid_open([false, _], [[8, 9], _], [[5, 6], _]) == [1, _]
+}
+
+
+# TIME-3, TIME-10, TYPE-16e.1: what a reader of a switch between quiet lists
+# sees: once, however it reads, and only where something wakes it.
+fn quiet_report(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let change = delta_value(q)
+        let held: dict<i64, i64> = {0: 8}
+        let gone: set<i64> = []
+        return (change.updated == held, change.removed == gone)
+    }
+}
+fn passive_report(step: bool, q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(step) && valid(q) {
+        if modified(q) {
+            let change = delta_value(q)
+            let held: dict<i64, i64> = {0: 8}
+            return (step, change.updated == held)
+        }
+        return (step, false)
+    }
+}
+fn checked_report(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let read: result<delta<list<i64, 2>>, error> = delta_value(q)
+        return (is_ok(read), true)
+    }
+}
+fn counted(q: list<i64, 2>) -> i64 {
+    state n: i64 = 0
+    when modified(q) {
+        let change = delta_value(q)
+        n += 1
+        return n
+    }
+}
+fn toggled(on: bool, q: list<i64, 2>) -> bool {
+    when modified(on) {
+        if on { activate(q) } else { passivate(q) }
+    }
+    when modified(q) {
+        let change = delta_value(q)
+        return true
+    }
+}
+fn quiet(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return quiet_report(pick(go, left, right))
+}
+fn quiet_rec(go: bool, x: i64, vacant: i64, ask: i64) -> list<i64, 2> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return pick(go, left, right)
+}
+fn quiet_passive(step: bool, go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return passive_report(step, pick(go, left, right))
+}
+fn quiet_checked(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return checked_report(pick(go, left, right))
+}
+fn quiet_counted(go: bool, x: i64, vacant: i64, ask: i64) -> i64 {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return counted(pick(go, left, right))
+}
+fn quiet_toggled(on: bool, go: bool, x: i64, vacant: i64, ask: i64) -> bool {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return toggled(on, pick(go, left, right))
+}
+test a_repeat_records_nothing {
+    assert eval quiet_rec([false, false, _], [8, _, _], [_, _, 7], [_, _, 9])
+        == [delta<list<i64, 2>>(updated: {0: 8}), _, delta<list<i64, 2>>(updated: {1: 7})]
+}
+test a_first_selection_of_quiet_held_positions_samples_once {
+    assert eval quiet([_, true, _], [8, _, _], [_, _, _], [_, _, _]) == [_, (true, true), _]
+}
+test a_first_selection_of_quiet_held_positions_is_recorded {
+    assert eval quiet_rec([_, true, _], [8, _, _], [_, _, _], [_, _, _])
+        == [_, delta<list<i64, 2>>(updated: {0: 8}), _]
+}
+test a_passive_reader_is_not_woken_by_a_switch {
+    assert eval quiet_passive([true, _, _], [false, true, _], [8, _, _], [_, _, _], [_, _, _])
+        == [(true, true), _, _]
+}
+test a_passive_reader_woken_in_the_switch_cycle_samples {
+    assert eval quiet_passive([true, false, _], [false, true, _], [8, _, _], [_, _, _], [_, _, _])
+        == [(true, true), (false, true), _]
+}
+test a_checked_read_samples_the_switch {
+    assert eval quiet_checked([false, true], [8, _], [_, _], [_, _]) == [(true, true), (true, true)]
+}
+test a_switch_with_a_simultaneous_tick_wakes_once {
+    assert eval quiet_counted([false, true, _], [8, _, _], [_, _, _], [_, 9, _]) == [1, 2, _]
+}
+test a_passivated_reader_is_not_woken_by_a_switch {
+    assert eval quiet_toggled([false, _, _], [false, true, _], [8, _, _], [_, _, _], [_, _, _])
+        == [true, _, _]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -813,7 +937,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 65 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 75 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
