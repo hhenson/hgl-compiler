@@ -231,16 +231,18 @@ impl BuildSession {
         limits: LimitArgs,
         replacements: &Replacements<'_>,
     ) -> Result<String, String> {
-        self.files = Files::of(&sources.trees);
-        let key = stamp::key(
-            sources,
-            &self.files,
-            limits,
-            &self.toolchain_key,
-            &self.cache,
-            self.debug,
-            replacements,
-        );
+        let key = Files::of(&sources.trees).and_then(|files| {
+            self.files = files;
+            stamp::key(
+                sources,
+                &self.files,
+                limits,
+                &self.toolchain_key,
+                &self.cache,
+                self.debug,
+                replacements,
+            )
+        });
         if key.is_err() {
             self.begin()?;
         }
@@ -347,7 +349,7 @@ impl BuildSession {
         if self.toolchain.key() != self.toolchain_key {
             return Err("the C++ toolchain changed during the build".to_string());
         }
-        if !self.files.unchanged() {
+        if !self.files.unchanged()? {
             return Err("a provider's files changed during the build: build again".to_string());
         }
         let retained = debug_tests.and(previous);
