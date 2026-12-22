@@ -10,7 +10,7 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
 use crate::RUN_CONFIG;
-use crate::body::{OwnerId, Site, TermKey};
+use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, InstantiationCheck, InstantiationRequest,
@@ -243,6 +243,32 @@ pub(crate) struct RejectedInstance {
 }
 
 impl Program {
+    /// TYPE-18: a deferred value retains only its location in the public
+    /// type. Keep the read that made it and any instance-dependent queries
+    /// in that expression. A default can belong to another module.
+    pub(crate) fn keep_query_source(&self, owner: OwnerId, used: Use) {
+        let body = self.body_tree.owner(owner);
+        // Select the operand itself, then the site of that operand, which
+        // can have its own recovery wrapper.
+        let operand = walk::own(body, used);
+        let site = Site {
+            owner,
+            origin: walk::own(body, operand).at,
+        };
+        let at = Location::new(
+            self.body_tree.files[body.key.file as usize].file,
+            self.body_tree.origin(site).span,
+        );
+        let mut sources = self.query_sources.borrow_mut();
+        let saved = sources.entry(at).or_insert(site);
+        debug_assert_eq!(*saved, site);
+    }
+
+    /// The retained site of a deferred value (TYPE-18).
+    pub(crate) fn retained_operand(&self, at: Location) -> Option<Site> {
+        self.query_sources.borrow().get(&at).copied()
+    }
+
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
 

@@ -80,22 +80,18 @@ pub(crate) fn number_enums(program: &mut Program, diagnostics: &mut Diagnostics)
     }
 }
 
-/// Checks every struct of the program.
-pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) {
-    let ids = populate_structs(program, diagnostics, true);
-    // TYPE-18, GEN-13: now that every module's declaration details and
-    // initial struct members are in place, resolve declaration-level
-    // deferred `type(...)` arguments before field-conflict, recursion,
-    // delta, and signature checks consume them.
-    if crate::values::resolve_declared_type_queries(program, diagnostics) {
-        let mut silent = Diagnostics::new();
-        populate_structs(program, &mut silent, false);
-    }
+/// Checks inheritance and prepares the initial members for declared type queries.
+pub(crate) fn prepare_members(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<Id> {
+    populate_structs(program, diagnostics, true)
+}
+
+/// Checks the prepared structs once declaration-level type queries have resolved.
+pub(crate) fn check(program: &mut Program, ids: &[Id], diagnostics: &mut Diagnostics) {
     let mut structs = build_structs(program, diagnostics, false);
-    for &id in &ids {
+    for &id in ids {
         structs.fields(id);
     }
-    structs.recursion(&ids);
+    structs.recursion(ids);
     crate::type_values::check_deltas(program, diagnostics);
     crate::key_types::check_declared(program, diagnostics);
 }
@@ -889,6 +885,36 @@ fn constant_weight(value: &ConstantValue) -> usize {
     }
 }
 
+/// A generic argument with what `map` gives in place: a type with its
+/// parameters replaced, a constant that is a generic value parameter
+/// replaced by the constant given for it, and one that holds such a
+/// parameter, `N + 1` or `[N]`, worked out with it.
+pub(crate) fn placed(argument: &Argument, map: &[(Location, &Argument)]) -> Argument {
+    let given = |at: Location| {
+        map.iter().find_map(|(declared, given)| match given {
+            Argument::Constant(given) if *declared == at => Some(given),
+            _ => None,
+        })
+    };
+    match argument {
+        Argument::Type(ty) => Argument::Type(substitute_within(ty, map)),
+        Argument::NoResult => Argument::NoResult,
+        Argument::Constant(constant) => match &constant.value {
+            ConstantValue::Type(ty) => Argument::Constant(Constant {
+                text: constant.text.clone(),
+                value: ConstantValue::Type(Box::new(substitute_within(ty, map))),
+            }),
+            ConstantValue::Parameter { at, .. } => given(*at)
+                .map(|given| Argument::Constant(given.clone()))
+                .unwrap_or_else(|| argument.clone()),
+            value => Argument::Constant(Constant {
+                text: constant.text.clone(),
+                value: value.substituted(&|at| given(at).map(|given| given.value.clone())),
+            }),
+        },
+    }
+}
+
 /// Replace generic parameters in `ty` with the arguments in `map`,
 /// indexed by their declaration locations (GEN-2). An application that
 /// could exceed the type-size bound gives `Type::Unknown`.
@@ -915,7 +941,7 @@ fn specialize_query_bindings(
         .map(|(declared, argument)| {
             let argument = match argument {
                 Argument::Type(ty) => Argument::Type(project(ty)),
-                argument => crate::instance::placed(argument, map),
+                argument => placed(argument, map),
             };
             (*declared, argument)
         })

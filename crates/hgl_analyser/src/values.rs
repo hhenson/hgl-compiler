@@ -91,7 +91,7 @@ mod control;
 // A delta as a type of its own: its properties and its construction (TYPE-16).
 mod deltas;
 mod dependent_packs;
-pub(crate) use dependent_packs::PackTypes;
+pub(crate) use crate::pack_types::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
@@ -100,7 +100,6 @@ mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
-pub(crate) use evals::report_run_position;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -165,7 +164,8 @@ mod readings;
 mod requirement_solver;
 mod requirements;
 mod selection;
-pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
+pub(crate) use crate::instance_set::bounded_instance_key;
+pub(crate) use requirements::check_requirement_operands;
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).

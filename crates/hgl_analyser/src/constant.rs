@@ -1419,7 +1419,7 @@ fn collect_constant_dependencies(
     };
     // The written type, or the whole declaration: every root of it.
     let roots: Vec<Use> = if type_only {
-        let Some(written) = crate::read::constant_type(body) else {
+        let Some(written) = crate::constant_terms::constant_type(body) else {
             return;
         };
         vec![written]
@@ -1489,11 +1489,13 @@ fn collect_dependencies_in_subtree(
                     && matches!(body.term(used.term), Term::Ref(_))
                     && visited_structs.insert(target) =>
             {
-                if let Some((_, owner, defaults)) = crate::read::bare_struct_generic_defaults(
-                    program,
-                    *target_module,
-                    *target_declaration,
-                ) && let Some(struct_body) = body_of(program, owner)
+                if let Some((_, owner, defaults)) =
+                    crate::constant_terms::bare_struct_generic_defaults(
+                        program,
+                        *target_module,
+                        *target_declaration,
+                    )
+                    && let Some(struct_body) = body_of(program, owner)
                 {
                     collect_dependencies_in_subtree(
                         scope,
@@ -1522,7 +1524,7 @@ fn constant_expression(
     let file = unit.files[declared.file].file;
     let owner = declared.owner.ok_or(Fault::Reported)?;
     let body = body_of(program, owner).ok_or(Fault::Reported)?;
-    let written = crate::read::constant_type(body);
+    let written = crate::constant_terms::constant_type(body);
     let ty = match unit.details.get(declaration) {
         Some(Detail::Constant(ty)) => Some(ty.clone()),
         _ => written.and_then(|written| {
@@ -1540,7 +1542,7 @@ fn constant_expression(
     );
     // The expression is the declaration's first written child that is
     // not its written type.
-    let expression = crate::read::constant_expression(body);
+    let expression = crate::constant_terms::constant_expression(body);
     let inner = Scope {
         program,
         file,
@@ -1597,7 +1599,11 @@ pub(crate) fn written_type(
     let at = At { owner, body, used }.own();
     let part = |at: At| -> Option<Type> {
         written_type(
-            (owner, body, crate::read::type_input(body, at.used)?),
+            (
+                owner,
+                body,
+                crate::constant_terms::type_input(body, at.used)?,
+            ),
             program,
             file,
             constants,
@@ -2679,14 +2685,14 @@ pub(crate) fn combined(
     use ConstantValue as V;
     // A value is symbolic where any part of it is: `[N] == [1]` is
     // worked out once `N` is given its value.
-    fn symbolic(value: &ConstantValue) -> bool {
+    fn needs_evaluation(value: &ConstantValue) -> bool {
         match value {
             V::Parameter { .. }
             | V::Named { .. }
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..) => true,
-            V::List(values) | V::Tuple(values) => values.iter().any(symbolic),
+            V::List(values) | V::Tuple(values) => values.iter().any(needs_evaluation),
             _ => false,
         }
     }
@@ -2708,7 +2714,7 @@ pub(crate) fn combined(
     if matches!(left, V::Unevaluated) || matches!(right, V::Unevaluated) {
         return V::Unevaluated;
     }
-    if symbolic(left) || symbolic(right) {
+    if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
     // NUM-5: "NaN is neither equal nor close to any value, including
