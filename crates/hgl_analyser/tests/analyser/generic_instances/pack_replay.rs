@@ -1619,6 +1619,61 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
     }
 }
 
+/// EXPR-5, EXPR-8, GEN-10d: a field whose construction stays open is still
+/// fitted to the types another field settles and those it writes. An integer
+/// literal fits an `f64`, and a value of type `i64` does not.
+#[test]
+fn a_field_beside_an_open_pack_fits_its_known_places() {
+    let structure =
+        "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<i64?, ...As, ...Ps>> }";
+    for (left, first, second, codes) in [
+        ("1.5", "1.5", "chosen", &[MISMATCH][..]),
+        ("1.5", "chosen", "1.5", &[MISMATCH]),
+        ("1.5", "1.5", "1", &[]),
+        ("1.5", "1.5", "-1", &[]),
+        ("[1]", "[]", "[\"x\"]", &[MISMATCH]),
+        ("[1]", "[]", "[2]", &[]),
+        ("(1.5,)", "(1.5,)", "(chosen,)", &[MISMATCH]),
+        ("(1.5,)", "(1,)", "(1.5,)", &[]),
+    ] {
+        let list = format!("[(null, {first}, chosen), (null, {second}, chosen)]");
+        for list in [list.clone(), format!("{{ let q = 1\n {list} }}")] {
+            let built = constructed(&format!("left: ({left},), a: {list}"));
+            assert_eq!(late_codes(structure, "1", &built), codes, "{built}");
+        }
+    }
+    let nested = "const fn f<...Ps>(a: list<tuple<tuple<f64>, ...Ps>>) -> bool => true";
+    for (entry, codes) in [
+        ("1", &[][..]),
+        ("\"x\"", &[MISMATCH]),
+        ("chosen", &[MISMATCH]),
+    ] {
+        let call = format!("f([(({entry},), chosen), ((1.5,), chosen)])");
+        assert_eq!(late_codes(nested, "1", &call), codes, "{call}");
+    }
+}
+
+/// GEN-2b.1, GEN-2b.2: each argument that settles a pack splits the tuples
+/// after it, in declared order, however many come before the list.
+#[test]
+fn a_split_settles_the_next_one_in_declared_order() {
+    let function = "const fn f<...As, ...Bs, ...Ps>(left: tuple<...As>, mid: tuple<...As, ...Bs>, joined: tuple<...Bs, ...Ps>, a: list<tuple<...Ps>>) -> bool => true";
+    for (last, codes) in [("1", &[][..]), ("1.5", &[]), ("\"x\"", &[MISMATCH])] {
+        let call = format!(
+            "f((chosen,), (chosen, chosen), (chosen, chosen, 1.5), [(chosen, 1.5), (chosen, {last})])"
+        );
+        check_both_codes(function, &[("1", &call, codes)]);
+    }
+    // A field declared before the one that splits it settles its pack too.
+    let structure = "struct S<...As, ...Bs, ...Ps> { mid: tuple<...As, ...Bs>\n left: tuple<...As>\n a: list<tuple<i64?, ...Bs, ...Ps>> }";
+    for (last, codes) in [("false", &[][..]), ("\"x\"", &[MISMATCH])] {
+        let built = constructed(&format!(
+            "mid: (1, true), left: (1,), a: [(null, true, chosen), (null, {last}, chosen)]"
+        ));
+        assert_eq!(late_codes(structure, "1", &built), codes, "{built}");
+    }
+}
+
 /// CTRL-10, TYPE-14, GEN-2b: the branches of an `if` that is not whole decide
 /// the pack beside a part written for its own place.
 #[test]

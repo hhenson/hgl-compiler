@@ -31,8 +31,8 @@ use crate::declared::mentions;
 use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
 use crate::program::{Program, Role};
 use crate::types::{
-    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Scalar,
-    Signature, Type,
+    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
+    Type,
 };
 use crate::{codes, error};
 
@@ -1556,7 +1556,7 @@ fn pack_parts(
 
 /// GEN-2, GEN-30: the types that `offer` captures for the pack at `at` in a
 /// tuple of `pattern` that spreads it beside no other, where they are whole.
-pub(super) fn captured_pack(
+fn captured_pack(
     pattern: &Type,
     offer: &Type,
     at: Location,
@@ -1568,6 +1568,75 @@ pub(super) fn captured_pack(
         Type::Tuple(types) if alone && types.iter().all(whole) => Some(types),
         _ => None,
     })
+}
+
+/// GEN-2b.1, GEN-2b.2: the types that `inputs`, each a pattern and what is
+/// offered for it in declared order, give the packs of `generics`. A pack
+/// that one of them settles splits the tuples that spread it beside another,
+/// so they are read again until none settles more.
+pub(super) fn settled_packs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+) -> Vec<Option<Vec<Type>>> {
+    let mut settled = vec![None; generics.len()];
+    loop {
+        let mut more = false;
+        for (pattern, offer) in inputs {
+            let pattern = bind_packs(pattern, generics, &|index| settled[index].clone());
+            for (index, generic) in generics.iter().enumerate() {
+                if is_pack(generic) && settled[index].is_none() {
+                    settled[index] = captured_pack(&pattern, offer, generic.at, generics);
+                    more |= settled[index].is_some();
+                }
+            }
+        }
+        if !more {
+            return settled;
+        }
+    }
+}
+
+/// GEN-2b, GEN-10: `place` for a value of type `ty`, with each part that
+/// names an open pack unknown and the types written beside those kept.
+fn known_place(place: &Type, ty: &Type, given: (&[GenericParameter], &[Location])) -> Type {
+    let (generics, open) = given;
+    if !mentions(place, open) {
+        return place.clone();
+    }
+    let known = |place: &Type, ty: &Type| Box::new(known_place(place, ty, given));
+    match (place, ty) {
+        (Type::Nullable(inner), _) => {
+            Type::Nullable(known(inner, not_null(Some(ty)).unwrap_or(ty)))
+        }
+        (Type::Tuple(types), Type::Tuple(entries)) => {
+            let places = entry_places(types, entries.len(), given).or_else(|| {
+                let (before, after) = written_sides(types, entries.len(), generics)?;
+                let between = std::iter::repeat_n(&Type::Unknown, entries.len() - before - after);
+                let last = &types[types.len() - after..];
+                Some(types[..before].iter().chain(between).chain(last).collect())
+            });
+            places.map_or(Type::Unknown, |places| {
+                let parts = places.iter().zip(entries);
+                Type::Tuple(parts.map(|(place, ty)| *known(place, ty)).collect())
+            })
+        }
+        (Type::List { element, size }, Type::List { element: ty, .. }) => Type::List {
+            element: known(element, ty),
+            size: size.clone(),
+        },
+        (Type::Set(element), Type::Set(ty)) => Type::Set(known(element, ty)),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: key_type,
+                value: value_type,
+            },
+        ) => Type::Dict {
+            key: known(key, key_type),
+            value: known(value, value_type),
+        },
+        _ => Type::Unknown,
+    }
 }
 
 /// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the
@@ -2620,6 +2689,33 @@ impl Typer<'_> {
         });
     }
 
+    /// EXPR-5, EXPR-8: fits `node` to what `place` says of it, for a field
+    /// that nothing reads in its place later. Only a value that does not fit
+    /// is reported: a part that names an open pack has no place here.
+    pub(super) fn fit_known_place(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+    ) {
+        if !self.may_reread() {
+            return;
+        }
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        let ty = self.read_source(node, None).ty;
+        self.take_back(mark, false);
+        let place = known_place(place, &ty, given);
+        let mark = self.mark();
+        let value = self.read_source(node, Some(&place));
+        self.fit(value, &place, "this field");
+        let reports = self.results.diagnostics.as_slice()[before..].to_vec();
+        self.take_back(mark, false);
+        for report in reports.into_iter().filter(is_two_types) {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
     /// EXPR-9: the same for the entries of one list that have two types of
     /// their own (EXPR-5), where the type is not one that `place` writes.
     fn report_two_types(
@@ -2782,28 +2878,6 @@ impl Typer<'_> {
             .extend(entries[before..tail].iter().map(|entry| entry.at));
     }
 
-    /// EXPR-9, EXPR-5: whether two entries of a tuple differ at one position.
-    /// A scalar position whose type is written or bound holds each to it, an
-    /// integer fitting an `f64` (EXPR-8); one of another type is left to the
-    /// reading in its place.
-    fn differs_at(
-        &self,
-        place: &Type,
-        (first, later): (&Type, &Type),
-        given: (&[GenericParameter], &[Location]),
-    ) -> bool {
-        let scalar = matches!(not_null(Some(place)), Some(Type::Scalar(_)));
-        if mentions(place, given.1) || !whole(place) || !scalar {
-            return self.two_types(place, (first, later), given);
-        }
-        let fits = |ty: &Type| {
-            !whole(ty)
-                || self.admits(place, ty)
-                || accepts_float(place) && matches!(ty, Type::Scalar(Scalar::I64))
-        };
-        !fits(first) || !fits(later)
-    }
-
     /// EXPR-9: whether two entries of a list of `element` differ where that
     /// names an open pack. A type that `element` writes is the place of both.
     fn two_types(
@@ -2829,7 +2903,7 @@ impl Typer<'_> {
                 first.len() != later.len()
                     || match places {
                         Some(places) => (places.iter().zip(pairs()))
-                            .any(|(place, pair)| self.differs_at(place, pair, given)),
+                            .any(|(place, pair)| self.two_types(place, pair, given)),
                         // GEN-30: two spreads; the types written around them
                         // are places, and the range between is the packs'
                         // where nothing is written there.

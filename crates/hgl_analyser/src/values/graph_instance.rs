@@ -25,7 +25,7 @@ use super::members::{index_collection, index_operand, index_uses_generic_value, 
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
 use super::shared_packs::{
-    bind_packs, captured_pack, is_pack, spreads_two_packs, waiting_for_input,
+    bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
 };
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
@@ -847,16 +847,20 @@ impl GraphDestinations {
         }
         // GEN-30: a field that spreads a pack beside no other gives its width.
         let generics = structure.generics.as_slice();
-        let bound = |index: usize| {
-            fields.iter().enumerate().find_map(|(position, field)| {
-                let member = structure.members.get(field.parameter?)?;
+        let mut inputs: Vec<_> = (fields.iter().enumerate())
+            .filter_map(|(position, field)| {
+                let slot = field.parameter?;
                 let offer = (contextual.iter())
                     .find(|source| source.position == position)
                     .and_then(|source| source.offers.as_ref());
-                let offer = offer.unwrap_or(&field.value.ty);
-                captured_pack(&member.ty, offer, generics[index].at, generics)
+                let member = structure.members.get(slot)?;
+                Some((slot, (&member.ty, offer.unwrap_or(&field.value.ty))))
             })
-        };
+            .collect();
+        inputs.sort_by_key(|(slot, _)| *slot);
+        let inputs: Vec<_> = inputs.into_iter().map(|(_, input)| input).collect();
+        let settled = settled_packs(&inputs, generics);
+        let bound = |index: usize| settled[index].clone();
         let unbound: Vec<_> = (generics.iter().enumerate())
             .filter(|(index, generic)| open.contains(&generic.at) && bound(*index).is_none())
             .map(|(_, generic)| generic.at)
@@ -878,6 +882,9 @@ impl GraphDestinations {
                 // known, and the parts there say what they lack on their own.
                 if typer.results.diagnostics.len() == from && spreads_two_packs(&place, generics) {
                     typer.read_unplaced(&node, &place, given, from);
+                }
+                if typer.results.diagnostics.len() == from {
+                    typer.fit_known_place(&node, &place, given);
                 }
             }
         }

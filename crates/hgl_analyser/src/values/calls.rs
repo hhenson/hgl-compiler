@@ -32,7 +32,7 @@ use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
 use super::shared_packs::{
-    bind_packs, captured_pack, contextual_inputs, is_pack, spreads_two_packs, supplies_pack,
+    bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
 };
 use super::sizes;
@@ -3850,30 +3850,6 @@ fn deciding_arguments<'t, 'a>(
             .and_then(|index| contextual[index].offers.as_ref());
         ty.unwrap_or(&argument.value.ty)
     };
-    // A pack is supplied where its parts are whole, or one whose width is known.
-    let supplies = |ty: &Type, offer: &Type, at: Location| {
-        let supply = supplies_pack(ty, offer, at, generics);
-        supply.whole || supply.alone
-    };
-    // GEN-2b.1: each pattern with the packs an argument of an earlier
-    // parameter captures written out, so that the split it leaves is known.
-    let bound: Vec<_> = (arguments.iter())
-        .map(|argument| {
-            let (slot, ty) = pattern(argument)?;
-            let earlier = |index: usize| {
-                arguments.iter().enumerate().find_map(|(position, given)| {
-                    let (_, earlier) = pattern(given).filter(|(other, _)| *other < slot)?;
-                    captured_pack(
-                        earlier,
-                        offer(position, given),
-                        generics[index].at,
-                        generics,
-                    )
-                })
-            };
-            Some(bind_packs(ty, generics, &earlier))
-        })
-        .collect();
     arguments
         .iter()
         .enumerate()
@@ -3882,15 +3858,30 @@ fn deciding_arguments<'t, 'a>(
                 return Vec::new();
             };
             let partial = !whole(offer(position, argument));
-            let decided = |at: Location| {
-                arguments.iter().enumerate().any(|(position, given)| {
-                    let ty = bound[position].as_ref();
-                    pattern(given).zip(ty).is_some_and(|((other, _), ty)| {
-                        (other < slot || partial && other != slot)
-                            && mentions(ty, &[at])
-                            && supplies(ty, offer(position, given), at)
-                    })
+            // GEN-2b: those that can decide a pack before this one does, in
+            // declared order, and what they settle.
+            let mut before: Vec<_> = (arguments.iter().enumerate())
+                .filter_map(|(position, given)| {
+                    let (other, ty) = pattern(given)?;
+                    (other < slot || partial && other != slot)
+                        .then(|| (other, (ty, offer(position, given))))
                 })
+                .collect();
+            before.sort_by_key(|(slot, _)| *slot);
+            let before: Vec<_> = before.into_iter().map(|(_, input)| input).collect();
+            let settled = settled_packs(&before, generics);
+            let bound: Vec<_> = (before.iter())
+                .map(|(ty, offer)| {
+                    let ty = bind_packs(ty, generics, &|index| settled[index].clone());
+                    (ty, *offer)
+                })
+                .collect();
+            let decided = |at: Location| {
+                let index = generics.iter().position(|generic| generic.at == at);
+                index.is_some_and(|index| settled[index].is_some())
+                    || bound.iter().any(|(ty, offer)| {
+                        mentions(ty, &[at]) && supplies_pack(ty, offer, at, generics).whole
+                    })
             };
             let alone = |at: Location| {
                 spreads_two_packs(own, generics)
