@@ -84,6 +84,19 @@ pub(super) struct AnonymousDefinition {
     pub(super) lifted: Vec<LiftedChild>,
 }
 
+/// An anonymous body as it was read.
+struct CheckedAnonymous {
+    /// The closed body, where it can stand as a callee.
+    definition: Option<AnonymousDefinition>,
+    /// The result it gives: its place's or its text's, and what that
+    /// leaves unknown as the body gives it (FN-17c).
+    result: Option<Type>,
+    /// True where it still needs pack inputs (CTRL-16).
+    needs_pack_inputs: bool,
+    /// True where a graph's direct call gives a connection.
+    live_result: bool,
+}
+
 impl Typer<'_> {
     /// Keep an immutable value that later direct calls can read. A graph
     /// with no such call needs no additional constant evaluation.
@@ -217,19 +230,20 @@ impl Typer<'_> {
         result: &Type,
     ) -> bool {
         self.checked_anonymous(function, parameters, (Some(result), false), None, None)
-            .1
+            .needs_pack_inputs
     }
 
-    /// Read a static anonymous argument in the phase supplied by FN-17.
+    /// Read a static anonymous argument in the phase supplied by FN-17,
+    /// with the result it gives.
     pub(super) fn anonymous_definition(
         &mut self,
         function: &SourceUse,
         parameters: Vec<(TokenSite, Option<Type>)>,
         result: (Option<&Type>, bool),
         temporal: bool,
-    ) -> Option<AnonymousDefinition> {
-        self.checked_anonymous(function, parameters, result, Some(temporal), None)
-            .0
+    ) -> Option<(AnonymousDefinition, Option<Type>)> {
+        let checked = self.checked_anonymous(function, parameters, result, Some(temporal), None);
+        Some((checked.definition?, checked.result))
     }
 
     /// Reads the body of `function` with `parameters` and `result`.
@@ -244,7 +258,7 @@ impl Typer<'_> {
         (result, infer_result): (Option<&Type>, bool),
         specialization: Option<bool>,
         direct_call: Option<(Location, &[Argument])>,
-    ) -> (Option<AnonymousDefinition>, bool, bool) {
+    ) -> CheckedAnonymous {
         let closes = specialization.is_some() || (direct_call.is_some() && self.closes_direct());
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
@@ -302,7 +316,7 @@ impl Typer<'_> {
         self.flow.dynamic = None;
         // FN-20: a graph's condition's own reports start here.
         let reported = self.results.diagnostics.len();
-        let (output, needs_pack_inputs, live_result, nested_call) = self.with_env(env, |typer| {
+        let (checked, nested_call) = self.with_env(env, |typer| {
             typer.flow.must_return = false;
             typer.flow.returned = false;
             typer.flow.unsure = false;
@@ -320,7 +334,7 @@ impl Typer<'_> {
                     typer.flow.locals[local].category = ValueCategory::Connection;
                 }
             }
-            let mut statements = match function.term() {
+            let checked = match function.term() {
                 Term::Lambda { body, .. } => typer.check_body(
                     &function.to(*body),
                     result,
@@ -328,6 +342,10 @@ impl Typer<'_> {
                     "this anonymous function",
                 ),
                 _ => None,
+            };
+            let (mut statements, result) = match checked {
+                Some((statements, result)) => (Some(statements), result),
+                None => (None, result.cloned()),
             };
             if let Some(body) = statements.as_deref()
                 && direct_call.is_some()
@@ -410,18 +428,26 @@ impl Typer<'_> {
                 })
                 // FN-7: a direct call whose closed body is not typed is
                 // not its callee; what its body selected is taken back.
-                .filter(|definition| direct_call.is_none() || typed(result, &definition.body));
+                .filter(|definition| {
+                    direct_call.is_none() || typed(result.as_ref(), &definition.body)
+                });
             if output.is_none() {
                 typer.results.discard_selections(&mark.results);
             }
             typer.restore_read(&mut mark, false);
-            (output, needs_pack_inputs, live_result, nested_call)
+            let checked = CheckedAnonymous {
+                definition: output,
+                result,
+                needs_pack_inputs,
+                live_result,
+            };
+            (checked, nested_call)
         });
         self.anonymous_flow = outer_flow;
         if let Some((call, scope)) = nested_call.zip(self.anonymous_flow.as_mut()) {
             scope.immediate_calls.push(call);
         }
-        (output, needs_pack_inputs, live_result)
+        checked
     }
 
     /// Whether a direct call's body is closed into a callee: in value
@@ -470,8 +496,11 @@ impl Typer<'_> {
                     .get_or_insert_with(|| argument.value.ty.clone());
             }
         }
-        let result = self
-            .anonymous_result(function)
+        let written = self.anonymous_result(function);
+        // FN-7, FN-17c: with none written and none its place says, the body
+        // gives the result, or none.
+        let infer_result = written.is_none() && expected.is_none_or(|ty| *ty == Type::Unknown);
+        let result = written
             .or_else(|| expected.cloned())
             .unwrap_or(Type::Unknown);
         let mut template = FunctionType {
@@ -484,17 +513,23 @@ impl Typer<'_> {
                 })
                 .collect(),
             named_pack: None,
-            result: Some(result.clone()),
+            result: None,
             result_admits_none: false,
             reference: false,
         };
-        let (definition, needs_pack_inputs, live_result) = self.checked_anonymous(
+        let CheckedAnonymous {
+            definition,
+            result,
+            needs_pack_inputs,
+            live_result,
+        } = self.checked_anonymous(
             function,
             parameters,
-            (Some(&result), false),
+            (Some(&result), infer_result),
             None,
             Some((at, &arguments)),
         );
+        template.result.clone_from(&result);
         // FN-7, FN-14: value code calls the body it closed, with its
         // captures, as it calls a static function argument (FN-17). A
         // later instance must still check a body that waits for pack
@@ -560,17 +595,17 @@ impl Typer<'_> {
             braced: Vec::new(),
             lifted: false,
         };
-        (kind, result)
+        (kind, result.unwrap_or(Type::Unknown))
     }
 }
 
 /// True where a direct call's closed body can stand as its callee: its
-/// result and every local of the closed body, its inputs and captures
-/// among them, have a known type (FN-7). One that names a generic
+/// result, if it gives one, and every local of the closed body, its inputs
+/// and captures among them, have a known type (FN-7). One that names a generic
 /// parameter is placed in each instance, as a static function argument
 /// is (GEN-2, FN-17).
 fn typed(result: Option<&Type>, body: &Body) -> bool {
-    result.is_some_and(whole) && body.locals.iter().all(|local| whole(&local.ty))
+    result.is_none_or(whole) && body.locals.iter().all(|local| whole(&local.ty))
 }
 
 /// Put the anonymous function's inputs and captures first in its own

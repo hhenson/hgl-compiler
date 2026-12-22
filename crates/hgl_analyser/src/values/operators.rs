@@ -18,8 +18,8 @@ use super::candidates::{
     typed_by_place,
 };
 use super::dependent_packs::{
-    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, pack_exclusions, reflects,
-    specialize_named_pack,
+    MemberFault, PackTypes, callback_slot, dependent_slot, named_packs, operator_packs,
+    pack_exclusions, reflects, specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
 use super::function_arguments::CallbackInputs;
@@ -544,7 +544,10 @@ impl<'a> Typer<'a> {
         let written = self.operator_arguments(
             name,
             list,
-            (public, dependent),
+            (
+                public,
+                dependent.map(|pack| (pack, callback_slot(unit, public, pack))),
+            ),
             &options,
             pack.as_ref(),
             before_spread,
@@ -1919,6 +1922,7 @@ impl<'a> Typer<'a> {
                     Key::Position(position) => *position >= fixed && !positional_pack,
                     Key::ForwardedPosition(None) => !positional_pack,
                     Key::Name(_) => key.public_parameter(public).is_none(),
+                    Key::Callback(_) => true,
                     _ => false,
                 };
                 (dependent.is_some() && captured).then_some(index)
@@ -2751,11 +2755,15 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: &TokenSite,
         list: &SourceUse,
-        (public, dependent): (&Signature, Option<usize>),
+        (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
         before_spread: bool,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
+        let (dependent, function) = dependent.unzip();
+        let function = function.flatten();
+        // Whether the parentheses have given the function (FN-18).
+        let mut function_given = false;
         let mut named_seen = false;
         let mut position = 0;
         let mut names = HashSet::new();
@@ -2792,7 +2800,9 @@ impl<'a> Typer<'a> {
             );
             let key = match (&forwarded, name) {
                 (Some((hir::PackKey::Name(name), ..)), _) => {
-                    if dependent.is_some() {
+                    if function_given {
+                        Key::Callback(name.clone())
+                    } else if dependent.is_some() {
                         Key::Name(name.clone())
                     } else {
                         options.name_key(name, false)
@@ -2801,7 +2811,7 @@ impl<'a> Typer<'a> {
                 (Some((hir::PackKey::Position(_), ..)), _) => {
                     let slot = public
                         .positional_parameters()
-                        .find(|(index, _)| !filled.contains(index))
+                        .find(|(index, _)| !function_given && !filled.contains(index))
                         .map(|(index, _)| index);
                     if slot.is_none() {
                         if dependent.is_none()
@@ -2855,6 +2865,11 @@ impl<'a> Typer<'a> {
                             "FN-18",
                         ));
                     }
+                    // FN-18: after the function no position is one of the
+                    // operator's parameters.
+                    if function_given {
+                        position = position.max(fixed);
+                    }
                     if position >= fixed {
                         positional.push(at);
                     }
@@ -2865,7 +2880,9 @@ impl<'a> Typer<'a> {
                     // A named brace entry does not put the parentheses
                     // into their named-argument portion (EXPR-2, EXPR-10).
                     named_seen |= !brace;
-                    if !brace && dependent.is_some() {
+                    if !brace && function_given {
+                        Key::Callback(name.text.as_ref().to_string())
+                    } else if !brace && dependent.is_some() {
                         Key::Name(name.text.as_ref().to_string())
                     } else {
                         options.name_key(name.text.as_ref(), brace)
@@ -2873,6 +2890,7 @@ impl<'a> Typer<'a> {
                 }
             };
             let own = key.public_parameter(public);
+            function_given |= !brace && own.is_some() && own == function;
             let mut duplicate = own.is_some_and(|index| !filled.insert(index));
             if let Some(text) = key.name() {
                 let known = own.is_some() || options.accepts_name(&key);
@@ -3361,8 +3379,10 @@ impl OperatorOptions<'_> {
 
     /// Whether the name belongs to an option in the argument's section.
     pub(super) fn accepts_name(&self, key: &Key) -> bool {
-        key.name().is_some_and(|name| {
-            matches!(key, Key::Configuration(_) | Key::Generic(_)) || self.ordinary.contains(name)
+        key.name().is_some_and(|name| match key {
+            Key::Configuration(_) | Key::Generic(_) => true,
+            Key::Callback(_) => false,
+            _ => self.ordinary.contains(name),
         })
     }
 }

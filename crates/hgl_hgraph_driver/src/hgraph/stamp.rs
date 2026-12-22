@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::build::{Workspace, application_target, test_target_stem, write_if_changed};
 use super::plan::{Action, Program, TestCase};
+use super::providers::Files;
 use crate::replace::Replacements;
 use crate::{LimitArgs, ProgramSources};
 
@@ -441,6 +442,7 @@ fn remove(path: &Path) -> Result<(), String> {
 /// Named selectors and other run-only controls are independent of it.
 pub(super) fn key(
     sources: &ProgramSources,
+    providers: &Files,
     limits: LimitArgs,
     toolchain: &str,
     cache: &Path,
@@ -467,6 +469,13 @@ pub(super) fn key(
             add(debug_source_path(name).as_bytes());
         }
         add(bytes);
+    }
+    // NATIVE-7: what a provider is compiled from. Which modules have one is
+    // not known before the program is read, so every tree's files count.
+    for (path, digest) in providers.digests() {
+        add(b"provider");
+        add(path.as_os_str().as_encoded_bytes());
+        add(digest.as_bytes());
     }
     for (name, text) in hgl_analyser::CORE_FILES {
         add(name.as_bytes());

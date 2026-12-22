@@ -48,6 +48,28 @@ pub(super) fn dependent_slot(module: &Module, signature: &Signature) -> Option<u
         .position(|parameter| module.dependent_packs.contains_key(&parameter.at))
 }
 
+/// The parameter taking the function that `pack`, among the parameters of
+/// `signature`, is declared for (FN-8b).
+///
+/// FN-18: "every argument in the parentheses after that function is the
+/// function's own", so a name written there is the pack's, and is not
+/// looked for among the declaration's parameters.
+pub(super) fn callback_slot(module: &Module, signature: &Signature, pack: usize) -> Option<usize> {
+    let function = module.dependent_packs[&signature.parameters[pack].at].function;
+    signature
+        .parameters
+        .iter()
+        .position(|parameter| parameter.at == function)
+}
+
+/// [`dependent_slot`] with that pack's [`callback_slot`].
+pub(super) fn pack_and_callback(
+    module: &Module,
+    signature: &Signature,
+) -> Option<(usize, Option<usize>)> {
+    dependent_slot(module, signature).map(|pack| (pack, callback_slot(module, signature, pack)))
+}
+
 /// Whether a declaration binds packs from its static function arguments.
 pub(super) fn reflects(module: &Module, signature: &Signature) -> bool {
     dependent_slot(module, signature).is_some()

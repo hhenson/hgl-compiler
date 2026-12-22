@@ -1,0 +1,496 @@
+//! A project's own native value functions, from their declaration to a
+//! passing test (NATIVE-4, NATIVE-7, #2354): called, validated, compiled
+//! and linked for `hgl test`, `hgl build` and `hgl run`.
+//!
+//! Each test has a project directory of its own and runs `hgl` in it, as a
+//! provider is found beside the manifest (LIB-12).
+
+use std::fs::{self, File, FileTimes};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
+
+use walkdir::WalkDir;
+
+use super::{scratch, sdk_named, text, write};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// NATIVE-7: a declaration of each form the issue names, called as a value
+/// and lifted onto a connection (FN-6).
+const WORDS: &str = r#"module demo.words
+export native const fn shout(value: str) -> str
+export native const fn root(value: f64) -> f64
+export native const fn first(value: str) -> str?
+export native const fn split(value: str, separator: str = ",") -> list<str>
+
+fn shouted(value: str) -> str { return shout(value) }
+fn rooted(value: f64) -> f64 { return root(value) }
+fn parts(value: str) -> list<str> { return split(value) }
+fn roots(values: dict<str, f64>) -> dict<str, f64> { return map(root, values) }
+const fn twice<T>(value: T, by: const fn(T) -> T) -> T { return by(by(value)) }
+fn starts(value: str) -> str {
+    when {
+        let head = first(value)
+        if head != null { return head }
+    }
+}
+
+test values {
+    assert shout("abc") == "ABC"
+    assert root(16.0) == 4.0
+    assert first("") == null
+    assert first("xy") == "x"
+    assert split("a,b") == ["a", "b"]
+    assert split("a-b", separator: "-") == ["a", "b"]
+    assert twice(81.0, root) == 3.0
+}
+test lifted {
+    assert eval shouted(value: ["a", _, "b"]) == ["A", _, "B"]
+    assert eval rooted(value: [4.0, 9.0]) == [2.0, 3.0]
+    assert eval roots(values: [{"a": 4.0, "b": 9.0}]) == [{"a": 2.0, "b": 3.0}]
+    assert eval parts(value: ["a,b", "c"]) == [["a", "b"], ["c"]]
+    assert eval starts(value: ["ab", "", "c"]) == ["a", _, "c"]
+}
+test fails { assert raises("numeric.out_of_range") { let x = root(-1.0) } }
+"#;
+
+const WORDS_CPP: &str = r#"#include "words.hpp"
+
+#include "help/upper.hpp"
+
+#include <cmath>
+#include <hglrt/failure.h>
+
+namespace hgl_native::demo_hgl::words_hgl::n_
+{
+::hgraph::Str shout_hgl(const ::hgraph::Str& value_hgl)
+{
+    auto result = value_hgl;
+    for (char& c : result) { c = help::upper(c); }
+    return result;
+}
+::hgraph::Float root_hgl(::hgraph::Float value_hgl)
+{
+    if (value_hgl < 0) { ::hglrt::fail("numeric.out_of_range", "no root"); }
+    return std::sqrt(value_hgl);
+}
+::std::optional<::hgraph::Str> first_hgl(const ::hgraph::Str& value_hgl)
+{
+    if (value_hgl.empty()) { return std::nullopt; }
+    return value_hgl.substr(0, 1);
+}
+::hglrt::list<::hgraph::Str> split_hgl(const ::hgraph::Str& value_hgl, const ::hgraph::Str& separator_hgl)
+{
+    ::hglrt::list<::hgraph::Str> parts;
+    for (std::size_t start = 0;;)
+    {
+        const auto end = value_hgl.find(separator_hgl, start);
+        parts.push_back(value_hgl.substr(start, end - start));
+        if (end == ::hgraph::Str::npos) { return parts; }
+        start = end + separator_hgl.size();
+    }
+}
+}
+"#;
+
+/// A header of the author's own, found from the provider directory.
+const UPPER: &str = "#pragma once\n#include <cctype>\n\
+    namespace help { inline char upper(char c) { return static_cast<char>(std::toupper(c)); } }\n";
+
+const APP: &str = "application demo.app\nuse demo.words::{shout}\n\
+    fn speak(const value: str) -> str { yield 1s: shout(value) + \" you\" }\n\
+    fn louder(const value: str) -> str { return shout(speak(value)) }\n\
+    eval louder(value: \"hello\")\n";
+
+/// #519's probe: one function, which gives twice its argument.
+const TWICE: &str = "module demo.twice\nexport native const fn twice(value: i64) -> i64\n\
+    test probe { assert twice(2) == 4 }\n";
+
+fn twice(body: &str) -> String {
+    format!(
+        "#include \"twice.hpp\"\nnamespace hgl_native::demo_hgl::twice_hgl::n_\n{{\n{body}\n}}\n"
+    )
+}
+
+const TWICE_BODY: &str = "::hgraph::Int twice_hgl(::hgraph::Int value) { return 2 * value; }";
+
+/// Runs `hgl` in `directory` and gives its status, output and errors.
+fn hgl(directory: &Path, arguments: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        .current_dir(directory)
+        .env(super::common::PROGRESS, "off")
+        .env("HGL_LIBRARY_CACHE", directory.join("libraries"))
+        .args(arguments)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+/// Runs the project's tests in its own workspace: whether they pass, and
+/// what was printed.
+fn tested(directory: &Path) -> (bool, String) {
+    let (status, output, errors) = hgl(directory, &["test", "--target", "hgraph"]);
+    (status == Some(0), output + &errors)
+}
+
+fn prepared(directory: &Path) {
+    let (status, output, errors) = hgl(directory, &["prepare"]);
+    assert_eq!(status, Some(0), "{output}{errors}");
+}
+
+/// A project of [`TWICE`] with its provider.
+fn twice_project(name: &str) -> PathBuf {
+    let root = scratch(name);
+    write(&root, "hgl.toml", "source = ['src']\n");
+    write(&root, "src/twice.hgl", TWICE);
+    prepared(&root);
+    write(&root, "native/hgraph/demo/twice.cpp", &twice(TWICE_BODY));
+    root
+}
+
+/// Every file under `directory` with its bytes.
+fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    WalkDir::new(directory)
+        .sort_by_file_name()
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| (entry.path().to_path_buf(), fs::read(entry.path()).unwrap()))
+        .collect()
+}
+
+/// Holds a tree read-only while it lives, and lets it be removed after.
+#[cfg(unix)]
+struct ReadOnly<'a>(&'a Path);
+
+#[cfg(unix)]
+impl<'a> ReadOnly<'a> {
+    fn new(tree: &'a Path) -> Self {
+        let held = Self(tree);
+        held.set(0o555, 0o444);
+        held
+    }
+
+    fn set(&self, directories: u32, files: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A directory is opened again before what it holds is reached.
+        for entry in WalkDir::new(self.0).into_iter().map(Result::unwrap) {
+            let mode = if entry.file_type().is_dir() {
+                directories
+            } else {
+                files
+            };
+            fs::set_permissions(entry.path(), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnly<'_> {
+    fn drop(&mut self) {
+        self.set(0o755, 0o644);
+    }
+}
+
+/// NATIVE-4, NATIVE-7, FN-6: each type in scope is called as a value and on
+/// a connection, in tests and in an application, and a failure is HGL's. The
+/// tree is read-only for every build and keeps every byte. An unchanged one
+/// is reused, and an edit to the source, or to a header it includes, is
+/// built, whatever time the file is given.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_projects_own_provider_is_built_reused_and_built_again() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/own");
+    let project = root.join("project");
+    write(&project, "hgl.toml", "source = ['src']\n");
+    write(&project, "src/words.hgl", WORDS);
+    write(&project, "src/app.hgl", APP);
+    prepared(&project);
+    let source = "native/hgraph/demo/words.cpp";
+    write(&project, source, WORDS_CPP);
+    let help = "native/hgraph/help/upper.hpp";
+    write(&project, help, UPPER);
+    let before = files(&project);
+    let workspace = super::argument(&root.join("workspace"));
+    let build = |reused: bool| {
+        let arguments = ["build", "--tests", "--format", "json", "--out", &workspace];
+        let (status, output, errors) = hgl(&project, &arguments);
+        assert_eq!(status, Some(0), "{output}{errors}");
+        let built: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(built["reused"], reused, "{output}");
+    };
+    {
+        let _held = ReadOnly::new(&project);
+        let (passed, said) = tested(&project);
+        assert!(passed, "{said}");
+        assert!(said.contains("3 passed, 0 failed, 0 not run"), "{said}");
+        let (status, output, errors) = hgl(&project, &["run", "--application", "demo.app"]);
+        assert_eq!(status, Some(0), "{output}{errors}");
+        assert!(output.contains("\"HELLO YOU\""), "{output}");
+        build(false);
+        build(true);
+        assert_eq!(files(&project), before);
+    }
+
+    // An older time is no reason to keep the object of the other text.
+    let old = FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    for (path, now, then) in [
+        (source, "sqrt(value_hgl)", "cbrt(value_hgl)"),
+        (help, "toupper(c)", "tolower(c)"),
+    ] {
+        let right = fs::read_to_string(project.join(path)).unwrap();
+        write(&project, path, &right.replace(now, then));
+        let (passed, said) = tested(&project);
+        assert!(!passed, "{path}: {said}");
+        assert!(
+            said.contains("FAILED   executable  demo.words::values"),
+            "{said}"
+        );
+        write(&project, path, &right);
+        let file = File::options()
+            .write(true)
+            .open(project.join(path))
+            .unwrap();
+        file.set_times(old).unwrap();
+        drop(file);
+        let (passed, said) = tested(&project);
+        assert!(passed, "{path}: {said}");
+    }
+    build(true);
+}
+
+/// LIB-10, LIB-11, LIB-15b: a path library and a fetched one bring their providers.
+/// Neither tree is written. What is wrong with one is said to who can
+/// repair it.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_librarys_provider_is_built_from_its_own_tree() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/libraries");
+    let git = "https://example.org/far";
+    let tables = format!(
+        "[dependencies]\nlocal = {{ path = 'local' }}\n\
+         far = {{ git = '{git}', rev = '{COMMIT}' }}\n"
+    );
+    write(&root, "hgl.toml", &format!("source = ['src']\n{tables}"));
+    write(
+        &root,
+        "hgl.lock",
+        &format!(
+            "{}[[library]]\nname = 'far'\ngit = '{git}'\nrev = '{COMMIT}'\ncommit = '{COMMIT}'\n\
+             [[library]]\nname = 'local'\npath = 'local'\n",
+            tables.replace("[dep", "[project.dep")
+        ),
+    );
+    write(
+        &root,
+        "src/app.hgl",
+        "module app\nuse local::{give_local}\nuse far::{give_far}\n\
+         test both { assert give_far(1) + give_local(1) == 30 }\n",
+    );
+    let far = root.join("libraries/far").join(COMMIT);
+    for (tree, name, gives) in [(root.join("local"), "local", 10), (far.clone(), "far", 20)] {
+        write(
+            &tree,
+            "hgl.toml",
+            &format!("source = ['lib']\n[library]\nname = '{name}'\n"),
+        );
+        write(
+            &tree,
+            "lib/m.hgl",
+            &format!("module {name}\nexport native const fn give_{name}(value: i64) -> i64\n"),
+        );
+        // The author prepares it in a checkout, which is no cache.
+        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+            .current_dir(&tree)
+            .env("HGL_LIBRARY_CACHE", root.join("no-cache"))
+            .arg("prepare")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        write(
+            &tree,
+            &format!("native/hgraph/{name}.cpp"),
+            &format!(
+                "#include \"{name}.hpp\"\nnamespace hgl_native::{name}_hgl::n_\n{{\n\
+                 ::hgraph::Int give_{name}_hgl(::hgraph::Int value) {{ return {gives} * value; }}\n}}\n"
+            ),
+        );
+    }
+    let near = root.join("local");
+    let before = (files(&near), files(&far));
+    {
+        let (_near, _far) = (ReadOnly::new(&near), ReadOnly::new(&far));
+        let (passed, said) = tested(&root);
+        assert!(passed, "{said}");
+    }
+    assert_eq!((files(&near), files(&far)), before);
+
+    fs::remove_file(far.join("native/hgraph/far.hpp")).unwrap();
+    fs::remove_file(root.join("local/native/hgraph/local.cpp")).unwrap();
+    let (passed, said) = tested(&root);
+    assert!(!passed, "{said}");
+    let line = |file: &str| {
+        said.lines()
+            .find(|line| line.contains(file))
+            .unwrap_or_else(|| panic!("{file} is named: {said}"))
+            .to_string()
+    };
+    let fetched = line("far.hpp is missing");
+    assert!(
+        fetched.contains(&format!("the library `far` at {COMMIT}"))
+            && fetched.contains("use another release")
+            && !fetched.contains("hgl prepare"),
+        "{fetched}"
+    );
+    let near = line("local.cpp is missing");
+    assert!(near.contains("Run `hgl prepare` in "), "{near}");
+}
+
+/// LIB-15f, NATIVE-7, #519: a header that is not what the declarations give, and a
+/// source that is not there, stop the build before any C++ is compiled.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_header_that_is_not_the_declarations_stops_the_build() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/headers");
+    let (passed, said) = tested(&root);
+    assert!(passed, "{said}");
+    let header = "native/hgraph/demo/twice.hpp";
+    let source = "native/hgraph/demo/twice.cpp";
+    let right = fs::read_to_string(root.join(header)).unwrap();
+    let refused = |wanted: &[&str]| {
+        let (passed, said) = tested(&root);
+        assert!(!passed, "{said}");
+        // LIB-15f: the declaration is named, whatever is wrong.
+        for wanted in wanted.iter().chain(&["`twice` of ", "src/twice.hgl:2:24"]) {
+            assert!(said.contains(wanted), "{wanted:?} in {said}");
+        }
+        assert!(!said.contains("FAILED"), "nothing is compiled: {said}");
+    };
+    let repair = "Run `hgl prepare`, and commit the result";
+
+    fs::remove_file(root.join(header)).unwrap();
+    refused(&["demo/twice.hpp is missing", repair]);
+
+    write(&root, header, &format!("{right}// and more\n"));
+    refused(&[
+        "demo/twice.hpp is not what hgl prepare writes for the module, from line 10",
+        repair,
+    ]);
+    write(&root, header, &right.replace('\n', "\r\n"));
+    refused(&["has other line ends", repair]);
+    write(&root, header, "#pragma once\n");
+    refused(&["was not written by hgl prepare", repair]);
+    write(&root, header, &right.replace("format 1:", "format 99:"));
+    refused(&["has format 99, and this hgl writes format 1"]);
+
+    // The declaration changes, and the committed header does not.
+    write(&root, header, &right);
+    write(
+        &root,
+        "src/twice.hgl",
+        &TWICE.replace("i64)", "f64)").replace("(2)", "(2.0)"),
+    );
+    refused(&[
+        "does not declare the native function `twice` of ",
+        "src/twice.hgl:2:24 as `::hgraph::Int twice_hgl(::hgraph::Float value_hgl);`",
+        repair,
+    ]);
+    write(&root, "src/twice.hgl", TWICE);
+
+    fs::remove_file(root.join(source)).unwrap();
+    refused(&["demo/twice.cpp is missing", repair]);
+    assert!(!root.join(source).exists(), "a build writes no source");
+}
+
+/// LIB-15g, NATIVE-7: a function the source does not define, or defines with other
+/// parameters or another result, stops the build before anything runs, and
+/// is named as HGL declares it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_function_the_source_does_not_define_stops_the_build() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/definitions");
+    let source = "native/hgraph/demo/twice.cpp";
+    for (body, wanted) in [
+        // What `hgl prepare` leaves: no definition.
+        ("", "the native function `twice` is not defined in "),
+        // One no other object can link, and one of a longer name.
+        (
+            "static ::hgraph::Int twice(::hgraph::Int value) { return value; }\n\
+             ::hgraph::Int twice_hgl2(::hgraph::Int value) { return twice(value); }",
+            "the native function `twice` is not defined in ",
+        ),
+        (
+            "::hgraph::Int twice_hgl(::hgraph::Float) { return 4; }",
+            "the native function `twice` is defined with another signature in ",
+        ),
+        (
+            "::hgraph::Float twice_hgl(::hgraph::Int) { return 4; }",
+            "`twice` is declared in its header as",
+        ),
+    ] {
+        write(&root, source, &twice(body));
+        let (passed, said) = tested(&root);
+        assert!(!passed, "{body}: {said}");
+        for wanted in [wanted, "src/twice.hgl:2:24", "demo/twice.cpp"] {
+            assert!(said.contains(wanted), "{wanted:?} in {said}");
+        }
+        assert!(
+            said.contains("not run  executable  demo.twice::probe"),
+            "{said}"
+        );
+        assert!(!said.contains("undefined reference"), "{said}");
+    }
+    write(&root, source, &twice(TWICE_BODY));
+    let (passed, said) = tested(&root);
+    assert!(passed, "{said}");
+}
+
+/// LIB-12, #519: roots given on the command line have no tree, and a native
+/// declared under the manifest's `tests` has no prepared provider. A call
+/// of either is not written, and why is said.
+#[test]
+fn a_native_with_no_provider_says_why() {
+    let root = scratch("providers/none");
+    write(&root, "hgl.toml", "source = ['src']\ntests = ['cases']\n");
+    write(&root, "src/twice.hgl", TWICE);
+    write(
+        &root,
+        "cases/more.hgl",
+        "module demo.more\nnative const fn one() -> i64\ntest its_own { assert one() == 1 }\n",
+    );
+    let (status, output, errors) = hgl(&root, &["test", "src", "--target", "hgraph"]);
+    assert_eq!(status, Some(2), "{output}{errors}");
+    assert!(
+        output.contains(
+            "the hgraph target does not write the native function `twice` (a source root given \
+             has no hgl.toml to keep its provider beside) yet"
+        ),
+        "{output}"
+    );
+    let arguments = ["test", "--target", "hgraph", "--test", "demo.more::its_own"];
+    let (status, output, errors) = hgl(&root, &arguments);
+    assert_eq!(status, Some(2), "{output}{errors}");
+    assert!(
+        output.contains("`one` (declared under the manifest's `tests`, for which no provider"),
+        "{output}"
+    );
+}

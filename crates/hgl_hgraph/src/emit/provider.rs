@@ -12,7 +12,7 @@
 //! of scalars, a nullable of one or a growing list of one. Every other
 //! native declaration is reported, and the rest of its module is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::{Declaration, DeclarationKind, Detail, Program, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Diagnostics, Location};
@@ -65,6 +65,8 @@ pub fn marked(text: &[u8]) -> Option<u32> {
 pub struct Provider {
     /// The module's path.
     pub module: String,
+    /// The C++ namespace its functions are in.
+    pub namespace: String,
     /// The header's path under the target's provider directory, with `/`
     /// between its parts: `std/socket.hpp` for `std.socket`.
     pub header: String,
@@ -88,13 +90,40 @@ pub struct Function {
     pub at: Location,
     /// Its prototype, a line of the header.
     pub prototype: String,
+    /// Its C++ name in the provider's namespace.
+    pub identifier: String,
+    /// How its name in an object file starts, by the C++ ABI Linux and
+    /// macOS share: `_ZN10hgl_native8demo_hgl2n_8trim_hgl`. What follows
+    /// is an `E`, or a `B` and a tag before it, and then its parameters.
+    pub symbol: String,
 }
 
-/// The provider of each module that declares a native value function this
-/// target can write, in the order of the program's modules. Core's natives
-/// are the runtime library's and have none. A native declaration that is
-/// not written yet is reported to `diagnostics`.
-pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provider> {
+/// Where the provider of a native function declared at a place is kept: the
+/// directory its header's path starts from, or why there is none.
+pub type ProviderRoot<'a> = &'a dyn Fn(Location) -> Result<String, &'static str>;
+
+/// The [`ProviderRoot`] of a program whose roots were given with no
+/// manifest to keep a provider beside (LIB-12).
+pub fn no_provider(_: Location) -> Result<String, &'static str> {
+    Err("a source root given has no hgl.toml to keep its provider beside")
+}
+
+/// The native declarations of one module.
+struct Found {
+    /// The module's position in the program.
+    module: usize,
+    /// The directory its provider's paths start from.
+    root: String,
+    /// The provider, where it declares a function.
+    provider: Option<Provider>,
+    /// Each declaration by its position: whether the provider declares it,
+    /// or why it does not.
+    declared: Vec<(usize, Result<(), String>)>,
+}
+
+/// The native declarations of each module but core, whose natives are the
+/// runtime library's.
+fn find(program: &Program, root: ProviderRoot) -> Vec<Found> {
     let core = program.core();
     let mut found = Vec::new();
     for (index, module) in program.modules.iter().enumerate() {
@@ -103,34 +132,150 @@ pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provid
         }
         let mut includes = BTreeSet::new();
         let mut functions = Vec::new();
-        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
-            let Some(what) = native(declaration.kind) else {
+        let mut declared = Vec::new();
+        let mut kept: Option<String> = None;
+        for (position, (declaration, detail)) in
+            module.declarations.iter().zip(&module.details).enumerate()
+        {
+            if native(declaration.kind).is_none() {
                 continue;
-            };
-            match prototype(program, declaration, detail, &mut includes) {
-                Ok(prototype) => functions.push(Function {
+            }
+            let written = prototype(program, declaration, detail).and_then(|(text, needed)| {
+                let root = root(declaration.at)?;
+                // A provider is one tree's: `hgl prepare` refuses the rest.
+                if *kept.get_or_insert_with(|| root.clone()) != root {
+                    return Err("declared in another tree than the module's first one".into());
+                }
+                includes.extend(needed);
+                let identifier = identifier(&declaration.name);
+                functions.push(Function {
                     name: declaration.name.clone(),
                     at: declaration.at,
-                    prototype,
-                }),
-                Err(why) => {
-                    let why = if why.is_empty() {
-                        why
-                    } else {
-                        format!(" ({why})")
-                    };
-                    diagnostics.emit(super::unsupported(
-                        declaration.at,
-                        reasons::with(&reasons::NATIVE_PROVIDER, &[&what, &declaration.name, &why]),
-                    ));
-                }
-            }
+                    prototype: text,
+                    symbol: symbol(&module.path, &identifier),
+                    identifier,
+                });
+                Ok(())
+            });
+            declared.push((position, written));
         }
-        if !functions.is_empty() {
-            found.push(provider(&module.path, &includes, functions));
+        if !declared.is_empty() {
+            found.push(Found {
+                module: index,
+                root: kept.unwrap_or_default(),
+                provider: (!functions.is_empty())
+                    .then(|| provider(&module.path, &includes, functions)),
+                declared,
+            });
         }
     }
     found
+}
+
+/// The start of the object-file name of function `name` of module `path`'s
+/// provider: a nested name, each part after its length.
+fn symbol(path: &str, name: &str) -> String {
+    let namespace = provider_namespace(path);
+    let parts = namespace.split("::").chain([name]);
+    parts.fold("_ZN".to_string(), |symbol, part| {
+        format!("{symbol}{}{part}", part.len())
+    })
+}
+
+/// The provider of each module that declares a native value function this
+/// target can write, in the order of the program's modules. Core's natives
+/// are the runtime library's and have none. A native declaration that is
+/// not written yet is reported to `diagnostics`.
+pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provider> {
+    let mut providers = Vec::new();
+    for found in find(program, &|_| Ok(String::new())) {
+        for (position, written) in &found.declared {
+            let declaration = &program.modules[found.module].declarations[*position];
+            if let (Err(why), Some(what)) = (written, native(declaration.kind)) {
+                diagnostics.emit(super::unsupported(
+                    declaration.at,
+                    reasons::with(
+                        &reasons::NATIVE_PROVIDER,
+                        &[&what, &declaration.name, &bracketed(why)],
+                    ),
+                ));
+            }
+        }
+        providers.extend(found.provider);
+    }
+    providers
+}
+
+/// `why` after what it is said of, where there is anything to say.
+fn bracketed(why: &str) -> String {
+    if why.is_empty() {
+        String::new()
+    } else {
+        format!(" ({why})")
+    }
+}
+
+/// A provider the program's own native functions are called in.
+pub(crate) struct Placed {
+    /// The directory its paths start from.
+    pub(crate) root: String,
+    /// The provider.
+    pub(crate) provider: Provider,
+}
+
+/// What a call of a native function of the program's own is written as.
+#[derive(Default)]
+pub(crate) struct Natives {
+    /// The provider of each module that has one, by the module's position.
+    pub(crate) providers: BTreeMap<usize, Placed>,
+    /// Why a native declaration has none, by its module and position.
+    refused: BTreeMap<(usize, usize), String>,
+}
+
+impl Natives {
+    /// The native functions of `program`, whose providers `root` places.
+    pub(crate) fn of(program: &Program, root: ProviderRoot) -> Self {
+        let mut natives = Self::default();
+        for found in find(program, root) {
+            for (position, written) in found.declared {
+                if let Err(why) = written {
+                    natives
+                        .refused
+                        .insert((found.module, position), bracketed(&why));
+                }
+            }
+            if let Some(provider) = found.provider {
+                let root = found.root;
+                natives
+                    .providers
+                    .insert(found.module, Placed { root, provider });
+            }
+        }
+        natives
+    }
+
+    /// The function a call of declaration `position` of `module` calls,
+    /// qualified from the global namespace, or why there is none, as it
+    /// follows the function's name.
+    pub(crate) fn function(
+        &self,
+        program: &Program,
+        module: usize,
+        position: usize,
+    ) -> Result<String, &str> {
+        if let Some(why) = self.refused.get(&(module, position)) {
+            return Err(why);
+        }
+        if !self.providers.contains_key(&module) {
+            return Err("");
+        }
+        let owner = &program.modules[module];
+        Ok(format!(
+            "::{}::{}",
+            provider_namespace(&owner.path),
+            identifier(&owner.declarations[position].name)
+        ))
+    }
 }
 
 /// What a native declaration that needs a provider is called. An
@@ -144,14 +289,13 @@ fn native(kind: DeclarationKind) -> Option<&'static str> {
     })
 }
 
-/// The prototype of `declaration`, adding what its types need to
-/// `includes`, or why it is not written yet.
+/// The prototype of `declaration` and the headers its types need, or why it
+/// is not written yet.
 fn prototype(
     program: &Program,
     declaration: &Declaration,
     detail: &Detail,
-    includes: &mut BTreeSet<&'static str>,
-) -> Result<String, String> {
+) -> Result<(String, BTreeSet<&'static str>), String> {
     let signature = match (declaration.kind, detail) {
         (DeclarationKind::NativeFunction(Role::Value), Detail::Callable(signature)) => signature,
         (DeclarationKind::NativeFunction(Role::Temporal), _) => return Err("temporal".into()),
@@ -178,12 +322,12 @@ fn prototype(
             Ok(format!("{taken} {}", identifier(&parameter.name)))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    includes.extend(needed);
-    Ok(format!(
+    let text = format!(
         "{result} {}({});",
         identifier(&declaration.name),
         parameters.join(", ")
-    ))
+    );
+    Ok((text, needed))
 }
 
 /// Refuses each form of parameter whose C++ is not settled yet.
@@ -265,6 +409,7 @@ fn provider(path: &str, includes: &BTreeSet<&str>, functions: Vec<Function>) -> 
         header,
         text,
         stub,
+        namespace,
         functions,
     }
 }

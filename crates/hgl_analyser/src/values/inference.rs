@@ -11,7 +11,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use super::arguments::{Assigned, Slot, Takes};
 use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
-use super::dependent_packs::{PackTypes, dependent_slot};
+use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::evals::{publications, trace_input_type, trace_pack_type};
 use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
@@ -1719,7 +1719,7 @@ impl<'a> Typer<'a> {
         }
 
         let dependent = callable.and_then(|(module, _, signature)| {
-            dependent_slot(&self.env.program.modules[module], signature)
+            pack_and_callback(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
         let (mut assigned, computed) =
@@ -2183,7 +2183,7 @@ impl<'a> Typer<'a> {
                 .collect();
             let (packs, rejected, deferred) = self.read_dependent_call(
                 (name, list),
-                (callable, dependent),
+                (callable, dependent.map(|(pack, _)| pack)),
                 (slots, &map, &defaulted),
                 (&mut assigned, &mut values),
             );
