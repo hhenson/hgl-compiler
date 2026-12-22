@@ -3,6 +3,7 @@
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
+use super::children::child_payload_type;
 use crate::body::{
     Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
@@ -1756,7 +1757,21 @@ impl<'a> Typer<'a> {
     pub(super) fn loop_bindings(&mut self, sequence: &Expr, count: usize) -> Vec<Type> {
         let ty = &sequence.ty;
         if let Some(types) = iteration_types(ty, count) {
-            return types.into_iter().cloned().collect();
+            // TIME-1, TYPE-9, TYPE-11: a hook, and a node's condition, read
+            // the collection's value, whose items are values: an atomic
+            // child's payload, and the list a window holds, as `orders[key]`
+            // reads them. A graph's loop binds the connections.
+            let reads = self.modes.hook.is_some() || self.node_condition();
+            return types
+                .into_iter()
+                .map(|ty| {
+                    if reads {
+                        child_payload_type(ty)
+                    } else {
+                        ty.clone()
+                    }
+                })
+                .collect();
         }
         if !open(ty) {
             let message = if matches!(sequence.kind, ExprKind::Range { .. }) {

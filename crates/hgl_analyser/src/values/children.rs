@@ -1065,7 +1065,7 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
 /// The payload type of a temporal child read as a value in a hook: a
 /// window reads as the list it holds (TYPE-11), and an `atomic<V>` child
 /// reads as its complete ordinary payload (TYPE-9).
-fn child_payload_type(ty: &Type) -> Type {
+pub(super) fn child_payload_type(ty: &Type) -> Type {
     match ty {
         Type::RollingWindow { .. } => window_value(ty),
         _ if is_atomic_field(ty) => field_value_type(ty),
