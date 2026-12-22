@@ -1,9 +1,16 @@
 // MAP-10, TYPE-11, END-3. Materialise and update a mapped child's result.
 // An entry can contain both sampled windows and the child's own arrivals.
+//
+// A dictionary has two clocks in hgraph, its key set's and its values'. The
+// public `at` and `erase` of a mutation move both. A map's key comes and goes
+// with its child (SET-1), and the dictionary ticks with what the children
+// publish (TIME-7), so an entry without a value moves only the first here.
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
+
+#include <vector>
 
 namespace hglrt::keyed_detail {
 namespace {
@@ -30,27 +37,207 @@ void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputV
     output.begin_mutation(target.evaluation_time()).push(source.delta_value());
 }
 
+/// The storage that `target` writes. A child's result can be a link to its
+/// entry in the map, whose own operations always tick.
+hgraph::TSDataView storage_of(const hgraph::TSOutputView& target) {
+    const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+    return owner.data_view().borrowed_ref();
+}
+
+const hgraph::TSDDataOps& operations(const hgraph::TSDataView& dictionary) {
+    return static_cast<const hgraph::TSDDataOps&>(dictionary.ops());
+}
+
+bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
+    return schema->kind == hgraph::TSTypeKind::TSD;
+}
+
+/// SET-1, MAP-10: hold `key` with no value. Its key set ticks if the key is
+/// new, and the dictionary itself does not.
+hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
+    const auto entries = dictionary.as_dict();
+    if (!entries.contains(key)) {
+        const auto data = storage_of(dictionary);
+        const auto& ops = operations(data);
+        static_cast<void>(ops.insert_key_impl(ops.context, data.mutable_data(), key, dictionary.evaluation_time()));
+    }
+    return entries.at(key);
+}
+
+/// Remove `key`. The dictionary ticks only if the entry had a value (TIME-7).
+void drop_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
+    const auto entries = dictionary.as_dict();
+    if (!entries.contains(key)) {
+        return;
+    }
+    const auto now = dictionary.evaluation_time();
+    if (entries.at(key).valid()) {
+        static_cast<void>(entries.begin_mutation(now).erase(key));
+    } else {
+        const auto data = storage_of(dictionary);
+        const auto& ops = operations(data);
+        static_cast<void>(ops.remove_key_impl(ops.context, data.mutable_data(), key, now));
+    }
+}
+
+/// TIME-9: a dictionary with entries and no valid one is not valid. This wakes
+/// its readers without a tick (TIME-3) and keeps the keys, which hgraph's own
+/// `invalidate` would remove.
+void withdraw_value(const hgraph::TSOutputView& dictionary) {
+    if (!dictionary.valid()) {
+        return;
+    }
+    const auto now = dictionary.evaluation_time();
+    const auto data = storage_of(dictionary);
+    const auto& ops = operations(data);
+    auto& state = *ops.mutable_tracking_impl(ops.context, data.mutable_data());
+    state.observers.notify(now);
+    state.parent.notify_child_modified(now);
+    state.last_modified_time = hgraph::MIN_DT;
+    state.last_empty_delta_time = now;
+}
+
+/// Whether some entry has a value. This asks the entries themselves, as an
+/// output's `valid_keys` can give the key of one held without a value.
+bool has_valid_entry(const hgraph::TSDOutputView& entries) {
+    for ([[maybe_unused]] const auto& entry : entries.valid_values()) {
+        return true;
+    }
+    return false;
+}
+
+/// Give an entry without a value the keys that its child's dictionaries hold.
+void hold_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    if (is_dictionary(source.schema())) {
+        const auto input = source.as_dict();
+        for (const auto& [key, child] : input.items()) {
+            hold_keys(hold_key(target, key), child);
+        }
+    } else if (source.schema()->kind == hgraph::TSTypeKind::TSB) {
+        const auto size = source.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            hold_keys(target.indexed_child_at(i), source.indexed_child_at(i));
+        }
+    }
+}
+
+/// SET-1: take the key changes of `source`, whether its entries have values
+/// or not. Those that have are left to the caller.
+void forward_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto data = source.data_view().as_dict();
+    if (!data.structural_delta_current(target.evaluation_time())) {
+        return;
+    }
+    for (auto slot = data.next_membership_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+         slot = data.next_membership_removed_slot(slot)) {
+        // A removed slot retains its key even if the child never published.
+        drop_key(target, data.key_at_slot(slot));
+    }
+    const auto input = source.as_dict();
+    for (auto slot = data.next_membership_added_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+         slot = data.next_membership_added_slot(slot)) {
+        if (data.slot_live(slot)) {
+            const auto child = input.at_slot(slot);
+            if (!child.valid()) {
+                hold_keys(hold_key(target, data.key_at_slot(slot)), child);
+            }
+        }
+    }
+}
+
 // TYPE-16, MAP-10. Membership changes include keys with no valid value.
 // Only the modified entries need their window histories updated.
 void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    forward_keys(target, source);
     const auto input = source.as_dict();
     const auto output = target.as_dict();
     const auto now = target.evaluation_time();
     auto mutation = output.begin_mutation(now);
-    for (const auto key : input.removed_keys()) {
-        if (output.contains(key) && !input.contains(key)) {
-            static_cast<void>(mutation.erase(key));
-        }
-    }
     for (const auto key : input.added_keys()) {
         static_cast<void>(mutation.at(key));
     }
     for (const auto& [key, child] : input.modified_items()) {
         forward_map_entry({target.output(), mutation.at(key), now}, child);
     }
+    // The first value of a dictionary that had only keys can be the empty
+    // one, and a dictionary can tick with no change (TIME-7, END-4).
+    if (!target.valid() || (source.modified() && !target.data_view().modified(now))) {
+        mutation.touch();
+    }
+}
+
+/// Drop the keys of `target` that `wanted` has not.
+void drop_absent(const hgraph::TSOutputView& target, const hgraph::TSDInputView& wanted) {
+    const auto entries = target.as_dict();
+    std::vector<hgraph::Value> gone;
+    for (const auto key : entries.keys()) {
+        if (!wanted.contains(key)) {
+            gone.emplace_back(key);
+        }
+    }
+    for (const auto& key : gone) {
+        drop_key(target, key.view());
+    }
+}
+
+/// Give each row of a silent dictionary the keys its source has, and no other.
+void match_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto output = target.as_dict();
+    const auto input = source.as_dict();
+    for (const auto& [key, row] : input.items()) {
+        const auto held = output.at(key);
+        const auto wanted = row.as_dict();
+        drop_absent(held, wanted);
+        hold_keys(held, row);
+        if (is_dictionary(row.schema()->element_ts())) {
+            match_rows(held, row);
+        }
+        if (!wanted.empty()) {
+            withdraw_value(held);
+        }
+    }
+}
+
+/// Bring a row without a value in step with the row a live child holds. The
+/// child writes it in place, so its own cursors tell what changed.
+void forward_silent_row(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    forward_keys(target, source);
+    if (is_dictionary(source.schema()->element_ts())) {
+        const auto output = target.as_dict();
+        const auto input = source.as_dict();
+        for (const auto& [key, row] : input.items()) {
+            if (!row.valid() && !row.as_dict().empty()) {
+                forward_silent_row(output.at(key), row);
+            }
+        }
+    }
+    withdraw_value(target);
 }
 
 } // namespace
+
+void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
+                    const hgraph::TSSInputView& keys) {
+    for (const auto& key : keys.removed()) {
+        if (!keys.contains(key)) {
+            drop_key(target, key);
+        }
+    }
+    for (const auto& key : keys.added()) {
+        hold_key(target, key);
+    }
+    // CTRL-2: a set that takes the place of another reports each of its keys
+    // as added and none as removed. Only then are there keys to look for.
+    const auto entries = source.as_dict();
+    if (target.as_dict().size() != entries.size()) {
+        drop_absent(target, entries);
+    }
+    // Which of the rows changed is not known, nor whether they are the same.
+    if (is_dictionary(source.schema()->element_ts())) {
+        match_rows(target, source);
+    }
+    withdraw_value(target);
+}
 
 void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!source.valid()) {
@@ -106,13 +293,20 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
 }
 
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
-    if (!source.valid()) {
+    if (!source.valid() && is_dictionary(source.schema()) && !source.as_dict().empty()) {
+        forward_silent_row(target, source);
+    } else if (!source.valid()) {
         if (target.valid()) {
             static_cast<void>(target.begin_mutation(target.evaluation_time()).invalidate());
         }
         detail::clear_windows(target, detail::WindowReset::Withdrawn);
-    } else if (!target.schema()->contains_window()) {
+    } else if (!target.schema()->contains_window() && !is_dictionary(target.schema())) {
         hgraph::forward_delta(target, source);
+    } else if (is_dictionary(target.schema()) && !source.delta_is_sampled_rebind() &&
+               (target.valid() || !target.as_dict().empty())) {
+        // An entry with keys and no value takes the changes too, so that a
+        // reader of one of those keys sees its first value arrive (END-3).
+        forward_dictionary(target, source);
     } else if (!target.valid() || source.delta_is_sampled_rebind()) {
         publish_map_entry(target, source);
     } else if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
@@ -132,8 +326,6 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
         } else {
             hgraph::forward_delta(target, source);
         }
-    } else if (target.schema()->kind == hgraph::TSTypeKind::TSD) {
-        forward_dictionary(target, source);
     } else {
         // CTRL-2, TYPE-11, TYPE-16c. A field or position can rebind or
         // withdraw in place while its siblings continue to take arrivals.
@@ -148,6 +340,124 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
             }
         }
     }
+}
+
+void drop_left_keys(const hgraph::TSOutputView& target) {
+    const auto entries = target.as_dict();
+    if (target.valid() || entries.empty()) {
+        return;
+    }
+    std::vector<hgraph::Value> left;
+    for (const auto key : entries.keys()) {
+        left.emplace_back(key);
+    }
+    for (const auto& key : left) {
+        drop_key(target, key.view());
+    }
+}
+
+void pass_keys_on(const hgraph::TSOutputView& target) {
+    const auto now = target.evaluation_time();
+    if (target.data_view().modified(now)) {
+        // The tick itself reaches the enclosing map.
+        return;
+    }
+    const auto data = storage_of(target);
+    const auto& parent = data.tracking().parent;
+    if (parent.has_ts_data_parent() && parent.parent_storage_type().ops_ref().kind == hgraph::TSTypeKind::TSD) {
+        parent.notify_child_modified(now);
+    }
+}
+
+bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& children, bool silent_rows) {
+    const auto result = target.as_dict();
+    // This input is bound directly to the compiled map's output. Its
+    // output data has sparse cursors for removals and modified slots.
+    const auto input = children.as_dict();
+    const auto data = children.bound_output().data_view().as_dict();
+    const auto now = target.evaluation_time();
+    // Only from empty, or by losing a value, can it come to have none.
+    bool lost = result.empty();
+    const auto withdraw = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
+        // MAP-10: an invalidated child keeps its lifecycle key but withdraws
+        // its entry from the result. One yet to publish has none to withdraw.
+        if (!result.contains(key) || !result.at(key).valid()) {
+            return;
+        }
+        lost = true;
+        if (is_dictionary(child.schema()) && !child.as_dict().empty()) {
+            forward_map_entry(result.at(key), child);
+        } else {
+            drop_key(target, key);
+        }
+    };
+    if (data.structural_delta_current(now)) {
+        lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
+        // MAP-7, SET-1: a key enters as its child starts and leaves as it stops.
+        forward_keys(target, children);
+        // END-4, END-5, END-9: a child can clear its window without
+        // leaving the map or marking its slot modified. Retire the
+        // published history only if the live child ended invalid.
+        for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_removed_slot(slot)) {
+            if (data.slot_live(slot)) {
+                const auto child = input.at_slot(slot);
+                if (!child.valid()) {
+                    withdraw(data.key_at_slot(slot), child);
+                }
+            }
+        }
+    }
+    if (data.modified(now)) {
+        auto mutation = result.begin_mutation(now);
+        for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
+             slot = data.next_modified_slot(slot)) {
+            if (!data.slot_live(slot)) {
+                continue;
+            }
+            const auto key = data.key_at_slot(slot);
+            const auto source = input.at_slot(slot);
+            if (!source.valid()) {
+                withdraw(key, source);
+                continue;
+            }
+            if (source.schema()->kind == hgraph::TSTypeKind::TS) {
+                mutation.set(key, source.value());
+                continue;
+            }
+            // An entry held since its child started takes the child's first
+            // value in place, so its readers see that arrival (END-3).
+            const hgraph::TSOutputView entry{target.output(), mutation.at(key), now};
+            if (entry.valid() || (is_dictionary(source.schema()) && !entry.as_dict().empty())) {
+                forward_map_entry(entry, source);
+            } else {
+                publish_map_entry(entry, source);
+            }
+        }
+    }
+    // SET-1: a row of a nested map can change its keys while it has no value,
+    // which marks no slot. Look only while there may be such a row.
+    silent_rows = is_dictionary(children.schema()->element_ts()) && (silent_rows || data.structural_delta_current(now));
+    if (silent_rows) {
+        silent_rows = false;
+        for (const auto& [key, row] : input.items()) {
+            if (!row.valid() && result.contains(key)) {
+                silent_rows = true;
+                if (!row.as_dict().empty()) {
+                    forward_silent_row(result.at(key), row);
+                }
+            }
+        }
+    }
+    if (result.empty()) {
+        if (!target.valid() && children.valid()) {
+            result.begin_mutation(now).touch();
+        }
+    } else if (lost && !has_valid_entry(result)) {
+        withdraw_value(target);
+    }
+    pass_keys_on(target);
+    return silent_rows;
 }
 
 } // namespace hglrt::keyed_detail

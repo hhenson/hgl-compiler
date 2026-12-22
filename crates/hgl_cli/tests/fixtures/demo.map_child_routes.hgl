@@ -1,0 +1,402 @@
+module demo.map_child_routes
+
+# Entries without a value through nested maps, switches, second maps and
+# references (MAP-7, MAP-10, SET-1, TIME-7, TIME-9, CTRL-2).
+
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+
+fn delayed(x: i64) -> rolling_window<i64, 3> {
+    when { if x != 0 { return x } }
+}
+
+fn mapped(d: dict<i64, i64>) -> dict<i64, i64> => map(later, d)
+
+# Every wake of a reader of the whole dictionary, with its own count.
+fn wakes(book: dict<i64, i64>) -> i64 {
+    state n: i64 = 0
+    when valid([]) {
+        n += 1
+        if modified(book) { return n * 10 + 1 }
+        if valid(book) { return n * 10 + 2 }
+        return n * 10
+    }
+}
+
+fn result_wakes(d: dict<i64, i64>) -> i64 => wakes(mapped(d))
+
+fn result_keys(d: dict<i64, i64>) -> set<i64> => keys(mapped(d))
+
+# A silent child beside a live sibling wakes no reader of the whole.
+test silent_entry_and_exit_beside_a_value {
+    assert eval result_wakes(d: [
+        {2: 7}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {2: 8}),
+    ]) == [11, _, _, 21]
+    assert eval result_keys(d: [
+        {2: 7}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(removed: {1,}),
+        delta<dict<i64, i64>>(updated: {2: 8}),
+    ]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,}), _]
+}
+
+# The last value leaves, one silent child stays: invalid, and no tick.
+# When that leaves too the result is the valid empty dictionary.
+test last_value_leaves_a_silent_child {
+    assert eval result_wakes(d: [
+        {1: 0, 2: 7}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(removed: {1,}),
+    ]) == [11, 20, 31]
+    assert eval result_keys(d: [
+        {1: 0, 2: 7}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(removed: {1,}),
+    ]) == [{1, 2}, delta<set<i64>>(removed: {2,}), delta<set<i64>>(removed: {1,})]
+    assert eval mapped(d: [
+        {1: 0, 2: 7}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {1: 5}),
+    ]) == [{2: 7}, _, {1: 5}]
+}
+
+# A start with nothing to give is no wake. The first value is.
+test all_silent_start {
+    assert eval result_wakes(d: [
+        {1: 0}, delta<dict<i64, i64>>(updated: {1: 3}),
+    ]) == [_, 11]
+}
+
+# A map in a map. The inner result has its keys as its children start.
+fn inner(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+
+fn nested(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(inner, d)
+
+fn outer_keys(d: dict<str, dict<i64, i64>>) -> set<str> => keys(nested(d))
+
+fn inner_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(nested(d)["a"])
+
+fn inner_wakes(d: dict<str, dict<i64, i64>>) -> i64 => wakes(nested(d)["a"])
+
+test nested_start {
+    assert eval outer_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{"a", "b"}]
+    assert eval inner_keys(d: [{"a": {1: 0, 2: 7}, "b": {1: 0}}]) == [{1, 2}]
+}
+
+test nested_all_silent_start {
+    assert eval inner_keys(d: [{"a": {1: 0}, "b": {1: 0}}]) == [{1,}]
+}
+
+test nested_silent_entry_beside_a_value {
+    assert eval inner_keys(d: [
+        {"a": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+    ]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+}
+
+test nested_silent_entry_to_a_silent_row {
+    assert eval inner_keys(d: [
+        {"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+    ]) == [{1,}, {1, 3}, delta<set<i64>>(removed: {1,})]
+}
+
+test nested_first_value {
+    assert eval inner_wakes(d: [
+        {"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
+    ]) == [_, _, 11]
+}
+
+test nested_empty_to_silent {
+    assert eval inner_wakes(d: [
+        {"a": {:}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
+    ]) == [11, 20, 31]
+    assert eval outer_keys(d: [
+        {"a": {:}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
+    ]) == [{"a",}, _, _]
+}
+
+fn arrival(w: rolling_window<i64, 3>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn visit(x: i64, pulse: i64) -> i64 {
+    state visits: i64 = 0
+    when valid([]) {
+        visits += 1
+        if valid(x) { return visits * 100 + x }
+        return visits * 100
+    }
+}
+
+# The result through a switch, whose reader follows a designation.
+fn pick(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    if first { map(later, a) } else { map(later, b) }
+
+fn picked_keys(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> => keys(pick(first, a, b))
+
+fn picked_visits(first: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 =>
+    map(visit, pick(first, a, b), pulse)[1]
+
+test switched_keys {
+    assert eval picked_keys(
+        first: [true, _, _], a: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), _], b: [{3: 0}],
+    ) == [{1, 2}, _, _]
+}
+
+test switched_all_silent {
+    assert eval picked_keys(
+        first: [true, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4})], b: [{3: 0}],
+    ) == [{1,}, _]
+}
+
+test switched_downstream_map {
+    assert eval picked_visits(
+        first: [true, _, _], a: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), _], b: [{3: 0}],
+        pulse: [1, 2, 3],
+    ) == [100, 204, 304]
+}
+
+test switched_downstream_map_all_silent {
+    assert eval picked_visits(
+        first: [true, _, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4}), _], b: [{3: 0}],
+        pulse: [1, 2, 3],
+    ) == [100, 204, 304]
+}
+
+# A downstream map over a result with only silent children, and over two.
+fn chained(d: dict<i64, i64>, pulse: i64) -> i64 => map(visit, map(later, d), pulse)[1]
+
+fn joined(x: i64, y: i64) -> i64 {
+    when valid([]) { return (if valid(x) { x } else { 0 }) + (if valid(y) { y } else { 0 }) }
+}
+
+fn both(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map(joined, map(later, a), map(later, b)))
+
+fn either(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map{join: .outer}(joined, map(later, a), map(later, b)))
+
+test chained_all_silent {
+    assert eval chained(d: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4})], pulse: [1, 2]) == [100, 204]
+}
+
+test joined_silent {
+    assert eval both(a: [{1: 0, 2: 5}], b: [{1: 0, 3: 0}]) == [{1,}]
+    assert eval either(a: [{1: 0, 2: 5}], b: [{1: 0, 3: 0}]) == [{1, 2, 3}]
+}
+
+# A set result and a list result, whose first value comes later.
+fn members(x: i64) -> set<i64> {
+    when { if x != 0 { return {x,} } }
+}
+
+fn size_of(s: set<i64>) -> set<i64> {
+    when modified(s) { return delta_value(s).added }
+}
+
+fn member_sizes(d: dict<i64, i64>) -> set<i64> => size_of(map(members, d)[1])
+
+fn member_keys(d: dict<i64, i64>) -> set<i64> => keys(map(members, d))
+
+test set_result {
+    assert eval member_keys(d: [{1: 0, 2: 3}, delta<dict<i64, i64>>(updated: {1: 4})]) == [{1, 2}, _]
+    assert eval member_sizes(d: [{1: 0, 2: 3}, delta<dict<i64, i64>>(updated: {1: 4})]) == [_, {4,}]
+}
+
+# A nested window in place. The held reader sees each arrival.
+fn row(r: dict<i64, i64>) -> dict<i64, rolling_window<i64, 3>> => map(delayed, r)
+
+fn nested_arrival(d: dict<str, dict<i64, i64>>) -> i64? => arrival(map(row, d)["a"][1])
+
+test nested_window_arrival {
+    assert eval nested_arrival(d: [
+        {"a": {1: 0, 2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 4})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
+    ]) == [_, 4, 5]
+}
+
+test nested_window_arrival_all_silent {
+    assert eval nested_arrival(d: [
+        {"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 4})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 5})}),
+    ]) == [_, 4, 5]
+}
+
+fn echo(x: i64) -> i64 => x
+
+# Downstream of a switch: silent keys come, go and are replaced.
+fn over(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map(echo, pick(first, a, b)))
+
+test silent_key_after_a_switch {
+    assert eval over(
+        first: [true, _, _],
+        a: [{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(removed: {1,})], b: [{3: 0}],
+    ) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+}
+
+test all_silent_switch {
+    assert eval over(first: [true, false, true], a: [{1: 0, 2: 0}], b: [{2: 0, 3: 0}])
+        == [{1, 2}, delta<set<i64>>(added: {3,}, removed: {1,}), delta<set<i64>>(added: {1,}, removed: {3,})]
+}
+
+# A `ref` reader in the downstream map.
+fn followed(ref x: i64, pulse: i64) -> i64 {
+    state n: i64 = 0
+    when modified(pulse) && valid([]) {
+        n += 1
+        return n
+    }
+}
+
+fn references(d: dict<i64, i64>, pulse: i64) -> set<i64> => keys(map(followed, map(later, d), pulse))
+
+test references_to_silent_entries {
+    assert eval references(
+        d: [{1: 0}, delta<dict<i64, i64>>(updated: {2: 0}), delta<dict<i64, i64>>(removed: {1,})], pulse: [1, 2, 3],
+    ) == [{1,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+}
+
+# The first arrival of a window through a switch and a second map.
+fn windows(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, rolling_window<i64, 3>> =>
+    if first { map(delayed, a) } else { map(delayed, b) }
+
+fn arrivals(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> i64? =>
+    map(arrival, windows(first, a, b))[1]
+
+test window_arrival_after_a_switch {
+    assert eval arrivals(
+        first: [true, _, _], a: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})],
+        b: [{3: 0}],
+    ) == [_, 4, 5]
+}
+
+test window_arrival_after_a_switch_all_silent {
+    assert eval arrivals(
+        first: [true, _, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})],
+        b: [{3: 0}],
+    ) == [_, 4, 5]
+}
+
+fn row_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(row, d)["a"])
+
+test exit_with_the_first_value {
+    assert eval row_keys(d: [
+        {"a": {1: 0, 2: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {2: 4}, removed: {1,})}),
+    ]) == [{1, 2}, delta<set<i64>>(removed: {1,})]
+}
+
+# A child that gives its row back, over a map of maps: a copy of a copy.
+fn same(row: dict<i64, i64>) -> dict<i64, i64> => row
+
+fn copied(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map(same, map(inner, d))["a"])
+
+test copied_later_silent {
+    assert eval copied(d: [
+        {"a": {1: 0}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 4})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {5: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+    ]) == [{1,}, {1, 3}, _, {1, 3, 5}, delta<set<i64>>(removed: {1,})]
+}
+
+fn chosen(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(map{keys: {"a", "b"}}(inner, d)["a"])
+
+test chosen_later_silent {
+    assert eval chosen(d: [
+        {"a": {2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})}),
+    ]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
+}
+
+# Three deep, every value silent.
+fn deep(d: dict<bool, dict<str, dict<i64, i64>>>) -> set<i64> =>
+    keys(map(plane, d)[true]["a"])
+
+fn plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(inner, d)
+
+test deep_later_silent {
+    assert eval deep(d: [
+        {true: {"a": {1: 0}}},
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})}),
+        delta<dict<bool, dict<str, dict<i64, i64>>>>(updated: {true: delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(removed: {1,})})}),
+    ]) == [{1,}, {1, 3}, delta<set<i64>>(removed: {1,})]
+}
+
+# A row that a switch gives: another silent dictionary takes the place of one.
+fn structs_either(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
+    if first { map(later, a) } else { map(later, b) }
+
+fn switched(f: dict<str, bool>, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
+    keys(map(structs_either, f, a, b)["a"])
+
+test switched_row {
+    assert eval switched(
+        f: [{"a": true}, {"a": false}, {"a": true}], a: [{1: 0, 2: 0}], b: [{2: 0, 3: 0}],
+    ) == [{1, 2}, delta<set<i64>>(added: {3,}, removed: {1,}), delta<set<i64>>(added: {1,}, removed: {3,})]
+}
+
+# The same keys read directly, and a branch with a value after silent ones.
+fn direct(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> => keys(pick(first, a, b))
+
+test direct_switch {
+    assert eval direct(first: [true, false, true], a: [{1: 0, 2: 0}], b: [{2: 5, 3: 0}])
+        == [{1, 2}, {2, 3}, {1, 2}]
+}
+
+# Silent results from outside the branches.
+fn outside(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> {
+    let x = map(later, a)
+    let y = map(later, b)
+    return keys(map(echo, if first { x } else { y }))
+}
+
+test outside_switch {
+    assert eval outside(
+        first: [true, _, false], a: [{1: 0}, delta<dict<i64, i64>>(updated: {2: 0})], b: [{2: 0, 3: 0}],
+    ) == [{1,}, {1, 2}, delta<set<i64>>(added: {3,}, removed: {1,})]
+}
+
+# A branch that gives no map: a node's own dictionary, one key at a time.
+fn written(x: i64, y: dict<i64, i64>) -> dict<i64, i64> {
+    when modified(x) { return delta<dict<i64, i64>>(updated: [x: x]) }
+}
+
+fn mixed(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>
+    keys(map(echo, if first { map(later, a) } else { written(x, a) }))
+
+test node_after_silent {
+    assert eval mixed(first: [true, false], a: [{1: 0, 2: 0}], x: [7]) == [{1, 2}, delta<set<i64>>(added: {7,}, removed: {1, 2})]
+}
+
+fn mixed_direct(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>
+    keys(if first { map(later, a) } else { written(x, a) })
+
+test node_after_silent_direct {
+    assert eval mixed_direct(first: [true, false], a: [{1: 0, 2: 0}], x: [7]) == [{1, 2}, {7,}]
+}
+
+# No branch at all takes its place.
+fn alone(first: bool, a: dict<i64, i64>) -> set<i64> => keys(if first { map(later, a) })
+
+test never_after_silent {
+    assert eval alone(first: [true, false, true], a: [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})]) == [{1, 2}, delta<set<i64>>(removed: {1, 2}), {2,}]
+}
+
+# A branch with store access is composed when selected (FN-9).
+fn maybe(first: bool, a: dict<i64, i64>) -> i64 {
+    let held = if first { map(later, a) } else { map(later, a) }
+    return map(echo, held)[1]
+}
+
+test maybe_first {
+    assert eval maybe(first: [true, _, false, _], a: [{1: 0}, delta<dict<i64, i64>>(updated: {1: 4})]) == [_, 4, 4]
+}

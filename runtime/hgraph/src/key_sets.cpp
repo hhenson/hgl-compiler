@@ -49,8 +49,16 @@ struct MapSplit {
     static constexpr auto name = "hgl.map_split";
 
     static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<hgraph::ScalarVar<"K">>, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<Dictionary> out) {
-        if (!source.valid() || !out.valid() || source.base().delta_is_sampled_rebind()) {
+        // SET-1, MAP-10: another map's result has a key for each live child,
+        // which can come and go with no tick, and while none has a value.
+        const hgraph::TSDInputView& entries = source;
+        const hgraph::TSDOutputView& result = out;
+        const bool rebound = source.base().delta_is_sampled_rebind();
+        if (!source.valid() && !entries.empty()) {
+            keyed_detail::forward_silent(out.base(), source.base(), keys);
+        } else if (!source.valid() || rebound || (!out.valid() && result.empty())) {
             hgraph::reconcile_current_state(out.base(), source.base(), {
                 .scope = hgraph::TSCurrentReconcileScope::Sample,
                 .sample_all = true,
@@ -58,7 +66,7 @@ struct MapSplit {
             });
         } else {
             // END-2, END-5: ordinary writes tick only the changed entries.
-            hgraph::forward_delta(out.base(), source.base());
+            keyed_detail::forward_map_entry(out.base(), source.base());
         }
     }
 };
@@ -74,11 +82,13 @@ struct MapSplitReferences {
     static constexpr auto name = "hgl.map_split_references";
 
     static void eval(hgraph::In<"source", Dictionary, hgraph::InputValidity::Unchecked> source,
+                     hgraph::In<"keys", hgraph::TSS<Key>, hgraph::InputValidity::Unchecked> keys,
                      hgraph::Out<References> out) {
         const hgraph::TSDInputView& entries = source;
         const hgraph::TSDOutputView& result = out;
         auto mutation = result.begin_mutation(result.evaluation_time());
-        if (!entries.valid()) {
+        // SET-1: a map's result with keys and no value yet has its entries.
+        if (!entries.valid() && entries.empty()) {
             if (!result.empty()) {
                 mutation.clear();
             }
@@ -91,7 +101,7 @@ struct MapSplitReferences {
             }
             mutation.set(key, hgraph::Value{reference}.view());
         };
-        if (!result.valid() || entries.base().delta_is_sampled_rebind()) {
+        if (!result.valid() || entries.base().delta_is_sampled_rebind() || keys.base().delta_is_sampled_rebind()) {
             // MAP-7: compare by key before erasing any old slots.
             std::vector<hgraph::Value> removed;
             for (const auto& key : result.keys()) {
@@ -109,7 +119,7 @@ struct MapSplitReferences {
                 mutation.touch();
             }
         } else {
-            for (const auto& key : entries.removed_keys()) {
+            for (const auto& [key, entry] : entries.removed_items()) {
                 static_cast<void>(mutation.erase(key));
             }
             for (const auto& [key, entry] : entries.added_items()) {
@@ -226,11 +236,14 @@ hgraph::WiringPortRef map_split(hgraph::Wiring& wiring, const hgraph::WiringPort
             return dictionary;
         }
     }
-    return hgraph::wire<MapSplit>(wiring, hgraph::Port<void>{wiring, dictionary}).erased();
+    return hgraph::wire<MapSplit>(wiring, hgraph::Port<void>{wiring, dictionary},
+                                  hgraph::Port<void>{wiring, key_sets_detail::dictionary_keys(dictionary)}).erased();
 }
 
 hgraph::WiringPortRef map_split_references(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
-    return hgraph::wire<MapSplitReferences>(wiring, hgraph::Port<void>{wiring, dictionary}).erased();
+    return hgraph::wire<MapSplitReferences>(wiring, hgraph::Port<void>{wiring, dictionary},
+                                            hgraph::Port<void>{wiring, key_sets_detail::dictionary_keys(dictionary)})
+        .erased();
 }
 
 hgraph::WiringPortRef explicit_map_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys) {

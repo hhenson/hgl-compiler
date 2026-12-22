@@ -38,6 +38,7 @@
 #include <hglrt/checked.h>
 #include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
+#include <hglrt/key_sets.h>
 #include <hglrt/structs.h>
 #include <hglrt/traces.h>
 #include <hglrt/value_text.h>
@@ -1014,10 +1015,6 @@ template <class K, class V>
 struct publisher<hgraph::TSD<K, V>> : keyed_detail::KeyedPublisher<hgraph::TSD<K, V>> {};
 
 namespace keyed_detail {
-/// MAP-10, TYPE-11: keep an owned map result in step with its source
-/// across withdrawals, republications and changes of binding.
-void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
-
 // An explicit lifecycle key can outlive a split entry. A compiled child
 // that gives its boundary port needs a node to publish that withdrawal.
 template <class V>
@@ -1039,75 +1036,25 @@ struct MapChildForward {
 /// entry, preserving the distinction between window samples and arrivals.
 void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
+/// MAP-7, MAP-10, SET-1: bring the published dictionary `target` in step with
+/// the live `children`. A key is there while its child is, and the dictionary
+/// is valid while it is empty or some child has a value (TIME-9).
+/// `silent_rows` is what the last call gave: whether a child that is itself a
+/// dictionary may have keys and no value.
+[[nodiscard]] bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInputView& children,
+                                       bool silent_rows);
+
 /// Observe the live children of a keyed map through a dictionary of publications.
 template <class K, class V>
 struct PublishedMapEntries {
     using Schema = hgraph::TSD<K, V>;
-    static constexpr auto name = "hgl.map_published_entries";
+    static constexpr auto name = published_map_entries_name;
+
+    static void start(hgraph::Out<Schema> out) { drop_left_keys(out.base()); }
 
     static void eval(hgraph::In<"children", Schema, hgraph::InputValidity::Unchecked> children,
-                     hgraph::Out<Schema> out) {
-        const auto& endpoint = out.base();
-        auto result = endpoint.as_dict();
-        auto mutation = result.begin_mutation(endpoint.evaluation_time());
-        const auto remove = [&](const hgraph::ValueView& key) {
-            // TIME-7: removing a key the result never held cannot wake a reader.
-            if (result.contains(key)) {
-                static_cast<void>(mutation.erase(key));
-            }
-        };
-        // This input is bound directly to the compiled map's output. Its
-        // output data has sparse cursors for removals and modified slots.
-        const auto input = children.base().as_dict();
-        const auto data = children.base().bound_output().data_view().as_dict();
-        const auto now = endpoint.evaluation_time();
-        if (data.structural_delta_current(now)) {
-            for (auto slot = data.next_membership_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
-                 slot = data.next_membership_removed_slot(slot)) {
-                // A membership removal retains its key even if the
-                // child never published a value.
-                remove(data.key_at_slot(slot));
-            }
-            // END-4, END-5, END-9: a child can clear its window without
-            // leaving the map or marking its slot modified. Retire the
-            // published history only if the live child ended invalid.
-            for (auto slot = data.next_removed_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
-                 slot = data.next_removed_slot(slot)) {
-                if (data.slot_live(slot) && !input.at_slot(slot).valid()) {
-                    remove(data.key_at_slot(slot));
-                }
-            }
-        }
-        if (data.modified(now)) {
-            for (auto slot = data.next_modified_slot(); slot != hgraph::TS_DATA_NO_CHILD_ID;
-                 slot = data.next_modified_slot(slot)) {
-                if (!data.slot_live(slot)) {
-                    continue;
-                }
-                const auto key = data.key_at_slot(slot);
-                const auto source = input.at_slot(slot);
-                if (!source.valid()) {
-                    // MAP-10: an invalidated child keeps its lifecycle key
-                    // but withdraws its entry from the result.
-                    remove(key);
-                    continue;
-                }
-                if (source.schema()->kind == hgraph::TSTypeKind::TS) {
-                    mutation.set(key, source.value());
-                    continue;
-                }
-                const bool published = result.contains(key);
-                hgraph::TSOutputView entry{endpoint.output(), mutation.at(key), now};
-                if (published) {
-                    forward_map_entry(entry, source);
-                } else {
-                    publish_map_entry(entry, source);
-                }
-            }
-        }
-        if (!out.valid() && children.valid()) {
-            mutation.touch();
-        }
+                     hgraph::State<hgraph::Bool> silent_rows, hgraph::Out<Schema> out) {
+        silent_rows.set(publish_map_entries(out.base(), children.base(), silent_rows.get()));
     }
 };
 } // namespace keyed_detail
@@ -1129,10 +1076,15 @@ hgraph::Port<V> keyed_map_child_result(hgraph::Wiring& wiring, hgraph::Port<V> s
     } else if (!OwnTerminal) {
         return source;
     }
-    return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+    if constexpr (keyed_detail::is_dictionary_form<V>::value) {
+        return keyed_detail::dictionary_result(wiring, source);
+    } else {
+        return hgraph::wire<keyed_detail::MapChildForward<V>>(wiring, source).template as<V>();
+    }
 }
 
-/// MAP-10, SET-1: expose the keys and ticks of published map entries.
+/// MAP-10, SET-1: expose the keys of a map's live children and the ticks of
+/// what they publish.
 template <class K, class V>
 hgraph::Port<hgraph::TSD<K, V>> published_map_entries(
     hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> children
