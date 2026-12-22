@@ -7,6 +7,7 @@ use hgl_lower::types::inherited;
 
 use crate::emit::Emitter;
 use crate::emit::calls::{changes, may_fail};
+use crate::emit::expressions::reads_an_element;
 use crate::emit::names::{self, identifier};
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
@@ -563,8 +564,8 @@ impl Emitter<'_> {
 
     /// The place `place` given to a `var` parameter, as the steps that
     /// hold each list index it has, in order, and the place written with
-    /// the indices held (FN-15, EXPR-2): a call takes the place where it
-    /// is called, once every argument is evaluated, the list it names
+    /// the indices held (FN-15, EXPR-2): a call with an argument that runs
+    /// statements takes the place where it is called, the list it names
     /// as it is then, and each index as it was when its argument was
     /// evaluated, and each key of a dictionary's entry alike: the entry
     /// must be there at the call (FN-15). `None` for a place not written
@@ -596,6 +597,12 @@ impl Emitter<'_> {
                         return None;
                     }
                     let (mut steps, written) = self.held_place(scope, base)?;
+                    // EXPR-2: the list's own place, an element or an
+                    // entry, is checked before this index is evaluated;
+                    // the place is taken again at the call.
+                    if reads_an_element(base) {
+                        steps.push_str(&format!("static_cast<void>({written}); "));
+                    }
                     let at = self.expression(scope, index);
                     let held = names::temporary("index", self.temporary());
                     steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
@@ -609,6 +616,9 @@ impl Emitter<'_> {
                         return None;
                     }
                     let (mut steps, written) = self.held_place(scope, base)?;
+                    if reads_an_element(base) {
+                        steps.push_str(&format!("static_cast<void>({written}); "));
+                    }
                     let key = self.expression(scope, index);
                     let key_type = self.named_type(&index.ty)?;
                     let held = names::temporary("key", self.temporary());

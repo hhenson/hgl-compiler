@@ -67,79 +67,73 @@ const ::hgraph::TimeDelta& step_hgl();
 // bumped_at(divisor: i64) -> list<list<i64>> (`const fn`), module demo.values, line 150
 ::hglrt::list<::hglrt::list<::hgraph::Int>> bumped_at_hgl(::hgraph::Int divisor_hgl);
 
-// value_fails(divisor: i64) -> list<i64> (`const fn`), module demo.values, line 156
-::hglrt::list<::hgraph::Int> value_fails_hgl(::hgraph::Int divisor_hgl);
-
-// argument_fails(divisor: i64) -> list<i64> (`const fn`), module demo.values, line 162
-::hglrt::list<::hgraph::Int> argument_fails_hgl(::hgraph::Int divisor_hgl);
-
-// indices_in_order() -> list<list<i64>> (`const fn`), module demo.values, line 170
+// indices_in_order() -> list<list<i64>> (`const fn`), module demo.values, line 158
 ::hglrt::list<::hglrt::list<::hgraph::Int>> indices_in_order_hgl();
 
-// present(a: i64?) -> bool (`const fn`), module demo.values, line 182
+// present(a: i64?) -> bool (`const fn`), module demo.values, line 170
 ::hgraph::Bool present_hgl(::std::optional<::hgraph::Int> a_hgl);
 
-// never_null(a: i64) -> bool (`const fn`), module demo.values, line 189
+// never_null(a: i64) -> bool (`const fn`), module demo.values, line 177
 ::hgraph::Bool never_null_hgl(::hgraph::Int a_hgl);
 
-// null_is_null() -> bool (`const fn`), module demo.values, line 191
+// null_is_null() -> bool (`const fn`), module demo.values, line 179
 ::hgraph::Bool null_is_null_hgl();
 
-// index_first() -> list<i64> (`const fn`), module demo.values, line 194
+// index_first() -> list<i64> (`const fn`), module demo.values, line 182
 ::hglrt::list<::hgraph::Int> index_first_hgl();
 
-// index_once() -> tuple<list<i64>, i64> (`const fn`), module demo.values, line 205
+// index_once() -> tuple<list<i64>, i64> (`const fn`), module demo.values, line 193
 ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int> index_once_hgl();
 
-// held_text() -> str (`const fn`), module demo.values, line 217
+// held_text() -> str (`const fn`), module demo.values, line 205
 ::hgraph::Str held_text_hgl();
 
-// tuple_first() -> tuple<i64, i64> (`const fn`), module demo.values, line 228
+// tuple_first() -> tuple<i64, i64> (`const fn`), module demo.values, line 216
 ::std::tuple<::hgraph::Int, ::hgraph::Int> tuple_first_hgl();
 
-// text_first() -> tuple<str, i64> (`const fn`), module demo.values, line 236
+// text_first() -> tuple<str, i64> (`const fn`), module demo.values, line 224
 ::std::tuple<::hgraph::Str, ::hgraph::Int> text_first_hgl();
 
-// from_a_made_row(one: i64) -> i64 (`const fn`), module demo.values, line 246
+// from_a_made_row(one: i64) -> i64 (`const fn`), module demo.values, line 234
 ::hgraph::Int from_a_made_row_hgl(::hgraph::Int one_hgl);
 
-// made_rows() -> list<list<i64>> (`const fn`), module demo.values, line 249
+// made_rows() -> list<list<i64>> (`const fn`), module demo.values, line 237
 ::hglrt::list<::hglrt::list<::hgraph::Int>> made_rows_hgl();
 
-// first_row_total() -> i64 (`const fn`), module demo.values, line 251
+// first_row_total() -> i64 (`const fn`), module demo.values, line 239
 ::hgraph::Int first_row_total_hgl();
 
-// grown(by: i64) -> list<i64> (`const fn`), module demo.values, line 260
+// grown(by: i64) -> list<i64> (`const fn`), module demo.values, line 248
 ::hglrt::list<::hgraph::Int> grown_hgl(::hgraph::Int by_hgl);
 
-// made_error() -> str (`const fn`), module demo.values, line 262
+// made_error() -> str (`const fn`), module demo.values, line 250
 ::hgraph::Str made_error_hgl();
 
-// code_first() -> str (`const fn`), module demo.values, line 272
+// code_first() -> str (`const fn`), module demo.values, line 260
 ::hgraph::Str code_first_hgl();
 
-// same_level(level: Level) -> Level (`const fn`), module demo.values, line 282
+// same_level(level: Level) -> Level (`const fn`), module demo.values, line 270
 ::hgl::demo_hgl::values_hgl::m_::Level_hgl same_level_hgl(::hgl::demo_hgl::values_hgl::m_::Level_hgl level_hgl);
 
-// flipped(flags: list<bool>) -> list<bool> (`const fn`), module demo.values, line 288
+// flipped(flags: list<bool>) -> list<bool> (`const fn`), module demo.values, line 276
 ::hglrt::list<::hgraph::Bool> flipped_hgl(const ::hglrt::list<::hgraph::Bool>& flags_hgl);
 
-// first_flag(flags: list<bool>) -> bool (`const fn`), module demo.values, line 294
+// first_flag(flags: list<bool>) -> bool (`const fn`), module demo.values, line 282
 ::hgraph::Bool first_flag_hgl(const ::hglrt::list<::hgraph::Bool>& flags_hgl);
 
-// pick_flag(a: bool, b: bool) -> bool (`const fn`), module demo.values, line 296
+// pick_flag(a: bool, b: bool) -> bool (`const fn`), module demo.values, line 284
 ::hgraph::Bool pick_flag_hgl(::hgraph::Bool a_hgl, ::hgraph::Bool b_hgl);
 
-// first_bit_as_it_was() -> bool (`const fn`), module demo.values, line 298
+// first_bit_as_it_was() -> bool (`const fn`), module demo.values, line 286
 ::hgraph::Bool first_bit_as_it_was_hgl();
 
-// bit_kept() -> bool (`const fn`), module demo.values, line 306
+// bit_kept() -> bool (`const fn`), module demo.values, line 294
 ::hgraph::Bool bit_kept_hgl();
 
-// set_bits(flags: list<bool>) -> i64 (`const fn`), module demo.values, line 313
+// set_bits(flags: list<bool>) -> i64 (`const fn`), module demo.values, line 301
 ::hgraph::Int set_bits_hgl(const ::hglrt::list<::hgraph::Bool>& flags_hgl);
 
-// bump(count: i64, by: i64) (`const fn`), module demo.values, line 324
+// bump(count: i64, by: i64) (`const fn`), module demo.values, line 312
 void bump_hgl(::hgraph::Int& count_hgl, ::hgraph::Int by_hgl);
 
 namespace i_::first_hgl
