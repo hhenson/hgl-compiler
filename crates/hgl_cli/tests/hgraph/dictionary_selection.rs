@@ -88,3 +88,19 @@ fn dictionary_selection_recovers_after_key_loss() {
         "{stdout}"
     );
 }
+
+/// TIME-7 (#2227): nothing of a removed entry shows when its key returns.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_restored_entry_holds_only_what_is_set_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("restored-entries");
+    let program = include_str!("../fixtures/demo.restored_entries.hgl");
+    let file = write(&root, "restored_entries.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 11 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
+}

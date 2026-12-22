@@ -104,11 +104,11 @@ struct impl_
         if (::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current()))) && ::hglrt::fn_valid(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current()))))
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (::hglrt::checked_whole(::hglrt::child(of_hgl, 0))).factor_hgl), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 0, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), (::hglrt::checked_whole(::hglrt::child(of_hgl, 1))).factor_hgl), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(of_hgl, 1, ::std::source_location::current())))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }

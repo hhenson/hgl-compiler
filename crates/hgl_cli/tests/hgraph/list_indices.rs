@@ -174,3 +174,19 @@ fn a_negative_constant_index_follows_a_growing_lists_end() {
         text(&output.stderr)
     );
 }
+
+/// TIME-1 (#2221): a guarded child below a list is read alone.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_guarded_child_below_a_list_is_read_alone_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("list-child-guards");
+    let program = include_str!("../fixtures/demo.list_child_guards.hgl");
+    let file = write(&root, "list_child_guards.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 15 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
+}

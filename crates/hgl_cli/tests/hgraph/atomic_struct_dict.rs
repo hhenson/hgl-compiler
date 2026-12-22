@@ -32,3 +32,19 @@ fn a_dictionary_of_atomic_structs_runs_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TIME-1, TYPE-9, TYPE-11 (#2235): a loop's items are values.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_loop_over_atomics_and_windows_binds_values_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("loop-items");
+    let program = include_str!("../fixtures/demo.loop_items.hgl");
+    let file = write(&root, "loop_items.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 6 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
+}

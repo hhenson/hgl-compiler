@@ -1,0 +1,51 @@
+module demo.loop_items
+
+# TIME-1, TYPE-9, TYPE-11: a hook's loop binds the values its collection holds.
+
+struct Order { quantity: i64 }
+struct Sent { order: Order }
+
+fn latest(orders: dict<str, atomic<Order>>) -> Order {
+    when { for symbol, order in orders { return order } }
+}
+fn wrapped(orders: dict<str, atomic<Order>>) -> atomic<Order> {
+    when { for symbol, order in orders { return order } }
+}
+fn sent(orders: dict<str, atomic<Order>>) -> atomic<Sent> {
+    when { for symbol, order in orders { return Sent(order: order) } }
+}
+fn all(orders: dict<str, atomic<Order>>) -> list<Order> {
+    when { return [for symbol, order in orders: order] }
+}
+fn again(orders: dict<str, atomic<Order>>) -> dict<str, atomic<Order>> {
+    when { for symbol, order in orders { return delta<dict<str, atomic<Order>>>(updated: [symbol: order]) } }
+}
+const fn sum(xs: list<i64>) -> i64 {
+    var total = 0
+    for x in xs { total += x }
+    return total
+}
+fn windows(ws: dict<str, rolling_window<i64, 3, 1>>) -> i64 {
+    when { var total = 0
+        for k, w in ws { let p: list<i64> = w
+            total += sum(p) }
+        return total }
+}
+fn window_list(ws: list<rolling_window<i64, 3, 1>>) -> list<i64> {
+    when { for w in ws { return w } }
+}
+fn wsrc(v: i64) -> dict<str, rolling_window<i64, 3, 1>> { when { return delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": v]) } }
+fn lsrc(v: i64) -> list<rolling_window<i64, 3, 1>> { when { return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: v]) } }
+fn osrc(v: i64) -> dict<str, atomic<Order>> { when { return delta<dict<str, atomic<Order>>>(updated: ["a": Order(quantity: v)]) } }
+fn f_latest(v: i64) -> Order => latest(osrc(v))
+fn f_all(v: i64) -> list<Order> => all(osrc(v))
+fn f_windows(v: i64) -> i64 => windows(wsrc(v))
+fn f_wlist(v: i64) -> list<i64> => window_list(lsrc(v))
+fn f_sent(v: i64) -> atomic<Sent> => sent(osrc(v))
+fn f_again(v: i64) -> Order => latest(again(osrc(v)))
+test t_latest { assert eval f_latest(v: [1, 2]) == [Order(quantity: 1), Order(quantity: 2)] }
+test t_all { assert eval f_all(v: [1]) == [[Order(quantity: 1)]] }
+test t_windows { assert eval f_windows(v: [1, 2, 3, 4]) == [1, 3, 6, 9] }
+test t_wlist { assert eval f_wlist(v: [1, 2]) == [[1], [1, 2]] }
+test t_sent { assert eval f_sent(v: [1]) == [Sent(order: Order(quantity: 1))] }
+test t_again { assert eval f_again(v: [1]) == [Order(quantity: 1)] }
