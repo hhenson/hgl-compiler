@@ -49,6 +49,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> is_bid_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::update_quote_hgl(wiring_, is_bid_hgl, price_hgl);
         return ::hglrt::field_port<0>(port_00_);
     }
@@ -102,6 +103,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ask_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::whole_quote_hgl(wiring_, bid_hgl, ask_hgl);
         return ::hglrt::atomic_field<0, ::hgraph::TS<::hgraph::Int>>(wiring_, port_00_);
     }
@@ -210,6 +212,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> is_bid_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::update_quote_hgl(wiring_, is_bid_hgl, price_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::quote_valid_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -237,6 +240,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> is_bid_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::update_quote_hgl(wiring_, is_bid_hgl, price_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::quote_all_valid_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -351,6 +355,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Bool>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Bool>>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> first_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::set_one_part_hgl(wiring_, first_hgl, value_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::part_validity_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -437,6 +442,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Bool>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Bool>>, ::hgraph::Field<"2", ::hgraph::TS<::hgraph::Bool>>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::write_bid_hgl(wiring_, bid_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::read_noted_quote_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -555,6 +561,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> size_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::make_outer_hgl(wiring_, size_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::read_outer_hgl(wiring_, port_00_);
     }
@@ -697,6 +704,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> command_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::publish_nullable_hgl(wiring_, command_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::read_validity_hgl(wiring_, probe_hgl, port_00_);
     }
@@ -847,6 +855,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::DateTime>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> code_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> sample_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::action_hgl(wiring_, code_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::sample_timestamp_hgl(wiring_, sample_hgl, port_00_);
     }
@@ -926,6 +935,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::whole_plain_hgl(wiring_, bid_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::spread_hgl(wiring_, port_00_);
     }
@@ -980,6 +990,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> pair_hgl)
     {
+        ::hglrt::check_graph_body();
         return ::hglrt::field_port<0>(pair_hgl);
     }
 };
@@ -1060,6 +1071,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::wrap_hgl(wiring_, bid_hgl);
         return ::hgl::demo_hgl::structs_hgl::m_::w_::wrapped_sum_hgl(wiring_, port_00_);
     }
@@ -1130,6 +1142,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgl::demo_hgl::structs_hgl::m_::MarketQuote_hgl>> quote_hgl)
     {
+        ::hglrt::check_graph_body();
         return ::hgraph::wire<lifted_00_>(wiring_, quote_hgl);
     }
 };
@@ -1219,6 +1232,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Str>>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> bid_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::structs_hgl::m_::w_::whole_noted_hgl(wiring_, bid_hgl);
         return ::hglrt::atomic_field<1, ::hgraph::TS<::hgraph::Optional<::hgraph::Str>>>(wiring_, port_00_);
     }

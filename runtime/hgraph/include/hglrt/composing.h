@@ -39,6 +39,14 @@ class ComposedGraph {
     ComposedGraph& operator=(const ComposedGraph&) = delete;
 };
 
+/// The first statement of each generated graph body, before its `expect`
+/// lines and its wiring: checks the stack again, with the body's own frame
+/// taken. What the body calls next, a value function say, makes no check of
+/// its own. The graph is not counted again. Fails with `graph.depth_limit`,
+/// raised at `where`, for a graph wired inside another; the outermost graph's
+/// frame may be more than half of the stack.
+void check_graph_body(std::source_location where = std::source_location::current());
+
 namespace detail {
 /// The names of the graphs being wired on this thread, the outermost first.
 [[nodiscard]] std::vector<std::string_view> graphs_being_wired();

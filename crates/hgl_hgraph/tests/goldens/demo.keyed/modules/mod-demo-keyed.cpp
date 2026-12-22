@@ -98,6 +98,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
         return ::hgl::demo_hgl::keyed_hgl::m_::w_::members_valid_hgl(wiring_, port_00_);
     }
@@ -151,6 +152,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TSS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
         return ::hgl::demo_hgl::keyed_hgl::m_::w_::read_delta_hgl(wiring_, port_00_);
     }
@@ -200,6 +202,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_members_hgl(wiring_, step_hgl);
         return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
     }
@@ -360,6 +363,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl);
         return ::hgl::demo_hgl::keyed_hgl::m_::w_::book_valid_hgl(wiring_, port_00_);
     }
@@ -409,6 +413,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> step_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::keyed_hgl::m_::w_::write_book_hgl(wiring_, step_hgl);
         return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
     }

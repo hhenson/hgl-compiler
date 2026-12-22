@@ -63,6 +63,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int input_hgl)
     {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, select_hgl, input_hgl);
     }
 };
@@ -131,6 +132,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, limit_hgl);
     }
 };
@@ -192,6 +194,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, select_hgl, quote_hgl, limit_hgl);
     }
 };
@@ -253,6 +256,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, select_hgl, values_hgl, limit_hgl);
     }
 };
@@ -349,6 +353,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> select_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
+        ::hglrt::check_graph_body();
         return switch_00_::wire_(wiring_, select_hgl, input_hgl, inner_hgl, limit_hgl);
     }
 };
