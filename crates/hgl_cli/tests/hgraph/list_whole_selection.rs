@@ -747,6 +747,56 @@ test a_nested_helper_reads_a_quiet_position_as_modified {
 test a_helper_capturing_a_stable_list_keeps_a_quiet_position_silent {
     assert eval shared_captured_only([false, false], [8, _], [7], [9, 0]) == [(true, true), _]
 }
+
+# TIME-3, TIME-10, END-10: a switch between asks that never published wakes the
+# subscribed reader, though nothing under the list publishes.
+test a_switch_between_unpublished_asks_wakes_the_reader {
+    assert eval shared_captured_only([false, true, _], [8, _, _], [_, _, 7], [_, _, 9])
+        == [(true, true), (true, true), (false, true)]
+}
+test a_switch_between_unpublished_asks_is_recorded {
+    assert eval shared_bid_rec([false, true, _], [8, _, _], [_, _, 7], [_, _, 9])
+        == [delta<list<i64, 2>>(updated: {0: 8}), delta<list<i64, 2>>(updated: {0: 8}),
+            delta<list<i64, 2>>(updated: {1: 9})]
+}
+test a_repeated_designation_stays_silent {
+    assert eval shared_captured_only([false, false, _], [8, _, _], [_, _, 7], [_, _, 9])
+        == [(true, true), _, (false, true)]
+}
+
+# TIME-3, TIME-9: a switch to a list with nothing valid gives its reader nothing
+# to sample, so it adds no evaluation.
+fn count_wakes(q: list<i64, 2>) -> i64 {
+    state n: i64 = 0
+    when {
+        n += 1
+        if valid(q) && modified(q) {
+            let change = delta_value(q)
+        }
+        return n
+    }
+}
+fn count_wakes_beside(q: list<i64, 2>, other: i64) -> i64 {
+    state n: i64 = 0
+    when valid(other) {
+        n += 1
+        if valid(q) && modified(q) {
+            let change = delta_value(q)
+        }
+        return n
+    }
+}
+fn invalid_one(go: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 => count_wakes(pick(go, a, b))
+fn invalid_two(go: bool, a: list<i64, 2>, b: list<i64, 2>, other: i64) -> i64 => count_wakes_beside(pick(go, a, b), other)
+test a_switch_to_nothing_valid_does_not_wake {
+    assert eval invalid_one([false, true], [[8, 9], _], [_, _]) == [1, _]
+}
+test a_switch_to_nothing_valid_does_not_wake_beside_another_input {
+    assert eval invalid_two([false, true], [[8, 9], _], [_, _], [1, _]) == [1, _]
+}
+test a_switch_to_nothing_valid_then_valid_wakes {
+    assert eval invalid_two([false, true, _], [[8, 9], _, _], [_, _, delta<list<i64, 2>>(updated: {0: 5})], [1, _, _]) == [1, _, 2]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -763,7 +813,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 59 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 65 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

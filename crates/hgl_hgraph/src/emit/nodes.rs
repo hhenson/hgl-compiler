@@ -717,10 +717,16 @@ impl Emitter<'_> {
             let Some(schema) = self.temporal_schema(&parameter.ty, parameter.at) else {
                 return;
             };
-            // Passive and unchecked: it wakes no handler, and a quiet or
-            // invalid list does not hold the node back.
+            // Unchecked: a quiet or invalid list does not hold the node back.
+            // Active where the list is, so a switch to a list that publishes
+            // nothing still wakes its subscriber (TIME-3, TIME-10).
+            let activity = if active.contains(&local) {
+                ""
+            } else {
+                "::hgraph::InputActivity::Passive, "
+            };
             parameters.push(format!(
-                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> {}",
+                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, {activity}::hgraph::InputValidity::Unchecked> {}",
                 names::input_observer(local)
             ));
         }
@@ -972,6 +978,14 @@ impl Emitter<'_> {
             &also_woken,
         ));
         written.push_str(&held_declarations(&observed, &indent));
+        written.push_str(&observer_wake_filter(
+            &observed,
+            &inputs,
+            &active,
+            &also_woken,
+            body,
+            &local_names,
+        ));
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
             let mut wakes = also_woken.clone();
@@ -1420,8 +1434,8 @@ impl Emitter<'_> {
                     let named: Vec<usize> = selected.clone().unwrap_or_else(|| inputs.to_vec());
                     let publications: Vec<String> = named
                         .iter()
-                        .filter_map(|&local| emitter.view(&body.locals, local))
-                        .map(|view| format!("::{}::fn_modified({view})", runtime::NAMESPACE))
+                        .filter_map(|&local| Some((local, emitter.view(&body.locals, local)?)))
+                        .map(|(local, view)| emitter.modified_test(local, &view))
                         .collect();
                     guards.push(match publications.as_slice() {
                         [] => "false".to_string(),
@@ -2058,6 +2072,49 @@ fn ref_start_filter(
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
 /// read every one hgraph gives it.
+/// Leaves an evaluation that only an observer of `observed` woke and that no
+/// active input or `also_woken` event accounts for: the list was given
+/// another designation that it has nothing valid to sample from (TIME-3,
+/// TIME-9). Empty where no observer is active.
+fn observer_wake_filter(
+    observed: &[usize],
+    inputs: &[usize],
+    active: &[usize],
+    also_woken: &[String],
+    body: &Body,
+    local_names: &names::LocalNames,
+) -> String {
+    let library = runtime::NAMESPACE;
+    let observers: Vec<String> = observed
+        .iter()
+        .filter(|local| active.contains(local))
+        .map(|&local| format!("{}.modified()", names::input_observer(local)))
+        .collect();
+    if observers.is_empty() {
+        return String::new();
+    }
+    let mut wakes = also_woken.to_vec();
+    for &local in inputs.iter().filter(|local| active.contains(local)) {
+        let name = local_names.local(&body.locals, local);
+        let woke = if observed.contains(&local) {
+            format!(
+                "::{library}::fn_modified({name}, {}, {})",
+                names::input_observer(local),
+                names::input_held(local)
+            )
+        } else {
+            format!("::{library}::ticked({name})")
+        };
+        wakes.push(format!("(::{library}::fn_is_active({name}) && {woke})"));
+    }
+    let indent = INDENT.repeat(2);
+    format!(
+        "{indent}if (({}) && !({})) return;\n",
+        observers.join(" || "),
+        wakes.join(" || ")
+    )
+}
+
 /// The declarations of each observed list's `held` local (TIME-10): true where
 /// the designation the observer reports was made after an earlier one, as the
 /// count of designations, which includes this cycle's, is above the one this

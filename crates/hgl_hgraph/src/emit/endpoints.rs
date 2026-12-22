@@ -507,18 +507,18 @@ fn endpoint(
         // END-2, TIME-3: "`modified(a, b)` ... requires a publication on
         // at least one of them". `modified([])` read as a value is the
         // timers' work (TIME-3).
-        EndpointOperation::Modified => match views.as_slice() {
-            [] => emitter.missing(value.at, "`modified([])` as a value"),
-            [one] => native("fn_modified", one),
-            several => format!(
-                "({})",
-                several
-                    .iter()
-                    .map(|view| native("fn_modified", view))
-                    .collect::<Vec<_>>()
-                    .join(" || ")
-            ),
-        },
+        EndpointOperation::Modified => {
+            let tests: Vec<String> = named
+                .iter()
+                .zip(&views)
+                .map(|(&local, view)| emitter.modified_test(local, view))
+                .collect();
+            match tests.as_slice() {
+                [] => emitter.missing(value.at, "`modified([])` as a value"),
+                [one] => one.clone(),
+                several => format!("({})", several.join(" || ")),
+            }
+        }
         EndpointOperation::DeltaValue if named.len() == 1 => {
             scope.acted = true;
             emitter.delta_value(locals, named[0], false, value.at)
@@ -553,6 +553,17 @@ impl Emitter<'_> {
                     super::names::input_held(local)
                 )
             })
+    }
+
+    /// `modified` of the whole input `local`, read through `view`: a list
+    /// the node observes is modified too where it was given another one that
+    /// has something valid (TIME-3, TIME-10, END-10).
+    pub(super) fn modified_test(&self, local: usize, view: &str) -> String {
+        let lib = runtime::NAMESPACE;
+        match self.observation(local) {
+            Some(observed) => format!("::{lib}::fn_modified({view}, {observed})"),
+            None => format!("::{lib}::fn_modified({view})"),
+        }
     }
 
     /// The standing, as a C++ expression, that a value helper was given for
