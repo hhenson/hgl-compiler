@@ -356,6 +356,7 @@ impl<'a> Typer<'a> {
                     let mut admitted = Admissions::default();
                     for trial in &trials.prepared {
                         let reflected = trial.request.as_ref().map(|request| Wanted {
+                            said: wanted.said,
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
@@ -506,6 +507,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let plain = Wanted {
+            said: wanted.said,
             place: Some(payload),
             among: wanted.among.clone(),
             explicit_result: false,
@@ -625,6 +627,7 @@ impl<'a> Typer<'a> {
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
+                said: wanted.said,
                 callback: None,
             };
             admitted.include(self.admitted_result_form(
@@ -865,7 +868,8 @@ impl<'a> Typer<'a> {
                     for parameter in &mut partly.parameters {
                         parameter.ty = placed(substitute_within(&parameter.ty, &map), &own);
                     }
-                    self.public_arguments(operator, public, &partly, wanted.place, given)
+                    let asked = (wanted.place, wanted.said);
+                    self.public_arguments(operator, public, &partly, asked, given)
                 };
                 let defaults = |generic: &GenericParameter, found: &[Option<Argument>]| {
                     if let Some(default) = generic_default(self.env.program, candidate, generic)
@@ -1051,7 +1055,7 @@ impl<'a> Typer<'a> {
                         operator,
                         public,
                         (&taken, places),
-                        wanted.place,
+                        wanted,
                         given,
                     )
                 });
@@ -1067,13 +1071,7 @@ impl<'a> Typer<'a> {
                     // selected.
                     let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
                         let places = (&type_packs[..], &bound[..]);
-                        typer.public_types_refuse(
-                            operator,
-                            public,
-                            (&taken, places),
-                            wanted.place,
-                            given,
-                        )
+                        typer.public_types_refuse(operator, public, (&taken, places), wanted, given)
                     });
                     if refuses {
                         continue;
@@ -1176,7 +1174,8 @@ impl<'a> Typer<'a> {
                     continue;
                 }
                 let judged = self.judged_defaults(implementation, (&generics, &defaulted), &|| {
-                    self.public_arguments(operator, public, &taken, wanted.place, given)
+                    let asked = (wanted.place, wanted.said);
+                    self.public_arguments(operator, public, &taken, asked, given)
                 });
                 let mut read = Vec::new();
                 if judged.iter().any(defaults::JudgedDefault::in_doubt) {
@@ -1194,7 +1193,7 @@ impl<'a> Typer<'a> {
                         fit: (widening, converting),
                         success,
                     };
-                    read = self.read_by_admission(&trial);
+                    read = self.read_by_admission(&trial, wanted.said);
                 }
                 let default = defaults::TakenDefault::new(
                     judged,
@@ -1321,7 +1320,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
-        expected: Option<&Type>,
+        wanted: &Wanted,
         given: &[Given],
     ) -> Option<bool> {
         let declaration =
@@ -1329,7 +1328,8 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return Some(true);
         }
-        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
+        let asked = (wanted.place, wanted.said);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
         // A trial's own reports are not the call's (GEN-6 witnesses try
         // the same way): only a requirement told false excludes.
@@ -1354,7 +1354,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: (&Signature, PackPlaces<'_>),
-        expected: Option<&Type>,
+        wanted: &Wanted,
         given: &[Given],
     ) -> bool {
         let program = self.env.program;
@@ -1362,7 +1362,8 @@ impl<'a> Typer<'a> {
         let Some(condition) = declaration.requirement(program) else {
             return false;
         };
-        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
+        let asked = (wanted.place, wanted.said);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
         let refuses = self.condition_refuses(
             (operator.module, operator.declaration),
@@ -1413,10 +1414,10 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         (taken, places): (&Signature, PackPlaces<'_>),
-        expected: Option<&Type>,
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        let arguments = self.public_arguments(operator, public, taken, asked, given);
         let (arguments, mut packs) = self.public_packs(public, arguments);
         // A call of an operator that reflects a pack is judged with its
         // packs, and what they bind, before its candidates are read
@@ -1451,7 +1452,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
-        expected: Option<&Type>,
+        (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> Vec<Argument> {
         let declaration =
@@ -1463,7 +1464,8 @@ impl<'a> Typer<'a> {
             .candidate_parameters(taken)
             .map(|slot| slot.map(|slot| &taken.parameters[slot].ty))
             .collect();
-        let mut found = vec![None; public.generics.len()];
+        // GEN-2: what the call writes, then its place, then its arguments.
+        let mut found = written.map_or(vec![None; public.generics.len()], <[_]>::to_vec);
         from_place(public, expected, &mut found);
         self.infer_operator_inputs(public, &mut found, &supplied);
         // GEN-2, GEN-8: what the call writes of a public generic value
@@ -3982,6 +3984,7 @@ impl<'a> Typer<'a> {
             })
             .map(in_place);
         let wanted = Wanted {
+            said: None,
             place: place.as_ref(),
             among: selecting
                 .among
@@ -4197,7 +4200,8 @@ impl<'a> Typer<'a> {
             }
             let why = if crate::constant::fails_when_given(&value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero or names no member of its enum"
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -4835,6 +4839,7 @@ impl Key {
         match self {
             Self::Position(_) | Self::ForwardedPosition(_) => None,
             Self::Name(name)
+            | Self::Callback(name)
             | Self::Brace(name)
             | Self::Configuration(name)
             | Self::Generic(name) => Some(name),
@@ -4859,7 +4864,7 @@ impl Key {
     /// The index of a public parameter, if this entry names one.
     pub(super) fn public_parameter(&self, signature: &Signature) -> Option<usize> {
         match self {
-            Self::Generic(_) => None,
+            Self::Callback(_) | Self::Generic(_) => None,
             Self::ForwardedPosition(index) => *index,
             Self::Position(position) => signature
                 .positional_parameters()
@@ -4952,6 +4957,10 @@ pub(super) struct Wanted<'w> {
     /// result that is its type parameter and nothing more, which a
     /// candidate is given whole (GEN-8; see `infer_from_place`).
     pub(super) explicit_result: bool,
+    /// What the call writes for each of the operator's generic parameters,
+    /// a pack's types as a tuple (GEN-8b): its requirement may name one that
+    /// neither its result nor an input does (GEN-3).
+    pub(super) said: Option<&'w [Option<Argument>]>,
     /// The exact signature and options of an explicit operator callback (FN-17).
     pub(super) callback: Option<CallbackRequest<'w>>,
 }
@@ -5327,11 +5336,16 @@ pub(super) fn bound<'g>(
         .positional_parameters()
         .map(|(index, _)| index)
         .collect();
+    // FN-18: past the operator's own, a position is the callback's.
+    let fixed = public.positional_parameters().count();
     let given = given.into_iter();
     let mut places = Vec::with_capacity(given.size_hint().0);
     for given in given {
         let place = match &given.key {
-            Key::Position(position) => match positional.get(*position) {
+            Key::Position(position) => match positional
+                .get(*position)
+                .filter(|_| dependent.is_none() || *position < fixed)
+            {
                 Some(&index) => Place::Parameter(index),
                 None => {
                     let index = positional_pack.or(dependent)?;
@@ -5340,7 +5354,10 @@ pub(super) fn bound<'g>(
             },
             Key::ForwardedPosition(Some(index)) => Place::Parameter(mapping[*index]),
             Key::ForwardedPosition(None) => {
-                if let Some(&index) = positional.iter().find(|&&index| !taken[index]) {
+                if let Some(&index) = positional
+                    .iter()
+                    .find(|&&index| dependent.is_none() && !taken[index])
+                {
                     Place::Parameter(index)
                 } else {
                     let index = positional_pack.or(dependent)?;
@@ -5361,7 +5378,7 @@ pub(super) fn bound<'g>(
                     return None;
                 }
             }
-            Key::Name(_) | Key::Brace(_) => {
+            Key::Name(_) | Key::Callback(_) | Key::Brace(_) => {
                 if let Some(index) = given
                     .key
                     .named_candidate_parameter(signature, public, &mapping)
@@ -5861,22 +5878,8 @@ fn candidate_bindings(
             // from the number of entries in the written sequence.
             let fixed;
             let held;
-            let input = if given.by_place
-                && matches!(parameter.ty, Type::List { size: Some(_), .. })
-                && let ExprKind::Sequence(entries) = &given.value.kind
-                && let Type::List {
-                    element,
-                    size: None,
-                } = actual
-            {
-                let len = i64::try_from(entries.len()).ok()?;
-                fixed = Type::list(
-                    element.as_ref().clone(),
-                    Some(Constant {
-                        text: len.to_string(),
-                        value: ConstantValue::Int(len),
-                    }),
-                );
+            let input = if given.by_place {
+                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
                 &fixed
             } else if value_candidate && matches!(actual, Type::RollingWindow { .. }) {
                 // TYPE-11, FN-12: a value candidate's parameter binds a

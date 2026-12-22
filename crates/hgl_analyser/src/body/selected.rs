@@ -6,9 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::{
-    BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, Use, sites::SiteIndex, walk,
-};
+use super::{BodyStore, OriginId, OwnerBody, OwnerId, Site, Term, TermKey, sites::SiteIndex, walk};
 use crate::Program;
 
 /// Install the resolved view before semantic passes inspect the body.
@@ -166,15 +164,27 @@ impl OwnerBody {
             ancestors.push(id);
             sites.push((span, order, Site { owner, origin: id }));
             order += 1;
-            if let Some(Use { term, at }) = self.use_at(id)
-                && at == id
-                && matches!(self.term(term), Term::Ref(_))
-                // TYPE-18: the qualified path below a comparison
-                // name shares its Ref, but is not its expression site.
+            // TYPE-18: the qualified path below a comparison
+            // name shares its Ref, but is not its expression site.
+            if let Some(used) = self.use_at(id)
+                && used.at == id
                 && self.comparison_origin(id)
                 && self.origin(id).wrapped.is_none()
             {
-                self.term_sites[term.index()] = id;
+                // GEN-14: an application inside the comparison shares its
+                // callee's Ref with the dropped reading. An unqualified
+                // callee is made at the application itself.
+                let name = match self.term(used.term) {
+                    Term::Ref(_) => Some(used),
+                    _ => walk::callee(self, used)
+                        .map(|(_, callee)| callee)
+                        .filter(|callee| {
+                            callee.at == id && matches!(self.term(callee.term), Term::Ref(_))
+                        }),
+                };
+                if let Some(name) = name {
+                    self.term_sites[name.term.index()] = id;
+                }
             }
         }
         for parent in ancestors {

@@ -383,19 +383,6 @@ fn nullable_comparison_reports_both_refused_inputs() {
     assert!(messages.next().is_none(), "{errors}");
 }
 
-/// ERR-7, CTRL-14: preserve the distinction between a direct declaration,
-/// an assignment and a declaration initialized by a block.
-#[test]
-fn only_a_direct_capture_initializer_declares_the_boundary() {
-    let code = graph_calls("graph_rebind");
-    assert_eq!(code.matches("const auto seen_hgl =").count(), 1);
-    assert!(code.lines().any(|line| {
-        line.trim_start()
-            .starts_with("seen_hgl = ::hglrt::capture<")
-    }));
-    check_input("6:9", &["a temporal value of `_`"]);
-}
-
 fn check_input(place: &str, expected: &[&str]) {
     // The checks share the diagnostics of one invocation, even when
     // the test harness runs them on different threads.

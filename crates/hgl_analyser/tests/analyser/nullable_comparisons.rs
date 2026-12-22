@@ -1206,10 +1206,10 @@ fn a_public_reflected_callback_reports_its_pack_before_its_parts() {
 fn a_reflected_sibling_callback_keeps_its_own_verdict() {
     let deferred = |bound: &str| {
         format!(
-            "operator reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n\
-             impl const fn reflect<...Ps, ...Qs, ...As>(f: const fn(...{{Ps}}) -> bool, g: const fn(...{{Qs}}{bound}) -> bool, args: ...{{As for f}}) -> bool\n    \
+            "operator reflect<...Ps, ...Qs, ...As>(g: const fn(...{{Qs}}{bound}) -> bool, f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n\
+             impl const fn reflect<...Ps, ...Qs, ...As>(g: const fn(...{{Qs}}{bound}) -> bool, f: const fn(...{{Ps}}) -> bool, args: ...{{As for f}}) -> bool\n    \
              requires each k in arg_keys(As) {{ As[k] in {{Ps[k]}} }} => true\n\
-             const fn probe() -> bool => reflect(eq_, same<tuple<Grade, i64>>, 1, 2)\n"
+             const fn probe() -> bool => reflect(same<tuple<Grade, i64>>, eq_, 1, 2)\n"
         )
     };
     let immediate = |(first, second): (&str, &str), call: &str| {
@@ -1336,7 +1336,7 @@ fn a_reflected_sibling_callback_keeps_its_own_verdict() {
         ),
         (
             deferred(""),
-            vec!["m.hgl:11:42 operator/operator.no_candidate OPS-2, GEN-5"],
+            vec!["m.hgl:11:37 operator/operator.no_candidate OPS-2, GEN-5"],
         ),
         (
             immediate(("", "{3}"), "same<tuple<Grade, i64>>, scalar"),

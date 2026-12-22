@@ -1085,7 +1085,7 @@ pub(super) fn record_with(
             if composition
                 && declares
                 && let Some(call) = captured_binding(locals[local].kind, value)
-                && let CapturedOutput::Of(ty) = captured_output(program, call)
+                && let CapturedOutput::Of(ty) = captured_output(program, locals, call)
                 && whole(&ty)
                 && capture_types.get(&local) != Some(&ty)
             {
@@ -1524,7 +1524,7 @@ fn settled_type(
             ExprKind::Local(local)
             | ExprKind::Narrowed(local)
             | ExprKind::DeferredPresent(local) => capture_types.get(local)?.clone(),
-            ExprKind::Capture(call) => match captured_output(program, call) {
+            ExprKind::Capture(call) => match captured_output(program, locals, call) {
                 CapturedOutput::Of(ty) => ty,
                 CapturedOutput::None => return None,
             },

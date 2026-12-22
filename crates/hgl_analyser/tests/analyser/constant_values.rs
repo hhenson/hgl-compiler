@@ -949,7 +949,7 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "}\n",
             "fn unused(input: i64) -> i64 {\n",
             "    var held: list<i64, (fn(x: i64) -> i64 {\n",
-            "        fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
+            "        let kept = fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
             "        return x + 3\n",
             "    })(3)>\n",
             "    return input\n",

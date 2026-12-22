@@ -298,14 +298,14 @@ const fn fitted_sibling_head<R, ...Ps, ...As>(
     => f(...args)[0]
 
 const fn fitted_default_head<R, const Permits: bool = associative(other), ...Ps, ...As>(
-    f: const fn(...{Ps}) -> R, other: const fn(R, R) -> R, args: ...{As for f},
+    other: const fn(R, R) -> R, f: const fn(...{Ps}) -> R, args: ...{As for f},
 ) -> i64 requires Permits && each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], 2>} }
     => f(...args)[0]
 
 fn fitted_sibling_meld(a: list<i64, 2>, b: list<i64, 2>) -> i64 =>
     fitted_sibling_head(domain_sibling, meld<4>, a, b)
 fn fitted_default_meld(a: list<i64, 2>, b: list<i64, 2>) -> i64 =>
-    fitted_default_head(meld<4>, domain_sibling, a, b)
+    fitted_default_head(domain_sibling, meld<4>, a, b)
 
 const fn symbolic_sibling<X>(a: X, b: X) -> X => a
 

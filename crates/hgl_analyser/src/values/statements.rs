@@ -12,12 +12,16 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::candidates::Given;
-use super::control::{Outcome, ValueUse};
-use super::fit::open;
+use super::control::{Outcome, ValueUse, widen_tail};
+use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
+use super::modes::CapturePlace;
 use super::places::child_loop_write;
 use super::results::{captured_binding, captured_output};
-use crate::hir::{BinaryOperator, Body, Expr, ExprKind, Hook, Local, Stmt, ValueCategory};
+use crate::hir::{
+    BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut,
+};
 use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::types::Type;
 use crate::{codes, error, local_error};
@@ -31,6 +35,81 @@ pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnos
         format!("{name} declares a result of `{result}`, and can reach its end with no value"),
         "FN-7",
     )
+}
+
+/// FN-7: a `return` with no value where the function has a result.
+fn bare_return(at: Location, result: &Type) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!("this returns no value, and the function's result is `{result}`"),
+        "FN-7",
+    )
+}
+
+/// True for a `null` whose place gives it no type: one written alone, or
+/// where every path of a block or an `if` that gives a value gives one
+/// (CTRL-10).
+fn null_alone(value: &Expr) -> bool {
+    /// Whether a null is given, or `None` where another value is.
+    fn null(value: &Expr) -> Option<bool> {
+        match &value.kind {
+            ExprKind::Literal(Value::Null) => Some(true),
+            ExprKind::Block { value, .. } => value.as_deref().map_or(Some(false), null),
+            ExprKind::If {
+                then, otherwise, ..
+            } => Some(null(then)? | otherwise.as_deref().map_or(Some(false), null)?),
+            _ => None,
+        }
+    }
+    value.ty == Type::Unknown && null(value) == Some(true)
+}
+
+/// The `return` of a null the nullable `ty` gives a type.
+fn null_return(mut value: Expr, ty: &Type) -> Stmt {
+    let at = value.at;
+    value.ty = ty.clone();
+    Stmt::Return {
+        value: Some(value),
+        at,
+    }
+}
+
+/// Gives each `return` of `body` the nullable `ty` they settle on: a null
+/// is of that type, and a value of its payload is widened to it (EXPR-5).
+fn widen_returns(body: &mut [Stmt], ty: &Type) {
+    fn typed(value: &mut Expr, ty: &Type) {
+        match &mut value.kind {
+            // A branch that returns gives no value.
+            ExprKind::Block { value: None, .. } => return,
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => typed(tail, ty),
+            ExprKind::If {
+                then, otherwise, ..
+            } => {
+                typed(then, ty);
+                if let Some(otherwise) = otherwise {
+                    typed(otherwise, ty);
+                }
+            }
+            _ => {}
+        }
+        value.ty = ty.clone();
+    }
+    walk_statement_nodes_mut(body, &mut |node| {
+        if let NodeMut::Statement(Stmt::Return {
+            value: Some(value), ..
+        }) = node
+        {
+            if null_alone(value) {
+                typed(value, ty);
+            } else {
+                widen_tail(value, ty);
+            }
+        }
+    });
 }
 
 impl<'a> Typer<'a> {
@@ -99,21 +178,22 @@ impl<'a> Typer<'a> {
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
-        let statements = self.check_body(&body, result.as_ref(), at, &name)?;
+        let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: std::mem::take(&mut self.flow.locals),
             statements,
         })
     }
 
-    /// Check a declaration's or an anonymous function's body (FN-7).
+    /// Check a declaration's or an anonymous function's body (FN-7), and
+    /// say the result it gives.
     pub(super) fn check_body(
         &mut self,
         body: &SourceUse,
         result: Option<&Type>,
         at: Location,
         name: &str,
-    ) -> Option<Vec<Stmt>> {
+    ) -> Option<(Vec<Stmt>, Option<Type>)> {
         let Term::Region { steps, tail } = body.term() else {
             return None;
         };
@@ -123,8 +203,11 @@ impl<'a> Typer<'a> {
         } else {
             tail.and_then(|value| body.child(value))
         };
+        let mut null_end = false;
         if let Some(last) = last {
-            statements.push(self.final_expression(&last, result));
+            let (last, null) = self.final_expression(&last, result);
+            statements.push(last);
+            null_end = null;
         }
         // FN-7: "A `const fn` that declares a result ends every path in
         // `return value` or in its body's value". CTRL-14: a graph that
@@ -141,17 +224,110 @@ impl<'a> Typer<'a> {
                 .diagnostics
                 .emit(missing_return(at, name, result));
         }
-        Some(statements)
+        let result = match result {
+            Some(result) if self.env.anonymous.is_some() && !whole(result) => {
+                self.given_result(&mut statements, null_end, result, at, name)
+            }
+            _ => result.cloned(),
+        };
+        Some((statements, result))
+    }
+
+    /// The result an anonymous function gives, where its place leaves
+    /// `result` unknown in whole or in part: "the type of its value ...
+    /// or none where the body gives no value" (FN-17c). The `return`s of
+    /// its `body`, just read, settle on one type.
+    ///
+    /// CTRL-10: a null among them "makes it `T?`", and takes no part in
+    /// what T is; nulls alone have no type (TYPE-14).
+    ///
+    /// FN-7: a body that gives a value on one path gives one on every
+    /// path: a `return` with none and an end it can reach reject. An end
+    /// that is null (`null_end`) is a value where the result is a `T?`, as
+    /// where that is written.
+    fn given_result(
+        &mut self,
+        body: &mut [Stmt],
+        null_end: bool,
+        result: &Type,
+        at: Location,
+        name: &str,
+    ) -> Option<Type> {
+        let mut given: Option<Expr> = None;
+        let mut bare = Vec::new();
+        let mut null = None;
+        walk_statement_nodes(body, &mut |node| {
+            let Node::Statement(Stmt::Return { value, at }) = node else {
+                return;
+            };
+            let Some(value) = value else {
+                bare.push(*at);
+                return;
+            };
+            if null_alone(value) {
+                null.get_or_insert(value.at);
+                return;
+            }
+            let mut value = value.clone();
+            let Some(earlier) = &mut given else {
+                given = Some(value);
+                return;
+            };
+            if is_integer_literal(&value) && accepts_float(&earlier.ty) {
+                value = self.fit(value, &earlier.ty, "the function's result");
+            } else if is_integer_literal(earlier) && accepts_float(&value.ty) {
+                *earlier = self.fit(earlier.clone(), &value.ty, "the function's result");
+            }
+            earlier.ty = self.one_type(earlier, &mut value);
+        });
+        if let Some(null) = null {
+            match &mut given {
+                Some(given) => {
+                    given.ty = nullable(given.ty.clone());
+                    if whole(&given.ty) {
+                        widen_returns(body, &given.ty);
+                    }
+                }
+                None if *result == Type::Unknown => {
+                    self.results.diagnostics.emit(null_context(null));
+                }
+                None => {}
+            }
+        }
+        let Some(given) = given else {
+            let admits_none = (self.env.anonymous.as_ref()).is_some_and(|scope| scope.infer_result);
+            return (!admits_none || null.is_some()).then(|| result.clone());
+        };
+        if null_end
+            && matches!(given.ty, Type::Nullable(_))
+            && let Some(end) = body.last_mut()
+            && let Stmt::Expr(value) = std::mem::replace(end, Stmt::Unread { at })
+        {
+            *end = null_return(value, &given.ty);
+            self.flow.returned = true;
+        }
+        // A result known in part was checked as the body was read.
+        if open(result) && !open(&given.ty) {
+            for at in bare {
+                self.results.diagnostics.emit(bare_return(at, &given.ty));
+            }
+            if !self.flow.returned && !self.flow.unsure {
+                self.results
+                    .diagnostics
+                    .emit(missing_return(at, name, &given.ty));
+            }
+        }
+        Some(given.ty)
     }
 
     /// The expression a body ends in: what the function returns, when
     /// it declares a result, and a statement when it declares none
-    /// (FN-7).
-    fn final_expression(&mut self, node: &SourceUse, result: Option<&Type>) -> Stmt {
+    /// (FN-7). Says too whether that statement is null alone (CTRL-10).
+    fn final_expression(&mut self, node: &SourceUse, result: Option<&Type>) -> (Stmt, bool) {
         let at = node.at();
         let Some(result) = result else {
             let (value, _) = self.flow(node, None, ValueUse::Discarded);
-            return Stmt::Expr(value);
+            return (Stmt::Expr(value), false);
         };
         let value_use = if self
             .env
@@ -164,9 +340,19 @@ impl<'a> Typer<'a> {
             ValueUse::Required
         };
         let (value, outcome) = self.flow(node, Some(result), value_use);
-        match outcome {
+        let null_end = matches!(outcome, Outcome::Null);
+        let last = match outcome {
             Outcome::Value(_) => {
                 let value = self.fit_return(value, result);
+                self.flow.returned = true;
+                Stmt::Return {
+                    value: Some(value),
+                    at,
+                }
+            }
+            // A null written there is one of the `return`s that settle
+            // the result ([`Typer::given_result`]).
+            Outcome::Null if value_use == ValueUse::Inferred && null_alone(&value) => {
                 self.flow.returned = true;
                 Stmt::Return {
                     value: Some(value),
@@ -178,19 +364,16 @@ impl<'a> Typer<'a> {
             // of a result written `T?`, and is what the function then
             // returns.
             Outcome::Null if matches!(result, Type::Nullable(_)) => {
-                let mut value = value;
-                value.ty = result.clone();
                 self.flow.returned = true;
-                Stmt::Return {
-                    value: Some(value),
-                    at,
-                }
+                null_return(value, result)
             }
             // Every path through it has returned, or it has no value
             // and the function ends with none. Null alone is no value
             // of a result that is not nullable.
             Outcome::Returns | Outcome::Nothing | Outcome::Null => Stmt::Expr(value),
-        }
+        };
+        let null_end = null_end && matches!(last, Stmt::Expr(_));
+        (last, null_end)
     }
 
     // ---- Statements ----
@@ -349,13 +532,8 @@ impl<'a> Typer<'a> {
                     && !open(result)
                     && (self.env.anonymous.is_some() || self.modes.hook.is_none())
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!("this returns no value, and the function's result is `{result}`"),
-                        "FN-7",
-                    ));
+                    let report = bare_return(at, result);
+                    self.results.diagnostics.emit(report);
                 }
                 // "`return value` [rejects] in a function that declares
                 // no result."
@@ -492,16 +670,41 @@ impl<'a> Typer<'a> {
             });
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
         let selections_before = self.results.selections().len();
+        // ERR-7: "What it gives is bound with `let`".
+        let binds_capture = annotation.is_none() && kind == LocalKind::Let;
         let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+            let initializer = Some(value.ungrouped().at());
             let binding = if binds_child {
-                Some(value.ungrouped().at())
+                initializer
             } else {
                 self.modes.binding_child
             };
+            // FN-7: a local with no written type still takes an anonymous
+            // function (#2445). One with a type takes a value of it.
+            let holding_function = if annotation.is_none() {
+                Some(value.ungrouped().at())
+            } else {
+                self.modes.holding_function
+            };
+            let holding_capture = initializer
+                .filter(|_| binds_capture)
+                .map(CapturePlace::Call);
             let value = self.with_position(
                 |modes| &mut modes.binding_child,
                 binding,
-                |typer| typer.expression(&value, annotation.as_ref()),
+                |typer| {
+                    typer.with_position(
+                        |modes| &mut modes.holding_function,
+                        holding_function,
+                        |typer| {
+                            typer.with_position(
+                                |modes| &mut modes.holding_capture,
+                                holding_capture,
+                                |typer| typer.expression(&value, annotation.as_ref()),
+                            )
+                        },
+                    )
+                },
             );
             match &annotation {
                 Some(annotation) => self.fit(value, annotation, "the type written for it"),
@@ -560,12 +763,12 @@ impl<'a> Typer<'a> {
         if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
             self.flow.aliases.insert(local, capability);
         }
-        // ERR-7: "What it gives is bound with `let`".
-        if let Some(call) = value
-            .as_ref()
-            .and_then(|value| captured_binding(kind, value))
+        if binds_capture
+            && let Some(call) = value
+                .as_ref()
+                .and_then(|value| captured_binding(kind, value))
         {
-            let output = captured_output(self.env.program, call);
+            let output = captured_output(self.env.program, &self.flow.locals, call);
             self.flow.captures.insert(local, output);
         }
         // EXPR-3: "Initialization fixes a binding's value/connection

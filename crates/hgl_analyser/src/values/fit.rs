@@ -7,21 +7,19 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use crate::declared::{agree, agree_with_input_pattern, names_one_of};
+use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
-};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// FN-17a: true for the operand that stands for an input a function type
@@ -445,6 +443,34 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
+    /// `expected` and `ty` with each generic value parameter the
+    /// declaration's `requires` equates put in place as what it is equal
+    /// to. `None` where neither names one. GEN-7, D1: the body is judged
+    /// with "each generic parameter standing for what the `requires` says
+    /// of it": under `requires n == 3` a `list<i64, n>` and a `list<i64, 3>`
+    /// are one type there, and under `requires n == m` so are a
+    /// `list<i64, n>` and a `list<i64, m>`.
+    fn as_required(&self, expected: &Type, ty: &Type) -> Option<(Type, Type)> {
+        let equated = &self.flow.equated;
+        if equated.is_empty() {
+            return None;
+        }
+        let own: Vec<Location> = equated.iter().map(|(at, _)| *at).collect();
+        let names =
+            |ty: &Type| ty.any_part(&|_| false, &|constant| constant.value.names_one_of(&own));
+        if !names(expected) && !names(ty) {
+            return None;
+        }
+        let map: Vec<(Location, &Argument)> = equated
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        Some((
+            substitute_within(expected, &map),
+            substitute_within(ty, &map),
+        ))
+    }
+
     /// True when a value of type `ty` is a value of `expected`: the same
     /// type as far as each is known; a `T` where a `T?` is expected
     /// (TYPE-14: "either a T or null"); or a struct where an abstract
@@ -474,6 +500,12 @@ impl<'a> Typer<'a> {
         {
             self.results.defer_type_fit();
             return true;
+        }
+        // GEN-7: a constant the `requires` equates with another is that
+        // one. A type so rewritten names none of them, or one further
+        // along, so the second reading ends.
+        if let Some((expected, ty)) = self.as_required(expected, ty) {
+            return self.admits(&expected, &ty);
         }
         match expected {
             // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
@@ -539,15 +571,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             applications.push(arguments.clone());
-            // Each generic parameter before a type pack, with the
-            // argument it is given.
-            let map: Vec<(Location, &Argument)> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
+            // Each generic parameter that is no pack, with the argument
+            // it is given.
+            let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
@@ -653,6 +679,18 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         }
+    )
+}
+
+/// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
+pub(super) fn null_context(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::NULL_CONTEXT,
+        at,
+        "`null` has the type its place expects, and nothing here gives one: write the type"
+            .to_string(),
+        "TYPE-14",
     )
 }
 

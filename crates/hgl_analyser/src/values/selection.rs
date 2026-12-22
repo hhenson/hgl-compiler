@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 
 use crate::declared::{names_parameter, substitute_with_packs};
 use crate::hir::{TypePackArgument, ValueCategory};
-use crate::program::{DeclarationKind, OperatorRef, Program, Role};
+use crate::program::{Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Signature, Type,
 };
@@ -154,10 +154,12 @@ impl<'a, P> Selector<'a, P> {
         *found
     }
 
-    /// Collect the operator's candidates visible at this call (GEN-5, TST-1).
+    /// Collect the operator's candidates visible at this call (GEN-5, TST-1),
+    /// which `caller` makes.
     pub(super) fn candidates(
         &mut self,
         program: &'a Program,
+        caller: &Declaration,
         operator: OperatorRef,
         all: bool,
         test_candidates: Option<crate::TestCandidateScope>,
@@ -169,13 +171,6 @@ impl<'a, P> Selector<'a, P> {
         let mut candidates = Vec::new();
         for (module, declared) in program.modules.iter().enumerate() {
             for (declaration, candidate) in declared.declarations.iter().enumerate() {
-                // TST-1: a test-declared candidate is visible to every test
-                // of its module and to the bodies those tests call.
-                if candidate.test_owner.is_some()
-                    && test_candidates.map(crate::TestCandidateScope::module) != Some(module)
-                {
-                    continue;
-                }
                 // GEN-5: "A call in a value function or a runtime body
                 // selects among the value candidates. A call in a test's
                 // or an application's value code (TST-3, UNIT-14)
@@ -186,7 +181,15 @@ impl<'a, P> Selector<'a, P> {
                     Some((Role::Temporal, Some(of))) => all && of == operator,
                     _ => false,
                 };
-                if !admitted {
+                // TST-1: a test-declared candidate is visible to every test
+                // of its module and to the bodies those tests call.
+                // UNIT-14: an application's is visible to it alone.
+                if admitted && (declared.application || candidate.test_owner.is_some()) {
+                    program.record_private_operator_use(caller);
+                }
+                if !admitted
+                    || !crate::TestCandidateScope::sees(program, test_candidates, module, candidate)
+                {
                     continue;
                 }
                 if let Some(Detail::Callable(signature)) = declared.details.get(declaration) {

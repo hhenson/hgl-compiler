@@ -65,6 +65,8 @@ inline constexpr std::string_view key_unstable = "key.unstable";
 inline constexpr std::string_view store_key_type = "store.key_type";
 /// A program tries to use the run's own recording key (CAP-6, CRUN-8).
 inline constexpr std::string_view store_reserved_key = "store.reserved_key";
+/// Graph calls wired one inside another past the bound (FN-3, `composing.h`).
+inline constexpr std::string_view graph_depth_limit = "graph.depth_limit";
 /// A result outside its type's range (NUM-2, OPS-10), and text repeated a
 /// count below zero (OPS-1).
 inline constexpr std::string_view out_of_range = "numeric.out_of_range";

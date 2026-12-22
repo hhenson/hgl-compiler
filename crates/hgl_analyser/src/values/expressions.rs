@@ -122,7 +122,14 @@ impl<'a> Typer<'a> {
         let expected = shape.as_ref().or(expected);
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
+        // ERR-7: the position is this node's alone. What is read inside it
+        // is the same reading wherever the node stands.
+        let holding = self.modes.holding_capture;
+        let (mut value, source) = self.with_position(
+            |modes| &mut modes.holding_capture,
+            holding.filter(|place| place.at() != node.at()),
+            |typer| typer.expression_read(node, expected, value_use, fit),
+        );
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -143,6 +150,9 @@ impl<'a> Typer<'a> {
                 "this call gives no result and cannot be used as a value".to_string(),
                 rule,
             ));
+        }
+        if self.results.diagnostics.len() == reported {
+            self.check_whole_capture(&value, holding);
         }
         self.expressing -= 1;
         let read = node.view().to(source);
@@ -328,11 +338,25 @@ impl<'a> Typer<'a> {
                 ..
             } => self.member(node.view()),
             // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
+            // The function itself "is no value" (FN-17): what accepts one,
+            // a parameter that takes a function or a direct call, reads it
+            // before this.
             Term::Lambda { .. } => {
                 let parameters = self.anonymous_parameters(node);
                 let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
                 self.anonymous_body(node, parameters, &result);
+                // FN-10: the parser has reported a bare operand.
+                if self.modes.holding_function != Some(at) && !node.bare_operand() {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::FUNCTION_VALUE,
+                        at,
+                        "an anonymous function cannot be read as a value: call it, or give it \
+                         to a parameter that takes a function"
+                            .to_string(),
+                        "FN-17",
+                    ));
+                }
                 (ExprKind::Unread, Type::Unknown)
             }
             Term::Apply {
@@ -581,15 +605,9 @@ impl<'a> Typer<'a> {
                     // "`null` has the nullable type its place expects,
                     // and rejects where nothing gives it one."
                     None => {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::NULL_CONTEXT,
-                            node.at(),
-                            "`null` has the type its place expects, and nothing here gives \
-                             one: write the type"
-                                .to_string(),
-                            "TYPE-14",
-                        ));
+                        self.results
+                            .diagnostics
+                            .emit(super::fit::null_context(node.at()));
                         (ExprKind::Literal(Value::Null), Type::Unknown)
                     }
                 };
@@ -846,7 +864,8 @@ impl<'a> Typer<'a> {
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
     /// unread rather than reported as a value. A function reference is
-    /// left so too.
+    /// left so too, and an anonymous function reports only what its body
+    /// does.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
         if self.deferred_function(node) {
             return Expr {
@@ -857,7 +876,11 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         }
-        self.expression(node, Some(&Type::Unknown))
+        self.with_position(
+            |modes| &mut modes.holding_function,
+            Some(node.ungrouped().at()),
+            |typer| typer.expression(node, Some(&Type::Unknown)),
+        )
     }
 
     /// The module and first declaration of a name that names only

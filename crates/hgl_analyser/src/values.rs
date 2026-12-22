@@ -64,6 +64,8 @@ pub(crate) use requirements::{
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
 pub(crate) use anonymous::remap_locals;
+// The modules' declarations as each application sees them (UNIT-14).
+mod application_views;
 // Arguments given to parameters or fields, and a struct's construction (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -317,7 +319,7 @@ pub(crate) fn check(
                     found,
                     diagnostics,
                 );
-                header.bind_generics(header.bindings());
+                header.bind_required();
                 header.check_declaration_size_expressions();
                 header.check_configured_law_defaults();
             }
@@ -682,6 +684,7 @@ pub(crate) fn check(
         read,
         diagnostics,
     );
+    application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
@@ -1147,7 +1150,7 @@ impl<'a> Typer<'a> {
             };
             self.declare(&parameter.name, parameter.at, kind, ty, true);
         }
-        self.bind_generics(self.bindings());
+        self.bind_required();
         self.applications();
     }
 

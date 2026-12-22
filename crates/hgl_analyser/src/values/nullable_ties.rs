@@ -1340,7 +1340,7 @@ impl<'t> Proof<'t> {
                     &self.taken_with(arguments),
                     (self.trial.type_packs, self.trial.bound),
                 ),
-                self.trial.place,
+                (self.trial.place, None),
                 self.trial.given,
             ),
         }
@@ -1863,7 +1863,13 @@ impl Typer<'_> {
             .collect();
         let public = |taken: &Signature, packs, place: Option<&Type>| {
             let taken = (taken, (packs, trial.bound));
-            self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
+            self.public_bindings(
+                trial.operator,
+                trial.public,
+                taken,
+                (place, None),
+                trial.given,
+            )
         };
         // GEN-10: the operator's packs, as its own condition is judged
         // with them. The arrow the reads change binds them as read,
@@ -2092,6 +2098,7 @@ impl Typer<'_> {
             })
             .collect();
         let wanted = Wanted {
+            said: None,
             place: place.as_ref(),
             among: among.clone(),
             explicit_result: false,

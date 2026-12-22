@@ -112,7 +112,7 @@ impl Typer<'_> {
                 self.flow.locals[local].category = ValueCategory::Connection;
             }
         }
-        self.flow.bound = self.bindings();
+        self.bind_required();
         self.modes.graph = graph;
     }
 

@@ -309,6 +309,18 @@ pub(crate) fn written_path(body: &OwnerBody, used: Use) -> Option<&[TokenSite]> 
 /// name. Of an undecided `<…>` run, its constructor reading's. `None`
 /// for an ordinary call, whose callee is an expression of its own.
 pub(crate) fn written_callee(body: &OwnerBody, used: Use) -> Option<Use> {
+    let (application, callee) = callee(body, used)?;
+    let site = body.term_site(callee.term);
+    let named_here = site == application.at
+        || site == body.term_site(application.term)
+        || body.origin(site).form == WrittenForm::QualifiedName;
+    (named_here && matches!(body.term(callee.term), Term::Ref(_))).then_some(callee)
+}
+
+/// The callee of the application `used`, wherever its term was made,
+/// and that application: of an undecided `<…>` run, its constructor
+/// reading's.
+pub(super) fn callee(body: &OwnerBody, used: Use) -> Option<(Use, Use)> {
     match body.term(used.term) {
         Term::Apply { head, inputs } => {
             let callee = match head {
@@ -322,16 +334,9 @@ pub(crate) fn written_callee(body: &OwnerBody, used: Use) -> Option<Use> {
                         .value
                 }
             };
-            let site = body.term_site(callee.term);
-            let named_here = site == used.at
-                || site == body.term_site(used.term)
-                || body.origin(site).form == WrittenForm::QualifiedName;
-            (named_here && matches!(body.term(callee.term), Term::Ref(_))).then_some(callee)
+            Some((used, callee))
         }
-        Term::Select { arms, .. } => {
-            let arm = arms.first()?;
-            written_callee(body, own(body, arm.body))
-        }
+        Term::Select { arms, .. } => callee(body, own(body, arms.first()?.body)),
         _ => None,
     }
 }

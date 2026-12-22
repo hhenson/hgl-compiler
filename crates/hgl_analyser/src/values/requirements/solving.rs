@@ -1493,6 +1493,7 @@ impl<'a> Typer<'a> {
             .collect::<Option<_>>()?;
         // A requirement writes no generic argument (GEN-16).
         let wanted = Wanted {
+            said: None,
             place: asked.as_ref(),
             among,
             explicit_result: false,
