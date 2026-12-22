@@ -1602,6 +1602,14 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
         let built = constructed(&format!("left: {entries}"));
         assert_eq!(late_codes(declaration, "1", &built), codes, "{built}");
     }
+    // EXPR-8: a constructor written for its position is read in its place.
+    let boxed = "struct Box<V> { val: V }\nconst fn f<...Ps>(a: list<tuple<Box<f64>, ...Ps>>) -> bool => true";
+    let call = "f([(Box(val: 1.5), chosen), (Box(val: 1), chosen)])";
+    assert_eq!(
+        late_codes(boxed, "1.5", call),
+        Vec::<String>::new(),
+        "{call}"
+    );
     // EXPR-9: entries of two types between the spreads still reject.
     for (other, codes) in [("\"x\"", &[MISMATCH][..]), ("chosen", &[])] {
         let built = constructed(&format!(

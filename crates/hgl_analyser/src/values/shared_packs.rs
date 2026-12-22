@@ -2783,15 +2783,17 @@ impl Typer<'_> {
     }
 
     /// EXPR-9, EXPR-5: whether two entries of a tuple differ at one position.
-    /// A position whose type is written or bound holds each to it, a literal
-    /// integer fitting an `f64` (EXPR-8).
+    /// A scalar position whose type is written or bound holds each to it, an
+    /// integer fitting an `f64` (EXPR-8); one of another type is left to the
+    /// reading in its place.
     fn differs_at(
         &self,
         place: &Type,
         (first, later): (&Type, &Type),
         given: (&[GenericParameter], &[Location]),
     ) -> bool {
-        if mentions(place, given.1) || !whole(place) {
+        let scalar = matches!(not_null(Some(place)), Some(Type::Scalar(_)));
+        if mentions(place, given.1) || !whole(place) || !scalar {
             return self.two_types(place, (first, later), given);
         }
         let fits = |ty: &Type| {
