@@ -13,8 +13,9 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
-use super::fit::{open, ordinary_place};
+use super::fit::open;
 use super::graph_instance::GraphReturnCheck;
+use super::held::ordinary_place;
 use super::modes::CapturePlace;
 use super::places::child_loop_write;
 use super::results::{captured_binding, captured_output};
@@ -471,7 +472,7 @@ impl<'a> Typer<'a> {
         Some(if self.modes.graph {
             ty
         } else {
-            ordinary_place(&ty).into_owned()
+            ordinary_place(self.env.program, &ty).into_owned()
         })
     }
 

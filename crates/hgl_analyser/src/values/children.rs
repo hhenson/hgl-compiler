@@ -28,9 +28,8 @@ use crate::body::{
 use hgl_diagnostics::{Category, Location};
 
 use super::anonymous::LiftedChild;
-use super::fit::{
-    field_value_type, held_type, is_atomic_field, not_null, nullable, ordinary_place,
-};
+use super::fit::{field_value_type, is_atomic_field, not_null, nullable};
+use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
 use super::{BOOL, Fact, Read, Typer};
 use crate::declared::agree;
@@ -405,7 +404,9 @@ impl Typer<'_> {
             }
             _ => self.child_type(endpoint),
         };
-        if !declared.is_some_and(|declared| agree(expected, &ordinary_place(&declared))) {
+        if !declared
+            .is_some_and(|declared| agree(expected, &ordinary_place(self.env.program, &declared)))
+        {
             return value;
         }
         Expr {
@@ -586,7 +587,7 @@ impl Typer<'_> {
         let read = self.modes.naming != Some(value.at);
         if (read || is_atomic_field(&value.ty)) && self.rooted_at_out(&value) {
             let ty = if read {
-                held_type(&value.ty)
+                held_type(self.env.program, &value.ty)
             } else {
                 field_value_type(&value.ty)
             };
@@ -595,7 +596,7 @@ impl Typer<'_> {
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let (ty, at) = (held_type(&value.ty), value.at);
+                let (ty, at) = (held_type(self.env.program, &value.ty), value.at);
                 Expr {
                     kind: ExprKind::CheckedChild {
                         read: Box::new(value),
@@ -610,7 +611,7 @@ impl Typer<'_> {
             Some(Child::Named(path)) => {
                 let whole = read_whole_all_valid(&value.ty);
                 let read = Expr {
-                    ty: held_type(&value.ty),
+                    ty: held_type(self.env.program, &value.ty),
                     ..value
                 };
                 if let Some(input) = self.lift_child(&path, whole, &read) {

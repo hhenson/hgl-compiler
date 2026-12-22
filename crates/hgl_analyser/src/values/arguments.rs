@@ -13,6 +13,7 @@ use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
+use super::held::ordinary_place;
 use super::inference::{
     Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
     revisit_tuple_inputs,
@@ -391,6 +392,13 @@ impl<'a> Typer<'a> {
             arguments,
             infer_types: inferring,
             pending,
+        };
+        // TYPE-9: outside a graph what is made is an ordinary value, so a
+        // `Box<atomic<Order>>(...)` is a `Box<Order>`.
+        let ty = if self.modes.graph {
+            ty
+        } else {
+            ordinary_place(self.env.program, &ty).into_owned()
         };
         (kind, ty)
     }

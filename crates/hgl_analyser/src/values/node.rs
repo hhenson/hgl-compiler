@@ -12,7 +12,8 @@ use hgl_diagnostics::{Category, Location};
 
 use super::control::ValueUse;
 use super::endpoints::endpoint_argument;
-use super::fit::{accepts_float, is_integer_literal, open, ordinary_place, whole};
+use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::held::ordinary_place;
 use super::modes::Initializer;
 use super::operands::ungrouped;
 use super::symbols::symbol_span;
@@ -22,7 +23,7 @@ use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
     ValueCategory,
 };
-use crate::program::{Injectable, LocalKind};
+use crate::program::{Injectable, LocalKind, Program};
 use crate::types::{Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
@@ -1048,7 +1049,7 @@ impl<'a> Typer<'a> {
             let value = self.fit(value, arriving, &format!("what arrives at {what}"));
             return (value, Publication::Whole);
         }
-        let whole = ordinary_place(result).into_owned();
+        let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
         let value = self.expression(node, Some(&whole));
@@ -1420,7 +1421,7 @@ impl SourceUse {
 /// said while their types came from `T` (GEN-5, TIME-7, TYPE-16). A
 /// `delta<T>` the generic body wrote is the whole of `T` at an instance
 /// where the two are one type, as `delta<atomic<Quote>>` is a `Quote`.
-pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
+pub(crate) fn republished(program: &Program, result: &Type, value: &Type) -> Publication {
     let delta = Type::delta(result.clone());
     if let Type::RollingWindow {
         value: arriving, ..
@@ -1432,7 +1433,7 @@ pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
             Publication::Whole
         };
     }
-    let whole = ordinary_place(result).into_owned();
+    let whole = ordinary_place(program, result).into_owned();
     if delta != whole && !fits(&whole, value) && fits(&delta, value) {
         change(result, value)
     } else {

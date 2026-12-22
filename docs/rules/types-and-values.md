@@ -208,10 +208,10 @@ analyser: partial
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
-- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
 - Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field, atomic tuple position or `Box<atomic<S>>`
-- Left: the value of a generic struct with a temporal argument, `Box<atomic<Order>>`, is not a `Box<Order>`; its fields are read as values
+- A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.

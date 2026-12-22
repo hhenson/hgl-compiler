@@ -206,3 +206,65 @@ fn a_place_that_holds_an_atomic_takes_its_value() {
         ]
     );
 }
+
+/// TYPE-9, TYPE-12, TYPE-3: a generic struct read or written whole in a
+/// hook has each of its type arguments as the value held, so a
+/// `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the
+/// argument of a `delta`, and connections stay distinct (#2402).
+#[test]
+fn a_generic_struct_read_or_written_whole_holds_ordinary_arguments() {
+    let declared = concat!(
+        "struct Order { q: i64 }\nstruct Box<T> { value: T }\nstruct Outer<T> { inner: Box<T>? }\n",
+        "struct Tree<A, B> { a: A\n    next: Tree<B, A>? }\nstruct Two<A, B> { a: A\n    b: delta<B> }\n",
+        "struct Packed<...Ts, U> { xs: tuple<...Ts>\n    u: U }\nstruct Both<T> { value: T\n    change: delta<T> }\n",
+        "struct Wrap<T> { both: Both<T> }\nstruct Swap<A, B> { a: delta<A>\n    b: B\n    next: Swap<B, A>? }\n",
+        "const fn boxed(b: Box<Order>) -> i64 => b.value.q\nconst fn recent(b: Box<list<i64>>) -> i64 => b.value[0]\n",
+        "const fn outer(b: Outer<Order>) -> i64 => 1\nconst fn tree(b: Tree<Order, i64>) -> i64 => b.a.q\n",
+        "const fn two<B>(b: Two<Order, B>) -> i64 => b.a.q\nconst fn packed(b: Packed<i64, Order, Order>) -> i64 => b.u.q\n",
+        "const fn both(b: Both<Order>) -> i64 => b.value.q\nconst fn wrap(b: Wrap<Order>) -> i64 => 1\n",
+        "const fn swap(b: Swap<i64, Order>) -> i64 => b.b.q\n",
+    );
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(b: Box<atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return boxed(v) + boxed(b) + v.value.q } }\n",
+            "fn c(b: Box<rolling_window<i64, 3>>) -> i64 { when all_valid(b) { var v = b\n    return recent(v) } }\n",
+            "fn d(b: Outer<atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return outer(v) } }\n",
+            "fn e(b: Tree<atomic<Order>, i64>) -> i64 { when all_valid(b) { var v = b\n    return tree(v) } }\n",
+            "fn f(b: Two<atomic<Order>, atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return two(v) } }\n",
+            "fn g(b: Packed<i64, atomic<Order>, atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return packed(v) } }\n",
+            "fn h(b: Box<atomic<Order>>) -> Box<atomic<Order>> { when all_valid(b) { var v: Box<Order> = b\n    return v } }\n",
+            "fn i(x: i64) -> Box<atomic<Order>> { when { return Box(value: Order(q: x)) } }\n",
+            "fn j(x: i64) -> Box<atomic<Order>> { inject out\n    when { out = Box<atomic<Order>>(value: Order(q: x)) } }\n",
+            "fn k(x: i64) -> i64 { when { var v: Box<atomic<Order>> = Box<atomic<Order>>(value: Order(q: x))\n    return boxed(v) } }\n",
+            "fn l(b: dict<str, Box<atomic<Order>>>) -> i64 { when { for k, v in b { return boxed(v) } } }\n",
+            "fn m(b: Both<atomic<Order>>) -> Both<atomic<Order>> { when all_valid(b) { var v = b\n    return v } }\n",
+            "fn n(b: Both<atomic<Order>>) -> Order { when all_valid(b) { var v = b\n    return v.value } }\n",
+            "fn o(b: Box<rolling_window<i64, 3>>) -> Box<rolling_window<i64, 3>> { when all_valid(b) { return b } }\n",
+            "test t { assert eval i(x: [1]) == [Box<atomic<Order>>(value: Order(q: 1))] }\n",
+        )
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(b: Both<atomic<Order>>) -> i64 { when all_valid(b) { return both(b) } }\n",
+            "fn c(b: Wrap<atomic<Order>>) -> i64 { when all_valid(b) { return wrap(b) } }\n",
+            "fn d(b: Swap<i64, atomic<Order>>) -> i64 { when all_valid(b) { return swap(b) } }\n",
+            "fn e(b: Box<rolling_window<i64, 3>>) -> Box<rolling_window<i64, 3>> { when all_valid(b) { var v = b\n    return v } }\n",
+            "fn f(b: Box<atomic<Order>>) -> ref Box<Order> { when all_valid(b) { return b } }\n",
+            "fn g(b: Box<atomic<Order>>) -> Box<Order> => b\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:26:71 type/type.mismatch EXPR-5",
+            "m.hgl:27:71 type/type.mismatch EXPR-5",
+            "m.hgl:28:76 type/type.mismatch EXPR-5",
+            "m.hgl:30:12 type/type.mismatch EXPR-5",
+            "m.hgl:31:76 type/type.mismatch EXPR-5",
+            "m.hgl:32:46 type/type.mismatch EXPR-5",
+        ]
+    );
+}

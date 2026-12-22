@@ -491,7 +491,7 @@ impl Program {
                     value, publication, ..
                 }) = node
                 {
-                    *publication = crate::values::republished(result, &value.ty);
+                    *publication = crate::values::republished(self, result, &value.ty);
                 }
             });
         }

@@ -13,6 +13,7 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
+use super::held::{ordinary_place, window_value};
 use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
@@ -210,7 +211,7 @@ impl<'a> Typer<'a> {
         // place. A graph's connection is held to the atomic itself, and so
         // is a value whose own type is not yet settled past it.
         let ordinary = (!self.modes.graph && !self.admits(expected, &value.ty))
-            .then(|| ordinary_place(expected));
+            .then(|| ordinary_place(self.env.program, expected));
         let expected = ordinary.as_deref().unwrap_or(expected);
         let value = self.relayed(value, expected);
         let bound = (!self.admits(expected, &value.ty))
@@ -625,55 +626,6 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
     }
 }
 
-/// The type of the value a connection of type `ty` holds, read whole.
-/// TYPE-9, TYPE-11: an `atomic<V>` inside it at any depth is its V, and
-/// a window the `list<V>` it holds, so a `dict<str, atomic<Order>>`
-/// holds a `dict<str, Order>`. TYPE-12: "An ordinary value type is
-/// written with no `rolling_window`, `atomic`, or `signal` at any depth".
-///
-/// A struct stays the struct it is, and a read of its field gives the
-/// field's value. That is so of a generic one's arguments too: a
-/// `delta<T>` field makes the value of an `S<atomic<V>>` no `S<V>`.
-pub(super) fn held_type(ty: &Type) -> Type {
-    match ty {
-        Type::RollingWindow { .. } => window_value(ty),
-        _ => with_parts(ty, held_type),
-    }
-}
-
-/// The type a place of type `ty` holds an ordinary value to: `ty` with
-/// each `atomic<V>` inside it its V (TYPE-9). A window stays one, as it
-/// takes an arrival and not the list it holds (TIME-7, TYPE-11).
-pub(super) fn ordinary_place(ty: &Type) -> Cow<'_, Type> {
-    fn placed(ty: &Type) -> Type {
-        with_parts(ty, placed)
-    }
-    if ty.any_part(&|part| matches!(part, Type::Atomic(_)), &|_| false) {
-        Cow::Owned(placed(ty))
-    } else {
-        Cow::Borrowed(ty)
-    }
-}
-
-/// `ty` as the payload of an atomic, or with `part` of each type it holds
-/// values of. A key and a set's member are ordinary already (TYPE-12).
-fn with_parts(ty: &Type, part: fn(&Type) -> Type) -> Type {
-    match ty {
-        Type::Atomic(payload) => payload.as_ref().clone(),
-        Type::Nullable(inner) => nullable(part(inner)),
-        Type::Tuple(elements) => Type::Tuple(elements.iter().map(part).collect()),
-        Type::List { element, size } => Type::List {
-            element: Box::new(part(element)),
-            size: size.clone(),
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key: key.clone(),
-            value: Box::new(part(value)),
-        },
-        other => other.clone(),
-    }
-}
-
 /// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to a
 /// struct field of type `ty` is held to. An `atomic<V>` field holds an
 /// ordinary value of `V` (so `atomic<W?>` holds `W?`, including `null`),
@@ -693,20 +645,6 @@ pub(super) fn field_value_type(ty: &Type) -> Type {
 pub(super) fn is_atomic_field(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(_))
         || matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Atomic(_)))
-}
-
-/// The type of a window's value, `window` being a `rolling_window<V, ...>`;
-/// any other type as it is. TYPE-11: "That value, read in a hook or given
-/// to a lifted helper (FN-12), is a `list<V>` of the values held, oldest
-/// first".
-pub(super) fn window_value(window: &Type) -> Type {
-    match window {
-        Type::RollingWindow { value, .. } => Type::List {
-            element: value.clone(),
-            size: None,
-        },
-        other => other.clone(),
-    }
 }
 
 /// True where `value` reads what an endpoint published in the cycle,
@@ -750,10 +688,7 @@ fn reads_delta(value: &Expr) -> bool {
 /// is. `any` holds no null of its own, so its nullable is `any?` (TYPE-8,
 /// TYPE-14).
 pub(super) fn nullable(ty: Type) -> Type {
-    match ty {
-        Type::Unknown | Type::Nullable(_) => ty,
-        other => Type::Nullable(Box::new(other)),
-    }
+    Type::nullable(ty)
 }
 
 /// TYPE-16: a contextual literal in a nullable delta is read as the

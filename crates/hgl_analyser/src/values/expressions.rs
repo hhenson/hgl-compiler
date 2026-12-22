@@ -17,9 +17,10 @@ use hgl_diagnostics::{Category, Location};
 
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
-    accepts_float, fitted_input_pattern, held_type, hook_payload_type, is_integer_literal,
-    not_null, nullable, open, ordinary_place, whole,
+    accepts_float, fitted_input_pattern, hook_payload_type, is_integer_literal, not_null, nullable,
+    open, whole,
 };
+use super::held::{held_type, ordinary_place};
 use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
 use super::results::proof_binding;
@@ -93,7 +94,7 @@ impl<'a> Typer<'a> {
             if self.modes.graph {
                 Cow::Borrowed(expected)
             } else {
-                ordinary_place(expected)
+                ordinary_place(self.env.program, expected)
             }
         });
         let expected = ordinary.as_deref();
@@ -1188,7 +1189,7 @@ impl<'a> Typer<'a> {
             if self.modes.naming == Some(at) || self.continues_chain(node.view(), &ty) {
                 hook_payload_type(&ty)
             } else {
-                held_type(ty.omission_removed())
+                held_type(self.env.program, ty.omission_removed())
             }
         } else {
             ty
