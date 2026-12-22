@@ -424,6 +424,7 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
+- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - A conditional combines a null branch with an ordinary result to give `T?`,
