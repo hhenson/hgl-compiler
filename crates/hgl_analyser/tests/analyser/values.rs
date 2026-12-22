@@ -392,6 +392,117 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
     );
 }
 
+/// FN-7, FN-17c: a direct call whose function writes no result, where its
+/// place expects none, gives what the body gives: every later check has
+/// the type of its value.
+#[test]
+fn a_direct_anonymous_call_gives_what_its_body_gives() {
+    let checked = module(concat!(
+        "const fn compared(t: i64) -> bool => (fn(x) => x + 1)(t) == \"a\"\n",
+        "const fn reassigned(t: i64) -> i64 {\n",
+        "    var z = (fn(x) => { x + 1 })(t)\n",
+        "    z = \"a\"\n",
+        "    return z\n",
+        "}\n",
+        "const fn returned(t: i64) -> str {\n",
+        "    let r = (fn(a: i64) => a * 2)(t)\n",
+        "    return r\n",
+        "}\n",
+        "fn composed(t: i64) -> str {\n",
+        "    let r = (fn(a: i64) => a * 2)(t)\n",
+        "    return r\n",
+        "}\n",
+        "fn handled(t: i64) -> str {\n",
+        "    when {\n",
+        "        let r = (fn(a: i64) => a * 2)(t)\n",
+        "        return r\n",
+        "    }\n",
+        "}\n",
+        "const fn resultless(t: i64) -> i64 {\n",
+        "    let r = (fn(a: i64) { let b = a })(t)\n",
+        "    return t\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:58 operator/operator.no_candidate OPS-2",
+            "m.hgl:5:9 type/type.mismatch EXPR-5",
+            "m.hgl:10:12 type/type.mismatch EXPR-5",
+            "m.hgl:14:12 type/type.mismatch EXPR-5",
+            "m.hgl:19:16 type/type.mismatch EXPR-5",
+            "m.hgl:23:13 type/type.mismatch FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+    let checked = module(concat!(
+        "const fn two(t: i64) -> i64 {\n",
+        "    let r = (fn(a: i64) {\n",
+        "        if a > 0 { return 1 }\n",
+        "        return a\n",
+        "    })(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn nested(t: i64) -> i64 {\n",
+        "    let r = (fn(a) => (fn(b) => b + 1)(a))(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn generic<T>(t: T) -> T {\n",
+        "    let r = (fn(a) => a)(t)\n",
+        "    return r\n",
+        "}\n",
+        "const fn dropped(t: i64) -> i64 {\n",
+        "    (fn(a: i64) { let b = a })(t)\n",
+        "    return t\n",
+        "}\n",
+        "test direct { assert (fn(x) => x + 1)(7) == 8\n assert generic(3) == 3 }\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-7, FN-17c: a body that gives a value on one path gives one on every
+/// path, also where only the body says what its result is. One that gives
+/// none on any path has no result.
+#[test]
+fn an_inferred_anonymous_result_ends_every_path_in_a_value() {
+    let source = concat!(
+        "const fn visited<R>(f: const fn(i64) -> R, x: i64) -> i64 {\n",
+        "    f(x)\n",
+        "    return x\n",
+        "}\n",
+    );
+    for (body, expected) in [
+        ("if v > 0 { return 1 }", Some("return.missing FN-7")),
+        ("for i in 0..<v { return i }", Some("return.missing FN-7")),
+        ("if v > 0 { return }\nreturn 1", Some("type.mismatch FN-7")),
+        ("if v > 0 { return }", None),
+        ("if v > 0 { return 1 } else { return 2 }", None),
+        ("if v > 0 { return 1 }\nv", None),
+    ] {
+        for call in ["visited(fn(v) { BODY }, x)", "(fn(v) { BODY })(x)"] {
+            let call = call.replace("BODY", body);
+            for holder in [
+                format!("const fn c(x: i64) -> i64 {{\n{call}\nreturn x }}\n"),
+                format!("fn c(x: i64) -> i64 {{\nwhen {{\n{call}\nreturn x }} }}\n"),
+            ] {
+                let checked = module(&format!("{source}{holder}"));
+                let found: Vec<_> = checked
+                    .summary()
+                    .iter()
+                    .map(|line| line.split_once('/').expect("a code").1.to_string())
+                    .collect();
+                assert_eq!(
+                    found,
+                    Vec::from_iter(expected),
+                    "{call}: {}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
 /// FN-14 permits a `let` capture in the anonymous body's checked scope
 /// and rejects a `var` capture.
 #[test]

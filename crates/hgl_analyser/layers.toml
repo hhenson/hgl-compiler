@@ -308,7 +308,6 @@ results_writers = 13
 
 [exceptions."values/function_arguments"]
 "values/anonymous" = 4
-"values/control" = 1
 "values/readings" = 1
 
 [exceptions."values/inference"]

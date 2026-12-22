@@ -87,6 +87,18 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
                 .to_string(),
             None,
         ),
+        // FN-17c: with no result written or expected, the body gives it,
+        // or none (#1587, #2206).
+        (
+            "inferred",
+            "export const fn probe(x: i64) -> bool {\n\
+             (fn(b: i64) { let c = b })(x)\n\
+             let r = (fn(b) { if b > 0 { return 1 }\nb })(x)\n\
+             return (fn(b) => b + 1)(r) == 2\n\
+             }\n"
+            .to_string(),
+            None,
+        ),
         (
             "graph",
             "export fn probe(x: i64) -> i64 => (fn(b) => b + 1)(x)\n".to_string(),

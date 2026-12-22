@@ -13,12 +13,13 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
-use super::fit::open;
+use super::fit::{accepts_float, is_integer_literal, open, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::modes::CapturePlace;
 use super::results::{captured_binding, captured_output};
 use crate::hir::{
-    BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Stmt, ValueCategory,
+    BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Node, Stmt, ValueCategory,
+    walk_statement_nodes,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::types::{NamedKind, Type};
@@ -31,6 +32,17 @@ pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnos
         codes::RETURN_MISSING,
         at,
         format!("{name} declares a result of `{result}`, and can reach its end with no value"),
+        "FN-7",
+    )
+}
+
+/// FN-7: a `return` with no value where the function has a result.
+fn bare_return(at: Location, result: &Type) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        format!("this returns no value, and the function's result is `{result}`"),
         "FN-7",
     )
 }
@@ -101,21 +113,22 @@ impl<'a> Typer<'a> {
         let result = self.env.signature.result.clone();
         let at = self.env.declaration.at;
         let name = format!("`{}`", self.env.declaration.name);
-        let statements = self.check_body(&body, result.as_ref(), at, &name)?;
+        let (statements, _) = self.check_body(&body, result.as_ref(), at, &name)?;
         Some(Body {
             locals: std::mem::take(&mut self.flow.locals),
             statements,
         })
     }
 
-    /// Check a declaration's or an anonymous function's body (FN-7).
+    /// Check a declaration's or an anonymous function's body (FN-7), and
+    /// say the result it gives.
     pub(super) fn check_body(
         &mut self,
         body: &SourceUse,
         result: Option<&Type>,
         at: Location,
         name: &str,
-    ) -> Option<Vec<Stmt>> {
+    ) -> Option<(Vec<Stmt>, Option<Type>)> {
         let Term::Region { steps, tail } = body.term() else {
             return None;
         };
@@ -143,7 +156,67 @@ impl<'a> Typer<'a> {
                 .diagnostics
                 .emit(missing_return(at, name, result));
         }
-        Some(statements)
+        let result = match result {
+            Some(result) if self.env.anonymous.is_some() && !whole(result) => {
+                self.given_result(&statements, result, at, name)
+            }
+            _ => result.cloned(),
+        };
+        Some((statements, result))
+    }
+
+    /// The result an anonymous function gives, where its place leaves
+    /// `result` unknown in whole or in part: "the type of its value ...
+    /// or none where the body gives no value" (FN-17c). The `return`s of
+    /// its `body`, just read, settle on one type.
+    ///
+    /// FN-7: a body that gives a value on one path gives one on every
+    /// path: a `return` with none and an end it can reach reject.
+    fn given_result(
+        &mut self,
+        body: &[Stmt],
+        result: &Type,
+        at: Location,
+        name: &str,
+    ) -> Option<Type> {
+        let mut given: Option<Expr> = None;
+        let mut bare = Vec::new();
+        walk_statement_nodes(body, &mut |node| {
+            let Node::Statement(Stmt::Return { value, at }) = node else {
+                return;
+            };
+            let Some(value) = value else {
+                bare.push(*at);
+                return;
+            };
+            let mut value = value.clone();
+            let Some(earlier) = &mut given else {
+                given = Some(value);
+                return;
+            };
+            if is_integer_literal(&value) && accepts_float(&earlier.ty) {
+                value = self.fit(value, &earlier.ty, "the function's result");
+            } else if is_integer_literal(earlier) && accepts_float(&value.ty) {
+                *earlier = self.fit(earlier.clone(), &value.ty, "the function's result");
+            }
+            earlier.ty = self.one_type(earlier, &mut value);
+        });
+        let Some(given) = given else {
+            let admits_none = (self.env.anonymous.as_ref()).is_some_and(|scope| scope.infer_result);
+            return (!admits_none).then(|| result.clone());
+        };
+        // A result known in part was checked as the body was read.
+        if open(result) && !open(&given.ty) {
+            for at in bare {
+                self.results.diagnostics.emit(bare_return(at, &given.ty));
+            }
+            if !self.flow.returned && !self.flow.unsure {
+                self.results
+                    .diagnostics
+                    .emit(missing_return(at, name, &given.ty));
+            }
+        }
+        Some(given.ty)
     }
 
     /// The expression a body ends in: what the function returns, when
@@ -351,13 +424,8 @@ impl<'a> Typer<'a> {
                     && !open(result)
                     && (self.env.anonymous.is_some() || self.modes.hook.is_none())
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!("this returns no value, and the function's result is `{result}`"),
-                        "FN-7",
-                    ));
+                    let report = bare_return(at, result);
+                    self.results.diagnostics.emit(report);
                 }
                 // "`return value` [rejects] in a function that declares
                 // no result."
