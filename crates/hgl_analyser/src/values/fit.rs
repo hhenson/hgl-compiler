@@ -562,6 +562,17 @@ pub(super) fn window_value(window: &Type) -> Type {
     }
 }
 
+/// The value lifting passes for a temporal parameter of type `ty`, which
+/// a value function is lifted over (FN-12): an atomic's complete payload
+/// (TYPE-9) and a window's list (TYPE-11), through a `?`.
+pub(super) fn lifted_value(ty: &Type) -> Type {
+    match ty {
+        Type::Atomic(payload) => (**payload).clone(),
+        Type::Nullable(inner) => Type::Nullable(Box::new(lifted_value(inner))),
+        other => window_value(other),
+    }
+}
+
 /// True where `value` reads what an endpoint published in the cycle,
 /// `delta_value` of an input, of `out` or of a child, or what a window
 /// lost in it, core's `removed_value`: each takes its form from its place

@@ -50,7 +50,7 @@ use super::dependent_packs::{
 };
 use super::fit::{
     accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
-    negated, not_null, whole,
+    lifted_value, negated, not_null, whole,
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
@@ -1808,7 +1808,11 @@ impl<'a> Typer<'a> {
                         && selected.iter().any(|other| {
                             role(other) == Some(preferred)
                                 && exact(other, chosen) == Specific::Same
-                                && same_parameter_types(public, other, chosen)
+                                && same_parameter_types(
+                                    public,
+                                    (other, role(other)),
+                                    (chosen, role(chosen)),
+                                )
                         })
                 })
                 .collect();
@@ -4982,8 +4986,15 @@ impl Place {
 /// parameter the operator declares, supplied or omitted, takes the same
 /// type and each pack takes the same element types, an empty pack
 /// included. An option only a candidate declares, even one two candidates
-/// share by name, is its own (GEN-6) and is not compared.
-fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bool {
+/// share by name, is its own (GEN-6) and is not compared. A temporal
+/// candidate's parameter is compared as the value lifting passes for it
+/// (FN-12), so that the connection selects it before the value candidate
+/// it could only lift (FN-4).
+fn same_parameter_types(
+    public: &Signature,
+    (left, left_role): (&Chosen, Option<Role>),
+    (right, right_role): (&Chosen, Option<Role>),
+) -> bool {
     /// What one parameter takes at this call: its pack kind and one type
     /// for each argument it takes, those of a heterogeneous pack as the
     /// call gave them (GEN-10) and those of a homogeneous one its element
@@ -4991,7 +5002,7 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
     /// take the same types. A pack the call leaves empty keeps its
     /// declared element type, which another candidate's variable never
     /// equals.
-    fn taken(chosen: &Chosen, slot: usize) -> (Option<Pack>, Vec<Type>) {
+    fn taken(chosen: &Chosen, role: Option<Role>, slot: usize) -> (Option<Pack>, Vec<Type>) {
         let parameter = &chosen.taken.parameters[slot];
         let instantiated = type_pack(parameter, &chosen.taken.generics).and_then(|generic| {
             chosen
@@ -5011,6 +5022,11 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
             }
             (None, None) => vec![parameter.ty.clone()],
         };
+        let types = if role == Some(Role::Temporal) {
+            types.iter().map(lifted_value).collect()
+        } else {
+            types
+        };
         (parameter.pack, types)
     }
     // Each operator parameter, with the candidate parameter that takes it
@@ -5019,7 +5035,7 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
         .candidate_parameters(&left.taken)
         .zip(public.candidate_parameters(&right.taken))
         .all(|slots| match slots {
-            (Some(l), Some(r)) => taken(left, l) == taken(right, r),
+            (Some(l), Some(r)) => taken(left, left_role, l) == taken(right, right_role, r),
             _ => true,
         })
 }

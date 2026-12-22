@@ -8,6 +8,7 @@ mod constant_identity;
 mod constant_values;
 mod constants;
 mod empty_tuples;
+mod lifted_ties;
 mod nullable_comparisons;
 mod reference_results;
 mod references;

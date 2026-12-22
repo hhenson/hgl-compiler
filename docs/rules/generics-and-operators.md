@@ -102,6 +102,7 @@ hgraph: done
 
 analyser: partial
 
+- In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
 - When list and set candidates admit the same inline sequence, select among the list candidates. A fixed list takes the literal's written extent. A failed extent or requirement can leave only the set reading. After ERR-15 chooses the fewest result payload reads, compare all ambiguous literal positions together. Crossed surviving readings and a tie within one reading are ambiguous. Within the selected reading, parameter and result type matches settle numeric literal precision before conditions, including when an exact match fails its condition.
 
