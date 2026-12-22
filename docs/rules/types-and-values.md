@@ -207,6 +207,9 @@ analyser: partial
 - A graph instance fills inferred types inside a retained `atomic<V>` wrapper and normalizes a field from its settled payload (GEN-7, EXPR-7).
 - A field of an `atomic<S>` struct is an atomic of the field's type
 - In a hook an atomic input's payload is its V
+- A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
+- Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local
+- Left: the value of a generic struct with a temporal argument, `Box<atomic<Order>>`, is not a `Box<Order>`; its fields are read as values
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
   publication (FN-12, #962); in value code an atomic value is its payload.

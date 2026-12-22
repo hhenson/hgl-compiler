@@ -13,7 +13,7 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 use super::Typer;
 use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
-use super::fit::open;
+use super::fit::{open, ordinary_place};
 use super::graph_instance::GraphReturnCheck;
 use super::modes::CapturePlace;
 use super::places::child_loop_write;
@@ -459,6 +459,22 @@ impl<'a> Typer<'a> {
         self.fit_result(value, result, "the function's result")
     }
 
+    /// The type written for a local, child `written` of its binding.
+    fn local_annotation(&mut self, node: &SourceUse, written: Option<Use>) -> Option<Type> {
+        let part = node.child(written?)?;
+        let ty = self.written_type_at(part.owner, part.used)?;
+        if self.modes.graph && self.reject_connection_list_size(part.view()) {
+            return Some(Type::Unknown);
+        }
+        let ty = self.project_pack_pass_type(&ty, part.at());
+        // TYPE-9: outside a graph a local holds an ordinary value.
+        Some(if self.modes.graph {
+            ty
+        } else {
+            ordinary_place(&ty).into_owned()
+        })
+    }
+
     /// EXPR-3: "Initialization fixes a binding's value/connection
     /// category and type; an annotation checks that category rather
     /// than changing it ... An uninitialized typed var supplies no value
@@ -481,16 +497,7 @@ impl<'a> Typer<'a> {
             _ => LocalKind::Let,
         };
         // The annotation, read by the pass before this one.
-        let annotation = binder
-            .annotation
-            .and_then(|v| node.child(v))
-            .and_then(|part| {
-                let ty = self.written_type_at(part.owner, part.used)?;
-                if self.modes.graph && self.reject_connection_list_size(part.view()) {
-                    return Some(Type::Unknown);
-                }
-                Some(self.project_pack_pass_type(&ty, part.at()))
-            });
+        let annotation = self.local_annotation(node, binder.annotation);
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
         let selections_before = self.results.selections().len();
         // ERR-7: "What it gives is bound with `let`".

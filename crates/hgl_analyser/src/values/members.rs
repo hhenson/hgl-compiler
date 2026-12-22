@@ -17,7 +17,7 @@ use hgl_source::Span;
 use super::control::ValueUse;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, hook_payload_type, is_atomic_field, not_null, open, whole};
+use super::fit::{held_type, hook_payload_type, is_atomic_field, not_null, open, whole};
 use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{placed, type_pack};
@@ -581,8 +581,9 @@ impl<'a> Typer<'a> {
             }
         } else if self.ordinary_field_read(&base) {
             // TYPE-4, TYPE-9: on an ordinary struct value, an `atomic<V>`
-            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`).
-            field_value_type(&ty)
+            // field holds the ordinary value `V` (and `atomic<V>?` holds `V?`),
+            // and a window field the list of the values held (TYPE-11).
+            held_type(&ty)
         } else {
             ty
         };

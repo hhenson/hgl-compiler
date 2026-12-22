@@ -12,7 +12,7 @@ use hgl_diagnostics::{Category, Location};
 
 use super::control::ValueUse;
 use super::endpoints::endpoint_argument;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{accepts_float, is_integer_literal, open, ordinary_place, whole};
 use super::modes::Initializer;
 use super::operands::ungrouped;
 use super::symbols::symbol_span;
@@ -1048,10 +1048,7 @@ impl<'a> Typer<'a> {
             let value = self.fit(value, arriving, &format!("what arrives at {what}"));
             return (value, Publication::Whole);
         }
-        let whole = match result {
-            Type::Atomic(value) => (**value).clone(),
-            other => other.clone(),
-        };
+        let whole = ordinary_place(result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
         let value = self.expression(node, Some(&whole));
@@ -1080,6 +1077,7 @@ impl<'a> Typer<'a> {
                 return (value, form);
             }
         }
+        let value = self.relayed(value, &whole);
         // Not a complete value as it reads: as the delta, where the
         // result has one that is another type.
         let fitted = clean && self.fits_whole(&value, &whole);
@@ -1434,10 +1432,7 @@ pub(crate) fn republished(result: &Type, value: &Type) -> Publication {
             Publication::Whole
         };
     }
-    let whole = match result {
-        Type::Atomic(inner) => (**inner).clone(),
-        other => other.clone(),
-    };
+    let whole = ordinary_place(result).into_owned();
     if delta != whole && !fits(&whole, value) && fits(&delta, value) {
         change(result, value)
     } else {

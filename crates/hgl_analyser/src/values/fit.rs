@@ -206,6 +206,13 @@ impl<'a> Typer<'a> {
             self.conforms(&outside, expected, value.at, what);
             return value;
         }
+        // TYPE-9: an ordinary value is held to the V of each atomic in the
+        // place. A graph's connection is held to the atomic itself, and so
+        // is a value whose own type is not yet settled past it.
+        let ordinary = (!self.modes.graph && !self.admits(expected, &value.ty))
+            .then(|| ordinary_place(expected));
+        let expected = ordinary.as_deref().unwrap_or(expected);
+        let value = self.relayed(value, expected);
         let bound = (!self.admits(expected, &value.ty))
             .then(|| self.singleton_type_bound(expected))
             .flatten();
@@ -618,7 +625,56 @@ pub(super) fn hook_payload_type(ty: &Type) -> Type {
     }
 }
 
-/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to or read from a
+/// The type of the value a connection of type `ty` holds, read whole.
+/// TYPE-9, TYPE-11: an `atomic<V>` inside it at any depth is its V, and
+/// a window the `list<V>` it holds, so a `dict<str, atomic<Order>>`
+/// holds a `dict<str, Order>`. TYPE-12: "An ordinary value type is
+/// written with no `rolling_window`, `atomic`, or `signal` at any depth".
+///
+/// A struct stays the struct it is, and a read of its field gives the
+/// field's value. That is so of a generic one's arguments too: a
+/// `delta<T>` field makes the value of an `S<atomic<V>>` no `S<V>`.
+pub(super) fn held_type(ty: &Type) -> Type {
+    match ty {
+        Type::RollingWindow { .. } => window_value(ty),
+        _ => with_parts(ty, held_type),
+    }
+}
+
+/// The type a place of type `ty` holds an ordinary value to: `ty` with
+/// each `atomic<V>` inside it its V (TYPE-9). A window stays one, as it
+/// takes an arrival and not the list it holds (TIME-7, TYPE-11).
+pub(super) fn ordinary_place(ty: &Type) -> Cow<'_, Type> {
+    fn placed(ty: &Type) -> Type {
+        with_parts(ty, placed)
+    }
+    if ty.any_part(&|part| matches!(part, Type::Atomic(_)), &|_| false) {
+        Cow::Owned(placed(ty))
+    } else {
+        Cow::Borrowed(ty)
+    }
+}
+
+/// `ty` as the payload of an atomic, or with `part` of each type it holds
+/// values of. A key and a set's member are ordinary already (TYPE-12).
+fn with_parts(ty: &Type, part: fn(&Type) -> Type) -> Type {
+    match ty {
+        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::Nullable(inner) => nullable(part(inner)),
+        Type::Tuple(elements) => Type::Tuple(elements.iter().map(part).collect()),
+        Type::List { element, size } => Type::List {
+            element: Box::new(part(element)),
+            size: size.clone(),
+        },
+        Type::Dict { key, value } => Type::Dict {
+            key: key.clone(),
+            value: Box::new(part(value)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// TYPE-4, TYPE-5, TYPE-9: what an ordinary value given to a
 /// struct field of type `ty` is held to. An `atomic<V>` field holds an
 /// ordinary value of `V` (so `atomic<W?>` holds `W?`, including `null`),
 /// and an optional `atomic<V>?` field holds `V?`.
