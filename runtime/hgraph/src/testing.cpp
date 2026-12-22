@@ -252,17 +252,15 @@ class ConstructionClock final : public hgraph::LifecycleObserver {
 };
 
 /// Tells `cleanup` of a node whose `stop` fails after another failure of the
-/// run (TST-10): one on its way out, or that of another node's `stop` as the
-/// run is torn down. hgraph stops every node and lets the first failure out.
-/// A `stop` that fails by itself is the run's own failure, and is let out.
+/// run (TST-10): one on its way out, or that of another node's `stop`, as the
+/// run or a graph in it is torn down. hgraph stops every node and lets the
+/// first failure out. No capture takes the failure of a `stop` (ERR-8), so a
+/// first one always ends the run. A `stop` that fails by itself is the run's
+/// own failure, and is let out.
 class StopFailures final : public hgraph::LifecycleObserver {
   public:
     explicit StopFailures(detail::Cleanup& cleanup)
         : cleanup_(cleanup), in_flight_(std::uncaught_exceptions()) {}
-
-    void on_before_stop_graph(const hgraph::GraphView& graph) override {
-        tearing_down_ = tearing_down_ || graph.is_root();
-    }
 
     void on_stop_graph_failed(const hgraph::GraphView& graph) override {
         if (graph.is_nested()) {
@@ -277,7 +275,7 @@ class StopFailures final : public hgraph::LifecycleObserver {
         }
         // Called as the failure of the `stop` itself leaves the node.
         const bool escaping = std::uncaught_exceptions() > in_flight_ + 1;
-        const bool later = tearing_down_ && std::exchange(failed_, true);
+        const bool later = std::exchange(failed_, true);
         if (escaping || later) {
             const auto* schema = node.schema();
             cleanup_.failed(schema != nullptr && schema->display_name != nullptr ? schema->display_name
@@ -288,7 +286,6 @@ class StopFailures final : public hgraph::LifecycleObserver {
   private:
     detail::Cleanup& cleanup_;
     int in_flight_;
-    bool tearing_down_ = false;
     bool failed_ = false;
     const void* carrier_ = nullptr;
 };
