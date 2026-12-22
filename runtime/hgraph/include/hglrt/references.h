@@ -72,14 +72,22 @@ namespace detail {
 template <class Out>
 void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted,
                   i64& followed_slot, const Out& out, bool follow_rebinding = false) {
-    entries.base().make_key_active(wanted);
-    const std::size_t slot = entries.find_slot(wanted);
+    // TIME-10, IDX-6: only a valid key watches for an entry to appear.
+    // Both an invalid key and an absent entry release any pending child.
+    std::size_t slot = hgraph::TS_DATA_NO_CHILD_ID;
+    if (wanted.valid()) {
+        entries.base().make_key_active(wanted);
+        slot = entries.find_slot(wanted);
+    }
     if (followed_slot > 0 && static_cast<std::size_t>(followed_slot - 1) != slot) {
         const auto previous = static_cast<std::size_t>(followed_slot - 1);
-        if (entries.slot_occupied(previous)) {
+        if (previous < entries.slot_capacity() && entries.slot_occupied(previous)) {
             entries.at_slot(previous).make_passive();
         }
         followed_slot = 0;
+    }
+    if (!wanted.valid()) {
+        entries.make_passive();
     }
     hgraph::TimeSeriesReference reference = hgraph::TimeSeriesReference::empty();
     if (slot != hgraph::TS_DATA_NO_CHILD_ID) {
@@ -100,9 +108,15 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
             followed_slot = 0;
         }
     }
-    if (!out.valid() || !(out.value().template checked_as<hgraph::TimeSeriesReference>() == reference)) {
-        out.set(reference);
+    if (out.valid()) {
+        // The output adds its target schema to an empty reference. It
+        // still denotes the same empty selection (TIME-10).
+        const auto& current = out.value().template checked_as<hgraph::TimeSeriesReference>();
+        if (reference.is_empty() ? current.is_empty() : current == reference) {
+            return;
+        }
     }
+    out.set(reference);
 }
 
 } // namespace detail
@@ -125,7 +139,7 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
 /// plus one kept in `pending` (0 for none).
 template <class Dictionary, class Key, class Out>
 void select_entry(Dictionary& dictionary, const Key& key, i64& pending, const Out& out) {
-    detail::select_entry(dictionary, key.base().value(), pending, out);
+    detail::select_entry(dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
 }
 
 /// The logical key held by a node's `ref` result and the forwarding slot

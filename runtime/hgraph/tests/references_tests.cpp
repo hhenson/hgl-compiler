@@ -2,8 +2,8 @@
 // written by hand as the compiler writes them from their HGL, with hgraph's
 // front end for generated code alone, each run in an hgraph graph in
 // simulation. As core's END-10 has it, they check what an ordinary reader
-// observes and what a node sees of its `ref` parameter, and nothing of how
-// a reference is carried between them.
+// observes and what a node sees of its `ref` parameter. A separate input
+// probe counts notifications from a pending dictionary entry.
 #include "core_nodes.h"
 
 #include <hglrt/list_endpoints.h>
@@ -11,6 +11,7 @@
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
+#include <hgraph/types/time_series/ts_input.h>
 
 #include <chrono>
 #include <optional>
@@ -220,7 +221,8 @@ struct Selected {
     static void eval(hgraph::In<"dictionary", BookSchema, hgraph::InputActivity::Structural,
                                 hgraph::InputValidity::Unchecked>
                          dictionary,
-                     hgraph::In<"key", hgraph::TS<hglrt::str>> key, hgraph::State<i64> state,
+                     hgraph::In<"key", hgraph::TS<hglrt::str>, hgraph::InputValidity::Unchecked> key,
+                     hgraph::State<i64> state,
                      hgraph::Out<hgraph::REF<hgraph::TS<i64>>> out) {
         hglrt::select_entry(dictionary, key, state.modify(), out);
     }
@@ -243,6 +245,83 @@ TEST_CASE("an entry selected by key is what its reader observes (EXPR-7, TIME-10
     // key names C, which the book lacks; C: 30 added, read.
     CHECK(hglrt::testing::same(
         recorded, Dense<i64>{7, std::nullopt, 20, std::nullopt, std::nullopt, 22, std::nullopt, 30}));
+}
+
+// TIME-10, IDX-6: a forwarding slot can exist before its target binds.
+// Output ticks alone cannot tell whether either subscription leaked.
+TEST_CASE("losing a dictionary key retires both watches until recovery") {
+    using Price = hgraph::TS<i64>;
+    const auto* price = hgraph::ts_type<Price>();
+    const auto* book = hgraph::ts_type<hgraph::TSD<i64, Price>>();
+    struct Notifications : hgraph::Notifiable {
+        int count{};
+        void notify(datetime) override { ++count; }
+    } wakes;
+    hgraph::TSOutput seller{price};
+    hgraph::TSOutput entries{hgraph::TSEndpointSchema::non_peered_dict(
+        book, hgraph::TSEndpointSchema::peered(price))};
+    hgraph::TSOutput result{hgraph::ts_type<hgraph::REF<Price>>()};
+    hgraph::TSInput input{hgraph::TSInputBuilderFactory::checked_builder_for(
+        *book, hgraph::TSEndpointSchema::peered(book))};
+    const hgraph::Value first{i64{1}}, other{i64{2}};
+    {
+        auto writer = seller.view(start).begin_mutation(start);
+        REQUIRE(writer.copy_value_from(hgraph::Value{i64{7}}.view()));
+    }
+    const auto add = [&](datetime now, const hgraph::Value& key) {
+        auto view = entries.view(now);
+        auto mutation = view.as_dict().begin_mutation(now);
+        return mutation.at(key.view()).child_id();
+    };
+    const auto remove = [&](datetime now, const hgraph::Value& key) {
+        auto view = entries.view(now);
+        auto mutation = view.as_dict().begin_mutation(now);
+        REQUIRE(mutation.erase(key.view()));
+    };
+    const auto bind = [&](datetime now, const hgraph::Value& key) {
+        auto view = entries.view(now);
+        view.as_dict().at(key.view()).bind_forwarding_target(seller.view(now));
+    };
+    i64 pending = 0;
+    const auto select = [&](datetime now, const hgraph::ValueView& key) {
+        hgraph::TSDInputView dictionary{input.view(&wakes, now)};
+        hgraph::Out<hgraph::REF<Price>> out{result.view(now), now};
+        hglrt::detail::select_entry(dictionary, key, pending, out);
+        REQUIRE(out.valid());
+        return out.value().checked_as<hgraph::TimeSeriesReference>().is_empty();
+    };
+
+    const auto slot = add(start, first);
+    input.view(&wakes, start).bind_output(entries.view(start));
+    REQUIRE(select(start, first.view()));
+    REQUIRE(pending == static_cast<i64>(slot) + 1);
+    REQUIRE(select(start + 1us, {}));
+    CHECK(pending == 0);
+    wakes.count = 0;
+    SUBCASE("the former child binds while disconnected") {
+        bind(start + 2us, first);
+        CHECK(wakes.count == 0);
+        CHECK_FALSE(select(start + 3us, first.view()));
+    }
+    SUBCASE("a different key reuses the slot while disconnected") {
+        remove(start + 2us, first);
+        REQUIRE(add(start + 3us, other) == slot);
+        bind(start + 4us, other);
+        CHECK(wakes.count == 0);
+        CHECK_FALSE(select(start + 5us, other.view()));
+        wakes.count = 0;
+        remove(start + 6us, other);
+        CHECK(wakes.count == 1);
+    }
+    SUBCASE("recovering before the child binds restores the watch") {
+        CHECK(select(start + 2us, first.view()));
+        CHECK(pending == static_cast<i64>(slot) + 1);
+        wakes.count = 0;
+        bind(start + 3us, first);
+        CHECK(wakes.count == 1);
+        CHECK_FALSE(select(start + 4us, first.view()));
+        CHECK(pending == 0);
+    }
 }
 
 /// A growing list driven by `step`: 1 publishes [1, 2] whole, 2 shrinks it

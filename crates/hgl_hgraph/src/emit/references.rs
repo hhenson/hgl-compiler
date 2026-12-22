@@ -569,6 +569,8 @@ impl Emitter<'_> {
     }
 
     /// EXPR-7, TIME-10: emit the node following a dictionary entry.
+    /// Keep the key active and unchecked so losing it wakes the selector
+    /// to publish the empty designation (IDX-6).
     /// Return its name and the schema a reader sees (FN-16).
     pub(super) fn selected_entry(
         &mut self,
@@ -599,7 +601,7 @@ impl Emitter<'_> {
              struct {name}\n{{\n\
              {INDENT}static constexpr auto name = {};\n\
              {INDENT}static void start(::hgraph::State<::hgraph::Int> {STATE}) {{ {STATE}.set(::hgraph::Int{{0}}); }}\n\
-             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<\"key\", {keyed}> key_, ::hgraph::State<::hgraph::Int> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
+             {INDENT}static void eval(::hgraph::In<\"dictionary\", {dictionary}, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<\"key\", {keyed}, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hgraph::Int> {STATE}, ::hgraph::Out<::hgraph::REF<{entry}>> {OUT})\n\
              {INDENT}{{\n\
              {INDENT}{INDENT}::{namespace}::select_entry(dictionary_, key_, {STATE}.modify(), {OUT});\n\
              {INDENT}}}\n}};\n",

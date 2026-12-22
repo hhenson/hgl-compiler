@@ -512,7 +512,7 @@ struct impl_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
-        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
+        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
         {
             ::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);
         }
@@ -573,7 +573,7 @@ struct impl_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
-        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
+        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
         {
             ::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);
         }
@@ -607,7 +607,7 @@ struct impl_
     {
         static constexpr auto name = "demo.references:entry";
         static void start(::hgraph::State<::hgraph::Int> state_) { state_.set(::hgraph::Int{0}); }
-        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
+        static void eval(::hgraph::In<"dictionary", ::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>, ::hgraph::InputActivity::Structural, ::hgraph::InputValidity::Unchecked> dictionary_, ::hgraph::In<"key", ::hgraph::TS<::hgraph::Str>, ::hgraph::InputValidity::Unchecked> key_, ::hgraph::State<::hgraph::Int> state_, ::hgraph::Out<::hgraph::REF<::hgraph::TS<::hgraph::Int>>> out_)
         {
             ::hglrt::select_entry(dictionary_, key_, state_.modify(), out_);
         }

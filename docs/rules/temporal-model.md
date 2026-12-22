@@ -288,6 +288,9 @@ lowering: partial
 
 hgraph: partial
 
+- A dictionary selector publishes the same empty designation for an invalid
+  key and a missing entry. It drops the dictionary and pending child watches
+  on key loss and samples the selected entry on recovery (IDX-6, #2170).
 - Uses hgraph reference ports to follow endpoint rebinding without re-evaluating the
   designating node. Supports sampled, whole-input, fixed-list and growing-list child,
   dictionary entry, struct field and tuple position designations, of an ordinary input or
