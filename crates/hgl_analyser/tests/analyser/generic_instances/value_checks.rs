@@ -114,3 +114,38 @@ fn a_tuple_index_is_judged_in_the_instance() {
         checked.report
     );
 }
+
+/// ERR-9, EXPR-7: an index whose evaluation fails is `constant.failure`,
+/// written out or in the instance, read or assigned, and one with a
+/// position outside the tuple is `tuple.index`. A module's constant that
+/// fails is reported where it is declared alone.
+#[test]
+fn a_tuple_index_that_fails_is_a_constant_failure() {
+    let checked = module(concat!(
+        "const fn divided(row: tuple<i64, str>) -> bool => row[1 // 0]\n",
+        "const fn past(row: tuple<i64, str>) -> bool => row[9223372036854775807 + 1]\n",
+        "const fn stored(row: tuple<i64, str>) -> i64 {\n",
+        "    var next = row\n    next[1 // 0] = 2.5\n    return next[0]\n}\n",
+        "fn wired(row: tuple<i64, str>) -> i64 => row[1 // 0]\n",
+        "const fn given<const N: i64>(row: tuple<i64, i64>) -> i64 => row[1 // N]\n",
+        "const fn fails() -> i64 => given<0>((1, 2))\n",
+        "const fn good() -> i64 => given<1>((1, 2))\n",
+        "const fn outside(row: tuple<i64, i64>) -> i64 => row[1 + 1]\n",
+        "const C: i64 = 1 // 0\n",
+        "const fn named(row: tuple<i64, i64>) -> i64 => row[C]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:55 type/constant.failure ERR-9",
+            "m.hgl:3:52 type/constant.failure ERR-9",
+            "m.hgl:6:10 type/constant.failure ERR-9",
+            "m.hgl:9:46 type/constant.failure ERR-9",
+            "m.hgl:11:28 type/constant.failure ERR-9",
+            "m.hgl:13:54 type/tuple.index EXPR-7",
+            "m.hgl:14:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        checked.report
+    );
+}

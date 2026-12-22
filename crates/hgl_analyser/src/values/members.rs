@@ -1105,12 +1105,29 @@ impl<'a> Typer<'a> {
             // element in the instance, where the place that takes it is
             // checked.
             Ok(value) => {
-                if let Some(node) = self.index_source(index, written) {
-                    self.defer_value_check(&value, node);
+                if let Some(node) = self.index_source(index, written)
+                    && !self.defer_value_check(&value, node)
+                    && report
+                    && self
+                        .typed_value(node, Some(INTEGER))
+                        .is_ok_and(|read| read.evaluation_failed())
+                {
+                    // ERR-9: the index is a required constant, and this
+                    // one has no value to be within the length or not.
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::CONSTANT_FAILURE,
+                        index.at,
+                        "evaluating the index of a tuple fails: an operation in it is out of \
+                         its type's range, or divides by zero"
+                            .to_string(),
+                        "ERR-9",
+                    ));
                 }
                 return Type::Unknown;
             }
-            // A failed constant or a reported fault does not establish
+            // A module's failed constant is reported where it is
+            // declared, and like any reported fault does not establish
             // the type of the element.
             Err(_) => return Type::Unknown,
         }
