@@ -1,5 +1,7 @@
 //! Resolves named types and reads generic arguments and constants.
 
+use std::collections::HashSet;
+
 use hgl_diagnostics::{Category, Location};
 
 use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
@@ -35,11 +37,32 @@ struct Slots {
     /// (GEN-10c). In a call's list a pack takes every argument from its
     /// place on.
     after: usize,
+    /// How many arguments the pack takes: the fewest and the most.
+    holds: Beside,
 }
 
 /// The fewest and the most arguments on one side of an argument, where
 /// `None` is no limit.
 type Beside = (u64, Option<u64>);
+
+/// A written argument: its own kind, unknown where nothing tells it, the
+/// pack it spreads, and how many arguments it stands for.
+type Written = (Kind, Option<Location>, Beside);
+
+/// One way to give the arguments read so far to the parameters.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Placement {
+    /// How many parameters other than the pack have an argument.
+    filled: usize,
+    /// How many arguments the pack has.
+    held: Beside,
+    /// The length taken for each pack that is spread again later.
+    lengths: Vec<(Location, Beside)>,
+}
+
+/// The most placements [`Slots::placed`] follows at once. Past it the
+/// arguments are not judged, so that a list of many spreads costs little.
+const PLACEMENTS: usize = 4096;
 
 impl Slots {
     /// The place of each parameter an argument may be given to, with
@@ -73,56 +96,119 @@ impl Slots {
         found
     }
 
-    /// True where some number of types for each expansion in `written`
-    /// gives every parameter an argument, one of its kind where `kinds`.
-    /// Each entry has its own kind, unknown where nothing tells it, and how
-    /// many arguments it stands for.
-    fn placed(&self, written: &[(Kind, Beside)], kinds: bool) -> bool {
-        let count = self.parameters.len();
-        // The parameters the next argument may be given to. A pack may
-        // take no more.
-        let open = |mut next: Vec<bool>| {
-            if let Some(pack) = self.pack
-                && next[pack]
-            {
-                next[pack + 1] = true;
-            }
-            next
-        };
-        let step = |next: &[bool], kind: Kind| {
-            let mut after = vec![false; count + 1];
-            for at in (0..count).filter(|&at| next[at]) {
-                let value = |kind| match kind {
-                    Kind::Unknown => None,
-                    kind => Some(kind == Kind::Value),
-                };
-                let takes = value(self.parameters[at].1).zip(value(kind));
-                if !kinds || takes.is_none_or(|(takes, given)| takes == given) {
-                    after[if self.pack == Some(at) { at } else { at + 1 }] = true;
+    /// True where some number of types for each pack that `list` spreads
+    /// gives every parameter an argument, one of its kind where `kinds`,
+    /// and the pack a number it takes. A pack spread twice has one length
+    /// (GEN-10d). For arguments with parameters after the pack.
+    fn placed(&self, list: &[Written], kinds: bool) -> bool {
+        // From this many types on, one more only adds to the pack.
+        let fixed = self.parameters.len() - 1;
+        let mut open = HashSet::from([Placement {
+            filled: 0,
+            held: (0, Some(0)),
+            lengths: Vec::new(),
+        }]);
+        for (index, &(kind, source, (least, greatest))) in list.iter().enumerate() {
+            let again = source.filter(|_| {
+                let mut later = list[index + 1..].iter();
+                later.any(|(_, other, _)| *other == source)
+            });
+            let (end, more) = match greatest {
+                Some(most) if most <= fixed as u64 => (most + 1, None),
+                _ => (fixed as u64, Some((least.max(fixed as u64), greatest))),
+            };
+            let lengths: Vec<Beside> = (least..end)
+                .map(|length| (length, Some(length)))
+                .chain(more)
+                .collect();
+            let mut next = HashSet::new();
+            for placement in &open {
+                let taken = placement.lengths.iter().find(|(at, _)| Some(*at) == source);
+                let one = taken.map(|(_, length)| [*length]);
+                for &length in one
+                    .as_ref()
+                    .map_or(lengths.as_slice(), |one| one.as_slice())
+                {
+                    let mut lengths = placement.lengths.clone();
+                    lengths.retain(|(at, _)| Some(*at) != source);
+                    lengths.extend(again.map(|at| (at, length)));
+                    for (filled, held) in self.give(placement, length, kind, kinds) {
+                        next.insert(Placement {
+                            filled,
+                            held,
+                            lengths: lengths.clone(),
+                        });
+                    }
+                }
+                if next.len() > PLACEMENTS {
+                    return true;
                 }
             }
-            open(after)
-        };
-        let mut next = vec![false; count + 1];
-        next[0] = true;
-        let mut next = open(next);
-        // More types than there are parameters are the pack's.
-        let most = count as u64 + 1;
-        for &(kind, (least, greatest)) in written {
-            for _ in 0..least.min(most) {
-                next = step(&next, kind);
-            }
-            let more = greatest.map_or(most, |greatest| greatest.saturating_sub(least).min(most));
-            let mut reached = next.clone();
-            for _ in 0..more {
-                next = step(&next, kind);
-                for (reached, next) in reached.iter_mut().zip(&next) {
-                    *reached |= next;
-                }
-            }
-            next = reached;
+            open = next;
         }
-        next[count]
+        open.iter()
+            .any(|end| end.filled == fixed && end.held.1.is_none_or(|most| most >= self.holds.0))
+    }
+
+    /// Each way to give `length` arguments of one kind to the parameters
+    /// after those of `placement`: how many parameters other than the pack
+    /// then have one, and how many the pack has. A length that is a range
+    /// is at least the number of those parameters.
+    fn give(
+        &self,
+        placement: &Placement,
+        (least, greatest): Beside,
+        kind: Kind,
+        kinds: bool,
+    ) -> Vec<(usize, Beside)> {
+        let pack = self.pack.unwrap_or(self.parameters.len());
+        let value = |kind| match kind {
+            Kind::Unknown => None,
+            kind => Some(kind == Kind::Value),
+        };
+        let takes = |at: usize| {
+            let both = value(self.parameters[at].1).zip(value(kind));
+            !kinds || both.is_none_or(|(takes, given)| takes == given)
+        };
+        let count = |number: u64| usize::try_from(number).unwrap_or(usize::MAX);
+        // The parameters before the pack are given theirs first.
+        let filled = placement.filled;
+        let front = pack.saturating_sub(filled).min(count(least));
+        if !(filled..filled + front).all(takes) {
+            return Vec::new();
+        }
+        let filled = filled + front;
+        let least = least - front as u64;
+        let greatest = greatest.map(|most| most - front as u64);
+        if filled < pack {
+            return vec![(filled, placement.held)];
+        }
+        // Then the pack, and the parameters after it. Once one of those has
+        // an argument, the pack takes no more.
+        let left = (pack + self.after - filled).min(count(least));
+        (0..=left)
+            .take_while(|last| *last == 0 || takes(filled + last))
+            .filter_map(|last| {
+                let rest = (least - last as u64, greatest.map(|most| most - last as u64));
+                if rest == (0, Some(0)) {
+                    return Some((filled + last, placement.held));
+                }
+                if filled > pack || !takes(pack) {
+                    return None;
+                }
+                let held = placement.held.0.saturating_add(rest.0);
+                let most = placement.held.1.zip(rest.1);
+                let most = most.and_then(|(most, more)| most.checked_add(more));
+                // Only whether the bounds are met tells two numbers apart.
+                self.holds.1.is_none_or(|limit| held <= limit).then(|| {
+                    let held = self.holds.1.map_or(0, |_| held);
+                    (
+                        filled + last,
+                        (held, most.filter(|most| *most < self.holds.0)),
+                    )
+                })
+            })
+            .collect()
     }
 
     /// The first of `places`, where each is of a kind `is` admits.
@@ -689,14 +775,9 @@ impl Reader<'_> {
         );
     }
 
-    /// How many types a generic argument passes on when it names a type
-    /// pack of the declaration being read: the fewest and the most
+    /// The type pack of the declaration being read that a generic argument
+    /// spreads, and how many types it passes on: the fewest and the most
     /// (GEN-10). `None` for any other argument, which is one.
-    fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
-        self.pack_source(argument).map(|(_, bounds)| bounds)
-    }
-
-    /// [`Reader::pack_bounds`], with the pack the argument spreads.
     fn pack_source(&self, argument: Use) -> Option<(Location, (u64, Option<u64>))> {
         // GEN-30: a pattern stands for as many as its pack holds.
         let pattern = self
@@ -789,10 +870,21 @@ impl Reader<'_> {
         let after = pack
             .filter(|_| declaration.is_some_and(|target| target.kind == DeclarationKind::Struct))
             .map_or(0, |pack| parameters.len() - pack - 1);
+        // Among several packs nothing here divides the arguments.
+        let mut packs = slots.iter().filter_map(|&slot| match forms[slot].2 {
+            Form::Pack(fewest, most) => Some((fewest, most)),
+            _ => None,
+        });
+        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
+        let holds = match (packs.next(), packs.next()) {
+            (Some((fewest, most)), None) => (fewest, most.map(|most| most.max(fewest))),
+            _ => (0, None),
+        };
         let given = Slots {
             parameters,
             pack,
             after,
+            holds,
         };
 
         // The type of each value parameter of what the arguments are
@@ -808,7 +900,7 @@ impl Reader<'_> {
             None => (Vec::new(), Vec::new(), String::new()),
         };
         let reported = self.diagnostics.len();
-        let mut written: Vec<(Kind, Beside)> = Vec::new();
+        let mut written: Vec<Written> = Vec::new();
         // The first expansion whose length is a range.
         let mut ranged = None;
         let mut arguments = Vec::new();
@@ -825,12 +917,15 @@ impl Reader<'_> {
         // Each written argument, with how many it stands for: one, or for
         // the name of a type pack as many as the pack holds, which is at
         // least a number and at most another, or no limit.
-        let entries: Vec<(Use, Beside)> = list
+        let entries: Vec<(Use, Option<Location>, Beside)> = list
             .entries
             .iter()
             // ERR-9: recovery tokens occupy no GEN-8 slot.
             .filter(|argument| self.form(**argument) != WrittenForm::Error)
-            .map(|&argument| (argument, self.pack_bounds(argument).unwrap_or((1, Some(1)))))
+            .map(|&argument| match self.pack_source(argument) {
+                Some((pack, bounds)) => (argument, Some(pack), bounds),
+                None => (argument, None, (1, Some(1))),
+            })
             .collect();
         // How many arguments there are on each side of the next one, as a
         // range: an expansion of an exact length advances them by that
@@ -846,13 +941,13 @@ impl Reader<'_> {
         let mut behinds: Vec<Beside> = entries
             .iter()
             .rev()
-            .scan((0, Some(0)), |behind, (_, length)| {
+            .scan((0, Some(0)), |behind, (.., length)| {
                 let here = *behind;
                 *behind = add(here, *length);
                 Some(here)
             })
             .collect();
-        for (argument, (at_least, at_most)) in entries {
+        for (argument, source, (at_least, at_most)) in entries {
             let kind = self.form(argument);
             let behind = behinds.pop().unwrap_or((0, None));
             // The places this argument, or the first type of an expansion,
@@ -1133,14 +1228,14 @@ impl Reader<'_> {
             }
             let own_kind = match arguments.get(argument_index) {
                 Some(Argument::Constant(_)) => Kind::Value,
-                _ if self.pack_bounds(argument).is_some() => Kind::Type,
+                _ if source.is_some() => Kind::Type,
                 Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
                     Kind::Type
                 }
                 Some(Argument::Type(Type::Named { .. })) => Kind::Type,
                 _ => Kind::Unknown,
             };
-            written.push((own_kind, (at_least, at_most)));
+            written.push((own_kind, source, (at_least, at_most)));
             if at_most != Some(at_least) {
                 ranged.get_or_insert(argument);
             }

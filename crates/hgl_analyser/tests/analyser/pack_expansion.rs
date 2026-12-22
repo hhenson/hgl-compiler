@@ -1172,6 +1172,53 @@ fn an_expansion_needs_one_length_that_fits() {
     );
 }
 
+/// GEN-10c, GEN-10d, GEN-14: that length also gives the struct's pack a
+/// number of types it takes, and is one for each time a pack is spread.
+#[test]
+fn an_expansion_fits_with_one_length_and_the_packs_bounds() {
+    let declared = "struct One<...Ts{1}, const n: i64> { x: i64 }\n\
+                    struct Most<...Ts{0:1}, const n: i64> { x: i64 }\n\
+                    struct Many<...Ts{3:*}, const n: i64> { x: i64 }\n\
+                    struct R<A, ...Ts, const n: i64> { x: A }\n\
+                    struct Ends<const a: i64, ...Ts, T> { x: T }\n";
+    each(
+        declared,
+        &[
+            "const fn f<...Us{0:1}>(t: One<...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: One<...Us, str, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:4}>(t: Most<str, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us>(t: Many<...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: Many<...Us, str, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: R<...Us, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}, ...Vs{0:1}>(t: R<...Us, 3, ...Vs>) -> i64 => 1\n",
+            "const fn f<...Us{0:2}>(t: Ends<1, ...Us, ...Us>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}, ...Vs{0:1}>(t: Ends<...Us, 1, ...Vs>) -> i64 => 1\n",
+        ],
+        &[
+            (
+                "const fn f<...Us{0:1}>(t: One<3, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:4}>(t: Many<3, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:1}>(t: R<...Us, 3, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:*}>(t: R<...Us, 3, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:1}>(t: Ends<...Us, 1, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+        ],
+    );
+}
+
 /// GEN-10d, EXPR-5: an expansion of no types leaves the pack's others known,
 /// and one that begins before the pack, or ends after it, does not.
 #[test]
