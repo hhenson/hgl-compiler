@@ -242,6 +242,18 @@ bool position_has_delta(const P& child, taking mode) {
     }
 }
 
+/// Whether `endpoint`, of the form `C`, has a delta to read where the reader's list
+/// stands as `mode` says: a valid one given to the reader, with the delta that
+/// position has in it (`position_has_delta`); otherwise a modified one, as
+/// `has_delta` has it.
+template <class C, class E>
+bool has_delta_taking(const E& endpoint, taking mode) {
+    if (mode == taking::kept) {
+        return has_delta(endpoint);
+    }
+    return fn_valid(endpoint) && position_has_delta<C>(endpoint, mode);
+}
+
 /// The delta of a valid position `child` of the form `C` in a list the reader
 /// was given: a list position is given whole as well, as the row it holds is
 /// the one the reader was given (TIME-10), whichever of its own positions
@@ -373,8 +385,7 @@ template <class E, class D>
 endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation, bool held,
                                    std::source_location where = std::source_location::current()) {
     const detail::taking mode = detail::taking_of(designation.modified(), held);
-    if (!has_delta(endpoint) ||
-        (mode != detail::taking::kept && !detail::position_has_delta<schema_of<E>>(endpoint, mode))) {
+    if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
         unset_read("the delta of an endpoint that has none in the cycle is read", where);
     }
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
@@ -385,11 +396,25 @@ template <class E, class D>
     requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
 result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation, bool held) {
     const detail::taking mode = detail::taking_of(designation.modified(), held);
-    if (!has_delta(endpoint) ||
-        (mode != detail::taking::kept && !detail::position_has_delta<schema_of<E>>(endpoint, mode))) {
+    if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
         return detail::unset_result("the delta of an endpoint that has none in the cycle is read");
     }
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
+}
+
+/// `modified` of a position of a list whose reader observes the list it is
+/// given (TIME-10, TYPE-11, END-8): a valid position of a list given to the
+/// reader is modified for it, quiet as it may be, as the reader observes it
+/// from nothing; a window's arrival is not given (`position_has_delta`), so a
+/// window is as hgraph has it. A position of a list the reader keeps is
+/// modified where hgraph says so, and a quiet one stays silent.
+template <class E, class D>
+bool fn_modified(const E& endpoint, const D& designation, bool held) {
+    if (fn_modified(endpoint)) {
+        return true;
+    }
+    const detail::taking mode = detail::taking_of(designation.modified(), held);
+    return mode != detail::taking::kept && fn_valid(endpoint) && !detail::is_window<schema_of<E>>::value;
 }
 
 /// The number of designations made of a list, `designation`, including this

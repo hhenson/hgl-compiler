@@ -237,6 +237,12 @@ impl Family for Endpoints {
                     } else {
                         Some(format!("::{lib}::fn_delta_value({view}, {at})"))
                     }
+                } else if *operation == EndpointOperation::Modified
+                    && let Some(observed) = emitter.observation_of(child)
+                {
+                    // TIME-10: a valid position of a list given to the reader
+                    // is modified for it, quiet as it may be.
+                    Some(format!("::{lib}::fn_modified({view}, {observed})"))
                 } else {
                     Some(format!("::{lib}::fn_{native}({view})"))
                 }

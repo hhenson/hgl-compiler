@@ -650,7 +650,10 @@ impl Family for Lists {
                 scope.acted = true;
                 // TIME-10: a position of an observed list is read with the
                 // designation of the list.
-                let observed = if *operation == EndpointOperation::DeltaValue {
+                let observed = if matches!(
+                    *operation,
+                    EndpointOperation::DeltaValue | EndpointOperation::Modified
+                ) {
                     emitter.observation_of(child)
                 } else {
                     None

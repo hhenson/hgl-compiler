@@ -971,18 +971,7 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
-        for &local in &observed {
-            // TIME-10: the designation the observer reports was made after an
-            // earlier one where the count of designations, which includes this
-            // cycle's, is above the one this cycle made.
-            written.push_str(&format!(
-                "{indent}[[maybe_unused]] const bool {} = (({}.valid() ? static_cast<::hgraph::Int>({}.value()) : ::hgraph::Int{{0}}) - ({}.modified() ? 1 : 0)) > 0;\n",
-                names::input_held(local),
-                names::input_count(local),
-                names::input_count(local),
-                names::input_observer(local)
-            ));
-        }
+        written.push_str(&held_declarations(&observed, &indent));
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
             let mut wakes = also_woken.clone();
@@ -1160,7 +1149,9 @@ impl Emitter<'_> {
                 }
             }
             context.kind = Kind::Hook(Hook::Stop);
-            context.observed.clear();
+            // TIME-5, TIME-10: a stop reads the delta as the last evaluation
+            // did, with the observers it is given.
+            written.push_str(&held_declarations(&observed, &indent));
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut written);
@@ -2063,6 +2054,24 @@ fn ref_start_filter(
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
 /// read every one hgraph gives it.
+/// The declarations of each observed list's `held` local (TIME-10): true where
+/// the designation the observer reports was made after an earlier one, as the
+/// count of designations, which includes this cycle's, is above the one this
+/// cycle made.
+fn held_declarations(observed: &[usize], indent: &str) -> String {
+    let mut text = String::new();
+    for &local in observed {
+        text.push_str(&format!(
+            "{indent}[[maybe_unused]] const bool {} = (({}.valid() ? static_cast<::hgraph::Int>({}.value()) : ::hgraph::Int{{0}}) - ({}.modified() ? 1 : 0)) > 0;\n",
+            names::input_held(local),
+            names::input_count(local),
+            names::input_count(local),
+            names::input_observer(local)
+        ));
+    }
+    text
+}
+
 fn maybe_unused(parameters: &[String]) -> String {
     parameters
         .iter()
