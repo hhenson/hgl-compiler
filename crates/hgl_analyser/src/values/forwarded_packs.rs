@@ -384,7 +384,7 @@ impl<'a> Typer<'a> {
         let reads_payload = self.modes.hook.is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
-                super::fit::hook_payload_type(ty)
+                super::held::held_type(self.env.program, ty.omission_removed())
             } else {
                 ty.clone()
             }
@@ -861,7 +861,7 @@ impl<'a> Typer<'a> {
                 // it spreads as its payload, as an index of it does
                 // (TYPE-9, TYPE-11).
                 let ty = if temporal.is_some() {
-                    super::fit::hook_payload_type(&input.ty)
+                    super::held::held_type(self.env.program, input.ty.omission_removed())
                 } else {
                     input.ty.clone()
                 };

@@ -1211,7 +1211,7 @@ hgraph: partial
 - The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
 - A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
-- Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
+- A child that clears its value keeps its key and its entry, which is invalid until the child publishes again. The dictionary's delta names the key in `removed` while another entry has a value (TIME-7). With none left the result is invalid (TIME-9). A second map, a join and a `ref` reader over the key keep their children, and a held window reader sees the next arrival (TIME-10, hgl_core#678, #2192). Under explicit keys, a pass-through child whose split entry leaves clears in the same way (MAP-8).
 - On first publication or republication, the dictionary holds the child's
   window history and carries any arrival of the child's own. A change of
   binding samples the new collection's windows. A forwarded window loses
@@ -1287,7 +1287,7 @@ hgraph: planned
 hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
-- The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043).
+- The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043). A child that clears its value leaves them silent (#2192).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear or invalidation restores the same membership (#1812).

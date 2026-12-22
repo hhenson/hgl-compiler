@@ -3,7 +3,6 @@
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
-use super::children::child_payload_type;
 use crate::body::{
     Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
@@ -12,6 +11,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::expressions::ExpressionFit;
 use super::fit::{is_integer_literal, not_null, nullable, open};
+use super::held::held_type;
 use super::modes::CapturePlace;
 use super::operands::takes_its_type;
 
@@ -1777,7 +1777,7 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .map(|ty| {
                     if reads {
-                        child_payload_type(ty)
+                        held_type(self.env.program, ty)
                     } else {
                         ty.clone()
                     }

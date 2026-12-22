@@ -54,6 +54,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/typer.rs",
     "values/modes.rs",
     "values/fit.rs",
+    "values/held.rs",
     // Slice 5 (#1441), C1: literals, results and aggregates.
     "values/written.rs",
     "values/braces.rs",
@@ -207,6 +208,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/typer.rs", 0),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
+    ("values/held.rs", 0),
     // Slice 5 (#1441), C1: literals, results and aggregates.
     ("values/written.rs", 2),
     ("values/braces.rs", 0),

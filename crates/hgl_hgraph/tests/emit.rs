@@ -46,6 +46,10 @@ mod ref_start;
 #[path = "emit/same_state.rs"]
 mod same_state;
 
+// Whole atomics as a struct's fields (#2433).
+#[path = "emit/atomic_fields.rs"]
+mod atomic_fields;
+
 /// What the target makes of a program.
 struct Emitted {
     /// The program's files, to say where a place is.

@@ -15,8 +15,9 @@ use super::control::{
     while_connection,
 };
 use super::expressions::sequence_element;
-use super::fit::{field_value_type, is_atomic_field, open, whole};
+use super::fit::{open, whole};
 use super::forms::received_type;
+use super::held::held_type;
 use super::members::{index_result, indexed_payload};
 use super::results::{captured_binding, captured_output};
 use super::{CapturedOutput, Typer};
@@ -1561,10 +1562,11 @@ fn settled_type(
             Type::Delta(of) => program.delta_properties(of)?.into_iter().nth(*member)?.1,
             ty => {
                 let field = program.field_types(ty)?.get(*member)?.clone();
-                if is_atomic_field(&field) {
+                let held = held_type(program, &field);
+                if held != field {
                     match category(program, locals, base) {
                         ValueCategory::Unsettled => return None,
-                        ValueCategory::Value => field_value_type(&field),
+                        ValueCategory::Value => held,
                         ValueCategory::Connection => field,
                     }
                 } else {

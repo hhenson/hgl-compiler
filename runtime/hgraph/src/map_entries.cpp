@@ -8,6 +8,7 @@
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <vector>
@@ -275,7 +276,44 @@ void forward_dictionary(const hgraph::TSOutputView& target, const hgraph::TSInpu
     }
 }
 
+/// Whether the entry at `slot` had a value before this cycle, of which `changed`
+/// says whether the dictionary records any change.
+bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool changed) {
+    return (changed && dictionary.slot_removed(slot)) ||
+           (dictionary.slot_published(slot) && !(changed && dictionary.slot_added(slot)));
+}
+
 } // namespace
+
+std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
+    std::vector<hgraph::Value> lost;
+    // The input's own end of the binding, which knows the dictionary before.
+    const auto endpoint = view.base().input_data_view();
+    const auto* link = hgraph::detail::target_link_storage(endpoint);
+    if (link == nullptr || !link->structural_transition_active()) {
+        for (const auto& [key, child] : view.removed_items()) {
+            lost.emplace_back(key);
+        }
+        return lost;
+    }
+    // hgraph's own `removed_items` leaves out a key that is still there.
+    const auto before = link->previous_target_view();
+    if (!before.valid()) {
+        return lost;
+    }
+    const auto entries = before.as_dict();
+    const bool changed = entries.structural_delta_current(view.evaluation_time());
+    const auto size = entries.slot_capacity();
+    for (std::size_t slot = 0; slot < size; ++slot) {
+        if (entries.slot_occupied(slot) && had_value(entries, slot, changed)) {
+            const auto key = entries.key_at_slot(slot);
+            if (!view.contains(key) || !view.at(key).valid()) {
+                lost.emplace_back(key);
+            }
+        }
+    }
+    return lost;
+}
 
 void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
                     const hgraph::TSSInputView& keys) {
@@ -462,17 +500,13 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
     // Only from empty, or by losing a value, can it come to have none.
     bool lost = result.empty();
     const auto withdraw = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
-        // MAP-10: an invalidated child keeps its lifecycle key but withdraws
-        // its entry from the result. One yet to publish has none to withdraw.
+        // MAP-10, SET-1: a child that clears its value is still there, and so
+        // is its key. One yet to publish has no value to withdraw.
         if (!result.contains(key) || !result.at(key).valid()) {
             return;
         }
         lost = true;
-        if (is_dictionary(child.schema()) && !child.as_dict().empty()) {
-            forward_map_entry(result.at(key), child);
-        } else {
-            drop_key(target, key);
-        }
+        forward_map_entry(result.at(key), child);
     };
     if (data.structural_delta_current(now)) {
         lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
