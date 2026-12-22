@@ -1076,7 +1076,14 @@ mod tests {
             .collect();
         files.push(sources.add("m.hgl", &text).unwrap());
         let program = analyse_files(&sources, &files, &mut diagnostics);
-        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        // The untyped `null` alone is reported (TYPE-14).
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .all(|found| found.code.as_str() == "null.context_type"),
+            "{diagnostics:?}"
+        );
         let module = program
             .modules
             .iter()

@@ -99,6 +99,18 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
             .to_string(),
             None,
         ),
+        // CTRL-10: a null among the returns makes the result a `T?` (#2222).
+        (
+            "null",
+            "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n\
+             export const fn probe(x: i64) -> bool {\n\
+             let r = apply(fn(v) { if v > 0 { return v }\nreturn null }, x)\n\
+             let s = (fn(v) { if v < 0 { return null }\nreturn v })(x)\n\
+             return r == s\n\
+             }\n"
+            .to_string(),
+            None,
+        ),
         (
             "graph",
             "export fn probe(x: i64) -> i64 => (fn(b) => b + 1)(x)\n".to_string(),

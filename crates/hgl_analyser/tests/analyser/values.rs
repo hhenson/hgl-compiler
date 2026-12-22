@@ -461,6 +461,105 @@ fn a_direct_anonymous_call_gives_what_its_body_gives() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-17c, CTRL-10, TYPE-14: a `null` one `return` gives makes the
+/// inferred result a `T?` wherever it stands. Alone it has no type.
+#[test]
+fn a_null_return_makes_an_inferred_anonymous_result_nullable() {
+    let source = "const fn apply<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)\n";
+    for (body, result, expected) in [
+        ("if v > 0 { return v }\nreturn null", "i64?", None),
+        ("if v > 0 { return null }\nreturn v", "i64?", None),
+        (
+            "if v > 2 { return v }\nif v > 0 { return null }\nreturn 7",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 2 { return 1 }\nif v > 0 { return null }\nreturn 2.5",
+            "f64?",
+            None,
+        ),
+        (
+            "if v > 2 { return v }\nif v > 0 { null } else { null }",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 0 { return v }\nreturn null",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        ("return null", "str", Some("null.context_type TYPE-14")),
+        ("null", "str", Some("null.context_type TYPE-14")),
+        ("if v > 0 { return v } else { null }", "i64?", None),
+        (
+            "if v > 0 { return v } else { null }",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        (
+            "if v > 0 { null } else { return v }",
+            "str",
+            Some("type.mismatch EXPR-5"),
+        ),
+        (
+            "if v > 0 { null }",
+            "str",
+            Some("null.context_type TYPE-14"),
+        ),
+        // An `if` with no `else` ends in a null, as under a written `i64?`.
+        (
+            "if v > 1 { return null }\nif v > 0 { return v }",
+            "i64?",
+            None,
+        ),
+        (
+            "if v > 1 { return null }\nif v > 0 { return v }\nlet z = 1",
+            "i64?",
+            Some("return.missing FN-7"),
+        ),
+    ] {
+        for call in ["apply(fn(v) { BODY }, x)", "(fn(v) { BODY })(x)"] {
+            let call = call.replace("BODY", body);
+            // A `let` gives the call no type to take its result from.
+            let checked = module(&format!(
+                "{source}const fn c(x: i64) -> {result} {{\nlet y = {call}\nreturn y }}\n"
+            ));
+            let found: Vec<_> = checked
+                .summary()
+                .iter()
+                .map(|line| line.split_once('/').expect("a code").1.to_string())
+                .collect();
+            assert_eq!(
+                found,
+                Vec::from_iter(expected),
+                "{call}: {}",
+                checked.report
+            );
+        }
+    }
+    // Two types stay two types with a `null` between them.
+    let checked = module(&format!(
+        "{source}{}",
+        concat!(
+            "const fn c(x: i64) -> i64? {\n",
+            "    let y = apply(fn(v) {\n",
+            "        if v > 2 { return v }\n",
+            "        if v > 0 { return null }\n",
+            "        return \"text\"\n",
+            "    }, x)\n",
+            "    return y\n",
+            "}\n",
+        ),
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert!(
+        checked.summary()[0].contains("type.mismatch"),
+        "{}",
+        checked.report
+    );
+}
+
 /// FN-7, FN-17c: a body that gives a value on one path gives one on every
 /// path, also where only the body says what its result is. One that gives
 /// none on any path has no result.

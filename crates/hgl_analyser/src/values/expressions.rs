@@ -605,15 +605,9 @@ impl<'a> Typer<'a> {
                     // "`null` has the nullable type its place expects,
                     // and rejects where nothing gives it one."
                     None => {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::NULL_CONTEXT,
-                            node.at(),
-                            "`null` has the type its place expects, and nothing here gives \
-                             one: write the type"
-                                .to_string(),
-                            "TYPE-14",
-                        ));
+                        self.results
+                            .diagnostics
+                            .emit(super::fit::null_context(node.at()));
                         (ExprKind::Literal(Value::Null), Type::Unknown)
                     }
                 };
