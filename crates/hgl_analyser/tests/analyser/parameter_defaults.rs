@@ -643,6 +643,49 @@ fn generic_literal_defaults_use_the_concrete_context() {
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
 
+/// UNIT-8, TYPE-10 and GEN-5d: a default fits its parameter as an
+/// argument does, so a list of a fixed size is one for a `list<T>` and a
+/// `list<T>?`: of a value function, a graph, a configuration parameter
+/// and an operator, whose candidate inherits it.
+#[test]
+fn a_fixed_list_is_the_default_of_an_unsized_parameter() {
+    let checked = module(
+        "const L: list<i64, 2> = [1, 2]
+const fn plain(xs: list<i64> = L) -> i64 => xs[0]
+const fn maybe(xs: list<i64>? = L) -> i64 => 1
+const fn generic<T>(other: T, xs: list<i64> = L) -> T => other
+const fn braced{xs: list<i64> = L}(a: i64) -> i64 => a + xs[0]
+fn graph(a: i64, xs: list<i64>? = L) -> i64 => a
+operator inherited(a: i64, xs: list<i64> = L) -> i64
+impl const fn inherited(a: i64, xs: list<i64>) -> i64 => a + xs[0]
+const fn uses() -> i64 => plain() + maybe() + generic(1) + braced(1) + inherited(1)
+fn wires(a: i64) -> i64 => graph(a)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// EXPR-5 and TYPE-10: a default of another element type or another size,
+/// and a field's default, which is no parameter's, are still refused.
+#[test]
+fn a_fixed_list_default_is_held_to_the_rest_of_its_type() {
+    let checked = module(
+        "const L: list<i64, 2> = [1, 2]
+const fn element(xs: list<str> = L) -> i64 => 1
+const fn sized(xs: list<i64, 3> = L) -> i64 => 1
+struct S { xs: list<i64> = L }",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:34 type/type.mismatch EXPR-5",
+            "m.hgl:4:35 type/type.mismatch EXPR-5",
+            "m.hgl:5:28 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-5: rereading a named constant does not turn it into an aggregate
 /// literal, so its already established integer element type cannot widen.
 #[test]

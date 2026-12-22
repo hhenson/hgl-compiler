@@ -344,6 +344,69 @@ const fn mutated() {
     );
 }
 
+/// GEN-5d: a fixed-size list fits `list<T>`, and is then widened to a
+/// `list<T>?` (TYPE-14): for a value function, a graph's `const`
+/// parameter, an operator's candidate and a configuration parameter.
+#[test]
+fn a_nullable_unsized_parameter_takes_a_fixed_list() {
+    let checked = module(
+        "const fn maybe(xs: list<i64>?) -> i64 => 1
+const fn first<T>(other: T, xs: list<T>?) -> T => other
+const fn braced{xs: list<i64>?}(a: i64) -> i64 => a
+fn composed(a: i64, const xs: list<i64>?) -> i64 => a
+operator choose(xs: list<i64>?) -> i64
+impl const fn choose(xs: list<i64>?) -> i64 => 1
+const fn called(v: list<i64, 2>) -> i64 => maybe(v)
+const fn generic(v: list<i64, 2>) -> i64 => first(1, v)
+const fn configured(v: list<i64, 2>) -> i64 => braced{xs: v}(1)
+const fn candidate(v: list<i64, 2>) -> i64 => choose(v)
+fn graph(a: i64, const v: list<i64, 2>) -> i64 => composed(a, v)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "candidate"), ["choose(list<i64>?)"]);
+}
+
+/// TYPE-14: the widening costs a candidate its exact match, so one over
+/// `list<T>` is preferred to one over `list<T>?` in either order.
+#[test]
+fn an_unsized_candidate_outranks_a_nullable_one_for_a_fixed_list() {
+    let plain = "impl const fn choose(xs: list<i64>) -> i64 => 1\n";
+    let nullable = "impl const fn choose(xs: list<i64>?) -> str => \"\"\n";
+    for (first, second) in [(plain, nullable), (nullable, plain)] {
+        let checked = module(&format!(
+            "operator choose<T, R>(xs: T) -> R\n{first}{second}\
+             const fn chosen(v: list<i64, 2>) -> i64 => choose(v)\n",
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// TYPE-10 names parameters, and the elements stay as they are: another
+/// element type, a nested list and a declared size are still refused.
+#[test]
+fn a_nullable_list_parameter_still_rejects_other_lists() {
+    let checked = module(
+        "const fn maybe(xs: list<i64>?) -> i64 => 1
+const fn rows(xs: list<list<i64>>?) -> i64 => 1
+const fn three(xs: list<i64, 3>?) -> i64 => 1
+const fn element(v: list<str, 2>) -> i64 => maybe(v)
+const fn nested(v: list<list<i64, 2>, 2>) -> i64 => rows(v)
+const fn sized(v: list<i64, 2>) -> i64 => three(v)
+const fn answer(v: list<i64, 2>) -> list<i64>? => v",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:51 type/type.mismatch EXPR-5",
+            "m.hgl:6:58 type/type.mismatch EXPR-5",
+            "m.hgl:7:49 type/type.mismatch EXPR-5",
+            "m.hgl:8:51 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-5, FN-17, TYPE-10: beside a callback, a fixed-size list is admitted
 /// as a growing one is: the call selects the candidate, and a callback
 /// that does not type reports its own error.

@@ -292,7 +292,8 @@ analyser: partial
   temporal candidate's `const` parameter given a construction-time value accept
   a fixed-size list at an unsized `list<T>` parameter when the element type
   agrees. A value candidate does in a lifted call too, as Core's `join` of a
-  `map` result.
+  `map` result. A `list<T>?` parameter takes it too, and so does either as
+  a parameter's default (GEN-5d, #2376).
 - A sized pattern `list<T, N>` never binds `unbounded`: passing `list<T>` or
   `list<T, unbounded>` to a sized plain-function parameter reports
   `type.mismatch` at the argument (value, temporal and lifted calls), and an
@@ -307,7 +308,7 @@ analyser: partial
 
 lowering: partial
 
-- A fixed list given to an unsized ordinary parameter gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
+- A fixed list given to an unsized ordinary parameter, or to a nullable of one, by the call or by a default, gives its entries, and a composition loop gives the extent its result needs, zero included (`hgl_lower::wire`, `each`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

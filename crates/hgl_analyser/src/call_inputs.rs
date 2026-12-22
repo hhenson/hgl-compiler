@@ -9,11 +9,11 @@
 use std::ops::Deref;
 
 use crate::hir::{
-    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, PackKey, Value, ValueCategory,
+    Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, PackKey, Value, ValueCategory,
 };
 use crate::{
-    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, Parameter,
-    Program, Role, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
+    Parameter, Program, Role, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -457,6 +457,65 @@ impl DefaultValue<'_> {
         self.checked().clone().into_body()
     }
 
+    /// TYPE-10, GEN-5d: a default that is a list of a fixed size, where
+    /// `parameter` is declared a `list<T>` or a `list<T>?`, gives it its
+    /// entries in order. That is the list `[for entry in default: entry]`
+    /// makes (EXPR-17), of the type the parameter has.
+    fn taken_by(self, parameter: &Parameter) -> Self {
+        let expected = parameter.ty.omission_removed();
+        let (expected, widened) = match expected {
+            Type::Nullable(payload) => (&**payload, true),
+            _ => (expected, false),
+        };
+        let Type::List {
+            element,
+            size: Some(size),
+        } = &self.ty
+        else {
+            return self;
+        };
+        if !matches!(expected, Type::List { size: None, .. })
+            || matches!(size.value, ConstantValue::Unbounded)
+        {
+            return self;
+        }
+        let element = (**element).clone();
+        let mut default = self.checked().clone();
+        let at = default.value.at;
+        let entry = default.locals.len();
+        default.locals.push(Local {
+            name: "entry".to_string(),
+            at,
+            kind: LocalKind::Iteration,
+            ty: element.clone(),
+            category: ValueCategory::Value,
+        });
+        default.value = Expr {
+            at,
+            category: default.value.category,
+            widened,
+            ty: Type::List {
+                element: Box::new(element.clone()),
+                size: None,
+            },
+            kind: ExprKind::ListComprehension {
+                composition: false,
+                names: vec![entry],
+                sequence: Box::new(default.value),
+                entry: Box::new(Expr {
+                    kind: ExprKind::Local(entry),
+                    ty: element,
+                    at,
+                    category: ValueCategory::Value,
+                    widened: false,
+                }),
+                ordinary_size: None,
+                collection_size: None,
+            },
+        };
+        Self::Specialized(Box::new(default))
+    }
+
     fn checked(&self) -> &DefaultExpr {
         match self {
             Self::Declared(default) => default,
@@ -493,7 +552,8 @@ pub fn left_out<'p>(
             &mut diagnostics,
         );
         return (!diagnostics.has_errors())
-            .then(|| LeftOut::Default(DefaultValue::Specialized(Box::new(default))));
+            .then(|| DefaultValue::Specialized(Box::new(default)).taken_by(parameter))
+            .map(LeftOut::Default);
     }
     let default = callee.declaration().and_then(|(module, declaration)| {
         program.modules[module]
@@ -533,9 +593,12 @@ pub fn left_out<'p>(
                 &mut diagnostics,
             );
             return (!diagnostics.has_errors())
-                .then(|| LeftOut::Default(DefaultValue::Specialized(Box::new(default))));
+                .then(|| DefaultValue::Specialized(Box::new(default)).taken_by(parameter))
+                .map(LeftOut::Default);
         }
-        Some(LeftOut::Default(DefaultValue::Declared(default)))
+        Some(LeftOut::Default(
+            DefaultValue::Declared(default).taken_by(parameter),
+        ))
     } else if matches!(parameter.ty, Type::Nullable(_)) {
         Some(LeftOut::Null)
     } else {
