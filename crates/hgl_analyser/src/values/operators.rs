@@ -33,12 +33,12 @@ use super::operands::ungrouped;
 use super::reports::ResultOrigins;
 use super::requirements::{cycle_reported, result_sets};
 use super::{Candidate, Typer};
-use crate::declared::{agree, names_parameter, substitute_within};
+use crate::declared::{agree, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, DependentPack, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, NamedKind, Pack, Scalar,
-    Signature, Type,
+    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
+    NamedKind, Pack, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -304,6 +304,7 @@ impl<'a> Typer<'a> {
         }
         // The output requested, as far as it is known: a `list<T, 3>`
         // with `T` not yet said is a list of three of anything.
+        let written_packs = written_packs(&public.generics, &requested_types);
         let output_arguments: Vec<_> = public
             .generics
             .iter()
@@ -328,7 +329,10 @@ impl<'a> Typer<'a> {
                 public
                     .result
                     .as_ref()
-                    .map(|result| placed(substitute_within(result, &output_map), &own_generics))
+                    .map(|result| {
+                        let result = with_written_packs(result, &output_map, &written_packs);
+                        placed(result, &own_generics)
+                    })
                     .filter(|requested| !matches!(requested, Type::Unknown))
             })
             .flatten();
@@ -583,6 +587,17 @@ impl<'a> Typer<'a> {
             expected
         };
         let mut found = explicit.clone();
+        // GEN-8b: the types written for a pack no value pack takes say
+        // what the result asks for, ahead of the place. A pack's types are
+        // held as a tuple until `tuple_pack_bindings` moves them.
+        if let Some(pack) = pack.as_ref().filter(|pack| {
+            !public
+                .parameters
+                .iter()
+                .any(|parameter| parameter.type_pack(&public.generics) == Some(pack.parameter))
+        }) {
+            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
         from_place(public, expected, &mut found);
         let mut context = None;
         if public
@@ -3506,6 +3521,53 @@ pub(super) fn from_place(
     {
         let _ = infer_from_place(result, expected, false, &public.generics, found);
     }
+}
+
+/// The type packs that `requested` gives, each with its types. A pack the
+/// call writes, or its place gives, is held as a tuple of them (GEN-8b).
+fn written_packs(
+    generics: &[GenericParameter],
+    requested: &[Option<Argument>],
+) -> Vec<(Location, Vec<Type>)> {
+    generics
+        .iter()
+        .zip(requested)
+        .filter_map(|(generic, requested)| match requested {
+            Some(Argument::Type(Type::Tuple(types)))
+                if matches!(generic.kind, GenericKind::Pack { .. }) =>
+            {
+                Some((generic.at, types.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An operator's `result` with the arguments of `map` in place, and each
+/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
+fn with_written_packs(
+    result: &Type,
+    map: &[(Location, &Argument)],
+    packs: &[(Location, Vec<Type>)],
+) -> Type {
+    if packs.is_empty() {
+        return substitute_within(result, map);
+    }
+    let weight = packs
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::declared::weight)
+        .fold(1, usize::saturating_add);
+    substitute_with_packs(
+        result,
+        map,
+        &|_, _, _| None,
+        &|at| {
+            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
+            Some(types.clone())
+        },
+        weight,
+    )
 }
 
 /// The public generic named by a bare result or bare fallible success.

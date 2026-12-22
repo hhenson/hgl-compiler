@@ -693,29 +693,29 @@ impl Reader<'_> {
         // The name and kind of each written generic parameter of the target.
         // GEN-8: a callable's named pack (`...{Fields}`) takes no written
         // generic arguments, so it is omitted from the positional parameter list.
+        // `slots` is where each of them is declared, for `types`, `places`
+        // and `bound`, which hold every parameter.
+        let declared = target
+            .or(values_of)
+            .and_then(|of| self.body_of(of))
+            .map(|(_, body)| body);
+        let forms = declared.map(generic_forms).unwrap_or_default();
+        let named_packs = declared
+            .map(super::scan::named_pack_names)
+            .unwrap_or_default();
+        let slots = super::scan::written_slots(&forms, &named_packs);
         let (target_name, parameters): (String, Vec<(String, Kind)>) = match target {
             Some((module, index)) => {
                 let declaration = &self.program.modules[module].declarations[index];
                 let kinds = self.kinds.get(&(module, index));
-                let declared = self.body_of((module, index)).map(|(_, body)| body);
-                let named_packs = declared
-                    .map(super::scan::named_pack_names)
-                    .unwrap_or_default();
-                let parameters = declared
-                    .map(generic_forms)
-                    .unwrap_or_default()
+                let parameters = slots
                     .iter()
-                    .enumerate()
-                    .filter(|(_, (_, name, form))| {
-                        !(matches!(form, Form::Pack(..))
-                            && named_packs.iter().any(|named| *named == *name.text))
-                    })
-                    .map(|(position, (_, name, _))| {
+                    .map(|&slot| {
                         let kind = kinds
-                            .and_then(|kinds| kinds.get(position))
+                            .and_then(|kinds| kinds.get(slot))
                             .copied()
                             .unwrap_or(Kind::Unknown);
-                        (name.text.to_string(), kind)
+                        (forms[slot].1.text.to_string(), kind)
                     })
                     .collect();
                 (declaration.name.clone(), parameters)
@@ -801,8 +801,9 @@ impl Reader<'_> {
                         .is_some())
                 && let Some(kinds) = values_of.and_then(|id| self.kinds.get(&id))
             {
-                want = kinds
-                    .get(usize::try_from(next_fewest).unwrap_or(usize::MAX))
+                want = usize::try_from(next_fewest)
+                    .ok()
+                    .and_then(|at| kinds.get(*slots.get(at)?))
                     .or_else(|| kinds.last().filter(|kind| **kind == Kind::Pack))
                     .copied()
                     .unwrap_or(Kind::Unknown);
@@ -823,7 +824,9 @@ impl Reader<'_> {
             // parameter in place: the `T` of `S<T, const v: T>` and the
             // `list<T>` of `width<T, const Factors: list<T>>` (GEN-8, GEN-13).
             let at = if at_least > 0 { known_at } else { None };
-            let at = at.and_then(|at| usize::try_from(at).ok());
+            let at = at
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| slots.get(at).copied());
             let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
             // When `target` is known (a struct application or `instantiate`),
             // defer a value argument whose declared type depends on a later or

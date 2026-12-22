@@ -4,6 +4,9 @@
 
 use crate::common;
 
+/// No findings.
+const NONE: [&str; 0] = [];
+
 const DECLARATIONS: &str = "struct Pair<A, B> {
     first: A
     second: B
@@ -904,4 +907,105 @@ test t { assert g(((1, 1), (\"a\", \"a\"))) }"
         )
         .is_empty()
     );
+}
+
+/// The codes a module reports, each with the text it stands at.
+fn faults(text: &str) -> Vec<String> {
+    common::module(text)
+        .findings
+        .iter()
+        .map(|finding| format!("{} {}", finding.code, finding.primary))
+        .collect()
+}
+
+/// GEN-8b, condition 4: a named pack's types are never written, so the
+/// arguments a call writes are for the other parameters, in order.
+#[test]
+fn written_arguments_skip_a_named_pack() {
+    let body = "(named: ...{Fields}) -> str => B\n";
+    let call = "const fn f() -> str => tag<1, \"x\">(k: 2)\ninstantiate tag<1, \"x\">\n";
+    for generics in [
+        "<...Fields, const A: i64, const B: str>",
+        "<const A: i64, ...Fields, const B: str>",
+        "<const A: i64, const B: str, ...Fields>",
+    ] {
+        let text = format!("const fn tag{generics}{body}{call}");
+        assert_eq!(faults(&text), NONE, "{generics}");
+    }
+    for text in [
+        "const fn t<...Fields, T>(x: T, named: ...{Fields}) -> T => x\n\
+         const fn f() -> i64 => t<i64>(3, k: 2)\n",
+        "operator t<...Fields, T>(named: ...{Fields}) -> T\n\
+         impl const fn t<...Fields>(named: ...{Fields}) -> str => \"s\"\n\
+         const fn f() -> str => t<str>(k: 2)\n",
+        "const fn t<...Fields, const A: i64, ...Ts>(items: ...Ts, named: ...{Fields}) -> i64 => A\n\
+         const fn f() -> i64 => t<7, i64, bool>(1, true, k: \"a\")\n",
+        "const fn t<...Fields, T, const v: list<T>>(named: ...{Fields}) -> list<T> => v\n\
+         const fn f() -> list<i64> => t<i64, [1, 2]>(k: 2)\n",
+    ] {
+        assert_eq!(faults(text), NONE, "{text}");
+    }
+    let tag = format!("const fn tag<...Fields, const A: i64, const B: str>{body}");
+    for (call, found) in [
+        ("tag<1, 2>(k: 2)", "type/type.mismatch 2"),
+        ("tag<i64, \"x\">(k: 2)", "type/generic.argument_kind i64"),
+        (
+            "tag<1, \"x\", i64>(k: 2)",
+            "type/generic.argument_count tag",
+        ),
+    ] {
+        let text = format!("{tag}const fn f() -> str => {call}\n");
+        assert_eq!(faults(&text), [found], "{call}");
+    }
+}
+
+/// GEN-8, GEN-8b, GEN-14a: a call writes a pack's types whether or not a
+/// parameter uses the pack.
+#[test]
+fn a_call_writes_a_pack_no_parameter_uses() {
+    let blank = "const fn blank<...Ts>() -> tuple<...Ts>? => null\n";
+    let sized =
+        "const fn sized<...Ts>(n: i64) -> i64 requires each T in types(Ts) { T == i64 } => n\n";
+    for text in [
+        format!("{blank}const fn f() -> tuple<i64, str>? => blank<i64, str>()\n"),
+        format!("{blank}const fn f<...Us>(x: tuple<...Us>) -> tuple<...Us>? => blank<...Us>()\n"),
+        format!("{sized}const fn f() -> i64 => sized<i64>(1)\n"),
+        "struct Row<T, ...Ts> { v: T }\n\
+         const fn row<T, ...Ts>(v: T) -> Row<T, ...Ts> => Row<T, ...Ts>(v: v)\n\
+         const fn f() -> i64 { let r = row<i64, str>(1)\n return r.v }\n"
+            .to_string(),
+        "const fn n<...Ts>() -> i64 { var c = 0\n for k in arg_keys(Ts) { c += 1 }\n return c }\n\
+         const fn f() -> i64 => n<i64, str>()\n"
+            .to_string(),
+        "operator e<...Ts>() -> list<tuple<...Ts>>\n\
+         impl const fn e<...Ts>() -> list<tuple<...Ts>> => []\n\
+         const fn f() -> bool { let v = e<i64, str>()\n return v == [] }\n"
+            .to_string(),
+    ] {
+        assert_eq!(faults(&text), NONE, "{text}");
+    }
+    let keys = "const fn order<R, ...Ps>(g: const fn(...{Ps}) -> R) -> i64 => 1\n\
+                const fn s(p: i64) -> i64 => p\n";
+    for (text, found) in [
+        (
+            format!("{blank}const fn f() -> bool {{ let v = blank<3>()\n return true }}\n"),
+            "type/generic.argument_kind 3",
+        ),
+        (
+            format!("{sized}const fn f() -> i64 => sized<str>(1)\n"),
+            "constraint/requires.unmet sized<str>(1)",
+        ),
+        (
+            "const fn t<...Fields>(named: ...{Fields}) -> i64 => 1\n\
+             const fn f() -> i64 => t<i64>(k: 2)\n"
+                .to_string(),
+            "type/generic.argument_count t",
+        ),
+        (
+            format!("{keys}const fn f() -> i64 => order<i64, i64>(s)\n"),
+            "type/generic.argument_count order",
+        ),
+    ] {
+        assert_eq!(faults(&text), [found], "{text}");
+    }
 }

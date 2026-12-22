@@ -1112,6 +1112,21 @@ impl Signature {
         Some(result)
     }
 
+    /// The places among the generic parameters that a written argument
+    /// can be given to, in order: each but a named pack's, whose types
+    /// "are never written, and come with its named arguments" (GEN-8b).
+    pub(crate) fn written_generics(&self) -> Vec<usize> {
+        let named: Vec<usize> = self
+            .parameters
+            .iter()
+            .filter(|parameter| parameter.pack == Some(Pack::Named))
+            .filter_map(|parameter| parameter.type_pack(&self.generics))
+            .collect();
+        (0..self.generics.len())
+            .filter(|index| !named.contains(index))
+            .collect()
+    }
+
     /// Maps each parameter of this operator to the candidate's index, in
     /// the operator's order. Configuration parameters match by name in
     /// the braces (FN-18); the ordinary parameters match in order
@@ -1189,6 +1204,24 @@ pub struct Parameter {
     pub pack_bounds: (u64, Option<u64>),
     /// True when it has a default.
     pub has_default: bool,
+}
+
+impl Parameter {
+    /// The place among `generics` of the type pack a value pack takes its
+    /// types from: the `Ts` of `items: ...Ts` (FN-8).
+    pub(crate) fn type_pack(&self, generics: &[GenericParameter]) -> Option<usize> {
+        self.pack?;
+        let payload = match &self.ty {
+            Type::Endpoint(payload) => payload.as_ref(),
+            ordinary => ordinary,
+        };
+        let Type::Parameter { at, .. } = payload else {
+            return None;
+        };
+        generics.iter().position(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
+        })
+    }
 }
 
 /// The two packs (FN-8).

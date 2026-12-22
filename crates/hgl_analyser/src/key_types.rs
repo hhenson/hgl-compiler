@@ -439,17 +439,17 @@ pub(crate) fn check_instantiations(program: &Program, diagnostics: &mut Diagnost
                 continue;
             };
             let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-            let fixed_count = signature
-                .generics
+            // GEN-8b: no written argument is a named pack's.
+            let slots = signature.written_generics();
+            let fixed_own: Vec<Location> = slots
                 .iter()
-                .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-                .unwrap_or(signature.generics.len());
-            let fixed_own: Vec<Location> = signature.generics[..fixed_count]
-                .iter()
+                .map(|&slot| &signature.generics[slot])
+                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
                 .map(|generic| generic.at)
                 .collect();
-            let fixed_args = &check.arguments[..fixed_count.min(check.arguments.len())];
-            let (map, type_packs) = split_generic_arguments(&signature.generics, &check.arguments);
+            let fixed_args = &check.arguments[..fixed_own.len().min(check.arguments.len())];
+            let (map, type_packs) =
+                split_generic_arguments(&signature.generics, &slots, &check.arguments);
             let mut report = Diagnostics::new();
             call_keys(
                 program,
@@ -815,23 +815,27 @@ fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
         || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
 }
 
+/// `slots` is the place of the parameter each argument can be given to.
 fn split_generic_arguments<'a>(
     generics: &'a [crate::types::GenericParameter],
+    slots: &[usize],
     arguments: &'a [Argument],
 ) -> (
     Vec<(Location, &'a Argument)>,
     Vec<crate::hir::TypePackArgument>,
 ) {
-    let fixed_count = generics
+    let fixed_count = slots
         .iter()
-        .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .unwrap_or(generics.len());
-    let map: Vec<(Location, &Argument)> = generics[..fixed_count]
+        .position(|&slot| matches!(generics[slot].kind, GenericKind::Pack { .. }))
+        .unwrap_or(slots.len());
+    let map: Vec<(Location, &Argument)> = slots[..fixed_count]
         .iter()
-        .map(|generic| generic.at)
+        .map(|&slot| generics[slot].at)
         .zip(arguments)
         .collect();
-    let type_packs = if fixed_count < generics.len() && arguments.len() >= fixed_count {
+    let type_packs = if let Some(&pack) = slots.get(fixed_count)
+        && arguments.len() >= fixed_count
+    {
         let types: Option<Vec<Type>> = arguments[fixed_count..]
             .iter()
             .map(|arg| match arg {
@@ -840,7 +844,7 @@ fn split_generic_arguments<'a>(
             })
             .collect();
         types
-            .map(|types| vec![crate::hir::TypePackArgument::positional(fixed_count, types)])
+            .map(|types| vec![crate::hir::TypePackArgument::positional(pack, types)])
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -876,7 +880,8 @@ fn struct_key_fault(
         return None;
     };
     let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-    let (map, packs_vec) = split_generic_arguments(&read.generics, arguments);
+    let slots: Vec<usize> = (0..read.generics.len()).collect();
+    let (map, packs_vec) = split_generic_arguments(&read.generics, &slots, arguments);
     let packs = PackTypes::new(&read.generics, &packs_vec);
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
