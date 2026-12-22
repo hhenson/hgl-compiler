@@ -3338,6 +3338,7 @@ pub(super) fn instances_hold(
         .chain(program.const_demands.keys().copied())
         .chain(program.generic_field_loops.iter().copied())
         .chain(program.generic_store_bodies.iter().copied())
+        .chain(program.generic_payload_bodies.iter().copied())
         .chain(crate::type_values::instance_declarations(program))
         .chain(crate::key_types::instance_declarations(program))
         .chain(super::sizes::instance_declarations(program))
@@ -3609,6 +3610,18 @@ pub(super) fn instances_hold(
                         Some(&super::candidates::in_instance(signature, &map)),
                     )
                 );
+            let rechecked = recheck_graph
+                || recheck_endpoints
+                || recheck_results
+                || recheck_indices
+                || recheck_values
+                || recheck_tests
+                || recheck_resultless
+                || recheck_labels;
+            // TIME-12: a store operation the instance selects is read only
+            // for the type it binds its key to. Nothing else is judged.
+            let store_payloads = program.generic_payload_bodies.contains(&made.callee);
+            let read_for_keys = store_payloads && !rechecked && !selecting.is_empty();
             let mut body_reports = Diagnostics::new();
             let mut instance_calls = Vec::new();
             let made_instance = if configured.contains(&made.callee) {
@@ -3621,15 +3634,7 @@ pub(super) fn instances_hold(
                     (diagnostics, read, &|| chain.paths(program, &root_calls)),
                     &mut body_reports,
                 )
-            } else if recheck_graph
-                || recheck_endpoints
-                || recheck_results
-                || recheck_indices
-                || recheck_values
-                || recheck_tests
-                || recheck_resultless
-                || recheck_labels
-            {
+            } else if rechecked || read_for_keys {
                 read_instance(program, &made, &mut body_reports)
             } else {
                 None
@@ -3750,10 +3755,18 @@ pub(super) fn instances_hold(
                     "this endpoint read in the generic hook is checked for this instance",
                 );
             }
-            if let Some(instance) = &instance
-                && !body_reports.has_errors()
-            {
-                store_keys.in_instance(program, &instance.body, made.at);
+            // TIME-12: an instance not read, or read for its keys alone and
+            // not typed, still gives the declared body's uses their types.
+            let keyed = match &instance {
+                Some(instance) if !body_reports.has_errors() => Some((&instance.body, &[][..])),
+                Some(_) if !read_for_keys => None,
+                _ if store_payloads => unit.bodies[made.callee.1]
+                    .as_ref()
+                    .map(|declared| (declared, &map[..])),
+                _ => None,
+            };
+            if let Some((body, given)) = keyed {
+                store_keys.in_instance(program, body, given, made.at);
             }
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::OwnerId;
+use crate::declared::substitute_within;
 use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind, walk_statements};
 use crate::program::Program;
 use crate::types::{Argument, Type};
@@ -34,9 +35,17 @@ struct KeyUse {
 pub(crate) struct KeyUses(Vec<KeyUse>);
 
 impl KeyUses {
-    pub(crate) fn in_instance(&mut self, program: &Program, body: &Body, made_at: Location) {
+    /// `body` is the instance's own, or the declared one and what the
+    /// instance gives its generic parameters.
+    pub(crate) fn in_instance(
+        &mut self,
+        program: &Program,
+        body: &Body,
+        given: &[(Location, &Argument)],
+        made_at: Location,
+    ) {
         crate::values::walk_body_calls(body, &mut |expression| {
-            if let Some(found) = key_use(program, None, expression, Some(made_at)) {
+            if let Some(found) = key_use(program, None, expression, given, Some(made_at)) {
                 self.0.push(found);
             }
         });
@@ -71,7 +80,7 @@ pub(crate) fn key_types(
             .chain(module.store_body.as_ref().map(|body| (None, body)));
         for (owner, body) in bodies {
             walk_statements(&body.statements, &mut |expression| {
-                if let Some(found) = key_use(program, owner, expression, None) {
+                if let Some(found) = key_use(program, owner, expression, &[], None) {
                     uses.push(found);
                 }
             });
@@ -261,6 +270,7 @@ fn key_use(
     program: &Program,
     owner: Option<OwnerId>,
     expression: &Expr,
+    given: &[(Location, &Argument)],
     made_at: Option<Location>,
 ) -> Option<KeyUse> {
     let ExprKind::Call {
@@ -274,7 +284,7 @@ fn key_use(
     let ty = match callee {
         Callee::Function { generics, .. } | Callee::Candidate { generics, .. } => {
             match generics.first()? {
-                Argument::Type(ty) => ty.clone(),
+                Argument::Type(ty) => substitute_within(ty, given),
                 Argument::Constant(_) | Argument::NoResult => return None,
             }
         }

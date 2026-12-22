@@ -642,11 +642,17 @@ pub(crate) fn check(
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
-    let (const_demands, runtime_store_keys, generic_store_bodies, changing_store_slots) =
-        crate::const_inputs::demands(program);
+    let (
+        const_demands,
+        runtime_store_keys,
+        generic_store_bodies,
+        generic_payload_bodies,
+        changing_store_slots,
+    ) = crate::const_inputs::demands(program);
     program.const_demands = const_demands;
     program.set_runtime_store_keys(runtime_store_keys);
     program.generic_store_bodies = generic_store_bodies;
+    program.generic_payload_bodies = generic_payload_bodies;
     program.changing_store_slots = changing_store_slots;
     let source = requirements::independent_source_bodies(program);
     let read = diagnostics.len();

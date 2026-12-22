@@ -151,6 +151,9 @@ pub struct Program {
         std::cell::RefCell<Vec<crate::program_tables::StoreInputContext>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
+    /// Bodies that use a fixed run-store key with a payload of a generic
+    /// type: each instance gives the type to compare (TIME-12).
+    pub(crate) generic_payload_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
     pub(crate) instance_sites: Vec<crate::program_tables::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.

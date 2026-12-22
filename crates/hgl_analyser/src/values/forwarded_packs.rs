@@ -1855,7 +1855,7 @@ pub(super) fn check_instances(
                     }
                 }
                 if !graph_reports.has_errors() {
-                    store_keys.in_instance(program, &checked.body, written);
+                    store_keys.in_instance(program, &checked.body, &[], written);
                 }
                 let mut link = None;
                 let mut outgrown = false;

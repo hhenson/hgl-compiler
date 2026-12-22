@@ -366,7 +366,8 @@ analyser: done
 
 - A known global store key, including one resolved from a `const` parameter or
   generic value, is used with one exact ordinary type in a program. A
-  conflicting `put` or `get` is `store.key_type` at the later use (CAP-6).
+  conflicting `put` or `get` is `store.key_type` at the later use (CAP-6). A
+  generic body's payload has the type each instance gives it.
 - The run's own key `"run.output"` rejects with `store.reserved_key` where the
   text fixes it, at the call that fixes it (GEN-7); keys that can differ
   between calls of a cycle or are computed in composition are left to the
