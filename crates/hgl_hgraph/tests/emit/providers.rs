@@ -233,7 +233,8 @@ namespace hgl_native::mixed_hgl::n_
 }
 
 /// The whole first line is the mark, of any format, module and line end. A
-/// comment of the author's that starts as it does is none.
+/// comment of the author's that starts as it does is none, nor is one that
+/// names what no module can be called (LEX-1).
 #[test]
 fn only_a_whole_first_line_is_the_mark() {
     let line = "// Written by hgl prepare, format 7: the provider of module a.b_1 for hgraph. \
@@ -256,6 +257,11 @@ fn only_a_whole_first_line_is_the_mark() {
         line.replace("format 7", "format +7"),
         line.replace("a.b_1", "a..b"),
         line.replace("a.b_1", ""),
+        line.replace("a.b_1", "a.1"),
+        line.replace("a.b_1", "1a.b"),
+        line.replace("a.b_1", "a._"),
+        line.replace("a.b_1", "a.fn"),
+        line.replace("format 7", "format 0"),
         line.replace("hgraph", "other"),
     ] {
         assert_eq!(marked(text.as_bytes()), None, "{text:?}");

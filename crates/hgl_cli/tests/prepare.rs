@@ -328,10 +328,22 @@ fn an_entry_that_is_not_ours_is_kept() {
     let dir = tempdir().unwrap();
     let dir = dir.path();
     project(dir);
-    let mine = "// Written by hgl prepare, format notes follow\n";
-    write(dir, HEADER, mine);
-    prepare(dir, &[], 2);
-    assert_eq!(read(dir, HEADER), mine);
+    // LEX-1: no module is called `demo.1`, so no header was written for it.
+    for mine in [
+        "// Written by hgl prepare, format notes follow\n",
+        "// Written by hgl prepare, format 1: the provider of module demo.1 for hgraph. Do not \
+         edit.\nint mine;\n",
+    ] {
+        write(dir, HEADER, mine);
+        let output = prepare(dir, &[], 2);
+        assert_eq!(text(&output.stdout), format!("refused    {HEADER}\n"));
+        assert!(
+            text(&output.stderr).contains("hgl prepare did not write this file"),
+            "{output:?}"
+        );
+        assert_eq!(read(dir, HEADER), mine);
+        assert!(!dir.join(STUB).exists());
+    }
 
     fs::remove_file(dir.join(HEADER)).unwrap();
     fs::create_dir(dir.join(STUB)).unwrap();

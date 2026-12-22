@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use hgl_analyser::{Declaration, DeclarationKind, Detail, Program, Role, Scalar, Signature, Type};
 use hgl_diagnostics::{Diagnostics, Location};
+use hgl_lexer::is_identifier;
 use hgl_lower::types::fixed_list_size;
 
 use super::names::{identifier, provider_namespace};
@@ -52,10 +53,10 @@ pub fn marked(text: &[u8]) -> Option<u32> {
     let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).ok()?;
     let (format, rest) = line.strip_prefix(MARK)?.split_once(OF)?;
     let (module, _) = rest.split_once(' ')?;
-    let named = module.split('.').all(|part| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    });
-    let format = format.parse().ok()?;
+    // No module has another path (LEX-1), so no header names one.
+    let named = module.split('.').all(is_identifier);
+    // Formats are counted from 1.
+    let format = format.parse().ok().filter(|format| *format > 0)?;
     (named && line == first_line(format, module)).then_some(format)
 }
 
