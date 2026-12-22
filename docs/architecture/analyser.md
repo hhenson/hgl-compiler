@@ -26,6 +26,7 @@ It is built in passes:
 | Phases | Composition and runtime bodies, temporal shapes, lifting | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
 | Generics and operators | Generic resolution, `requires`, candidate selection | GEN-5, GEN-7, GEN-16 | in part: see "Symbols" and "Requirements" below |
 | Constant cycles | A constant whose value depends on itself, directly or through what working it out reads. It reads the typed program, so it runs last | UNIT-13 | done: see "Constants" below |
+| Recursive graphs | A graph that always calls itself, directly or through other graphs: `cycles::graphs`. It reads the calls each typed body wires whatever its ordinary values are, in the views of UNIT-14 and TST-1 too, and reports each set of graphs once. A round some ordinary value decides is accepted | FN-3 | done |
 | Tests and eval | Test blocks, `assert`, eval targets and traces | TST-3, TST-4, TST-5, TST-7, TST-8 | done: see "Eval" below. Running a test is the runner's |
 
 Its modules sit in layers, and a checked table holds the dependencies that run against them: [Analyser layers](analyser-layers.md).

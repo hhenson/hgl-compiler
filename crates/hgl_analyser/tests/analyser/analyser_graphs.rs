@@ -16,6 +16,7 @@ mod graphs;
 mod native_implementation_phases;
 mod nodes;
 mod phases;
+mod recursive_graphs;
 mod scheduled_admission;
 mod scheduler_and_alarm;
 mod signal_options;

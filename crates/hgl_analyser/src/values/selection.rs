@@ -184,8 +184,8 @@ impl<'a, P> Selector<'a, P> {
                 // TST-1: a test-declared candidate is visible to every test
                 // of its module and to the bodies those tests call.
                 // UNIT-14: an application's is visible to it alone.
-                if admitted && declared.application {
-                    program.record_application_operator_use(caller);
+                if admitted && (declared.application || candidate.test_owner.is_some()) {
+                    program.record_private_operator_use(caller);
                 }
                 if !admitted
                     || !crate::TestCandidateScope::sees(program, test_candidates, module, candidate)

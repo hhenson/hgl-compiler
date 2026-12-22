@@ -36,9 +36,9 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
     if views.is_empty() {
         return;
     }
-    // The declarations that call an operator an application has a
-    // candidate of: only these can select otherwise in another view.
-    let selecting = program.application_operator_uses.borrow().clone();
+    // The declarations that call an operator an application, or a test,
+    // has a candidate of: only these can select otherwise in another view.
+    let selecting = program.private_operator_uses.borrow().clone();
     let mut limited = HashSet::new();
     for view in views {
         for (index, module) in program.modules.iter().enumerate() {
@@ -210,8 +210,7 @@ fn report_in_view(
     }
 }
 
-/// Whether evaluating `value` can reach a call of an operator that an
-/// application has a candidate of.
+/// Whether evaluating `value` can reach one of the declarations `selecting`.
 fn reaches(program: &Program, selecting: &HashSet<OwnerId>, value: &DefaultExpr) -> bool {
     let mut seen = HashSet::new();
     let mut waiting = called(&value.clone().into_body());

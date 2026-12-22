@@ -707,13 +707,20 @@ pub mod codes {
         /// This compiler keeps one value of it.
         pub const APPLICATION_VALUE: &str = "application.value";
 
+        /// A graph always calls itself, directly or through other graphs:
+        /// no ordinary `if`, `switch` or loop decides a call on the way
+        /// round (FN-3). Settled in hgl_spec#551; the pinned catalogue has
+        /// no row for it yet.
+        pub const GRAPH_RECURSIVE: &str = "graph.recursive";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 5] = [
+        pub const ALL: [&str; 6] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             SERVICES_UNSUPPORTED,
             APPLICATION_VALUE,
+            GRAPH_RECURSIVE,
         ];
     }
 }
