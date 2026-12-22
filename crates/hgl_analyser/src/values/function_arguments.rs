@@ -1205,7 +1205,7 @@ impl<'a> Typer<'a> {
         self.with_callback_role(template, |typer, role| {
             let at = node.at();
             let cycles_before = typer.solver.cycles();
-            let ((selected, untold), excluded) =
+            let (((selected, untold), excluded), _) =
                 typer.with_call_requirements(operator, given, &wanted, at, |typer, frame| {
                     typer.admitted_for_callback(operator, candidates, given, &wanted, role, frame)
                 });

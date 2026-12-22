@@ -14,12 +14,12 @@ mod omitted;
 mod rejections;
 mod solving;
 mod type_pass;
-pub(super) use constants::resolved_default_argument;
-use constants::{all_known, compared, one_of, unworked};
+pub(super) use constants::{all_known, resolved_default_argument, resolved_default_constant};
+use constants::{compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
-pub(super) use solving::{strip_null, strip_null_where_resolved};
+pub(super) use solving::{strip_null, strip_null_where_resolved, unjudged_candidate};
 
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
@@ -756,7 +756,7 @@ impl<'a> Typer<'a> {
             {
                 self.report_past_requiring(past_requiring, at);
             }
-            None if unvalued && !passes_on(generics, &own) => {
+            None if unvalued.is_some() && !passes_on(generics, &own) => {
                 self.reject(
                     untold(program, callee, at, &condition),
                     callee,
@@ -845,7 +845,7 @@ impl<'a> Typer<'a> {
                 self.report_past_requiring(past_requiring, at);
                 return true;
             }
-            None if unvalued => untold(program, callee, at, &condition),
+            None if unvalued.is_some() => untold(program, callee, at, &condition),
             None => untold_with_reason(
                 program,
                 callee,
@@ -2035,7 +2035,7 @@ impl<'a> Typer<'a> {
             None => match self.past_requiring_since(past_requiring, at) {
                 Some(report) if !limit_reported(self.results.diagnostics, at) => report,
                 Some(_) => return,
-                None if unvalued => untold(program, callee, at, &condition),
+                None if unvalued.is_some() => untold(program, callee, at, &condition),
                 None if judgeable(program, callee, generics)
                     && !rejected_where_written(self.results.diagnostics, &condition) =>
                 {
@@ -3292,7 +3292,23 @@ pub(super) struct Condition<'c> {
     /// is one this compiler does not work out: a constant held by its
     /// name, or one not worked out. Such a constant is not taken as
     /// known, so a `requires` not told for it is not taken to hold.
-    pub(super) unvalued: &'c std::cell::Cell<bool>,
+    pub(super) unvalued: &'c std::cell::Cell<Option<Unvalued>>,
+}
+
+/// Which value leaves a condition untold ([`Condition::unvalued`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unvalued {
+    /// A `bool` option the call gives no value here: one given at run
+    /// time, or a generic parameter of the caller.
+    Option,
+    /// A constant this compiler does not work out.
+    Constant,
+}
+
+impl Condition<'_> {
+    fn note_unvalued(&self, why: Unvalued) {
+        self.unvalued.set(self.unvalued.get().max(Some(why)));
+    }
 }
 
 /// GEN-3: [`strip_null`], or with `keep` [`strip_null_where_resolved`]. A
@@ -3429,7 +3445,7 @@ fn typed_alike(left: &Type, right: &Type, of: &Condition) -> Option<bool> {
     };
     let unworked_in = |ty: &Type| ty.any_part(&|_| false, &|constant| unworked(&constant.value));
     if told.is_none() && (unworked_in(left) || unworked_in(right)) {
-        of.unvalued.set(true);
+        of.note_unvalued(Unvalued::Constant);
     }
     told
 }
@@ -3482,7 +3498,7 @@ struct Told<'t> {
     /// Read a requirement using this iteration's bound type or key.
     quantified: &'t QuantifiedCall<'t>,
     /// See [`Condition::unvalued`].
-    unvalued: &'t std::cell::Cell<bool>,
+    unvalued: &'t std::cell::Cell<Option<Unvalued>>,
     /// The types each pack parameter takes at the call (GEN-10).
     type_packs: &'t [hir::TypePackArgument],
     /// A failed pack member lookup while judging this condition.
@@ -3518,7 +3534,7 @@ pub(super) fn declared_requirement(
             },
             callable: &|_| None,
             quantified: &|_, _, _| None,
-            unvalued: &std::cell::Cell::new(false),
+            unvalued: &std::cell::Cell::new(None),
             type_packs: &[],
             member_fault: None,
         },
@@ -4096,8 +4112,11 @@ fn holds_with_packs(
             let name = node.name()?;
             match (of.value_of)(name.text.as_ref()) {
                 Some(ConstantValue::Bool(value)) => Some(value),
-                _ => {
-                    of.unvalued.set(true);
+                value => {
+                    of.note_unvalued(match value {
+                        Some(value) if unworked(&value) => Unvalued::Constant,
+                        _ => Unvalued::Option,
+                    });
                     None
                 }
             }

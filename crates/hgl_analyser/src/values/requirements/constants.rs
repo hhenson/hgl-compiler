@@ -1,10 +1,11 @@
 //! What a requirement's judgement knows of a constant: whether its value
 //! is worked out, and how two of them compare (GEN-3).
 
-use super::Condition;
+use super::{Condition, Unvalued};
 use crate::types::{Argument, ConstantValue, Type};
 
-fn resolved_default_constant(value: &ConstantValue) -> bool {
+/// Whether `value` is worked out, and names no parameter.
+pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Member(member) => member.of.is_some(),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
@@ -40,7 +41,7 @@ pub(in crate::values) fn resolved_default_argument(argument: &Argument) -> bool 
 /// no part of one waits for a parameter, for a pack no call has given
 /// (GEN-17) or for a `type(...)` (TYPE-18), in a type held as a constant
 /// too. A `requires` not told for these is one this compiler cannot judge.
-pub(super) fn all_known(generics: &[Argument]) -> bool {
+pub(in crate::values) fn all_known(generics: &[Argument]) -> bool {
     fn known_type(ty: &Type) -> bool {
         !ty.any_part(
             &|part| {
@@ -102,7 +103,7 @@ pub(super) fn compared(
 ) -> Option<bool> {
     let told = left.equals(right);
     if told.is_none() && (unworked(left) || unworked(right)) {
-        of.unvalued.set(true);
+        of.note_unvalued(Unvalued::Constant);
     }
     told
 }

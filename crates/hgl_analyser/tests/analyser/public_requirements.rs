@@ -754,3 +754,88 @@ fn a_condition_on_a_composite_type_selects_wherever_it_is_asked() {
         checked.report
     );
 }
+
+/// GEN-3, GEN-5 A6: a candidate whose `requires` this compiler cannot judge,
+/// with nothing in it left open by the call, is not taken to admit it: the
+/// call is reported, as a function's is.
+#[test]
+fn a_candidates_requires_that_cannot_be_judged_is_refused() {
+    let value = ("const w: str", "x: i64", "op{w: \"v\"}(1)");
+    for ((generics, taken, call), condition, refused) in [
+        (value, "w == F", true),
+        (value, "w != F", true),
+        (value, "w in {F}", true),
+        (value, "!(w == F)", true),
+        (value, "w == \"v\" && w == F", true),
+        // What is told settles the condition without it.
+        (value, "w in {F, \"v\"}", false),
+        (value, "w == \"v\" || w == F", false),
+    ] {
+        let checked = module(&format!(
+            "const F: str = format(\"{{}}\", 1)\n\
+             operator op<{generics}>({taken}) -> i64\n\
+             impl const fn op<{generics}>({taken}) -> i64 requires {condition} => 1\n\
+             const fn uses() -> i64 => {call}\n"
+        ));
+        let expected: &[&str] = match refused {
+            true => &["m.hgl:5:27 constraint/requires.unmet GEN-3"],
+            false => &[],
+        };
+        assert_eq!(
+            checked.summary(),
+            expected,
+            "{condition}\n{}",
+            checked.report
+        );
+        if refused {
+            assert!(checked.findings[0].message.contains("not known to hold"));
+        }
+    }
+}
+
+/// GEN-3, GEN-5, GEN-16: such a candidate is reported only where the call
+/// could take it, and through a requirement or a symbol as through a name.
+#[test]
+fn a_candidate_that_cannot_be_judged_is_reported_where_it_could_be_taken() {
+    let checked = module(concat!(
+        "const F: str = format(\"{}\", 1)\n",
+        // Line 3. The one that is not judged is the more specific.
+        "operator near<T>(x: T, const w: str = \"v\") -> i64\n",
+        "impl const fn near<T>(x: T, const w: str = \"v\") -> i64 => 1\n",
+        "impl const fn near(x: i64, const w: str = \"v\") -> i64 requires w == F => 2\n",
+        "const fn a() -> i64 => near(1)\n",
+        "const fn b() -> i64 => near(\"s\")\n",
+        // Line 8. It is the more general, and is not the one taken.
+        "operator far<T>(x: T, const w: str = \"v\") -> i64\n",
+        "impl const fn far<T>(x: T, const w: str = \"v\") -> i64 requires w == F => 1\n",
+        "impl const fn far(x: i64, const w: str = \"v\") -> i64 => 2\n",
+        "const fn c() -> i64 => far(1)\n",
+        // Line 12. A requirement names the operator.
+        "operator asks<T>(x: T) -> i64\n",
+        "impl const fn asks<T>(x: T) -> i64 requires near(T) -> i64 => 1\n",
+        "const fn d() -> i64 => asks(1)\n",
+        "const fn e() -> i64 => asks(\"s\")\n",
+        // Line 16.
+        "struct S { v: i64 }\n",
+        "impl const fn add_<const w: str = \"v\">(lhs: S, rhs: S) -> S requires w == F => lhs\n",
+        "const fn g(l: S, r: S) -> S => l + r\n",
+    ));
+    let lines: Vec<_> = checked
+        .summary()
+        .iter()
+        .map(|line| line.split_once(' ').expect("a place and a code"))
+        .map(|(at, code)| (at.split(':').nth(1).unwrap().to_string(), code.to_string()))
+        .collect();
+    let unmet = |line: &str| {
+        (
+            line.to_string(),
+            "constraint/requires.unmet GEN-3".to_string(),
+        )
+    };
+    assert_eq!(
+        lines,
+        [unmet("6"), unmet("14"), unmet("18")],
+        "{}",
+        checked.report
+    );
+}
