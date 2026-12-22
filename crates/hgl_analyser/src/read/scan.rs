@@ -782,14 +782,14 @@ impl Reader<'_> {
     /// True when `node`, which the parser read as a type, names a
     /// constant of a module that a constraint compares with a value: an
     /// operand of `==`, or of `in` or a member of its set, whose other
-    /// side is a generic value parameter, a const option, a literal or
-    /// another constant. UNIT-13: "A constant is read by its name
-    /// wherever an ordinary value is." GEN-3: a `requires` may use
-    /// "equalities, the membership of a constant in a set of
-    /// constants". `N == C` and `N in {C, 5}` so compare `N` with the
-    /// constant's value, which is read where the condition is told
-    /// (`crate::constant`). Beside a type, `T == C`, it is left to be
-    /// read as the type it is not, and is reported.
+    /// side is a generic value parameter, a const option, a pack key a
+    /// quantifier binds (GEN-17a), a literal or another constant. UNIT-13:
+    /// "A constant is read by its name wherever an ordinary value is."
+    /// GEN-3: a `requires` may use "equalities, the membership of a
+    /// constant in a set of constants". `N == C` and `N in {C, 5}` so
+    /// compare `N` with the constant's value, which is read where the
+    /// condition is told (`crate::constant`). Beside a type, `T == C`, it
+    /// is left to be read as the type it is not, and is reported.
     fn compared_constant(&self, node: Use) -> bool {
         if !self.names_a_constant(node) {
             return false;
@@ -814,6 +814,7 @@ impl Reader<'_> {
                 !type_position(self.body(), *other)
                     || self.names_a_generic_value(*other)
                     || self.names_an_option(*other)
+                    || self.constraint_pack_key(*other)
                     || self.names_a_constant(*other)
             })
     }

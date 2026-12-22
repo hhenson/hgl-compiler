@@ -761,12 +761,15 @@ fn a_condition_on_a_composite_type_selects_wherever_it_is_asked() {
 #[test]
 fn a_candidates_requires_that_cannot_be_judged_is_refused() {
     let value = ("const w: str", "x: i64", "op{w: \"v\"}(1)");
+    let pack = ("...Ps", "named: ...{Ps}", "op(b: 1)");
     for ((generics, taken, call), condition, refused) in [
         (value, "w == F", true),
         (value, "w != F", true),
         (value, "w in {F}", true),
         (value, "!(w == F)", true),
         (value, "w == \"v\" && w == F", true),
+        (pack, "any k in arg_keys(Ps) { k == F }", true),
+        (pack, "any k in arg_keys(Ps) { k in {F} }", true),
         // What is told settles the condition without it.
         (value, "w in {F, \"v\"}", false),
         (value, "w == \"v\" || w == F", false),

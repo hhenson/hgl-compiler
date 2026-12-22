@@ -2093,3 +2093,57 @@ fn a_late_pack_fits_the_last_value_of_a_block() {
         &[("(1, 1.5)", "f(chosen, (1, { true }))", &[MISMATCH])],
     );
 }
+
+/// GEN-3, GEN-17a: a `requires` compares a pack's key with a constant of
+/// a module, a generic value parameter or a literal, by `==`, `!=` and
+/// membership in a set of them (#2271, #2211).
+#[test]
+fn a_requires_compares_a_pack_key_with_any_constant() {
+    let header = "const C: str = \"a\"\nconst P: i64 = 0\n";
+    for (condition, accepted, refused) in [
+        ("any k in arg_keys(Ps) { k == C }", "a: 1, b: 2", "b: 2"),
+        ("each k in arg_keys(Ps) { C != k }", "b: 2", "a: 1, b: 2"),
+        ("any k in arg_keys(Ps) { k == w }", "v: 1", "a: 1"),
+        ("any k in arg_keys(Ps) { w == k }", "v: 1", "a: 1"),
+        ("each k in arg_keys(Ps) { k != w }", "a: 1", "v: 1"),
+        ("each k in arg_keys(Ps) { k != P }", "a: 1", ""),
+        (
+            "each k in arg_keys(Ps) { k in {C, w, \"z\"} }",
+            "a: 1, v: 2, z: 3",
+            "a: 1, b: 2",
+        ),
+        ("each k in arg_keys(Ps) { !(k in {C, w}) }", "b: 1", "a: 1"),
+    ] {
+        let call = |arguments: &str| {
+            module(&format!(
+                "{header}const fn f<...Ps, const w: str>(named: ...{{Ps}}) -> i64\n    \
+                 requires {condition} => 1\n\
+                 operator op<...Ps, const w: str>(named: ...{{Ps}}) -> i64\n\
+                 impl const fn op<...Ps, const w: str>(named: ...{{Ps}}) -> i64\n    \
+                 requires {condition} => 1\n\
+                 const fn use1() -> i64 => f{{w: \"v\"}}({arguments})\n\
+                 const fn use2() -> i64 => op{{w: \"v\"}}({arguments})\n"
+            ))
+        };
+        let checked = call(accepted);
+        assert_eq!(checked.summary(), NONE, "{condition}: {}", checked.report);
+        if refused.is_empty() {
+            continue;
+        }
+        let checked = call(refused);
+        assert_eq!(
+            checked.summary(),
+            [
+                "m.hgl:9:27 constraint/requires.unmet GEN-3",
+                "m.hgl:10:27 operator/operator.no_candidate GEN-5",
+            ],
+            "{condition}: {}",
+            checked.report
+        );
+        assert!(
+            checked.report.contains("does not hold"),
+            "{}",
+            checked.report
+        );
+    }
+}

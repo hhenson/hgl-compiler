@@ -6367,3 +6367,34 @@ fn an_excluded_member_is_not_tried() {
         empty.report
     );
 }
+
+/// GEN-3, GEN-17a, UNIT-13: a condition that compares a generic value
+/// parameter or a pack's key with a constant this compiler does not work
+/// out is reported, and not taken to hold.
+#[test]
+fn a_requires_of_a_constant_not_worked_out_is_refused() {
+    for (generics, condition, call) in [
+        ("const w: str", "w == F", "f<\"v\">()"),
+        ("const w: str", "w in {F}", "f<\"v\">()"),
+        ("...Ps", "any k in arg_keys(Ps) { k == F }", "f(b: 1)"),
+        ("...Ps", "any k in arg_keys(Ps) { k in {F} }", "f(b: 1)"),
+    ] {
+        let taken = if generics == "...Ps" {
+            "named: ...{Ps}"
+        } else {
+            ""
+        };
+        let checked = module(&format!(
+            "const F: str = format(\"{{}}\", 1)\n\
+             const fn f<{generics}>({taken}) -> i64 requires {condition} => 1\n\
+             const fn uses() -> i64 => {call}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:27 constraint/requires.unmet GEN-3"],
+            "{condition}\n{}",
+            checked.report
+        );
+        assert!(checked.findings[0].message.contains("not known to hold"));
+    }
+}

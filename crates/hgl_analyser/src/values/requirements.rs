@@ -4207,7 +4207,7 @@ fn holds_with_packs(
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
                 {
-                    return known.equals(&constant(operand)?).map(|same| same == equal);
+                    return compared(known, &constant(operand)?, of).map(|same| same == equal);
                 }
             }
             // GEN-3, GEN-17a: a key a quantifier binds is a constant, and a
