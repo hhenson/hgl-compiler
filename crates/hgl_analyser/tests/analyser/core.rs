@@ -1007,6 +1007,19 @@ const fn nullable(value: list<i64, 2>?) -> str => format("{}", value)
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FMT-5, GEN-5d: the formatter takes a `list<T>?` converter for a fixed
+/// list where a call of `convert` does (#2376).
+#[test]
+fn formatting_a_fixed_list_uses_a_nullable_unsized_converter() {
+    let checked = with_core(concat!(
+        "struct Lot { size: i64 }\n",
+        "impl const fn convert(value: list<Lot>?) -> str => \"lots\"\n",
+        "const fn converted(value: list<Lot, 2>) -> str => convert<str>(value)\n",
+        "const fn formatted(value: list<Lot, 2>) -> str => format(\"{}\", value)\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
 /// UNIT-13, FMT-4: a pattern returned by a value function is checked
 /// when the module constant supplies it to a formatting call.
 #[test]

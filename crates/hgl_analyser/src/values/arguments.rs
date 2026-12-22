@@ -12,7 +12,7 @@ use hgl_source::Span;
 use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
 use super::inference::{
     Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
     revisit_tuple_inputs,
@@ -223,6 +223,7 @@ impl<'a> Typer<'a> {
                 Slot {
                     name: &member.name,
                     configuration: false,
+                    constant: false,
                     // TYPE-4: "A field is optional when its type is
                     // nullable ... or an `atomic<...>` of a nullable
                     // type", the generic arguments in place: the
@@ -1305,11 +1306,12 @@ impl<'a> Typer<'a> {
         let lifted = self.lifted_window(&slot.ty, slot.listed, &value, takes)
             || self.lifted_atomic(&slot.ty, slot.listed, &value, takes);
         // TYPE-10: an ordinary list argument keeps its actual size;
-        // an unsized value parameter takes its entries in order.
+        // an unsized parameter of a value function, or one declared
+        // `const`, takes its entries in order.
         let fixed_list_value = takes == Takes::Parameters
-            && slot.listed
+            && (slot.listed || slot.constant)
             && !self.composes(&value)
-            && fixed_list_for_unsized(&slot.ty, &value.ty);
+            && fixed_list_for_parameter(&slot.ty, &value.ty);
         if lifted || fixed_list_value || (!traced && holds_trace(&value.ty)) {
             value
         } else {
@@ -1399,6 +1401,8 @@ pub(super) struct Slot<'a> {
     pub(super) name: &'a str,
     /// True for a parameter that only a call's braces can name (FN-18).
     pub(super) configuration: bool,
+    /// True for a parameter declared `const` (FN-1).
+    pub(super) constant: bool,
     /// Its type; not known when it names a generic parameter that
     /// nothing has given an argument.
     pub(super) ty: Type,

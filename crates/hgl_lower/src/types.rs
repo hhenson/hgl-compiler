@@ -43,6 +43,15 @@ pub fn is_nullable(ty: &Type) -> bool {
     matches!(ty, Type::Nullable(_))
 }
 
+/// TYPE-14, GEN-5d: the type a `T` given to a parameter of `ty` is taken as
+/// before it is widened: `ty`, or the `T` of a `T?`.
+pub fn unwidened(ty: &Type) -> &Type {
+    match ty.omission_removed() {
+        Type::Nullable(payload) => payload,
+        ty => ty,
+    }
+}
+
 /// The size a fixed list supplies to lowering, possibly still unresolved.
 /// An omitted size and TYPE-10's `unbounded` sentinel both grow.
 pub fn fixed_list_size(size: Option<&Constant>) -> Option<&Constant> {

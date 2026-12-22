@@ -12,6 +12,7 @@ use super::{
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::reasons;
 use crate::selection::bind_expression;
+use crate::types::unwidened;
 
 /// EXPR-2: sequence even one argument that runs statements (EXPR-3).
 #[derive(Default)]
@@ -179,7 +180,7 @@ impl Builder<'_, '_> {
                         element,
                         size: Some(_),
                     },
-                ) = (&parameter.ty, &value.ty)
+                ) = (unwidened(&parameter.ty), &value.ty)
             {
                 input.entries = Some((
                     Type::List {
