@@ -19,6 +19,7 @@
 //! | `for x in members`, `for k, v in book` | `for (const K& x : members)`, `for (const auto& [k, v] : book)` |
 //! | `delta<set<i64>>(added: [1])`, of a dictionary, a list, a nullable, a struct | `::hglrt::set_delta<::hgraph::Int>{...}`, `::hglrt::dict_delta`, `::hglrt::list_delta_of<L>(...)`, `::hglrt::nullable_delta<T, D>{...}`, `d_::Point{...}` |
 //! | `Side(1)`, `Side("buy")` | `::hglrt::enum_member<Side, ::hgraph::Int>(1, {{0, Side::buy}, ...})` |
+//! | `change == count` of a `delta<i64?>?` and an `i64?` | `(change == ::std::optional<::hglrt::nullable_delta<...>>(count))`: the narrower is made the wider, null where it is null (TYPE-16g) |
 //! | `maybe == 1` of an `i64?` | `(maybe == 1)`: an optional and a value are equal where the optional holds that value |
 //!
 //! A struct that holds itself (TYPE-6) and a pack not last among a struct's
@@ -264,12 +265,16 @@ impl Emitter<'_> {
         right: &Expr,
     ) -> Option<String> {
         let nullable_of = |nullable: &Type, other: &Type| matches!(nullable, Type::Nullable(payload) if **payload == *other || *nullable == *other);
-        // TYPE-3, OPS-2: beside a nullable of an abstract struct, a struct
-        // that inherits from it, nullable or not, is compared as that type.
+        // TYPE-3, TYPE-16g, OPS-2: beside a nullable whose payload takes the
+        // other's, an ancestor's or a nullable's delta, the other, nullable
+        // or not, is compared as that type. A null one is the wider's null,
+        // which is no delta that publishes a null.
         let (mut left_ty, mut right_ty) = (left.ty.clone(), right.ty.clone());
         let widens = |nullable: &Type, other: &Type| match (nullable, other) {
-            (Type::Nullable(to), Type::Nullable(from)) => inherits(self.program, from, to),
-            (Type::Nullable(to), from) => inherits(self.program, from, to),
+            (Type::Nullable(to), Type::Nullable(from)) => {
+                to != from && takes(self.program, to, from)
+            }
+            (Type::Nullable(to), from) => **to != *from && takes(self.program, to, from),
             _ => false,
         };
         let (left_widens, right_widens) =
@@ -319,6 +324,13 @@ impl Emitter<'_> {
         }
         let left_type = self.written_type(&left_ty, left.at)?;
         let right_type = self.written_type(&right_ty, right.at)?;
+        // Made as the wider type here too: C++ may convert to it only where
+        // it is named.
+        if left_widens {
+            left_text = format!("{left_type}({left_text})");
+        } else if right_widens {
+            right_text = format!("{right_type}({right_text})");
+        }
         let first = names::temporary("left", self.temporary());
         let second = names::temporary("right", self.temporary());
         scope.acted = true;
@@ -329,6 +341,26 @@ impl Emitter<'_> {
         Some(format!(
             "[&] {{ const {left_type} {first} = {left_text}; const {right_type} {second} = {right_text}; return {compared}; }}()"
         ))
+    }
+}
+
+/// True where a value of `ty` is one where `expected`, no nullable, is
+/// expected: the same type, a struct that inherits from it (TYPE-3), or
+/// where it is a nullable's delta, the payload's (TYPE-16: "A `delta<V>`
+/// is a value where a `delta<V?>` is expected"; the atomic's twin is W).
+fn takes(program: &Program, expected: &Type, ty: &Type) -> bool {
+    if expected == ty || inherits(program, ty, expected) {
+        return true;
+    }
+    let Type::Delta(of) = expected else {
+        return false;
+    };
+    match &**of {
+        Type::Nullable(payload) => takes(program, &Type::delta((**payload).clone()), ty),
+        Type::Atomic(inner) => {
+            matches!(&**inner, Type::Nullable(payload) if takes(program, payload, ty))
+        }
+        _ => false,
     }
 }
 

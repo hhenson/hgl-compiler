@@ -348,7 +348,8 @@ concept inherits = detail::listed<A, typename parents<std::remove_cvref_t<S>>::t
 /// `T` needs to be complete where one is made, copied or compared: a
 /// field of one names an incomplete `T`.
 /// One is given where a nullable of an abstract struct that `T` inherits
-/// from is expected (TYPE-3, TYPE-14), which is null where this one is.
+/// from is expected (TYPE-3, TYPE-14), or of the delta of an atomic that
+/// holds either (TYPE-16), which is null where this one is.
 template <class T>
 class recursive {
   public:
@@ -375,6 +376,12 @@ class recursive {
         requires inherits<T, A>
     operator std::optional<A>() const {
         return value_ ? std::optional<A>(A(*value_)) : std::nullopt;
+    }
+
+    template <class P, class D>
+        requires std::is_convertible_v<const T&, D>
+    operator std::optional<nullable_delta<P, D>>() const {
+        return value_ ? std::optional<nullable_delta<P, D>>(D(*value_)) : std::nullopt;
     }
 
     [[nodiscard]] bool has_value() const { return static_cast<bool>(value_); }

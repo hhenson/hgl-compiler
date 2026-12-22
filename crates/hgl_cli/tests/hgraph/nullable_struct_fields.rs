@@ -638,3 +638,84 @@ fn a_nullable_takes_the_form_of_a_wider_nullable_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TYPE-16g, OPS-2, TYPE-14: a `delta<i64?>?` compared with an `i64?` or an
+/// `i64`, on either side, compares them as the delta's nullable: a null
+/// `i64?` is the one that holds no delta, not the delta that publishes a
+/// null (#2308).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_delta_is_compared_with_a_nullable_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_delta_compared");
+    let file = write(
+        &root,
+        "src/audit/nullable_delta.hgl",
+        concat!(
+            "module audit.nullable_delta\n",
+            "abstract struct Event { id: i64 }\n",
+            "struct Fill: Event { }\n",
+            "struct Link: Event {\n",
+            "    next: Link? = null\n",
+            "}\n",
+            "const fn same(d: delta<i64?>?, c: i64?) -> bool => d == c\n",
+            "const fn turned(d: delta<i64?>?, c: i64?) -> bool => c == d\n",
+            "const fn differ(d: delta<i64?>?, c: i64?) -> bool => d != c\n",
+            "const fn plain(c: i64, d: delta<i64?>?) -> bool => d == c && c == d\n",
+            "const fn whole(d: delta<atomic<list<i64>?>>?, c: list<i64>?) -> bool => d == c\n",
+            "const fn above(d: delta<atomic<Event?>>?, c: Fill?) -> bool => d == c\n",
+            "const fn linked(d: delta<atomic<Link?>>?, c: Link?) -> bool => c == d\n",
+            "const fn over(d: delta<atomic<Event?>>?, c: Link?) -> bool => c == d\n",
+            "const fn first(c: list<i64>) -> i64? => c[0]\n",
+            "const fn made(c: list<i64>) -> delta<i64?>? => delta<i64?>(value: c[0])\n",
+            "const fn ordered(c: list<i64>) -> bool => made(c) == first(c) && first(c) == made(c)\n",
+            "test a_count {\n",
+            "    assert same(delta<i64?>(value: 7), 7)\n",
+            "    assert !same(delta<i64?>(value: 7), 8)\n",
+            "    assert !same(delta<i64?>(value: 7), null)\n",
+            "    assert same(null, null)\n",
+            "    assert !same(null, 7)\n",
+            "    assert !same(delta<i64?>(), null)\n",
+            "    assert !same(delta<i64?>(), 7)\n",
+            "    assert turned(delta<i64?>(value: 7), 7)\n",
+            "    assert turned(null, null)\n",
+            "    assert !turned(delta<i64?>(), null)\n",
+            "    assert !turned(null, 7)\n",
+            "    assert !differ(delta<i64?>(value: 7), 7)\n",
+            "    assert differ(delta<i64?>(), null)\n",
+            "    assert plain(7, delta<i64?>(value: 7))\n",
+            "    assert !plain(7, delta<i64?>())\n",
+            "    assert !plain(7, null)\n",
+            "    assert ordered([7])\n",
+            "}\n",
+            "test a_whole_value {\n",
+            "    assert whole(delta<atomic<list<i64>?>>(value: [1]), [1])\n",
+            "    assert !whole(delta<atomic<list<i64>?>>(), null)\n",
+            "    assert whole(null, null)\n",
+            "    assert above(delta<atomic<Event?>>(value: Fill(id: 1)), Fill(id: 1))\n",
+            "    assert !above(delta<atomic<Event?>>(), null)\n",
+            "    assert above(null, null)\n",
+            "    assert linked(delta<atomic<Link?>>(value: Link(id: 1)), Link(id: 1))\n",
+            "    assert !linked(delta<atomic<Link?>>(), null)\n",
+            "    assert linked(null, null)\n",
+            "    assert over(delta<atomic<Event?>>(value: Link(id: 1)), Link(id: 1))\n",
+            "    assert !over(delta<atomic<Event?>>(), null)\n",
+            "    assert over(null, null)\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
