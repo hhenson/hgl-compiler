@@ -14,6 +14,7 @@ mod line_reports;
 mod omitted;
 mod rejections;
 mod solving;
+mod stated;
 mod type_pass;
 pub(super) use constants::{all_known, resolved_default_argument, resolved_default_constant};
 use constants::{compared, one_of, unworked};
@@ -1050,7 +1051,8 @@ impl<'a> Typer<'a> {
                     || (!choices.is_empty() && dependencies.contains(parameter))
             })
             .collect();
-        let mut combinations = domains.ordinary_trials(&memberships);
+        let mut combinations = self.admitted_trials(&domains, &memberships);
+        let stated = self.stated_parts(callee, generics, condition);
         if !memberships.is_empty() && combinations.is_empty() {
             self.results.diagnostics.emit(untold_with_reason(
                 program,
@@ -1167,7 +1169,10 @@ impl<'a> Typer<'a> {
                         callee,
                         (&placed_generics, &placed_packs),
                         None,
-                        TrialFacts::default(),
+                        TrialFacts {
+                            stated: &stated,
+                            ..TrialFacts::default()
+                        },
                     )
                     .map(|(_, held, _)| held);
                 (held != Some(Some(true))).then_some((held, before))
@@ -3464,6 +3469,8 @@ type QuantifiedCall<'a> =
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
+    /// GEN-7c: the parts of the condition the caller states too.
+    stated: &'t [crate::body::Site],
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -3505,6 +3512,7 @@ pub(super) fn declared_requirement(
         arguments,
         &condition,
         &Told {
+            stated: &[],
             value_types: &[],
             used_value_type: None,
             options: &[],
@@ -3756,6 +3764,7 @@ fn requires_holds(
             pack: &pack,
             annotation: &keyed_type,
             symbolic: &symbolic,
+            stated: place.stated,
             callable: &callable,
             constant: place.constant,
             named: &named,
@@ -3994,6 +4003,8 @@ struct PackScope<'a> {
     annotation: &'a KeyedType<'a>,
     /// A written type that names a generic parameter of the caller.
     symbolic: &'a KeyedType<'a>,
+    /// See [`Told::stated`].
+    stated: &'a [crate::body::Site],
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
     /// The type a name written in the condition declares, a struct
@@ -4090,6 +4101,9 @@ fn holds_with_packs(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
+    if scope.is_some_and(|scope| scope.stated.contains(&node.site())) {
+        return Some(true);
+    }
     match node.predicate() {
         Some(Predicate::Not) => {
             holds_with_packs(&node.operand(Operand::Sole)?, of, scope, keys).map(|held| !held)

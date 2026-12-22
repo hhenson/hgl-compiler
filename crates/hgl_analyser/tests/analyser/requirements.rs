@@ -6236,3 +6236,134 @@ fn a_callers_type_equals_itself() {
         ),
     ]);
 }
+
+/// GEN-7c: a condition the caller states as the callee does holds for
+/// everything the caller admits, whatever its form.
+#[test]
+fn a_condition_the_caller_states_holds_for_the_callee() {
+    let relay = |generics: &str, inputs: &str, call: &str, inner: &str, outer: &str| {
+        format!(
+            "enum M {{ a, b, c }}\n\
+             const fn inner{generics}({inputs}) -> i64 requires {inner} => 1\n\
+             const fn outer{generics}({inputs}) -> i64 requires {outer} => {call}\n"
+        )
+    };
+    let one = |inner: &str, outer: &str| relay("<T>", "x: T", "inner(x)", inner, outer);
+    let two = |inner: &str, outer: &str| relay("<A, B>", "a: A, b: B", "inner(a, b)", inner, outer);
+    let mode =
+        |inner: &str, outer: &str| relay("<const m: M>", "x: i64", "inner<m>(x)", inner, outer);
+    let count = |inner: &str, call: &str| relay("<const n: i64>", "x: i64", call, inner, "n != 0");
+    let same =
+        |build: &dyn Fn(&str, &str) -> String, condition: &str| (build(condition, condition), true);
+    let numbers = "each T in field_types(S) { T in {i64, f64} }";
+    let fields = |outer: &str| relay("<S>", "x: S", "inner(x)", numbers, outer);
+    assert_body_calls(&[
+        same(&one, "T in {i64, f64} || T == str"),
+        same(&one, "T != i64"),
+        same(&one, "strip_null(T) in {i64, f64}"),
+        same(&two, "A == B"),
+        same(&two, "A in struct && !(A == B)"),
+        same(&mode, "m != .c"),
+        (count("n != 0", "inner<n>(x)"), true),
+        (fields(numbers), true),
+        (fields("each Q in field_types(S) { Q in {i64, f64} }"), true),
+        (two("A == B", "B == A"), true),
+        (two("A == B || A == i64", "A == B"), true),
+        // Another condition, or the same of another argument.
+        (one("T != str", "T != i64"), false),
+        (one("!(T != i64)", "T != i64"), false),
+        (two("A == B", "A == B || A == i64"), false),
+        (mode("m != .c", "m != .b"), false),
+        (count("n != 0", "inner<n - 1>(x)"), false),
+        (fields("any T in field_types(S) { T in {i64, f64} }"), false),
+        (
+            fields("each T in field_types(S) { T in {i64, str} }"),
+            false,
+        ),
+        (
+            "const fn inner<A, B>(a: A, b: B) -> i64 requires A == B => 1\n\
+             const fn outer<A, B, C>(a: A, b: B, c: C) -> i64 requires A == B => inner(a, c)\n"
+                .to_string(),
+            false,
+        ),
+        (
+            "const fn f<A, B>(a: A, b: B) -> i64 requires A != i64 => f(a, a)\n".to_string(),
+            true,
+        ),
+        (
+            "const fn f<A, B>(a: A, b: B) -> i64 requires A != i64 => f(b, a)\n".to_string(),
+            false,
+        ),
+        // GEN-13: an equality of the types of two values (#1696).
+        (
+            "const fn inner<A, B>() -> bool requires type(A) == type(B) => true\n\
+             const fn outer<N, M>() -> bool requires type(N) == type(M) => inner<N, M>()\n"
+                .to_string(),
+            true,
+        ),
+    ]);
+}
+
+/// UNIT-10, GEN-7c: a condition is compared by what its names stand for,
+/// not by their spelling, where the two are in different modules.
+#[test]
+fn a_stated_condition_is_compared_by_what_it_names() {
+    let across = |callee: &str| {
+        check(&[
+            (
+                "a.hgl",
+                "module a\nexport struct P { v: i64 }\n\
+                 export const fn inner<T>(x: T) -> i64 requires T != P => 1\n",
+            ),
+            (
+                "m.hgl",
+                &format!(
+                    "module m\nuse a as a\nstruct P {{ v: i64 }}\n\
+                     const fn outer<T>(x: T) -> i64 requires T != {callee} => a::inner(x)\n"
+                ),
+            ),
+        ])
+    };
+    let one = across("a::P");
+    assert_eq!(one.summary(), NONE, "{}", one.report);
+    let other = across("P");
+    let codes: Vec<_> = other.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["constraint/requires.unmet"], "{}", other.report);
+}
+
+/// GEN-7c: a call is judged for what the caller's whole `requires` admits,
+/// not for a member another conjunct excludes.
+#[test]
+fn an_excluded_member_is_not_tried() {
+    let relay = |inner: &str, outer: &str| {
+        format!(
+            "const fn inner<T>(x: T) -> i64 requires {inner} => 1\n\
+             const fn outer<T>(x: T) -> i64 requires {outer} => inner(x)\n"
+        )
+    };
+    assert_body_calls(&[
+        (relay("T == f64", "!T in {i64} && T in {i64, f64}"), true),
+        (
+            relay("T in {i64, f64}", "T in {i64, f64, str} && T != str"),
+            true,
+        ),
+        (relay("T in {i64, f64}", "T in {i64, f64, str}"), false),
+        (relay("T == f64", "T in {i64, f64, str} && T != str"), false),
+        (
+            "enum M { a, b, c }\n\
+             const fn inner<const m: M>(x: i64) -> i64 requires m == .a || m == .b => 1\n\
+             const fn outer<const m: M>(x: i64) -> i64 \
+             requires m in {.a, .b, .c} && m != .c => inner<m>(x)\n"
+                .to_string(),
+            true,
+        ),
+    ]);
+    let empty = module(&relay("T == str", "T in {i64} && T != i64"));
+    assert!(
+        empty
+            .report
+            .contains("no combination satisfies the stated finite requirements"),
+        "{}",
+        empty.report
+    );
+}
