@@ -39,14 +39,18 @@ analyser: done
 
 ## NATIVE-4
 
-driver: planned
+driver: partial
 
-- Target selection is explicit
+- `--target` selects the target of every command that writes for one
+- `hgl prepare` writes the provider header of each module under the project's `native/<target>/`, and its source once
+- Left: a build does not compile or link a provider (#2354), and none is chosen among alternatives (#519)
 
 hgraph: partial
 
 - Selects the bundled C++ runtime bindings by core identity and signature, checking for
   a provider before emitting a native call.
+- Writes a deterministic provider header for a module's native value functions of
+  scalars, nullables and growing lists.
 - Left: Selection and matching of user native implementation parts, including native
   temporal hooks, remains pending.
 
@@ -86,6 +90,8 @@ hgraph: partial
 
 - Emits a core native call only when the provider advertises the binding. The target
   reports a missing binding and excludes code that reaches it.
-- Left: User-supplied native functions, candidates and types, non-HGL temporal bodies,
+- A provider's source is created with no definition, so an unimplemented function has
+  no result to give.
+- Left: Calls of user-supplied native functions (#2354), and their candidates and types, non-HGL temporal bodies,
   and native arguments with no provider representation are reported. Runtime providers
   for further core operations are tracked under those operations.

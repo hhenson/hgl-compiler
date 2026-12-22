@@ -50,7 +50,7 @@ use crate::{codes, error, local_error};
 
 /// GEN-13: sources of value arguments that must be checked once
 /// their parameter types settle in a graph instance.
-struct DependentValues {
+pub(super) struct DependentValues {
     name: TokenSite,
     supplied: Vec<(usize, SourceUse)>,
 }
@@ -1897,6 +1897,7 @@ impl<'a> Typer<'a> {
             type_packs: reflected,
             value_prefixes,
             rejected_dependent,
+            reopened: _,
         } = self.infer_arguments(name, list, &places, found, Takes::Parameters);
         // FN-8: an argument the callback's pack rejects is reported at
         // the call alone. Without the pack's keys the callee's body
@@ -3581,7 +3582,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap.
-    fn complete_function_bindings(
+    pub(super) fn complete_function_bindings(
         &mut self,
         at: Location,
         callee: (usize, usize),

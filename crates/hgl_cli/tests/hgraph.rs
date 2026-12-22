@@ -88,6 +88,8 @@ mod rebind_place;
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]
 mod ref_start;
+#[path = "hgraph/reference_children.rs"]
+mod reference_children;
 #[path = "hgraph/reflected_packs.rs"]
 mod reflected_packs;
 #[path = "hgraph/result_marks.rs"]
@@ -102,6 +104,8 @@ mod same_state;
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/supplied_configuration.rs"]
+mod supplied_configuration;
 #[path = "hgraph/test_candidate_options.rs"]
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]

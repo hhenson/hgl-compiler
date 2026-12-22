@@ -41,5 +41,5 @@ mod lexer;
 mod shape;
 mod token;
 
-pub use lexer::{codes, lex};
+pub use lexer::{codes, is_identifier, lex};
 pub use token::{Token, TokenKind};

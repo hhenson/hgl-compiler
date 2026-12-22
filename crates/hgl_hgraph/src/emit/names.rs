@@ -158,6 +158,15 @@ pub(crate) fn module_namespace(path: &str) -> String {
     format!("::hgl::{}::m_", parts.join("::"))
 }
 
+/// The C++ namespace of the provider of the module at `path`: that of
+/// `std.text` is `hgl_native::std_hgl::text_hgl::n_`. It hangs on the path
+/// alone, and is no part of the generated code's. The `n_` at its end keeps
+/// a function of `std` apart from the module `std.text` of the same name.
+pub(crate) fn provider_namespace(path: &str) -> String {
+    let parts: Vec<String> = path.split('.').map(identifier).collect();
+    format!("hgl_native::{}::n_", parts.join("::"))
+}
+
 /// The C++ namespace the named tests of module `path` are written in,
 /// qualified from the global one: `::hgl::demo_hgl::calc_hgl::m_::t_`.
 /// A test and a declaration may have one name (TST-1 keeps the two apart).
