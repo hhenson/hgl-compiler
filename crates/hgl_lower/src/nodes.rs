@@ -6,8 +6,11 @@
 //! handler's guards, each designation and each line's guard with these
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
-use hgl_analyser::hir::{Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value};
-use hgl_analyser::{Injectable, LocalKind, NamedKind, Signature, Type};
+use hgl_analyser::hir::{
+    Body, Callee, EndpointOperation, Expr, ExprKind, Header, Local, Node, Stmt, Value,
+    walk_statement_nodes, walk_statements,
+};
+use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::types::fixed_list_size;
@@ -214,6 +217,137 @@ fn parameter<'s>(
 pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usize) -> bool {
     parameter(locals, signature, local)
         .is_some_and(|parameter| !parameter.constant && parameter.reference)
+}
+
+/// The inputs of the node of `signature`, whose body is `body`, whose
+/// delta it reads, whole or at a position, and which hold a fixed list of positions (TIME-10,
+/// TYPE-16e.1, END-3, END-10): each is given to the node a second time, as
+/// an unchecked `ref` input, so that the node knows in which cycle the list it
+/// reads was designated again. The node declares it passive and subscribes it
+/// as it starts, where a handler subscribes to the list. hgraph's list input
+/// holds no history of its designation, and a reader that takes another list
+/// whole samples it, where one that keeps its list holds what it had. Such a
+/// parameter counts as given to a reference input where a call's argument is
+/// routed (`references`). Parameter positions, in order.
+pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
+    let mut read: Vec<usize> = Vec::new();
+    let bound = bound_roots(body);
+    walk_statements(&body.statements, &mut |expression| {
+        if let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &expression.kind
+        {
+            for &local in inputs {
+                if !read.contains(&local) {
+                    read.push(local);
+                }
+            }
+        }
+        // A position of such a list read on its own is given the same
+        // designation (`delta_value(q[0])`).
+        // A list, or a row bound with `let row = q[0]`, given to a call as an
+        // endpoint, an argument or a capture of an anonymous function, is read
+        // by it (FN-14, END-8): the helper is told the reader's standing to
+        // the list.
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &expression.kind
+        {
+            let mut given: Vec<usize> = arguments
+                .iter()
+                .filter_map(|argument| match argument.value.kind {
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => bound
+                        .iter()
+                        .find(|(held, _)| *held == local)
+                        .map(|&(_, root)| root),
+                    ExprKind::EndpointOf(local) => Some(local),
+                    _ => None,
+                })
+                .collect();
+            if let Callee::Anonymous(function) = callee {
+                for (index, &local) in function.captures.iter().enumerate() {
+                    if let Some(&(_, root)) = bound.iter().find(|(held, _)| *held == local) {
+                        given.push(root);
+                    } else if matches!(function.capture_type(index), Type::Endpoint(_)) {
+                        given.push(local);
+                    }
+                }
+            }
+            for root in given {
+                if !read.contains(&root) {
+                    read.push(root);
+                }
+            }
+        }
+        // `modified(q[0])` is such a read too (TYPE-11, END-8): a valid
+        // position of a list given to the reader is modified for it.
+        if let ExprKind::ChildEndpoint {
+            operation: EndpointOperation::DeltaValue | EndpointOperation::Modified,
+            child,
+        } = &expression.kind
+            && let Some(local) = child_root(child, &bound)
+            && !read.contains(&local)
+        {
+            read.push(local);
+        }
+    });
+    signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(local, parameter)| {
+            read.contains(local)
+                && !parameter.constant
+                && !parameter.reference
+                && matches!(
+                    &parameter.ty,
+                    Type::List { size: Some(size), .. }
+                        if matches!(fixed_list_size(Some(size)),
+                            Some(fixed) if matches!(fixed.value, ConstantValue::Int(count) if count > 0))
+                )
+        })
+        .map(|(local, _)| local)
+        .collect()
+}
+
+/// The temporal input that `child`, an element or field path (`q[0]`,
+/// `q[0][1]`) or a local bound to one (`let row = q[0]`, in `bound`, as
+/// [`bound_roots`] gives it), is rooted at, or `None` for any other
+/// expression (TIME-1, END-8).
+pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
+    match &child.kind {
+        ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local),
+        // A local that no `let` of this body bound is a list a helper
+        // captured (FN-14), its own root.
+        ExprKind::BoundChild(local) => Some(
+            bound
+                .iter()
+                .find(|(held, _)| held == local)
+                .map_or(*local, |&(_, root)| root),
+        ),
+        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base, bound),
+        _ => None,
+    }
+}
+
+/// Each local of `body` that holds the endpoint of a child of a temporal input
+/// (`let row = q[0]`), with the input it is rooted at (END-8, ERR-14), in the
+/// order bound.
+pub fn bound_roots(body: &Body) -> Vec<(usize, usize)> {
+    let mut bound: Vec<(usize, usize)> = Vec::new();
+    walk_statement_nodes(&body.statements, &mut |node| {
+        if let Node::Statement(Stmt::Declare {
+            local,
+            value: Some(value),
+        }) = node
+            && let ExprKind::ChildEndpointOf(child) = &value.kind
+            && let Some(root) = child_root(child, &bound)
+        {
+            bound.push((*local, root));
+        }
+    });
+    bound
 }
 
 /// True when `local`, among a node's `locals`, is its `inject out`

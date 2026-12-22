@@ -439,6 +439,16 @@ impl Emitter<'_> {
                 let Some(ty) = self.bound_child_type(payload, argument.value.at) else {
                     return "0".to_string();
                 };
+                // TIME-10, END-8: an observed list, or a row taken from one,
+                // is given with the reader's standing to that list.
+                let value = match argument.value.kind {
+                    ExprKind::Local(local)
+                    | ExprKind::Narrowed(local)
+                    | ExprKind::EndpointOf(local) => self
+                        .taking_for(scope, local)
+                        .map_or(value.clone(), |taking| format!("{ty}({value}, {taking})")),
+                    _ => value,
+                };
                 written.push((index, value, false, Held::Value(ty)));
                 continue;
             }

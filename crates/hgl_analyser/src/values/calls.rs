@@ -23,14 +23,18 @@ use super::expressions::ExpressionFit;
 use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, bare_parameter, expanded_pack, generic_value_place,
-    has_tuple_equation, infer_complete, infer_from_place, mentions, pack_bounds, placed,
-    revisit_tuple_inputs, tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+    ExplicitGenerics, Inferred, Places, bare_parameter, generic_value_place, has_tuple_equation,
+    infer_complete, infer_from_place, mentions, pack_bounds, placed, revisit_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
 };
-use super::lifting::{fill_type, join_categories, preferred_call_role};
+use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
+use super::shared_packs::{
+    bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
+    waiting_for_part, without_packs,
+};
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
 use crate::declared::{bind_result, names_parameter};
@@ -39,8 +43,8 @@ use crate::hir::{
 };
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, NamedKind,
-    Parameter, Scalar, Signature, Type,
+    Argument, CallArguments, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
+    NamedKind, Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error, local_error};
 
@@ -2389,7 +2393,11 @@ impl<'a> Typer<'a> {
     /// GEN-2 and GEN-12: settled argument types can complete a named
     /// call that the source pass could not infer. Keep arguments already
     /// decided by the source and apply the usual checks when all are known.
+    /// A construction settles the fields it kept.
     pub(super) fn settle_function_call(&mut self, call: &mut Expr) -> bool {
+        if matches!(call.kind, ExprKind::Construct { .. }) {
+            return self.settle_fields(call);
+        }
         let ExprKind::Call {
             callee:
                 Callee::Function {
@@ -2413,6 +2421,11 @@ impl<'a> Typer<'a> {
             return false;
         };
         if signature.generics.len() != generics.len() {
+            return false;
+        }
+        let listed = owner.declarations[*declaration].kind.role() == Some(Role::Value);
+        let place = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
+        if !self.settle_offers(contextual, arguments, place, (listed, Takes::Parameters)) {
             return false;
         }
         let mut found = Vec::new();
@@ -2468,6 +2481,7 @@ impl<'a> Typer<'a> {
                 found.push(Some(argument.clone()));
             }
         }
+        let undecided = undecided_parameters(signature, &found, type_packs);
         // FN-17: synthesized captures are not arguments written at
         // this call. They do not take part in inference or source replay.
         let written = |argument: &hir::Argument| {
@@ -2482,7 +2496,8 @@ impl<'a> Typer<'a> {
             .map(|(position, argument)| {
                 let replay = contextual
                     .binary_search_by_key(&position, |source| source.position)
-                    .is_ok();
+                    .ok()
+                    .map(|index| &contextual[index]);
                 Some((argument.parameter?, &argument.value, replay))
             })
             .collect::<Option<Vec<_>>>()
@@ -2493,7 +2508,6 @@ impl<'a> Typer<'a> {
         // in written order for evaluation (GEN-12, EXPR-13).
         supplied.sort_by_key(|(slot, ..)| *slot);
         let declared = &owner.declarations[*declaration];
-        let listed = declared.kind.role() == Some(Role::Value);
         let unfound: Vec<_> = signature
             .generics
             .iter()
@@ -2532,21 +2546,39 @@ impl<'a> Typer<'a> {
             Some(values)
         };
         let mut packs = type_packs.clone();
-        if !self.settle_inputs(
+        let Some(unsupplied) = self.settle_inputs(
             signature,
             supplied,
             listed,
             &mut found,
             &mut packs,
-            (arguments, &tuple_fed),
-        ) {
+            (arguments, contextual, &tuple_fed),
+        ) else {
             return false;
+        };
+        if !unsupplied.is_empty() {
+            for &index in &unsupplied {
+                found[index] = None;
+            }
+            self.report_open_packs(
+                call.at,
+                (*module, *declaration),
+                signature,
+                (arguments, contextual),
+                (&found, &packs),
+            );
+            call.kind = ExprKind::Unread;
+            return true;
         }
         if pending || values.is_some() {
             let before = self.results.diagnostics.len();
-            // GEN-10: only new captures still need their bounds checked.
-            for pack in &mut packs[type_packs.len()..] {
-                if !self.check_new_tuple_pack(call.at, signature, arguments, pack) {
+            // GEN-10: only new captures, and those whose width was
+            // provisional, still need their bounds checked.
+            for (position, pack) in packs.iter_mut().enumerate() {
+                if (position >= type_packs.len()
+                    || type_packs[position].infer_from_arguments && tuple_fed[pack.parameter])
+                    && !self.check_new_tuple_pack(call.at, signature, arguments, pack)
+                {
                     call.kind = ExprKind::Unread;
                     return true;
                 }
@@ -2567,12 +2599,12 @@ impl<'a> Typer<'a> {
         }
         if found.iter().any(Option::is_none) {
             if pending {
-                self.report_unresolved_after_pack(
+                self.report_open_packs(
                     call.at,
                     (*module, *declaration),
                     signature,
-                    &found,
-                    &packs,
+                    (arguments, contextual),
+                    (&found, &packs),
                 );
                 call.kind = ExprKind::Unread;
                 return true;
@@ -2581,12 +2613,7 @@ impl<'a> Typer<'a> {
         }
         let Some(sources) = contextual
             .iter()
-            .map(|argument| {
-                let value = self
-                    .retained_operand(Read::Contextual, argument.at)?
-                    .retain();
-                Some((argument, value))
-            })
+            .map(|argument| Some((argument, self.contextual_source(argument.at)?)))
             .collect::<Option<Vec<_>>>()
         else {
             return false;
@@ -2616,6 +2643,9 @@ impl<'a> Typer<'a> {
         let pack_types = PackTypes::new(&signature.generics, &packs);
         // Category recording rebuilds captures from the completed callbacks.
         arguments.retain(written);
+        let pattern = |slot: usize| Some(&signature.parameters.get(slot)?.ty);
+        let undecided = (undecided.as_slice(), signature.generics.as_slice());
+        let deciding = deciding_arguments(pattern, undecided, (arguments, contextual));
         let mut sources = sources.into_iter().peekable();
         let mut positions = vec![0; signature.parameters.len()];
         for (position, argument) in arguments.iter_mut().enumerate() {
@@ -2665,32 +2695,18 @@ impl<'a> Typer<'a> {
                     type_pack: None,
                     listed,
                 };
-                let previous = std::mem::take(&mut self.flow.present);
-                self.flow
-                    .present
-                    .extend(source.facts.iter().filter_map(|fact| match fact {
-                        hir::ArgumentFact::Present(at) => {
-                            self.flow.declared.get(at).copied().map(Fact::Present)
-                        }
-                        hir::ArgumentFact::Valid(at) => {
-                            self.flow.declared.get(at).copied().map(Fact::Valid)
-                        }
-                        hir::ArgumentFact::Success(at) => {
-                            self.flow.declared.get(at).copied().map(Fact::Success)
-                        }
-                        hir::ArgumentFact::Failure(at) => {
-                            self.flow.declared.get(at).copied().map(Fact::Failure)
-                        }
-                    }));
-                argument.value = self
-                    .argument(
-                        argument.parameter,
-                        &node,
-                        Some((&slot, false)),
-                        Takes::Parameters,
-                    )
-                    .value;
-                self.flow.present = previous;
+                let given = (signature.generics.as_slice(), deciding[position].as_slice());
+                let pattern = bind_settled_packs(&parameter.ty, given, &packs);
+                let place = (&pattern, &slot);
+                let own = (source, &node);
+                if type_pack(parameter, &signature.generics).is_some() {
+                    self.replay_argument(argument, own, &slot, Takes::Parameters);
+                } else if self.report_own_fields(own, &pattern, given) {
+                    argument.value.kind = ExprKind::Unread;
+                    argument.value.ty = slot.ty;
+                } else if !self.report_own_constructor(argument, own, place, given) {
+                    self.replay_argument(argument, own, &slot, Takes::Parameters);
+                }
                 continue;
             }
             if !matches!(ty, Type::Function(_))
@@ -2699,7 +2715,11 @@ impl<'a> Typer<'a> {
                 && argument.value.ty != ty
             {
                 let place = format!("the parameter `{}`", parameter.name);
-                argument.value = self.fit_input(argument.value.clone(), &ty, &place);
+                argument.value = if packs.is_empty() {
+                    self.fit_input(argument.value.clone(), &ty, &place)
+                } else {
+                    self.fit_parts(argument.value.clone(), &ty, &place)
+                };
             }
         }
         sizes::call_sizes(
@@ -2770,6 +2790,92 @@ impl<'a> Typer<'a> {
             false,
             super::call_checks::CheckedArguments::Settled,
         );
+        true
+    }
+
+    /// GEN-2b, TYPE-5: reads each field kept with a construction again, in
+    /// written order (EXPR-2), once the type pack they share is settled. The
+    /// other fields are fitted where the graph's destinations are.
+    fn settle_fields(&mut self, value: &mut Expr) -> bool {
+        let Expr {
+            kind:
+                ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    pending,
+                    ..
+                },
+            ty,
+            at,
+            ..
+        } = value
+        else {
+            return false;
+        };
+        let Detail::Struct(structure) = &self.env.program.modules[*module].details[*declaration]
+        else {
+            return false;
+        };
+        if !whole(ty) {
+            let fields = (arguments.as_mut_slice(), pending.contextual.as_mut_slice());
+            let Some(settled) = self.settled_construction(ty, fields, structure) else {
+                return false;
+            };
+            let fields = (arguments.as_slice(), pending.contextual.as_slice());
+            if whole(&settled) && self.report_own_constructors(structure, fields) {
+                value.kind = ExprKind::Unread;
+                return true;
+            }
+            return settle_type(value, settled);
+        }
+        let (
+            Some(types),
+            Type::Named {
+                arguments: applied, ..
+            },
+        ) = (self.env.program.field_types(ty), &*ty)
+        else {
+            return false;
+        };
+        if arguments
+            .iter()
+            .any(|argument| waiting_for_part(self, &argument.value))
+            || !self.may_reread()
+        {
+            return false;
+        }
+        let Some(sources) = pending
+            .contextual
+            .iter()
+            .map(|source| Some((source, self.contextual_source(source.at)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if std::mem::take(&mut pending.width) {
+            self.check_settled_pack(*at, &structure.generics, applied);
+        }
+        self.index_instance_locals();
+        for (source, node) in sources {
+            let argument = &mut arguments[source.position];
+            let Some(index) = argument.parameter else {
+                continue;
+            };
+            let slot = Slot {
+                name: &structure.members[index].name,
+                configuration: false,
+                ty: types[index].clone(),
+                required: false,
+                pack: None,
+                pack_bounds: (0, None),
+                written_out: None,
+                type_pack: None,
+                listed: false,
+            };
+            self.replay_argument(argument, (source, &node), &slot, Takes::Fields);
+        }
+        pending.contextual.clear();
         true
     }
 
@@ -2875,17 +2981,300 @@ impl<'a> Typer<'a> {
         self.check_answers(&answers, at);
     }
 
+    /// EXPR-9: the expression kept for an argument that waits for its place.
+    pub(super) fn contextual_source(&self, at: Location) -> Option<SourceUse> {
+        self.retained_operand(Read::Contextual, at)
+            .map(super::Written::retain)
+    }
+
+    /// ERR-2, FN-17: puts back what was known present, valid or decided
+    /// where the retained argument was written, and gives what is known
+    /// here, for the caller to restore once the argument is read.
+    fn replay_facts(&mut self, source: &hir::ContextualArgument) -> Vec<Fact> {
+        let previous = std::mem::take(&mut self.flow.present);
+        self.flow
+            .present
+            .extend(source.facts.iter().filter_map(|fact| match fact {
+                hir::ArgumentFact::Present(at) => {
+                    self.flow.declared.get(at).copied().map(Fact::Present)
+                }
+                hir::ArgumentFact::Valid(at) => {
+                    self.flow.declared.get(at).copied().map(Fact::Valid)
+                }
+                hir::ArgumentFact::Success(at) => {
+                    self.flow.declared.get(at).copied().map(Fact::Success)
+                }
+                hir::ArgumentFact::Failure(at) => {
+                    self.flow.declared.get(at).copied().map(Fact::Failure)
+                }
+            }));
+        previous
+    }
+
+    /// GEN-2, GEN-7, EXPR-9: reads each retained argument whose graph values
+    /// have settled with nothing expected of it, for what it says of the
+    /// parameters, as where no graph has to settle first. The reading is taken
+    /// back. False while one still waits.
+    fn settle_offers<'t>(
+        &mut self,
+        contextual: &mut [hir::ContextualArgument],
+        arguments: &mut [hir::Argument],
+        place: impl Fn(usize) -> Option<&'t Type>,
+        (listed, takes): (bool, Takes),
+    ) -> bool {
+        let mut settled = true;
+        for source in contextual {
+            if source.offers.is_some() {
+                continue;
+            }
+            let argument = &mut arguments[source.position];
+            if waiting_for_part(self, &argument.value) {
+                settled = false;
+                continue;
+            }
+            let Some(node) = self.contextual_source(source.at) else {
+                return false;
+            };
+            // The settled place judges its branches, and nothing before it.
+            argument.value.walk_mut(&mut |part| {
+                if let ExprKind::If { inference, .. } = &mut part.kind {
+                    *inference = hir::IfInference::None;
+                }
+            });
+            let reads = !matches!(
+                argument.parameter.and_then(&place),
+                None | Some(Type::Function(_))
+            ) && !super::operands::takes_its_type(&node);
+            source.offers = Some(if reads && self.may_reread() {
+                self.index_instance_locals();
+                let previous = self.replay_facts(source);
+                let mut offer = |expected: Option<&Type>| {
+                    let mark = self.mark();
+                    let before = self.results.diagnostics.len();
+                    let value = self.read_source(&node, expected);
+                    let offered = self.inferred_from(listed, &value, takes);
+                    let judged = self.reports_two_types(before);
+                    self.take_back(mark, false);
+                    (offered, judged)
+                };
+                // EXPR-9: where the entries of a list fit the first one,
+                // its type is that of the list.
+                let offered = match offer(Some(&Type::Unknown)).0 {
+                    open if !whole(&open) => match offer(None) {
+                        (alone, false) if whole(&alone) => alone,
+                        _ => open,
+                    },
+                    offered => offered,
+                };
+                self.flow.present = previous;
+                offered
+            } else {
+                Type::Unknown
+            });
+        }
+        settled
+    }
+
+    /// TYPE-5, GEN-2: the type of the construction `ty` once each retained
+    /// field says what it offers. `None` while one waits.
+    fn settled_construction(
+        &mut self,
+        ty: &Type,
+        (fields, contextual): (&mut [hir::Argument], &mut [hir::ContextualArgument]),
+        structure: &crate::types::StructType,
+    ) -> Option<Type> {
+        let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        self.settle_offers(contextual, fields, place, (false, Takes::Fields))
+            .then(|| self.infer_settled_fields(ty.clone(), (fields, contextual)))?
+    }
+
+    /// GEN-2b, TYPE-5: a struct built where `pattern` names a pack that the
+    /// argument is `deciding` takes its type from its own fields. True where
+    /// one of them has none, which it reports.
+    fn report_own_fields(
+        &mut self,
+        (source, node): (&hir::ContextualArgument, &SourceUse),
+        pattern: &Type,
+        (generics, deciding): (&[GenericParameter], &[Location]),
+    ) -> bool {
+        let Some(offer) = &source.offers else {
+            return false;
+        };
+        let open: Vec<_> = generics
+            .iter()
+            .filter(|generic| is_pack(generic) && deciding.contains(&generic.at))
+            .map(|generic| generic.at)
+            .collect();
+        let before = self.results.diagnostics.len();
+        let previous = self.replay_facts(source);
+        if !whole(offer) || !open.is_empty() {
+            self.report_missing_context(node, pattern, (generics, &open), (before, false));
+        }
+        self.flow.present = previous;
+        self.results.diagnostics.len() != before
+    }
+
+    /// GEN-2b, TYPE-5: the same for each field kept with a construction of
+    /// `structure`, before the construction takes its type from them.
+    fn report_own_constructors(
+        &mut self,
+        structure: &crate::types::StructType,
+        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+    ) -> bool {
+        let place = |slot: usize| Some(&structure.members.get(slot)?.ty);
+        let generics = structure.generics.iter().map(|generic| generic.at);
+        let undecided = (&generics.collect::<Vec<_>>()[..], &structure.generics[..]);
+        let deciding = deciding_arguments(place, undecided, (fields, contextual));
+        self.index_instance_locals();
+        let before = self.results.diagnostics.len();
+        for source in contextual {
+            let deciding = deciding[source.position].as_slice();
+            if let Some(pattern) = fields[source.position].parameter.and_then(place)
+                && let Some(node) = self.contextual_source(source.at)
+            {
+                self.report_own_fields((source, &node), pattern, (&structure.generics, deciding));
+            }
+        }
+        self.results.diagnostics.len() != before
+    }
+
+    /// GEN-2, TYPE-5: a struct so built can have another type than `slot` has
+    /// there, which is reported. One that takes a type from its place is read in it instead.
+    fn report_own_constructor(
+        &mut self,
+        argument: &mut hir::Argument,
+        (source, node): (&hir::ContextualArgument, &SourceUse),
+        (pattern, slot): (&Type, &Slot),
+        given: (&[GenericParameter], &[Location]),
+    ) -> bool {
+        let Some(offer) = source.offers.as_ref().filter(|offer| whole(offer)) else {
+            return false;
+        };
+        if !self.builds_another(pattern, (&slot.ty, offer), given)
+            || has_ordered_block(node)
+            || super::inference::contains_contextual_leaf(self.env.program, node)
+        {
+            return false;
+        }
+        let place = format!("the parameter `{}`", slot.name);
+        argument.value.ty.clone_from(offer);
+        self.fit_input(argument.value.clone(), &slot.ty, &place);
+        argument.value.kind = ExprKind::Unread;
+        argument.value.ty.clone_from(&slot.ty);
+        true
+    }
+
+    /// EXPR-5, EXPR-9: reads a retained argument again in its settled `slot`.
+    /// One that reports is not judged again with the graph's destinations
+    /// (ERR-9).
+    fn replay_argument(
+        &mut self,
+        argument: &mut hir::Argument,
+        (source, node): (&hir::ContextualArgument, &SourceUse),
+        slot: &Slot,
+        takes: Takes,
+    ) {
+        let before = self.results.diagnostics.len();
+        let previous = self.replay_facts(source);
+        argument.value = self
+            .argument(argument.parameter, node, Some((slot, false)), takes)
+            .value;
+        self.flow.present = previous;
+        let reports = &self.results.diagnostics.as_slice()[before..];
+        if reports
+            .iter()
+            .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            argument.value.kind = ExprKind::Unread;
+            argument.value.ty.clone_from(&slot.ty);
+        }
+    }
+
+    /// GEN-2b (item 4), GEN-8, ERR-9: every input has settled and the
+    /// packs without an entry in `found` still lack a type. Each
+    /// retained argument that names one is read where the known parameters
+    /// place it, so that its `null`, empty sequence or `.member` reports the
+    /// context it lacks (TYPE-14, EXPR-9, TYPE-7), as it does where no graph
+    /// has to settle first. Where none does, the call reports what is unresolved.
+    fn report_open_packs(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        signature: &Signature,
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        (found, packs): (&[Option<Argument>], &[hir::TypePackArgument]),
+    ) {
+        let before = self.results.diagnostics.len();
+        let generics = &signature.generics;
+        let open: Vec<_> = generics
+            .iter()
+            .zip(found)
+            .filter(|(generic, argument)| is_pack(generic) && argument.is_none())
+            .map(|(generic, _)| generic.at)
+            .collect();
+        let known: Vec<_> = generics
+            .iter()
+            .zip(found)
+            .filter(|(generic, _)| !is_pack(generic))
+            .filter_map(|(generic, argument)| Some((generic.at, argument.as_ref()?)))
+            .collect();
+        let pack_types = PackTypes::new(generics, packs);
+        self.index_instance_locals();
+        // Captures synthesized for a callback (FN-17) follow the written
+        // arguments, which these positions count.
+        for source in contextual {
+            let Some(parameter) = arguments
+                .get(source.position)
+                .and_then(|argument| signature.parameters.get(argument.parameter?))
+            else {
+                continue;
+            };
+            if !mentions(&parameter.ty, &open) || matches!(parameter.ty, Type::Function(_)) {
+                continue;
+            }
+            let Some(node) = self.contextual_source(source.at) else {
+                continue;
+            };
+            // GEN-10: a pack that the call decided has its width.
+            let bound = |index: usize| {
+                let pack = packs.iter().find(|pack| pack.parameter == index)?;
+                (found[index].is_some() && pack.forwarded_from.is_none())
+                    .then(|| pack.types.clone())
+            };
+            let place = if type_pack(parameter, generics).is_some() {
+                Type::Unknown
+            } else {
+                let pattern = bind_packs(&parameter.ty, generics, &bound);
+                pack_types.project_known(&pattern, &known, &[]).0
+            };
+            let from = self.results.diagnostics.len();
+            let previous = self.replay_facts(source);
+            self.report_missing_context(&node, &place, (generics, &open), (from, false));
+            self.flow.present = previous;
+        }
+        if self.results.diagnostics.len() == before {
+            let known: Vec<_> = packs
+                .iter()
+                .filter(|pack| found[pack.parameter].is_some())
+                .cloned()
+                .collect();
+            self.report_unresolved_after_pack(at, callee, signature, found, &known);
+        }
+    }
+
     /// GEN-2b, GEN-10: scalar and pack bindings share a single inference
     /// table. A decided sibling supplies its width before any tuple splits.
+    /// `None` while an input has yet to settle. Otherwise the packs, by
+    /// parameter, that no input gives all their types.
     fn settle_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<(usize, &Expr, bool)>,
+        supplied: Vec<Supplied<'_>>,
         listed: bool,
         found: &mut [Option<Argument>],
         packs: &mut Vec<hir::TypePackArgument>,
-        (arguments, tuple_fed): (&[hir::Argument], &[bool]),
-    ) -> bool {
+        (arguments, contextual, tuple_fed): (&[hir::Argument], &[hir::ContextualArgument], &[bool]),
+    ) -> Option<Vec<usize>> {
         for pack in packs.iter() {
             if pack.infer_from_arguments {
                 found[pack.parameter] = None;
@@ -2894,49 +3283,43 @@ impl<'a> Typer<'a> {
             }
         }
         if !self.infer_settled_inputs(signature, supplied, listed, found) {
-            return false;
+            return None;
         }
         let captured =
             tuple_pack_bindings(&signature.generics, found, &self.env.signature.generics);
+        let mut open = Vec::new();
         // GEN-10, FN-8: a supplied tuple decides a shared pack. Without
         // one the values supply its entries in capture order.
         for pack in packs.iter_mut() {
-            if pack.infer_from_arguments && tuple_fed[pack.parameter] {
-                let Some(binding) = captured
+            if pack.infer_from_arguments {
+                let binding = captured
                     .iter()
-                    .find(|binding| binding.parameter == pack.parameter)
-                else {
-                    return false;
-                };
-                if binding.types.len() != pack.types.len() {
-                    return false;
-                }
-                pack.types.clone_from(&binding.types);
-            } else if pack.infer_from_arguments {
-                found[pack.parameter] = Some(Argument::Type(Type::Unknown));
-                let Some(slot) = signature.parameters.iter().position(|parameter| {
-                    type_pack(parameter, &signature.generics) == Some(pack.parameter)
-                }) else {
-                    return false;
-                };
-                let captured = arguments
-                    .iter()
-                    .filter(|argument| argument.parameter == Some(slot));
-                if captured.clone().count() != pack.types.len() {
-                    return false;
-                }
-                for (ty, argument) in pack.types.iter_mut().zip(captured) {
-                    if !whole(ty) {
-                        let actual = match &argument.value.ty {
-                            Type::Endpoint(payload) => payload.as_ref().clone(),
-                            _ => self.inferred_from(listed, &argument.value, Takes::Parameters),
-                        };
-                        fill_type(ty, actual);
+                    .find(|binding| binding.parameter == pack.parameter);
+                if let Some(binding) = binding.filter(|_| tuple_fed[pack.parameter]) {
+                    // GEN-2b, item 4: the width came from a tuple that was
+                    // not whole, and a later whole one can have another.
+                    if binding.types.len() == pack.types.len() {
+                        pack.types.clone_from(&binding.types);
+                    } else {
+                        pack.clone_from(binding);
+                    }
+                } else {
+                    found[pack.parameter] = Some(Argument::Type(Type::Unknown));
+                    if tuple_fed[pack.parameter] {
+                        // GEN-2b, item 4: parts of two inputs do not combine.
+                        pack.types.fill(Type::Unknown);
+                    }
+                    if !self.fill_from_values(signature, listed, (arguments, contextual), pack) {
+                        if tuple_fed[pack.parameter] {
+                            pack.types.fill(Type::Unknown);
+                        }
+                        open.push(pack.parameter);
+                        continue;
                     }
                 }
             }
             if !pack.types.iter().all(whole) {
-                return false;
+                return None;
             }
             pack.infer_from_arguments = false;
         }
@@ -2945,12 +3328,54 @@ impl<'a> Typer<'a> {
         for binding in captured {
             if !packs.iter().any(|pack| pack.parameter == binding.parameter) {
                 if !binding.types.iter().all(whole) {
-                    return false;
+                    return None;
                 }
                 packs.push(binding);
             }
         }
-        true
+        Some(open)
+    }
+
+    /// GEN-10, FN-8: the types of the values given to `pack`, where no
+    /// whole tuple decides it, each kept one's from what it offers. Every
+    /// value has settled, so false says that
+    /// nothing gives one of its types.
+    fn fill_from_values(
+        &self,
+        signature: &Signature,
+        listed: bool,
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        pack: &mut hir::TypePackArgument,
+    ) -> bool {
+        let Some(slot) = signature.parameters.iter().position(|parameter| {
+            type_pack(parameter, &signature.generics) == Some(pack.parameter)
+        }) else {
+            return false;
+        };
+        let captured: Vec<_> = arguments
+            .iter()
+            .enumerate()
+            .filter(|(_, argument)| argument.parameter == Some(slot))
+            .collect();
+        if captured.len() != pack.types.len() {
+            return false;
+        }
+        for (ty, (position, argument)) in pack.types.iter_mut().zip(captured) {
+            if !whole(ty) {
+                let offer = contextual
+                    .binary_search_by_key(&position, |source| source.position)
+                    .ok()
+                    .and_then(|index| contextual[index].offers.as_ref())
+                    .filter(|offer| whole(offer));
+                let actual = match (offer, &argument.value.ty) {
+                    (Some(offer), _) => offer.clone(),
+                    (None, Type::Endpoint(payload)) => payload.as_ref().clone(),
+                    _ => self.inferred_from(listed, &argument.value, Takes::Parameters),
+                };
+                fill_type(ty, actual);
+            }
+        }
+        pack.types.iter().all(whole)
     }
 
     /// GEN-2b, GEN-12: use the settled inputs in parameter order.
@@ -2958,57 +3383,67 @@ impl<'a> Typer<'a> {
     fn infer_settled_inputs(
         &self,
         signature: &Signature,
-        supplied: Vec<(usize, &Expr, bool)>,
+        supplied: Vec<Supplied<'_>>,
         listed: bool,
         found: &mut [Option<Argument>],
     ) -> bool {
         let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
         let mut evidence = Vec::new();
-        let mut inputs = Vec::new();
+        let mut inputs: Vec<(Type, Type, &[usize])> = Vec::new();
         for (slot, value, replay) in supplied {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
-            if replay {
-                if waiting_for_input(self, value) {
-                    return false;
+            if let Some(source) = replay {
+                let partial = source.partial.as_slice();
+                match &source.offers {
+                    None => return false,
+                    Some(ty) if whole(ty) => {
+                        inputs.push((parameter.ty.clone(), ty.clone(), partial))
+                    }
+                    // Its parts can still say what the whole does not.
+                    Some(_) => {
+                        let mut parts = Vec::new();
+                        let program = self.env.program;
+                        contextual_inputs(
+                            program,
+                            &signature.generics,
+                            &parameter.ty,
+                            value,
+                            &mut parts,
+                        );
+                        inputs.extend(parts.into_iter().map(|(pattern, part)| {
+                            (pattern, self.contextual_input_type(part), partial)
+                        }));
+                    }
                 }
-                contextual_inputs(
-                    self.env.program,
-                    signature,
-                    &parameter.ty,
-                    value,
-                    &mut inputs,
-                );
             } else {
                 if self.category(value) == ValueCategory::Unsettled || !whole(&value.ty) {
                     return false;
                 }
-                inputs.push((parameter.ty.clone(), value));
+                let ty = self.inferred_from(listed, value, Takes::Parameters);
+                inputs.push((parameter.ty.clone(), ty, &[]));
             }
         }
-        for (pattern, value) in inputs {
-            let widenable = bare_parameter(&pattern, &signature.generics).filter(|&index| {
+        for (pattern, actual, partial) in &inputs {
+            let actual = actual.clone();
+            let widenable = bare_parameter(pattern, &signature.generics).filter(|&index| {
                 inferred_here[index]
                     && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
             });
-            let tuple = has_tuple_equation(&pattern, &signature.generics);
+            let tuple = has_tuple_equation(pattern, &signature.generics);
             if !tuple
                 && widenable.is_none()
                 && !signature
                     .generics
                     .iter()
                     .zip(found.iter())
-                    .any(|(generic, value)| value.is_none() && mentions(&pattern, &[generic.at]))
+                    .any(|(generic, value)| value.is_none() && mentions(pattern, &[generic.at]))
             {
                 continue;
             }
-            let actual = if whole(&value.ty) {
-                self.inferred_from(listed, value, Takes::Parameters)
-            } else {
-                self.contextual_input_type(value)
-            };
-            let actual = self.inference_input(&pattern, &actual, &signature.generics, found, None);
+            let actual = without_packs(pattern, actual, &signature.generics, partial);
+            let actual = self.inference_input(pattern, &actual, &signature.generics, found, None);
             // GEN-2: a later abstract parent can widen a bare
             // parameter inferred from an earlier argument.
             if let Some(index) = widenable {
@@ -3019,78 +3454,17 @@ impl<'a> Typer<'a> {
                 }
                 continue;
             }
-            infer_complete(&pattern, actual, &signature.generics, found);
+            infer_complete(pattern, actual, &signature.generics, found);
             if tuple {
                 evidence.push((pattern, actual.clone()));
             }
         }
         let inputs: Vec<_> = evidence
             .iter()
-            .map(|(pattern, actual)| (pattern, actual))
+            .map(|(pattern, actual): &(&Type, Type)| (*pattern, actual))
             .collect();
         revisit_tuple_inputs(&inputs, &signature.generics, found, infer_complete);
         true
-    }
-
-    /// GEN-2b, EXPR-9, TYPE-5: reconstruct the type offered to a bare
-    /// parameter or an expansion. A provisional place can leave the
-    /// aggregate incomplete even after every graph input has settled.
-    /// Keep the HIR untouched until the final contextual read.
-    fn contextual_input_type(&self, value: &Expr) -> Type {
-        if whole(&value.ty) {
-            return value.ty.clone();
-        }
-        let part = |entry: &Expr| self.contextual_input_type(entry);
-        match &value.kind {
-            ExprKind::Block {
-                value: Some(tail), ..
-            } => part(tail),
-            ExprKind::Tuple(entries) => Type::Tuple(entries.iter().map(part).collect()),
-            ExprKind::Construct { arguments, .. } => self
-                .infer_fields_with(value.ty.clone(), arguments, |field| {
-                    Some(if offers_input(field) {
-                        part(field)
-                    } else {
-                        Type::Unknown
-                    })
-                })
-                .unwrap_or_else(|| value.ty.clone()),
-            ExprKind::Sequence(entries) => {
-                let element = Box::new(self.contextual_element(entries.iter()));
-                match &value.ty {
-                    Type::Set(_) => Type::Set(element),
-                    Type::List { size, .. } => Type::List {
-                        element,
-                        size: size.clone(),
-                    },
-                    _ => Type::Unknown,
-                }
-            }
-            ExprKind::Pairs(entries) => Type::Dict {
-                key: Box::new(self.contextual_element(entries.iter().map(|(key, _)| key))),
-                value: Box::new(self.contextual_element(entries.iter().map(|(_, value)| value))),
-            },
-            _ => value.ty.clone(),
-        }
-    }
-
-    /// EXPR-9: only whole entries decide a collection's element type.
-    fn contextual_element<'e>(&self, entries: impl Iterator<Item = &'e Expr>) -> Type {
-        let mut known = Vec::new();
-        let mut nullable = false;
-        for entry in entries {
-            let tail = super::lifting::block_tail(entry);
-            if matches!(tail.kind, ExprKind::Literal(hir::Value::Null)) {
-                nullable = true;
-            } else {
-                let ty = self.contextual_input_type(tail);
-                if whole(&ty) {
-                    known.push(ty);
-                }
-            }
-        }
-        super::lifting::settled_element(&known.iter().collect::<Vec<_>>(), nullable)
-            .unwrap_or(Type::Unknown)
     }
 
     /// GEN-10c, FN-8: a tuple first captured in the graph must fit
@@ -3104,7 +3478,7 @@ impl<'a> Typer<'a> {
         pack: &mut hir::TypePackArgument,
     ) -> bool {
         let generic = &signature.generics[pack.parameter];
-        if !self.check_tuple_pack(at, generic, pack) {
+        if !std::mem::take(&mut pack.bounds_judged) && !self.check_tuple_pack(at, generic, pack) {
             return false;
         }
         for (slot, parameter) in signature.parameters.iter().enumerate() {
@@ -3415,148 +3789,111 @@ fn ready_values(
         .collect()
 }
 
-/// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
-/// of its original place even after its children settle. Follow the
-/// declared shape to the children that can give independent evidence.
-/// Keep tuple expansions together so a sibling can determine a split.
-fn contextual_inputs<'a>(
-    program: &Program,
+/// An argument whose type has settled: its parameter, its value, and how it
+/// was kept where it is to be read again.
+type Supplied<'a> = (usize, &'a Expr, Option<&'a hir::ContextualArgument>);
+
+/// GEN-2, GEN-10: the parameters the arguments of a call still decide.
+fn undecided_parameters(
     signature: &Signature,
-    pattern: &Type,
-    value: &'a Expr,
-    inputs: &mut Vec<(Type, &'a Expr)>,
-) {
-    let mut visit = |ty: &Type, child: &'a Expr| {
-        contextual_inputs(program, signature, ty, child, inputs);
-    };
-    match (pattern, &value.kind) {
-        (
-            _,
-            ExprKind::Literal(hir::Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_),
-        ) => {}
-        (
-            _,
-            ExprKind::Block {
-                value: Some(tail), ..
-            },
-        ) => visit(pattern, tail),
-        (Type::Nullable(inner), _) if !matches!(value.ty, Type::Nullable(_)) => visit(inner, value),
-        (Type::Tuple(types), ExprKind::Tuple(entries))
-            if types.len() == entries.len()
-                && !types
-                    .iter()
-                    .any(|ty| expanded_pack(ty, &signature.generics).is_some()) =>
-        {
-            for (ty, entry) in types.iter().zip(entries) {
-                visit(ty, entry);
-            }
-        }
-        (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
-            for entry in entries {
-                visit(element, entry);
-            }
-        }
-        // EXPR-9: without a known dictionary place the first reading
-        // represents key-value entries as a sequence of pairs.
-        (Type::Dict { key, value }, ExprKind::Sequence(entries)) => {
-            for entry in entries {
-                if let ExprKind::Tuple(pair) = &entry.kind
-                    && let [k, v] = pair.as_slice()
-                {
-                    visit(key, k);
-                    visit(value, v);
-                }
-            }
-        }
-        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
-            for (k, v) in entries {
-                visit(key, k);
-                visit(value, v);
-            }
-        }
-        (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
-            visit(if *success { value } else { error }, payload);
-        }
-        (
-            Type::Named {
-                module,
-                declaration,
-                arguments,
-                ..
-            },
-            ExprKind::Construct {
-                module: m,
-                declaration: d,
-                arguments: fields,
-                ..
-            },
-        ) if (module, declaration) == (m, d)
-            && let Detail::Struct(read) = &program.modules[*module].details[*declaration]
-            && let Some(types) = program.specialized_members(read, arguments) =>
-        {
-            for field in fields {
-                if let Some(ty) = field.parameter.and_then(|slot| types.get(slot)) {
-                    visit(ty, &field.value);
-                }
-            }
-        }
-        _ if offers_input(value) => inputs.push((pattern.clone(), value)),
-        _ => {}
-    }
-}
-
-/// GEN-10: whether an equation has any evidence, settled or pending.
-/// Its source must not disappear when just one child settles.
-fn offers_input(value: &Expr) -> bool {
-    match &value.kind {
-        ExprKind::Literal(hir::Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_) => {
-            false
-        }
-        ExprKind::Block {
-            value: Some(tail), ..
-        } => offers_input(tail),
-        ExprKind::Tuple(entries) => entries.is_empty() || entries.iter().any(offers_input),
-        ExprKind::Sequence(entries) => entries.iter().any(offers_input),
-        ExprKind::Pairs(entries) => entries
+    found: &[Option<Argument>],
+    packs: &[hir::TypePackArgument],
+) -> Vec<Location> {
+    let provisional = |index| {
+        packs
             .iter()
-            .any(|(k, v)| offers_input(k) || offers_input(v)),
-        ExprKind::Construct { arguments, .. } => {
-            whole(&value.ty) || arguments.iter().any(|field| offers_input(&field.value))
-        }
-        ExprKind::Tagged { payload, .. } => offers_input(payload),
-        _ => true,
-    }
+            .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+    };
+    signature
+        .generics
+        .iter()
+        .zip(found)
+        .enumerate()
+        .filter(|(index, (_, found))| found.is_none() || provisional(*index))
+        .map(|(_, (generic, _))| generic.at)
+        .collect()
 }
 
-/// GEN-7: graph traversal is preorder. Wait for a pending aggregate
-/// update as well as the graph leaves that supply that update.
-fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
-    let mut waiting = false;
-    value.walk(&mut |part| {
-        if waiting || whole(&part.ty) {
-            return;
-        }
-        waiting = match &part.kind {
-            ExprKind::Tuple(_) | ExprKind::Sequence(_) | ExprKind::Block { .. } => {
-                super::lifting::contextual_type_is_pending(typer, part)
-            }
-            ExprKind::Construct {
-                arguments,
-                infer_types: true,
-                ..
-            } => typer
-                .infer_settled_fields(part.ty.clone(), arguments)
-                .is_some_and(|ty| fill_type(&mut part.ty.clone(), ty)),
-            ExprKind::Literal(hir::Value::Null)
-            | ExprKind::Unread
-            | ExprKind::StaticCallable(_)
-            | ExprKind::Pairs(_)
-            | ExprKind::Construct { .. }
-            | ExprKind::Tagged { .. } => false,
-            _ => true,
-        };
-    });
-    waiting
+/// GEN-10: `pattern` with each pack written out that another argument than
+/// the one `deciding` has settled, so that its width is known.
+fn bind_settled_packs(
+    pattern: &Type,
+    (generics, deciding): (&[GenericParameter], &[Location]),
+    packs: &[hir::TypePackArgument],
+) -> Type {
+    let bound = |index: usize| {
+        let pack = packs.iter().find(|pack| pack.parameter == index)?;
+        let settled = pack.forwarded_from.is_none() && pack.types.iter().all(whole);
+        (settled && !deciding.contains(&generics[index].at)).then(|| pack.types.clone())
+    };
+    bind_packs(pattern, generics, &bound)
+}
+
+/// GEN-2: which arguments decide one of the `undecided` parameters of the
+/// callee, and which of them each does: no argument of an earlier parameter
+/// supplies it, nor any other where the argument is not whole itself.
+/// A pack that a tuple of the argument spreads alone and supplies whole is
+/// the place of the argument's other parts that spread it beside another.
+fn deciding_arguments<'t, 'a>(
+    place: impl Fn(usize) -> Option<&'t Type>,
+    (undecided, generics): (&[Location], &[GenericParameter]),
+    (arguments, contextual): (&'a [hir::Argument], &'a [hir::ContextualArgument]),
+) -> Vec<Vec<Location>> {
+    let pattern = |argument: &hir::Argument| {
+        let slot = argument.parameter?;
+        Some((slot, place(slot)?))
+    };
+    let offer = |position: usize, argument: &'a hir::Argument| {
+        let ty = contextual
+            .binary_search_by_key(&position, |source| source.position)
+            .ok()
+            .and_then(|index| contextual[index].offers.as_ref());
+        ty.unwrap_or(&argument.value.ty)
+    };
+    arguments
+        .iter()
+        .enumerate()
+        .map(|(position, argument)| {
+            let Some((slot, own)) = pattern(argument) else {
+                return Vec::new();
+            };
+            let partial = !whole(offer(position, argument));
+            // GEN-2b: those that can decide a pack before this one does, in
+            // declared order, and what they settle.
+            let mut before: Vec<_> = (arguments.iter().enumerate())
+                .filter_map(|(position, given)| {
+                    let (other, ty) = pattern(given)?;
+                    (other < slot || partial && other != slot)
+                        .then(|| (other, (ty, offer(position, given))))
+                })
+                .collect();
+            before.sort_by_key(|(slot, _)| *slot);
+            let before: Vec<_> = before.into_iter().map(|(_, input)| input).collect();
+            let settled = settled_packs(&before, generics);
+            let bound: Vec<_> = (before.iter())
+                .map(|(ty, offer)| {
+                    let ty = bind_packs(ty, generics, &|index| settled[index].clone());
+                    (ty, *offer)
+                })
+                .collect();
+            let decided = |at: Location| {
+                let index = generics.iter().position(|generic| generic.at == at);
+                index.is_some_and(|index| settled[index].is_some())
+                    || bound.iter().any(|(ty, offer)| {
+                        mentions(ty, &[at]) && supplies_pack(ty, offer, at, generics).whole
+                    })
+            };
+            let alone = |at: Location| {
+                spreads_two_packs(own, generics)
+                    && supplies_pack(own, offer(position, argument), at, generics).alone
+            };
+            undecided
+                .iter()
+                .copied()
+                .filter(|&at| mentions(own, &[at]) && !decided(at) && !alone(at))
+                .collect()
+        })
+        .collect()
 }
 
 /// GEN-2, UNIT-8: true where an argument supplies a tuple that can
@@ -3590,7 +3927,13 @@ fn tuple_supplies(
             return true;
         }
         let mut inputs = Vec::new();
-        contextual_inputs(program, signature, pattern, &argument.value, &mut inputs);
+        contextual_inputs(
+            program,
+            &signature.generics,
+            pattern,
+            &argument.value,
+            &mut inputs,
+        );
         inputs
             .iter()
             .any(|(ty, _)| has_tuple_equation(ty, &signature.generics) && mentions(ty, &[at]))

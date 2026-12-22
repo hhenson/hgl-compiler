@@ -1053,6 +1053,8 @@ pub enum ExprKind {
         /// Whether GEN-2 infers the type arguments from these fields.
         /// Explicit arguments and an expected struct type stay fixed.
         infer_types: bool,
+        /// What a type pack that settles with the graph leaves to do.
+        pending: PendingFields,
     },
     /// A member of an enum: `Side.buy`, or `.buy` where a `Side` is
     /// expected (TYPE-7).
@@ -1416,7 +1418,17 @@ pub struct DeferredOperator {
     pub captured: bool,
 }
 
-/// A function argument waiting for a type its graph instance can infer.
+/// What a construction leaves to its graph instance where its fields have
+/// yet to decide the struct's type pack (GEN-2b, GEN-7). Empty elsewhere.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PendingFields {
+    /// The fields to read again once their types are known.
+    pub contextual: Vec<ContextualArgument>,
+    /// True while the bounds of the pack are still to be judged (GEN-10c).
+    pub width: bool,
+}
+
+/// An argument or a field waiting for a type its graph instance can infer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextualArgument {
     /// Its index in the call's arguments, in written order.
@@ -1425,6 +1437,13 @@ pub struct ContextualArgument {
     pub at: Location,
     /// The local proofs in scope at this read (ERR-3, ERR-12, TIME-4).
     pub facts: Vec<ArgumentFact>,
+    /// The callee's type packs, by parameter, that it leaves a type of
+    /// unknown whatever the graph settles, so that it decides none of them
+    /// even where another argument gave that part a type (GEN-2b.4).
+    pub partial: Vec<usize>,
+    /// The type it has with nothing expected of it, once its graph values
+    /// settle: what it says of the callee's generic parameters (GEN-2).
+    pub offers: Option<Type>,
 }
 
 /// A fact about a binding, recorded by declaration location so it can be
@@ -1723,6 +1742,9 @@ pub struct TypePackArgument {
     /// The graph's arguments still have to complete this inferred pack.
     /// A pack with written types is already fixed (GEN-8).
     pub infer_from_arguments: bool,
+    /// The declaration already held the bounds to this width, for a pack its
+    /// graph values have still to give a type (GEN-2b, GEN-10c).
+    pub bounds_judged: bool,
     /// The enclosing type pack that supplies the rest of this reflected
     /// parameter pack when the static function argument is known (GEN-17).
     /// A tuple capture retains this pack's marker in `types`, which gives
@@ -1760,6 +1782,7 @@ impl TypePackArgument {
             parameter,
             types,
             infer_from_arguments: false,
+            bounds_judged: false,
             forwarded_from: None,
             tuple_sources: Vec::new(),
             reflected: None,
@@ -1774,6 +1797,7 @@ impl TypePackArgument {
             parameter,
             types,
             infer_from_arguments: false,
+            bounds_judged: false,
             forwarded_from: None,
             tuple_sources: Vec::new(),
             reflected: None,

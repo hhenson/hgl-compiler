@@ -208,6 +208,53 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 // ---- Validity and deltas (TIME-9, TYPE-16; core's END-3, END-7) ------------
 
+namespace detail {
+
+/// Whether a valid position `child` of the form `C` has a delta to report in a
+/// list the reader was given (`mode` is not `kept`): any other form's value,
+/// and a window's arrival only where the reader held no list before (TYPE-11,
+/// TIME-10, END-3). A window the old list also held keeps its producer through
+/// a switch, so hgraph reports no rebind and admits the arrival of the cycle,
+/// even its first; the reader holds that value rather than receiving it, as at
+/// a sampled rebind (`window_has_arrival`).
+template <class C, class P>
+bool position_has_delta(const P& child, taking mode) {
+    if constexpr (is_window<C>::value) {
+        return mode != taking::switched && window_has_arrival(viewed(child));
+    } else {
+        static_cast<void>(child);
+        static_cast<void>(mode);
+        return true;
+    }
+}
+
+/// Whether `endpoint`, of the form `C`, has a delta to read where the reader's list
+/// stands as `mode` says: a valid one given to the reader, with the delta that
+/// position has in it (`position_has_delta`); otherwise a modified one, as
+/// `has_delta` has it.
+template <class C, class E>
+bool has_delta_taking(const E& endpoint, taking mode) {
+    if (mode == taking::kept) {
+        return has_delta(endpoint);
+    }
+    return fn_valid(endpoint) && position_has_delta<C>(endpoint, mode);
+}
+
+/// The delta of a valid position `child` of the form `C` in a list the reader
+/// was given: a list position is given whole as well, as the row it holds is
+/// the one the reader was given (TIME-10), whichever of its own positions
+/// published; any other form's delta is its plain one.
+template <class C, class P>
+auto delta_taken(const P& child, taking mode) {
+    if constexpr (requires { endpoint_read<C>::delta(child, mode); }) {
+        return endpoint_read<C>::delta(child, mode);
+    } else {
+        return endpoint_read<C>::delta(child);
+    }
+}
+
+} // namespace detail
+
 /// A temporal list. `valid` is hgraph's own, as TIME-9 has it: "`valid` of a
 /// collection is true where any element ... is valid", and "A published empty
 /// list ... is valid".
@@ -251,8 +298,36 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// report no removals.
     template <class E>
     static delta_type delta(const E& endpoint) {
+        return delta(endpoint, detail::taking::kept);
+    }
+
+    /// The same delta where `mode` says the reader was given a list this
+    /// cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result, a temporal
+    /// `if` or a projection that moves, which a list's reader learns from the
+    /// designation it also observes (`fn_delta_value` below). The reader then
+    /// holds nothing of the old list to lose: it observes the new one from
+    /// nothing, each position that holds a value updated, a row of a list of
+    /// lists as a whole, and none removed, and the removals of the list it was
+    /// given are that list's. A reader whose list stayed its own (`kept`) keeps
+    /// every removal, as the producers publish them.
+    template <class E>
+    static delta_type delta(const E& endpoint, detail::taking mode) {
         const auto& view = detail::viewed(endpoint);
         delta_type change;
+        if (mode != detail::taking::kept) {
+            for (std::size_t index = 0; index < view.size(); ++index) {
+                const auto child = view[index];
+                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
+                    change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
+                }
+            }
+            if constexpr (Shape::growing) {
+                if (const std::size_t size = view.size(); size != 0) {
+                    change.size_modified = static_cast<i64>(size);
+                }
+            }
+            return change;
+        }
         for (const auto& [index, element] : view.modified_items()) {
             static_cast<void>(element);
             const auto child = view[index];
@@ -281,6 +356,88 @@ struct endpoint_read<hgraph::TSL<C, N>> {
             }
         }
         return change;
+    }
+};
+
+/// `delta_value` of an endpoint that is a fixed list, or a position of one,
+/// whose reader also observes the list it is given, `designation` (TIME-10,
+/// TYPE-16e.1, END-3, END-10): a `REF` input on the same port, modified where
+/// the reader is bound to a list or given another one, and quiet where the same
+/// list is designated again. `held` says the reader held a designation before
+/// this cycle. The plain form does not know either: the links of a list that
+/// moved and of one that kept its producers look alike (CTRL-2).
+template <class E>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+endpoint_delta_t<E> fn_delta_value_as(const E& endpoint, detail::taking mode,
+                                      std::source_location where = std::source_location::current()) {
+    if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
+        unset_read("the delta of an endpoint that has none in the cycle is read", where);
+    }
+    return detail::delta_taken<schema_of<E>>(endpoint, mode);
+}
+
+/// `fn_delta_value_as` with the standing the designation says.
+template <class E, class D>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation, bool held,
+                                   std::source_location where = std::source_location::current()) {
+    return fn_delta_value_as(endpoint, detail::taking_of(designation.modified(), held), where);
+}
+
+/// The same where the place takes `result<delta<T>, error>` (ERR-14).
+template <class E>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+result<endpoint_delta_t<E>> fn_delta_value_checked_as(const E& endpoint, detail::taking mode) {
+    if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
+        return detail::unset_result("the delta of an endpoint that has none in the cycle is read");
+    }
+    return detail::delta_taken<schema_of<E>>(endpoint, mode);
+}
+
+/// `fn_delta_value_checked_as` with the standing the designation says.
+template <class E, class D>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation, bool held) {
+    return fn_delta_value_checked_as(endpoint, detail::taking_of(designation.modified(), held));
+}
+
+/// How the reader of a list whose designation is `designation` stands to the
+/// list this cycle (TIME-10, END-8). A helper the reader calls with a position
+/// of the list is told it (`BoundChild`).
+template <class D>
+detail::taking fn_taking(const D& designation, bool held) {
+    return detail::taking_of(designation.modified(), held);
+}
+
+/// `modified` of a position of a list whose reader observes the list it is
+/// given (TIME-10, TYPE-11, END-8): a valid position of a list given to the
+/// reader is modified for it, quiet as it may be, as the reader observes it
+/// from nothing. That holds for a window too: its modification is separate
+/// from its delta, whose arrival is not given (`position_has_delta`). A
+/// position of a list the reader keeps is modified where hgraph says so, and
+/// a quiet one stays silent.
+template <class E, class D>
+bool fn_modified(const E& endpoint, const D& designation, bool held) {
+    return fn_modified_sampled(endpoint, fn_taking(designation, held) != detail::taking::kept);
+}
+
+/// The number of designations made of a list, `designation`, including this
+/// cycle's (TIME-10, TYPE-16e.1): a `REF` input holds no history, so a node that
+/// reads a fixed list's delta takes this count beside its observer, to know a
+/// designation made after an earlier one from the first, whichever cycle the
+/// node first evaluates in.
+template <class S>
+struct DesignationCount {
+    static constexpr auto name = "hgl.designation_count";
+
+    static void eval(hgraph::In<"designation", hgraph::REF<S>, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<hgraph::TS<hgraph::Int>> out) {
+        out.set(out.valid() ? out.value().template checked_as<hgraph::Int>() + 1 : hgraph::Int{1});
+    }
+
+    /// The count of the designations of `list`, as a port.
+    static hgraph::Port<hgraph::TS<hgraph::Int>> wire(hgraph::Wiring& wiring, const hgraph::Port<S>& list) {
+        return hgraph::wire<DesignationCount<S>>(wiring, list);
     }
 };
 

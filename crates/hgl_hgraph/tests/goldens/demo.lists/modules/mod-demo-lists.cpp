@@ -497,12 +497,19 @@ struct impl_
 {
     static constexpr auto name = "demo.lists::second_delta";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    static void start([[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_)
     {
+        ::hglrt::fn_activate(input_observer_0_);
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    {
+        [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
+        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
         // when, line 116 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 1)))
         {
-            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1));
+            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1), input_observer_0_, input_held_0_);
             out_.set(((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
             return;
         }
@@ -514,7 +521,7 @@ namespace w_
 // second_delta(pair: list<i64, 2>) -> bool (node), module demo.lists, line 115
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> second_delta_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
 }
 }  // namespace w_
 
