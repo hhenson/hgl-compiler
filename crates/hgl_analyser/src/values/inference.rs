@@ -436,10 +436,11 @@ impl<'a> Typer<'a> {
             let Some(name) = name.filter(|_| brace || !braces_only) else {
                 continue;
             };
-            if signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.configuration && parameter.name == name.text.as_ref())
+            // EXPR-10: only braces give a configuration parameter.
+            if brace
+                && signature.parameters.iter().any(|parameter| {
+                    parameter.configuration && parameter.name == name.text.as_ref()
+                })
             {
                 continue;
             }
@@ -1677,11 +1678,11 @@ impl<'a> Typer<'a> {
     ///
     /// The value of a place whose type names a parameter not yet found
     /// says what the parameter is: `1` for `first: T`, `[1]` for
-    /// `values: list<T>`. Such values are read first, a call's in the
-    /// order its parameters are declared in (GEN-12) and a
-    /// construction's in the order written, with nothing expected of
-    /// them, but for `null` and `.member`, which take their type from
-    /// the place and say nothing of it.
+    /// `values: list<T>`. Such values are read first, in the order the
+    /// parameters of a call (GEN-12) or the fields of a construction
+    /// (GEN-2e) are declared in, with nothing expected of them, but for
+    /// `null` and `.member`, which take their type from the place and say
+    /// nothing of it.
     pub(super) fn infer_arguments(
         &mut self,
         name: &TokenSite,
@@ -1747,13 +1748,9 @@ impl<'a> Typer<'a> {
         // scope already, even when a later argument must be replayed.
         let ordered = first_block != assigned.len();
         // GEN-12: a call's parameters say what a generic is "in declared
-        // parameter order". A struct's fields have no order of their
-        // own (TYPE-5: named, "in any order"), so the first written
-        // decides (GEN-2).
-        let order = match takes {
-            Takes::Parameters => declared_order(&assigned),
-            Takes::Fields => (0..assigned.len()).collect(),
-        };
+        // parameter order". So do a struct's fields (GEN-2e), which may
+        // be written in any order (TYPE-5).
+        let order = declared_order(&assigned);
         // The generic parameters an argument decided: what the call
         // writes, or its place expects, is not widened (GEN-2).
         let mut by_argument = vec![false; generics.len()];
@@ -1791,6 +1788,8 @@ impl<'a> Typer<'a> {
             ));
         }
         let mut late = std::collections::HashSet::new();
+        // GEN-1c: the parameters a field can still widen in the instance.
+        let mut reopened = Vec::new();
         // GEN-2b, GEN-7: packs a graph value that has yet to settle can
         // still decide. One left open by settled inputs alone stays open.
         let mut pending = std::collections::HashSet::new();
@@ -1862,13 +1861,7 @@ impl<'a> Typer<'a> {
             // struct". So a parameter that is `T` and nothing more is
             // read here though an earlier argument has said what `T`
             // is, where that is a struct.
-            let widenable = match bare_parameter(pattern, generics) {
-                Some(generic) if takes == Takes::Parameters && by_argument[generic] => {
-                    matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
-                        .then_some(generic)
-                }
-                _ => None,
-            };
+            let widenable = widenable(pattern, generics, &by_argument, &found);
             // TYPE-5: field names cannot decide a generic schema. A later
             // argument may supply it; an earlier inferred struct is already
             // the literal's expected type and cannot be widened by labels.
@@ -1926,10 +1919,11 @@ impl<'a> Typer<'a> {
                     tuple_slots.push(index);
                 }
                 if let Some(generic) = widenable {
-                    if let Some(Argument::Type(decided)) = &found[generic]
-                        && this.widens(decided, actual)
-                    {
-                        found[generic] = Some(Argument::Type(actual.clone()));
+                    let at = generics[generic].at;
+                    let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
+                    let replayed = takes == Takes::Fields && unsettled && !fixed;
+                    if this.widen_or_reopen(&mut found[generic], actual, replayed) {
+                        reopened.push(at);
                     }
                     return;
                 }
@@ -1963,8 +1957,7 @@ impl<'a> Typer<'a> {
                     {
                         // GEN-2 and GEN-12: the earlier unresolved
                         // input gets the first opportunity to bind
-                        // this parameter, in written field order or
-                        // declared parameter order.
+                        // this parameter, in declared order.
                         found[index] = None;
                     }
                     if unsettled
@@ -2036,8 +2029,15 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let reported = self.results.diagnostics.len();
+            let mark = (takes == Takes::Fields && widenable.is_some()).then(|| self.mark());
             let value = as_given(read_input(self, node, read_as));
             learn(self, &value, &mut found);
+            if let Some(mark) = mark
+                && self.reads_field_again(&value, widenable, &found, reported)
+            {
+                self.take_back(mark, false);
+                continue;
+            }
             // A value with no whole type while nothing is known of its
             // place, `[1, "x"]`, has not been judged. Neither has one
             // that is read as the type of its place, a sequence or a
@@ -2629,34 +2629,28 @@ impl<'a> Typer<'a> {
                         && !matches!(pattern, Type::Function(_))
                         && pending.iter().any(|at| mentions(pattern, &[*at]));
                 let facts = depends_on_pack.then(|| self.argument_facts());
+                let given = |value| hir::Argument {
+                    parameter: Some(index),
+                    pack: None,
+                    value,
+                };
                 let mut argument = match values[position].take() {
-                    Some(value) if assigned.forwarded.is_some() => hir::Argument {
-                        parameter: Some(index),
-                        pack: None,
-                        value: self.fit_argument(value, &slot, traced, takes),
-                    },
+                    Some(value) if assigned.forwarded.is_some() => {
+                        given(self.fit_argument(value, &slot, traced, takes))
+                    }
                     None if *defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
                         let value = read_input(self, node, &slot.ty);
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value: self.fit_argument(value, &slot, traced, takes),
-                        }
+                        given(self.fit_argument(value, &slot, traced, takes))
                     }
                     None if placeless => {
                         let value = self.read_source(node, None);
                         // TST-16: a const function takes the publications
                         // of a trace even when the slot supplies no type.
-                        let value = if slot.listed {
+                        given(if slot.listed {
                             publications(value)
                         } else {
                             value
-                        };
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value,
-                        }
+                        })
                     }
                     Some(value)
                         if unfitted[position]
@@ -2666,19 +2660,14 @@ impl<'a> Typer<'a> {
                                     hir::ExprKind::StaticCallable(_) | hir::ExprKind::Unread
                                 ) =>
                     {
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value,
-                        }
+                        given(value)
                     }
-                    Some(value) => hir::Argument {
-                        parameter: Some(index),
-                        pack: None,
-                        value: self.fit_prepared_argument(value, &slot, traced, takes),
-                    },
+                    Some(value) => given(self.fit_prepared_argument(value, &slot, traced, takes)),
                     None if traced && written_type.is_none() && slot.type_pack.is_some() => {
                         self.infer_trace_pack_argument(index, node, &slot)
+                    }
+                    None if mentions(pattern, &reopened) => {
+                        self.reopened_field((position, index), node, &slot, &mut contextual)
                     }
                     None => self.argument(Some(index), node, Some((&slot, traced)), takes),
                 };
@@ -2768,12 +2757,92 @@ impl<'a> Typer<'a> {
             defaultable,
             fallback,
             contextual,
+            reopened,
             missing_pack_context,
             value_prefixes,
             type_packs,
             rejected_dependent,
         }
     }
+
+    /// GEN-1c: widens the struct `found` holds where a later argument of type
+    /// `actual` does. True where the argument can still widen it once its type
+    /// settles, and the graph instance decides it again (GEN-7), as `replayed`
+    /// says. The other fields are read as the struct found meanwhile.
+    fn widen_or_reopen(&self, found: &mut Option<Argument>, actual: &Type, replayed: bool) -> bool {
+        let Some(Argument::Type(decided)) = &*found else {
+            return false;
+        };
+        if self.widens(decided, actual) {
+            *found = Some(Argument::Type(actual.clone()));
+            return false;
+        }
+        replayed && self.may_widen(decided)
+    }
+
+    /// GEN-1c, GEN-7: reads the field `node`, whose `slot` names a struct that
+    /// a later field can still widen. It is read as that struct, which a keyed
+    /// literal takes its fields from (TYPE-5). One that is another struct is
+    /// read alone, for the wider one may take both. The graph instance reads
+    /// it again in the place it then has.
+    fn reopened_field(
+        &mut self,
+        (position, index): (usize, usize),
+        node: &SourceUse,
+        slot: &Slot,
+        contextual: &mut Vec<hir::ContextualArgument>,
+    ) -> hir::Argument {
+        let facts = self.argument_facts();
+        let reported = self.results.diagnostics.len();
+        let mark = self.mark();
+        let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+        if has_ordered_block(node) {
+            return argument;
+        }
+        if self.results.diagnostics.len() != reported
+            && !node.ungrouped().view().keyed()
+            && self.may_reread()
+        {
+            self.take_back(mark, false);
+            let mark = self.mark();
+            argument.value = self.read_source(node, None);
+            if self.results.diagnostics.len() != reported || !self.may_widen(&argument.value.ty) {
+                self.take_back(mark, false);
+                argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+            }
+        }
+        if self.results.diagnostics.len() == reported && whole(&argument.value.ty) {
+            self.retain_read(super::Read::Contextual, node.at(), node.view());
+            contextual.push(hir::ContextualArgument {
+                position,
+                at: node.at(),
+                facts,
+                partial: Vec::new(),
+                offers: Some(argument.value.ty.clone()),
+            });
+        }
+        argument
+    }
+
+    /// GEN-1c, GEN-2e: whether a field read as `value`, to see if it widens
+    /// the parameter `widenable` that an earlier field decided, is read
+    /// again as what `found` then says: a constructor takes its generic
+    /// arguments from it, and what it lacked with nothing expected, among
+    /// the reports from `reported` on, is no report.
+    fn reads_field_again(
+        &mut self,
+        value: &Expr,
+        widenable: Option<usize>,
+        found: &[Option<Argument>],
+        reported: usize,
+    ) -> bool {
+        let fits = widenable.is_some_and(|generic| {
+            matches!(&found[generic], Some(Argument::Type(decided))
+                if whole(&value.ty) && self.admits(decided, &value.ty))
+        });
+        (!fits || self.results.diagnostics.len() != reported) && self.may_reread()
+    }
+
     /// OPS-2, GEN-16: a callback read against its reflected template is
     /// part checked once the shared packs have settled and every argument
     /// has taken its place. Each error reported since the packs were read
@@ -3236,6 +3305,9 @@ pub(super) struct Inferred {
     pub(super) fallback: Vec<bool>,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
+    /// The type parameters that a field still to settle can widen: `found`
+    /// has the struct decided so far (GEN-1c).
+    pub(super) reopened: Vec<Location>,
     /// Generic packs with an element that has no type of its own
     /// (GEN-8, ERR-2), even when an instance selects other argument types.
     pub(super) missing_pack_context: Vec<usize>,
@@ -3249,12 +3321,13 @@ pub(super) struct Inferred {
     pub(super) rejected_dependent: bool,
 }
 
-/// The positions of a call's arguments in the order their places are
-/// declared in, those given to no place last.
+/// The positions of a call's arguments, or of a constructor's fields, in
+/// the order their places are declared in, those given to no place last.
 ///
 /// GEN-12: "A prior binding constrains every later occurrence in
 /// declared parameter order." So in `same(right: 1, left: 2.0)` it is
-/// `left` that says what `T` is.
+/// `left` that says what `T` is, and in `Pair(second: 1, first: 2.0)`
+/// `first` (GEN-2e).
 fn declared_order(assigned: &[Assigned]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..assigned.len()).collect();
     // A stable sort: two arguments of one place keep their written
@@ -3304,6 +3377,19 @@ fn signal_decides<'s>(
         reports.push((value.at, name));
     }
     true
+}
+
+/// GEN-1c: the parameter that `pattern` is and nothing more, where an
+/// argument decided it as a struct, which a later one can widen.
+fn widenable(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    by_argument: &[bool],
+    found: &[Option<Argument>],
+) -> Option<usize> {
+    bare_parameter(pattern, generics).filter(|&generic| {
+        by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
+    })
 }
 
 /// The position among `generics` of the type parameter a type is, when

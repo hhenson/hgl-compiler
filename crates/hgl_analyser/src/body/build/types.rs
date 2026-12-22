@@ -78,7 +78,7 @@ impl Lower<'_> {
                     tokens(node).map(|token| token.text().to_string()).collect();
                 self.atom(Literal::Category(words.join(" ").into()), site)
             }
-            K::Instantiation => self.instantiation(node),
+            K::Instantiation | K::Served => self.instantiation(node),
             _ => self.gap(node),
         }
     }
@@ -625,7 +625,17 @@ impl Lower<'_> {
         let site = self.origin(node);
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
-        let target = self.name_term_or_missing(node);
+        // `serves market::ticks` writes its name as a node of its own.
+        let target = match kids.kind(SyntaxKind::QualifiedName) {
+            Some(qualified) => {
+                let path = self.path(node);
+                let at = self.origin(&qualified);
+                let target = self.leaf(Term::Ref(NameKey::Lexical(path)), at);
+                self.record(&qualified, target);
+                target
+            }
+            None => self.name_term_or_missing(node),
+        };
         let mut inputs = vec![operand(Operand::Target, ReadMode::Value, target)];
         if let Some(arguments) = kids.kind(SyntaxKind::GenericArgs) {
             inputs.extend(self.generic_arguments(&arguments));

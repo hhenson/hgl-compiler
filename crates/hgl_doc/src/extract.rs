@@ -339,6 +339,8 @@ fn kind(declaration: DeclarationKind) -> &'static str {
         DeclarationKind::Enum => "enum",
         DeclarationKind::NativeType => "nativeType",
         DeclarationKind::Constant => "constant",
+        DeclarationKind::Interface(kind) => kind.as_str(),
+        DeclarationKind::Adaptor => "adaptor",
     }
 }
 
@@ -353,11 +355,10 @@ fn callable<'a>(
         (true, &mut interface.configuration_parameters),
         (false, &mut interface.parameters),
     ] {
-        for parameter in signature
-            .parameters
-            .iter()
-            .filter(|parameter| parameter.configuration == configuration)
-        {
+        for parameter in signature.parameters.iter().filter(|parameter| {
+            // SVC-3: no interface writes its option `path`.
+            parameter.configuration == configuration && !parameter.unwritten()
+        }) {
             let (written, default) = written_parameter(written.remove(&parameter.at));
             output.push(Parameter {
                 name: &parameter.name,

@@ -1,0 +1,24 @@
+module examples.native_symbols
+
+# The symbol as the desk writes it, trimmed and in capitals. Its body is C++,
+# in native/hgraph/. Null for text that is no symbol.
+export native const fn desk_symbol(text: str) -> str?
+
+# The symbol of each order of a venue, however the venue writes it.
+export fn order_symbols(text: str) -> str {
+    when {
+        let symbol = desk_symbol(text)
+        if symbol != null { return symbol }
+    }
+}
+
+test a_symbol_is_trimmed_and_folded {
+    assert desk_symbol(" vod.l ") == "VOD.L"
+    assert desk_symbol("BRK/B") == "BRK/B"
+    assert desk_symbol("two words") == null
+    assert desk_symbol("") == null
+}
+
+test only_a_symbol_is_published {
+    assert eval order_symbols(text: ["vod.l", "?", "bp.l "]) == ["VOD.L", _, "BP.L"]
+}

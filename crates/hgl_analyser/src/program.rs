@@ -13,8 +13,8 @@ use crate::RUN_CONFIG;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
-    Argument, CallArguments, DeltaInput, Detail, InstantiationCheck, InstantiationRequest,
-    KeyTypeInput, NamedKind, Type, WrittenType,
+    Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
+    InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
@@ -246,6 +246,14 @@ pub(crate) struct RejectedInstance {
 }
 
 impl Program {
+    /// Gives value parameter `place` of the callable `id`, written with
+    /// no type, the type `ty` (SVC-35).
+    pub(crate) fn type_generic(&mut self, id: (usize, usize), place: usize, ty: Type) {
+        if let Detail::Callable(signature) = &mut self.modules[id.0].details[id.1] {
+            signature.generics[place].kind = GenericKind::Value(ty);
+        }
+    }
+
     /// Whether a declaration uses a fixed key with a payload of a generic type
     /// (TIME-12), and leaves a call of its body or of its `expect` lines
     /// (FN-20) to each instance, which may be that use.
@@ -446,6 +454,24 @@ pub(crate) struct DirectAnonymous {
     pub(crate) statements: Vec<crate::hir::Stmt>,
 }
 
+/// One interface an adaptor's `serves` names (SVC-10).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Served {
+    /// The name as `serves` writes it: `ticks`, `market::ticks`.
+    pub(crate) name: String,
+    /// Where that name is written.
+    pub(crate) at: Location,
+    /// The interface: its module and its declaration there. `None` where
+    /// the name is bound to no interface.
+    pub(crate) interface: Option<(usize, usize)>,
+    /// True where the name is bound at all: one that is not has been
+    /// reported (UNIT-10).
+    pub(crate) bound: bool,
+    /// The generic arguments written after it, each with where it is
+    /// written (SVC-3b, SVC-35).
+    pub(crate) arguments: Vec<(Location, crate::types::Argument)>,
+}
+
 /// GEN-14 readings of a default's bare argument in a temporal/value pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PairedDefaultName {
@@ -544,6 +570,10 @@ pub struct Module {
     pub(crate) struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
     pub(crate) instantiation_checks: Vec<InstantiationCheck>,
+    /// What each declaration's `serves` names (SVC-10): one entry for
+    /// each of `declarations`, in the same order, empty for what is no
+    /// adaptor.
+    pub(crate) served: Vec<Vec<Served>>,
     /// Concrete callable and operator-candidate instances requested by
     /// this module's `instantiate` declarations (GEN-8).
     pub instantiation_requests: Vec<InstantiationRequest>,
@@ -781,6 +811,49 @@ impl Role {
     }
 }
 
+/// The option every interface has and none declares (SVC-3 item 1).
+pub const INTERFACE_PATH: &str = "path";
+
+/// The one configuration parameter a `request` declares (SVC-7 item 4).
+pub(crate) const REQUEST_TIMEOUT: &str = "timeout";
+
+/// The kind of an interface: the word its declaration begins with
+/// (SVC-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfaceKind {
+    /// `feed`: one output that every client reads (SVC-4).
+    Feed,
+    /// `subscribe`: a stream for each key (SVC-5).
+    Subscribe,
+    /// `request`: a request and its reply (SVC-6).
+    Request,
+    /// `channel`: a link to what is outside a run (SVC-13).
+    Channel,
+}
+
+impl InterfaceKind {
+    /// The kind `word` names, or `None` for another word.
+    pub(crate) fn of(word: &str) -> Option<InterfaceKind> {
+        Some(match word {
+            "feed" => InterfaceKind::Feed,
+            "subscribe" => InterfaceKind::Subscribe,
+            "request" => InterfaceKind::Request,
+            "channel" => InterfaceKind::Channel,
+            _ => return None,
+        })
+    }
+
+    /// The word that names the kind.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InterfaceKind::Feed => "feed",
+            InterfaceKind::Subscribe => "subscribe",
+            InterfaceKind::Request => "request",
+            InterfaceKind::Channel => "channel",
+        }
+    }
+}
+
 /// What a declaration is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclarationKind {
@@ -813,14 +886,29 @@ pub enum DeclarationKind {
     NativeType,
     /// `const name: T = expression`: a constant (UNIT-13).
     Constant,
+    /// An interface (SVC-2). To its callers it is a temporal function
+    /// with no body (SVC-3 item 5, SVC-3a).
+    Interface(InterfaceKind),
+    /// `adaptor` (SVC-10). It is no function: only a `bind` names it.
+    Adaptor,
 }
 
 impl DeclarationKind {
+    /// The kind of an interface (SVC-2), or `None` for what is none.
+    pub fn interface(self) -> Option<InterfaceKind> {
+        match self {
+            DeclarationKind::Interface(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
     /// The declaration's role, when it is a function that binds its
-    /// name.
+    /// name, or an interface, which is called as a temporal function
+    /// (SVC-3).
     pub(crate) fn binding_role(self) -> Option<Role> {
         match self {
             DeclarationKind::Function(role) | DeclarationKind::NativeFunction(role) => Some(role),
+            DeclarationKind::Interface(_) => Some(Role::Temporal),
             _ => None,
         }
     }
@@ -848,6 +936,7 @@ impl DeclarationKind {
             | DeclarationKind::Implementation(role, _)
             | DeclarationKind::NativeCandidate(role, _)
             | DeclarationKind::NativeCandidateImplementation(role) => Some(role),
+            DeclarationKind::Interface(_) => Some(Role::Temporal),
             _ => None,
         }
     }
@@ -887,6 +976,8 @@ impl DeclarationKind {
             DeclarationKind::Enum => "enum".to_string(),
             DeclarationKind::NativeType => "native type".to_string(),
             DeclarationKind::Constant => "constant".to_string(),
+            DeclarationKind::Interface(kind) => kind.as_str().to_string(),
+            DeclarationKind::Adaptor => "adaptor".to_string(),
         }
     }
 }

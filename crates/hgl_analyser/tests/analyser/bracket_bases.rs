@@ -729,3 +729,77 @@ fn fixed_list_index_rechecks_computed_sizes_and_captures() {
         );
     }
 }
+
+/// GEN-21a: "A key or an index may itself be a connection". A dictionary's
+/// key is one whole value, which is what a connection of `atomic<K>`
+/// carries, so in composition it reads and writes an entry
+/// (hgl-compiler#2393). GEN-21e: "A key that is a connection may stand at
+/// any level."
+#[test]
+fn an_atomic_connection_is_a_key_of_a_dictionary_in_a_graph() {
+    let checked = module(concat!(
+        "struct Pair { a: i64\nb: i64 }\n",
+        "struct Keyed { key: atomic<Pair> }\n",
+        "fn entry(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => d[k]\n",
+        "fn paired(d: dict<tuple<i64, i64>, i64>, k: atomic<tuple<i64, i64>>) -> i64 => d[k]\n",
+        "fn named(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 {\n",
+        "    let key = k\n",
+        "    return d[key]\n",
+        "}\n",
+        "fn omitted(d: dict<Pair, i64>, k: atomic<Pair>?) -> i64 => d[k]\n",
+        "fn of_field(d: dict<Pair, i64>, keyed: Keyed) -> i64 => d[keyed.key]\n",
+        "fn nested(d: dict<Pair, dict<Pair, i64>>, k: atomic<Pair>) -> i64 => d[k][k]\n",
+        "fn whole(d: atomic<dict<Pair, i64>>, k: atomic<Pair>) -> i64 => d[k]\n",
+        "fn written(d: dict<Pair, i64>, k: atomic<Pair>, v: i64) -> dict<Pair, i64> {\n",
+        "    var next = d\n",
+        "    next[k] = v\n",
+        "    next[k] += v\n",
+        "    return next\n",
+        "}\n",
+        "fn handled(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 { when { return d[k] } }\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-21a, GEN-7: the same key where a graph's instance settles the
+/// dictionary's type, the key's, or both.
+#[test]
+fn an_atomic_connection_is_a_key_in_a_generic_graphs_instance() {
+    let checked = module(concat!(
+        "struct Pair { a: i64\nb: i64 }\n",
+        "fn both<K, V>(d: dict<K, V>, k: atomic<K>) -> V => d[k]\n",
+        "fn of_dictionary<D>(d: D, k: atomic<Pair>) -> i64 => d[k]\n",
+        "fn packed(d: dict<Pair, i64>, ks: ...atomic<Pair>) -> i64 => d[ks[0]]\n",
+        "fn each<K>(f: fn(K) -> i64, k: K) -> i64 => f(k)\n",
+        "fn use_both(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => both(d, k)\n",
+        "fn use_scalar(d: dict<i64, i64>, k: i64) -> i64 => both(d, k)\n",
+        "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => of_dictionary(d, k)\n",
+        "fn use_packed(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => packed(d, k)\n",
+        "fn use_callback(d: dict<Pair, i64>, k: atomic<Pair>) -> i64 => each(fn(p) => d[p], k)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// EXPR-7: an atomic of another type is no key, and no list or tuple takes
+/// one as its index.
+#[test]
+fn an_atomic_of_another_type_is_no_index() {
+    let checked = module(concat!(
+        "struct Pair { a: i64\nb: i64 }\n",
+        "struct Other { a: i64 }\n",
+        "fn entry(d: dict<Pair, i64>, k: atomic<Other>) -> i64 => d[k]\n",
+        "fn at(xs: list<i64>, k: atomic<Pair>) -> i64 => xs[k]\n",
+        "fn of_dictionary<D>(d: D, k: atomic<Other>) -> i64 => d[k]\n",
+        "fn use_dictionary(d: dict<Pair, i64>, k: atomic<Other>) -> i64 => of_dictionary(d, k)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:60 type/type.mismatch EXPR-5",
+            "m.hgl:6:52 type/type.mismatch EXPR-5",
+            "m.hgl:8:67 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}

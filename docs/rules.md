@@ -22,7 +22,12 @@ The library rules belong to `hgl-project`. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
-checks (#1936) and `hgl libraries` (#1926).
+checks (#1936) and `hgl libraries` (#1926). LIB-15 is partial: `hgl prepare`
+writes [a provider's header](architecture/cli.md#preparing-providers)
+(LIB-15e), and a build validates, compiles and links
+[the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
+LIB-15g), for value functions. External packages (LIB-15c, #2355) and the
+digest in `hgl.lock` (LIB-15d, #2356) are left.
 
 ## Stages
 
@@ -215,6 +220,8 @@ the runtime case counts.
 | --- | --- | --- | --- |
 | A keyed map preserves each window's held samples and reports only arrivals in the dictionary delta, including when a child publishes again | TYPE-11, END-3, MAP-10 | `keyed.h`, `windows.h` | `mapped_window_tests.cpp`, `demo.mapped_windows.hgl` |
 | A keyed child clearing its window discards the published history and pending exits while siblings still deliver their exits and arrivals | END-4, END-5, END-9, TYPE-11 | `keyed.h` | `demo.mapped_windows.hgl` |
+| A map's key enters as its child starts and leaves as it stops, with a value only once the child publishes, through nested maps, second maps, references and switches | MAP-7, MAP-10, SET-1, TIME-3, TIME-7, TIME-9, CTRL-2 | `key_sets.h`, `keyed.h`, `map_entries.cpp` | `map_entries_tests.cpp`, `demo.map_child_start.hgl`, `demo.map_child_routes.hgl` |
+| A dictionary's delta names as removed the keys that lost a value, whether or not the key stays, and none that had no value. A copy of a map's result that changes its source keeps neither a value nor a key of the one before | TIME-7, END-5, MAP-8, MAP-10, SET-1, TIME-10, CTRL-2 | `keyed.h`, `map_entries.cpp`, `key_sets.cpp` | `demo.map_child_changes.hgl` |
 | A live map key switching to a fresh window publishes its first arrival without the previous window's samples or exit | CTRL-2, TYPE-11, END-9, MAP-10 | `map_entries.cpp` | `demo.mapped_windows.hgl` |
 | Invalidating a composite output or removing a list position discards descendant window samples and cancels their expiry | END-4, END-9, TYPE-11 | `endpoints.h`, `list_endpoints.h`, `windows.cpp` | `demo.window_invalidation.hgl` |
 | An execution failure: hgraph's `ExecutionFailure` carrying the error, its code or none, and the place it was raised at; `?` raising a retained error with its provenance | ERR-1, ERR-4, ERR-5, ERR-8 | `failure.h` | `failure_tests.cpp` |

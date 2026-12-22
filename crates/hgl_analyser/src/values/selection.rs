@@ -563,10 +563,10 @@ fn specificity(
         // GEN-12: two function types that agree in kind, arity and in
         // whether they give a result are compared part by part: each
         // input, then the result. So `fn(i64) -> R` is more specific
-        // than `fn(T) -> R`.
+        // than `fn(T) -> R`. A `ref` mark is no part of the result's
+        // type (FN-16).
         (Type::Function(l), Type::Function(r))
             if l.value == r.value
-                && l.reference == r.reference
                 && l.named_pack.is_none()
                 && r.named_pack.is_none()
                 && l.parameters.len() == r.parameters.len()

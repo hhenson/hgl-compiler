@@ -1,0 +1,90 @@
+# FN-17a, GEN-5d: a value function given for a function type of connections is
+# lifted there, an `atomic<S>` read as its S and a window as its list.
+module demo.lifted_functions
+
+struct Order {
+    id: i64
+    qty: i64
+}
+const fn qty(o: Order) -> i64 => o.qty
+const fn total(xs: list<i64>) -> i64 => xs[0]
+const fn idt<T>(x: T) -> T => x
+const fn both(o: Order, n: i64) -> i64 => o.qty + n
+operator op(o: Order) -> i64
+impl const fn op(o: Order) -> i64 => o.qty
+operator gop<T>(o: T) -> i64
+impl const fn gop(o: Order) -> i64 => o.qty
+
+fn ap(f: fn(atomic<Order>) -> i64, o: atomic<Order>) -> i64 => f(o)
+fn apw(f: fn(rolling_window<i64, 3, 1>) -> i64, o: rolling_window<i64, 3, 1>) -> i64 => f(o)
+fn api(f: fn(atomic<i64>) -> i64, o: atomic<i64>) -> i64 => f(o)
+fn ap2(f: fn(atomic<Order>, i64) -> i64, o: atomic<Order>, n: i64) -> i64 => f(o, n)
+fn apt<T>(f: fn(atomic<T>) -> i64, o: atomic<T>) -> i64 => f(o)
+fn apo(f: fn(atomic<Order>) -> atomic<Order>, o: atomic<Order>) -> i64 => qty(f(o))
+
+fn d_qty(o: atomic<Order>) -> i64 => qty(o)
+fn d_win(o: rolling_window<i64, 3, 1>) -> i64 => total(o)
+fn d_idt(o: atomic<Order>) -> i64 => qty(idt(o))
+fn d_op(o: atomic<Order>) -> i64 => op(o)
+fn d_gop(o: atomic<Order>) -> i64 => gop(o)
+
+fn g_qty(o: atomic<Order>) -> i64 => ap(qty, o)
+fn g_win(o: rolling_window<i64, 3, 1>) -> i64 => apw(total, o)
+fn g_int(o: atomic<i64>) -> i64 => api(idt, o)
+fn g_two(o: atomic<Order>, n: i64) -> i64 => ap2(both, o, n)
+fn g_open(o: atomic<Order>) -> i64 => apt(qty, o)
+fn g_op(o: atomic<Order>) -> i64 => ap(op, o)
+fn g_gop(o: atomic<Order>) -> i64 => ap(gop, o)
+fn g_gopx(o: atomic<Order>) -> i64 => ap(gop<Order>, o)
+fn g_res(o: atomic<Order>) -> i64 => apo(idt, o)
+fn g_lam(o: atomic<Order>) -> i64 => ap(fn(a) => qty(a), o)
+
+operator wop(xs: list<i64>) -> i64
+impl const fn wop(xs: list<i64>) -> i64 => xs[0]
+operator wgop<T>(xs: T) -> i64
+impl const fn wgop(xs: list<i64>) -> i64 => xs[0]
+fn g_wop(o: rolling_window<i64, 3, 1>) -> i64 => apw(wop, o)
+fn g_wgop(o: rolling_window<i64, 3, 1>) -> i64 => apw(wgop, o)
+fn g_idx(o: atomic<Order>) -> i64 => apo2(idt<Order>, o)
+fn apo2(f: fn(atomic<Order>) -> Order, o: atomic<Order>) -> i64 => qty(f(o))
+fn twice(f: fn(atomic<Order>) -> i64, o: atomic<Order>) -> i64 => ap(f, o)
+fn g_twice(o: atomic<Order>) -> i64 => twice(qty, o)
+fn apr(f: fn(atomic<Order>) -> ref i64, o: atomic<Order>) -> i64 => f(o)
+fn g_ref(o: atomic<Order>) -> i64 => apr(qty, o)
+fn apopt(f: fn(o: atomic<Order>) -> i64, o: atomic<Order>) -> i64 => f(o: o)
+fn g_named(o: atomic<Order>) -> i64 => apopt(qty, o)
+test direct {
+    assert eval d_qty(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval d_op(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval d_gop(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval d_idt(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+}
+test orders {
+    assert eval g_qty(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_open(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_lam(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_twice(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_ref(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_named(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+}
+test operators {
+    assert eval g_op(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_gop(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+    assert eval g_gopx(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+}
+test results {
+    assert eval g_res(o: [Order(id: 1, qty: 2), _, Order(id: 1, qty: 5)]) == [2, _, 5]
+}
+test others {
+    assert eval g_int(o: [1, 2]) == [1, 2]
+    assert eval g_two(o: [Order(id: 1, qty: 2), _], n: [1, 2]) == [3, 4]
+}
+test windows {
+    assert eval d_win(o: [1, 2, 3, 4]) == [1, 1, 1, 2]
+    assert eval g_win(o: [1, 2, 3, 4]) == [1, 1, 1, 2]
+}
+test window_operators {
+    assert eval g_wop(o: [1, 2, 3, 4]) == [1, 1, 1, 2]
+    assert eval g_wgop(o: [1, 2, 3, 4]) == [1, 1, 1, 2]
+}
+test explicit { assert eval g_idx(o: [Order(id: 1, qty: 2)]) == [2] }
