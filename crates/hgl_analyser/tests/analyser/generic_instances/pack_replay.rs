@@ -1491,6 +1491,14 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
         ("tuple<i64?, ...As>", "(null, chosen)"),
         ("tuple<...As, i64?>", "(chosen, null)"),
         ("tuple<tuple<...As>, tuple<...As>?>", "((chosen,), null)"),
+        (
+            "tuple<tuple<...As>, i64?, ...Bs>",
+            "((chosen,), null, true)",
+        ),
+        (
+            "tuple<...Bs, i64?, tuple<...As>>",
+            "(true, null, (chosen,))",
+        ),
     ];
     for (last, codes) in [("1", &[MISMATCH][..]), ("1.5", &[])] {
         let list = format!("[(chosen, chosen, 1.5), (chosen, chosen, {last})]");
@@ -1500,8 +1508,9 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
         );
         check_both_codes(one, &[("1", &format!("f(((chosen,), {list}))"), codes)]);
         for (left, value) in lefts {
+            let other = if left.contains("Bs") { "...Bs, " } else { "" };
             let declaration = format!(
-                "const fn f<...As, ...Ps>(left: {left}, a: list<tuple<...As, ...Ps>>) -> bool => true"
+                "const fn f<...As, {other}...Ps>(left: {left}, a: list<tuple<...As, ...Ps>>) -> bool => true"
             );
             check_both_codes(
                 &declaration,
@@ -1535,6 +1544,13 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
             "left: (true,), a: [(true, chosen, {entry}, null)]"
         ));
         check_both_codes(&after, &[("1", &built, codes)]);
+    }
+    // EXPR-9: entries of two types between the spreads still reject.
+    for (other, codes) in [("\"x\"", &[MISMATCH][..]), ("chosen", &[])] {
+        let built = constructed(&format!(
+            "left: (true,), a: [(null, true, chosen), (null, true, {other})]"
+        ));
+        assert_eq!(late_codes(&before, "1", &built), codes, "{built}");
     }
 }
 

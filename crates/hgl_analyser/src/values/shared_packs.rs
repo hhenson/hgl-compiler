@@ -1497,29 +1497,23 @@ fn pack_parts(
     let given = (at, generics);
     match (pattern, offer) {
         (Type::Tuple(types), Type::Tuple(offers)) => {
-            let spreads: Vec<_> = (types.iter())
-                .filter_map(|ty| expanded_pack(ty, generics))
-                .collect();
-            let index = types.iter().position(|ty| {
-                expanded_pack(ty, generics).is_some_and(|pack| generics[pack].at == at)
-            });
-            let captured = index
-                .and_then(|index| Some((index, expansion(types, index, offers.len(), generics)?)));
-            if let Some((index, range)) = captured {
-                let written = (types[..index].iter().zip(&offers[..range.start]))
-                    .chain(types[index + 1..].iter().zip(&offers[range.end..]));
-                for (pattern, offer) in written {
-                    pack_parts(pattern, offer, given, parts);
-                }
-                parts.push((Type::Tuple(offers[range].to_vec()), true));
-            } else if index.is_some() {
+            let Some((before, after)) = written_sides(types, offers.len(), generics) else {
                 parts.push((offer.clone(), false));
-            } else if spreads.is_empty() && types.len() == offers.len() {
-                for (pattern, offer) in types.iter().zip(offers) {
-                    pack_parts(pattern, offer, given, parts);
-                }
-            } else {
-                parts.push((offer.clone(), false));
+                return;
+            };
+            let (last, end) = (types.len() - after, offers.len() - after);
+            let written = (types[..before].iter().zip(&offers[..before]))
+                .chain(types[last..].iter().zip(&offers[end..]));
+            for (pattern, offer) in written {
+                pack_parts(pattern, offer, given, parts);
+            }
+            // The range between the spreads: the pack's own where it is the
+            // only one, so that its width is known.
+            let spread = &types[before..last];
+            if spread.iter().any(|ty| mentions(ty, &[at])) {
+                let alone = matches!(spread, [ty] if expanded_pack(ty, generics)
+                    .is_some_and(|pack| generics[pack].at == at));
+                parts.push((Type::Tuple(offers[before..end].to_vec()), alone));
             }
         }
         (Type::Nullable(inner), _) => {
@@ -1571,6 +1565,22 @@ pub(super) fn bind_packs(
         },
         _ => pattern.clone(),
     }
+}
+
+/// GEN-30: how many of `count` entries a tuple of `types` places before its
+/// first spread and after its last, in the types written there. `None` where
+/// the count does not fit them; a tuple with no spread places all.
+fn written_sides(
+    types: &[Type],
+    count: usize,
+    generics: &[GenericParameter],
+) -> Option<(usize, usize)> {
+    let spread = |ty: &Type| expanded_pack(ty, generics).is_some();
+    let Some(before) = types.iter().position(spread) else {
+        return (types.len() == count).then_some((count, 0));
+    };
+    let after = types.iter().rev().position(spread).unwrap_or(0);
+    (before + after <= count).then_some((before, after))
 }
 
 /// GEN-2b: the type in `types` of each of `count` entries, where one pack in
@@ -2541,9 +2551,9 @@ impl Typer<'_> {
     ) {
         let own = self.own_parts_of(node, place, given);
         self.report_alone(node, from, |report| {
-            let parts = (own.structs.iter().chain(&own.entries))
-                .chain(own.conflicts.iter().chain(&own.unplaced));
+            let parts = (own.structs.iter().chain(&own.entries)).chain(&own.unplaced);
             { parts }.any(within(report))
+                || is_two_types(report) && own.conflicts.iter().any(within(report))
         });
     }
 
@@ -2695,13 +2705,10 @@ impl Typer<'_> {
         given: (&[GenericParameter], &[Location]),
         own: &mut OwnParts,
     ) {
-        let spread = |ty: &Type| expanded_pack(ty, given.0).is_some();
-        let before = types.iter().position(spread).unwrap_or(types.len());
-        let after = types.iter().rev().position(spread).unwrap_or(0);
-        if before + after > entries.len() {
+        let Some((before, after)) = written_sides(types, entries.len(), given.0) else {
             own.unplaced.push(at);
             return;
-        }
+        };
         let tail = entries.len() - after;
         let written = (types[..before].iter().zip(&entries[..before]))
             .chain(types[types.len() - after..].iter().zip(&entries[tail..]));
@@ -2733,14 +2740,29 @@ impl Typer<'_> {
                 if expanded_pack(element, generics).is_none() =>
             {
                 let places = entry_places(types, first.len(), given);
+                let pairs = || first.iter().zip(later);
                 first.len() != later.len()
-                    || places.is_some_and(|places| {
-                        let pairs = first.iter().zip(later);
-                        places
-                            .iter()
-                            .zip(pairs)
-                            .any(|(place, pair)| self.two_types(place, pair, given))
-                    })
+                    || match places {
+                        Some(places) => (places.iter().zip(pairs()))
+                            .any(|(place, pair)| self.two_types(place, pair, given)),
+                        // GEN-30: two spreads; the types written around them
+                        // are places, and the range between is the packs'.
+                        None => written_sides(types, first.len(), generics).is_some_and(
+                            |(before, after)| {
+                                let (last, end) = (types.len() - after, first.len() - after);
+                                let written = (types[..before].iter())
+                                    .chain(&types[last..])
+                                    .zip(pairs().take(before).chain(pairs().skip(end)));
+                                let mut spread = pairs().take(end).skip(before);
+                                written
+                                    .into_iter()
+                                    .any(|(place, pair)| self.two_types(place, pair, given))
+                                    || spread.any(|(first, later)| {
+                                        whole(first) && whole(later) && first != later
+                                    })
+                            },
+                        ),
+                    }
             }
             (
                 Type::List { element, .. },
