@@ -365,17 +365,25 @@ pub(crate) fn inferred_generics(
     ))
 }
 
-/// Byte ranges of replacement text, in rewritten and original source order.
+/// What was replaced in an application's text.
 #[derive(Default)]
-pub struct SourceEdits(Vec<(std::ops::Range<usize>, Span)>);
+pub struct SourceEdits {
+    /// Byte ranges of replacement text, in rewritten and original source order.
+    ranges: Vec<(std::ops::Range<usize>, Span)>,
+    /// Where an `inject run_config` the application does not write starts in
+    /// the rewritten text (`ParsedFile::supplied_configuration`, RUN-6).
+    pub(crate) supplied_configuration: Option<u32>,
+}
 
 impl SourceEdits {
     /// Translate a rewritten byte offset to the original file. A replacement
     /// points at the value it replaced. An insertion has no on-disk location.
     pub fn original_offset(&self, offset: u32) -> Option<u32> {
         let byte = offset as usize;
-        let preceding = self.0.partition_point(|(range, _)| range.start <= byte);
-        let Some((range, original)) = self.0[..preceding].last() else {
+        let preceding = self
+            .ranges
+            .partition_point(|(range, _)| range.start <= byte);
+        let Some((range, original)) = self.ranges[..preceding].last() else {
             return Some(offset);
         };
         if byte < range.end {
@@ -460,6 +468,7 @@ pub(crate) fn replaced(
 
     // RUN-6: the configuration what starts the application supplies,
     // over the defaults of its `inject run_config{...}`.
+    let mut supplied = None;
     if !config.is_empty() {
         let fields = run_config_fields(program).ok_or_else(unread)?;
         for Replacement { name, .. } in config {
@@ -470,12 +479,9 @@ pub(crate) fn replaced(
                 ));
             }
         }
-        changes.push(configuration_change(
-            program,
-            application,
-            run.at.span.start,
-            config,
-        )?);
+        let change = configuration_change(program, application, run.at.span.start, config)?;
+        supplied = Some(change.0).filter(|span| *span == Span::empty(run.at.span.start));
+        changes.push(change);
     }
 
     // Splice from the original text, recording the extent of each replacement.
@@ -488,7 +494,10 @@ pub(crate) fn replaced(
         text.push_str(&original[from..span.start as usize]);
         let start = text.len();
         text.push_str(&with);
-        edits.0.push((start..text.len(), span));
+        if supplied == Some(span) {
+            edits.supplied_configuration = Some(start as u32);
+        }
+        edits.ranges.push((start..text.len(), span));
         from = span.end as usize;
     }
     text.push_str(&original[from..]);

@@ -1862,7 +1862,14 @@ pub(super) fn check_instances(
                     }
                 }
                 if !graph_reports.has_errors() {
-                    store_keys.in_instance(program, &checked.body, written);
+                    let paths = || vec![path()];
+                    store_keys.in_instance(
+                        program,
+                        instance.declaration,
+                        (Some(checked), false),
+                        &[],
+                        &paths,
+                    );
                 }
                 let mut link = None;
                 let mut outgrown = false;

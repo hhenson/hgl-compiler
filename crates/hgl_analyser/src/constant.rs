@@ -1769,6 +1769,39 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
     })
 }
 
+/// GEN-13b, EXPR-5: the type a generic value parameter written without one
+/// is of where a call gives it `value`: [`ordinary_type`], and that of a
+/// list of one type of element, of a tuple, of a `Type`, and of a module's
+/// constant. `None` where the constant does not say.
+pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
+    Some(match value {
+        ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
+        ConstantValue::Tuple(values) => Type::Tuple(
+            values
+                .iter()
+                .map(|value| given_type(program, value))
+                .collect::<Option<_>>()?,
+        ),
+        ConstantValue::List(values) => {
+            let mut types = values.iter().map(|value| given_type(program, value));
+            let first = types.next()??;
+            if !types.all(|ty| ty.as_ref() == Some(&first)) {
+                return None;
+            }
+            Type::list(first, None)
+        }
+        ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
+        ConstantValue::Named {
+            module,
+            declaration,
+        } => match program.modules[*module].details.get(*declaration)? {
+            Detail::Constant(ty) => ty.clone(),
+            _ => return None,
+        },
+        _ => return ordinary_type(program, value),
+    })
+}
+
 /// The enum declared as `declaration` of `module`, as a type.
 pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
@@ -3155,6 +3188,34 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     }
 }
 
+/// EXPR-6: the left operand with which `operator`, `&&` or `||`, does not
+/// evaluate its right one. `None` for any other operator.
+pub(crate) fn skipping(operator: BinaryOperator) -> Option<bool> {
+    match operator {
+        BinaryOperator::And => Some(false),
+        BinaryOperator::Or => Some(true),
+        _ => None,
+    }
+}
+
+/// TYPE-7: the name of the one of `members` that an enum constructed from
+/// `from` is: "`Side(1)` is the member whose number is 1, and
+/// `Side("buy")` the member of that exact name". `Some(None)` where it
+/// names none, and `None` where that is not known.
+fn constructed<'m>(
+    members: &'m [(String, Option<i64>)],
+    from: &ConstantValue,
+) -> Option<Option<&'m str>> {
+    let named = match from {
+        ConstantValue::Int(number) if members.iter().all(|(_, value)| value.is_some()) => {
+            members.iter().find(|(_, value)| *value == Some(*number))
+        }
+        ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
+        _ => return None,
+    };
+    Some(named.map(|(name, _)| name.as_str()))
+}
+
 /// True where working `value` out with what `given` gives each generic
 /// value parameter in it fails when it is evaluated ([`fails`]), and not
 /// because this reader does not work it out: `M * 4611686018427387904`
@@ -3167,7 +3228,17 @@ pub(crate) fn fails_when_given(
 ) -> bool {
     match value {
         ConstantValue::Binary(operator, left, right) => {
-            if fails_when_given(left, given) || fails_when_given(right, given) {
+            if fails_when_given(left, given) {
+                return true;
+            }
+            // EXPR-6: an operand `&&` or `||` skips is not evaluated, and
+            // whether it is, is not known before the left one is.
+            if let Some(skips) = skipping(*operator)
+                && !matches!(left.substituted(given), ConstantValue::Bool(value) if value != skips)
+            {
+                return false;
+            }
+            if fails_when_given(right, given) {
                 return true;
             }
             let (left, right) = (left.substituted(given), right.substituted(given));
@@ -3193,9 +3264,7 @@ pub(crate) fn fails_when_given(
                     ConstantValue::Int(_) | ConstantValue::Duration(_) | ConstantValue::Tenor(_)
                 )
         }
-        ConstantValue::Constructed { from, .. } | ConstantValue::Field(from, _) => {
-            fails_when_given(from, given)
-        }
+        ConstantValue::Field(from, _) => fails_when_given(from, given),
         // EXPR-7: an index outside a list "fails where it is evaluated".
         ConstantValue::Entry(of, key) => {
             fails_when_given(of, given)
@@ -3204,6 +3273,11 @@ pub(crate) fn fails_when_given(
                     of.substituted(given).entry(&key.substituted(given)),
                     parts::Selected::Outside
                 )
+        }
+        // TYPE-7: an enum constructed from what names none of its members.
+        ConstantValue::Constructed { from, members, .. } => {
+            fails_when_given(from, given)
+                || matches!(constructed(members, &from.substituted(given)), Some(None))
         }
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             values.iter().any(|value| fails_when_given(value, given))
@@ -3261,43 +3335,69 @@ impl ConstantValue {
         given: &dyn Fn(Location) -> Option<ConstantValue>,
         descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
     ) -> ConstantValue {
-        let part = |value: &ConstantValue| value.substituted_with_types(given, descriptor);
+        self.placed(given, descriptor, false)
+    }
+
+    /// [`Self::substituted_with_types`]. Where `held`, an operation that
+    /// fails stays as it is written, with its operands in place: it is the
+    /// right one of an `&&` or `||` whose left is not known yet, and fails
+    /// only where that evaluates it (EXPR-6).
+    fn placed(
+        &self,
+        given: &dyn Fn(Location) -> Option<ConstantValue>,
+        descriptor: &dyn Fn(&ConstantValue) -> ConstantValue,
+        held: bool,
+    ) -> ConstantValue {
+        let part = |value: &ConstantValue| value.placed(given, descriptor, held);
+        let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
         match self {
             ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => descriptor(self),
             ConstantValue::Parameter { at, .. } => given(*at).unwrap_or_else(|| self.clone()),
-            ConstantValue::Unary(operator, operand) => negated_or_not(*operator, &part(operand)),
+            ConstantValue::Unary(operator, operand) => {
+                let operand = part(operand);
+                let value = negated_or_not(*operator, &operand);
+                if held && unevaluated(&value) && !unevaluated(&operand) {
+                    return ConstantValue::Unary(*operator, Box::new(operand));
+                }
+                value
+            }
             ConstantValue::Binary(operator, left, right) => {
-                combined(*operator, &part(left), &part(right))
+                let left = part(left);
+                let mut waits = held;
+                // One not worked out may be of no type, and is not skipped.
+                if let Some(skips) = skipping(*operator)
+                    && worked_out(right)
+                {
+                    match left {
+                        ConstantValue::Bool(value) if value == skips => return left,
+                        ConstantValue::Bool(_) => {}
+                        _ => waits = true,
+                    }
+                }
+                let right = right.placed(given, descriptor, waits);
+                let value = combined(*operator, &left, &right);
+                if held && unevaluated(&value) && fails(*operator, &left, &right) {
+                    return ConstantValue::Binary(*operator, Box::new(left), Box::new(right));
+                }
+                value
             }
             ConstantValue::RangeLength(lower, upper) => {
                 Self::range_length(part(lower), part(upper))
             }
             ConstantValue::Field(of, name) => Self::field_of(&part(of), name),
             ConstantValue::Entry(of, key) => Self::entry_of(&part(of), &part(key)),
-            // TYPE-7: "`Side(1)` is the member whose number is 1, and
-            // `Side("buy")` the member of that exact name." One that
-            // names none is rejected where it is called, and has no
-            // value here.
+            // TYPE-7: one that names no member is rejected where it is
+            // called, and has no value here.
             ConstantValue::Constructed { of, members, from } => {
                 let from = part(from);
-                let named = match &from {
-                    ConstantValue::Int(number)
-                        if members.iter().all(|(_, value)| value.is_some()) =>
-                    {
-                        members.iter().find(|(_, value)| *value == Some(*number))
-                    }
-                    ConstantValue::Str(text) => members.iter().find(|(name, _)| name == text),
-                    _ => {
-                        return ConstantValue::Constructed {
-                            of: of.clone(),
-                            members: members.clone(),
-                            from: Box::new(from),
-                        };
-                    }
-                };
-                match named {
-                    Some((name, _)) => member_of(of.clone(), name),
-                    None => ConstantValue::Unevaluated,
+                match constructed(members, &from) {
+                    Some(Some(name)) => member_of(of.clone(), name),
+                    Some(None) if !held => ConstantValue::Unevaluated,
+                    _ => ConstantValue::Constructed {
+                        of: of.clone(),
+                        members: members.clone(),
+                        from: Box::new(from),
+                    },
                 }
             }
             // `[N, 1]`: each element given its value.

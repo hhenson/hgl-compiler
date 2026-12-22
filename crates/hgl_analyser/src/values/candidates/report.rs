@@ -132,16 +132,21 @@ impl<'a> Typer<'a> {
         choices: &[Chosen],
         excluded: usize,
     ) -> out::Outcome {
+        // A tie is one whether or not a default of the tied fails (GEN-2d).
+        let fails = matches!(choices, [chosen] if chosen.default.failed.is_some());
         if let [chosen] = choices
             && !chosen.ambiguous_reads
             && chosen.ambiguous_literal.is_none()
+            && !fails
         {
             return out::Outcome::Selected(Box::new(
                 self.selected_report(operator, given, chosen, excluded),
             ));
         }
         out::Outcome::Rejected {
-            code: if choices.is_empty() {
+            code: if fails {
+                codes::GENERIC_ARGUMENT_CONSTANT
+            } else if choices.is_empty() {
                 codes::OPERATOR_NO_CANDIDATE
             } else {
                 codes::OPERATOR_AMBIGUOUS

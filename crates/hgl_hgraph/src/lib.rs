@@ -39,6 +39,11 @@ mod assemble;
 mod emit;
 pub mod runtime;
 
+/// The header and the first source of a module's provider (NATIVE-7).
+pub mod provider {
+    pub use crate::emit::provider::{FORMAT, Function, Provider, marked, providers};
+}
+
 use std::time::Duration;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};

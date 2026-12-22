@@ -586,6 +586,12 @@ impl<'a> Typer<'a> {
         {
             self.flow.provisional_locals.insert(local, projected);
         }
+        if annotation.is_none()
+            && let Some(value) = value.as_ref().filter(|value| value.ty == Type::Unknown)
+            && let Some(parameter) = self.untyped_parameter(value)
+        {
+            self.flow.untyped_locals.insert(local, parameter);
+        }
         if let Some(origin) = child {
             self.flow.bound_children.insert(local, origin);
         }

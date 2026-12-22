@@ -10,6 +10,7 @@ pub mod replace;
 pub mod report;
 pub mod source;
 pub mod target;
+pub mod tree;
 
 /// The source was rejected.
 pub const EXIT_REJECTED: u8 = 1;
