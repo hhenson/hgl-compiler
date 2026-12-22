@@ -15,7 +15,7 @@ mod rejections;
 mod solving;
 mod type_pass;
 pub(super) use constants::resolved_default_argument;
-use constants::{compared, one_of, unworked};
+use constants::{all_known, compared, one_of, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -58,6 +58,7 @@ use hgl_source::FileId;
 
 use super::Typer;
 use super::candidates::{AtInstance, Given, Wanted};
+use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
 use super::fit::{open, placed, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
@@ -758,6 +759,16 @@ impl<'a> Typer<'a> {
             None if unvalued && !passes_on(generics, &own) => {
                 self.reject(
                     untold(program, callee, at, &condition),
+                    callee,
+                    generics,
+                    &[],
+                );
+            }
+            None if judgeable(program, callee, generics)
+                && !rejected_where_written(self.results.diagnostics, &condition) =>
+            {
+                self.reject(
+                    unjudged(program, callee, at, &condition),
                     callee,
                     generics,
                     &[],
@@ -2025,6 +2036,11 @@ impl<'a> Typer<'a> {
                 Some(report) if !limit_reported(self.results.diagnostics, at) => report,
                 Some(_) => return,
                 None if unvalued => untold(program, callee, at, &condition),
+                None if judgeable(program, callee, generics)
+                    && !rejected_where_written(self.results.diagnostics, &condition) =>
+                {
+                    unjudged(program, callee, at, &condition)
+                }
                 None => return,
             },
             Some(true) => return,
@@ -3240,6 +3256,11 @@ fn category_facts(
     }
 }
 
+/// Compares two operands as constants, given what the generic parameters
+/// and the names a quantifier binds stand for (GEN-3, GEN-10).
+pub(super) type EqualOperands<'a> =
+    dyn Fn(&SourceUse, &SourceUse, &[(Location, &Argument)]) -> Option<bool> + 'a;
+
 /// What a candidate's condition is checked against at a call.
 pub(super) struct Condition<'c> {
     /// Declaration identities used to prove category facts of symbolic types.
@@ -3251,6 +3272,10 @@ pub(super) struct Condition<'c> {
     /// comes to, as a value of the option's type (`crate::constant`).
     /// `None` when it is no constant this pass reads.
     pub(super) constant: &'c dyn Fn(&SourceUse, &str) -> Option<ConstantValue>,
+    /// Whether two operands are equal constants, computed ones included,
+    /// with the call's values and a quantifier's keys in place. `None`
+    /// where that is not told.
+    pub(super) equal: &'c EqualOperands<'c>,
     /// What a generic parameter of the candidate stands for at the
     /// call. `None` for a name that is no generic parameter of it.
     pub(super) type_of: &'c dyn Fn(&str) -> Option<Type>,
@@ -3449,6 +3474,8 @@ struct Told<'t> {
     /// the type given (`crate::constant`), read where the declaration
     /// is written. `None` where it is no constant read so.
     constant: &'t dyn Fn(&SourceUse, Option<&Type>) -> Option<ConstantValue>,
+    /// See [`Condition::equal`], given every generic argument.
+    equal: &'t EqualOperands<'t>,
     /// Whether a named operator requirement holds (GEN-16). `None`
     /// when it cannot be told.
     callable: &'t dyn Fn(&SourceUse) -> Option<bool>,
@@ -3482,6 +3509,13 @@ pub(super) fn declared_requirement(
             used_value_type: None,
             options: &[],
             constant: &|node, ty| crate::constant::read((node.owner, node.used), ty, scope).ok(),
+            equal: &|left, right, given| {
+                let scope = Scope {
+                    arguments: given,
+                    ..*scope
+                };
+                crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+            },
             callable: &|_| None,
             quantified: &|_, _, _| None,
             unvalued: &std::cell::Cell::new(false),
@@ -3681,6 +3715,9 @@ fn requires_holds(
         };
         (place.constant)(node, Some(&ty))
     };
+    let equal = |left: &SourceUse, right: &SourceUse, keys: &[(Location, &Argument)]| {
+        (place.equal)(left, right, &[map.as_slice(), keys].concat())
+    };
     let category = |node: &SourceUse, category| {
         let raw = (node.named_type())
             .then(|| node.name())
@@ -3707,6 +3744,7 @@ fn requires_holds(
             program,
             value_of: &value_of,
             constant: &constant,
+            equal: &equal,
             type_of: &type_of,
             annotation: &written,
             callable: place.callable,
@@ -3774,6 +3812,54 @@ fn untold(
         at,
         condition,
         "this compiler does not work out a constant it compares",
+    )
+}
+
+/// True where `condition` has been rejected where it is written, as one
+/// that reads a parameter is (GEN-3): a call it is then not told for is
+/// not reported beside it (ERR-9).
+fn rejected_where_written(diagnostics: &Diagnostics, condition: &SourceUse) -> bool {
+    let written = condition.at();
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.severity == Severity::Error
+            && earlier.primary.file == written.file
+            && written.span.start <= earlier.primary.span.start
+            && earlier.primary.span.end <= written.span.end
+    })
+}
+
+/// Whether a `requires` of `callee` not told for `generics` is one this
+/// compiler cannot judge: every argument is known. The check of a struct
+/// is not given the types of its type pack, so what its `requires` says
+/// of them is not checked (GEN-3, GEN-10, #2101).
+fn judgeable(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    generics: &[Argument],
+) -> bool {
+    let packed = matches!(
+        program.modules[module].details.get(declaration),
+        Some(Detail::Struct(read))
+            if read.generics.iter().any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+    );
+    !packed && all_known(generics)
+}
+
+/// The rejection of a call or an application whose generic arguments are
+/// all known and whose `requires` is still not told: a condition this
+/// compiler does not judge is not taken to hold (GEN-3).
+fn unjudged(
+    program: &Program,
+    callee: (usize, usize),
+    at: Location,
+    condition: &SourceUse,
+) -> hgl_diagnostics::Diagnostic {
+    untold_with_reason(
+        program,
+        callee,
+        at,
+        condition,
+        "this compiler cannot judge the condition for these generic arguments",
     )
 }
 
@@ -4051,12 +4137,17 @@ fn holds_with_packs(
             }
         }
         Some(Predicate::Membership | Predicate::Is | Predicate::Equal | Predicate::NotEqual) => {
-            let (ref left, ref right) = node.predicate_pair()?;
+            // EXPR-1: grouping an operand changes nothing it names.
+            let (left, right) = node.predicate_pair()?;
+            let (ref left, ref right) = (left.ungrouped(), right.ungrouped());
             // The option is the lone name; the read pass has checked
             // that it names one.
-            fn option(operand: &SourceUse) -> Option<&str> {
-                operand.named_type().then(|| operand.bare_name()).flatten()
-            }
+            let option = SourceUse::bare_name;
+            // GEN-3: two operands of which one is computed, `n + 1 == 3`.
+            let equal = |left: &SourceUse, right: &SourceUse| {
+                let keys: Vec<_> = keys.iter().map(|key| (key.at, &key.argument)).collect();
+                (of.equal)(left, right, &keys)
+            };
             let within = node.predicate() == Some(Predicate::Membership);
             if within && right.category_operand() {
                 return category_membership(left, Categories::written(right), of, scope, keys);
@@ -4108,13 +4199,31 @@ fn holds_with_packs(
                         .or_else(|| option(operand).and_then(|name| (of.value_of)(name)))
                         .or_else(|| (scope?.constant)(operand, None))
                 };
-                let members = right.parts().map(|part| constant(&part));
-                return one_of(&constant(left)?, members, of);
+                let value = constant(left)?;
+                return one_of((right.parts()).map(|part| compared(&value, &constant(&part)?, of)));
             }
+            // TYPE-18: the type that a generic value parameter of `Type`
+            // describes at the call.
+            let described = |operand: &SourceUse| match (of.value_of)(option(operand)?)? {
+                ConstantValue::Type(ty) => Some(*ty),
+                _ => None,
+            };
             let written = |operand: &SourceUse| {
                 (of.annotation)(operand)
+                    .or_else(|| (of.type_of)(option(operand)?))
                     .or_else(|| (scope?.value_type)(operand))
                     .or_else(|| (scope?.annotation)(operand, keys))
+                    .or_else(|| described(operand))
+            };
+            // `K == i64` with `const K: Type`: "Two types are equal, by
+            // `==`, where they are one type" (TYPE-18).
+            let equal = |left: &SourceUse, right: &SourceUse| {
+                equal(left, right).or_else(|| {
+                    let (ty, other) = described(left)
+                        .map(|ty| (ty, right))
+                        .or_else(|| described(right).map(|ty| (ty, left)))?;
+                    typed_alike(&written(other)?, &ty, of)
+                })
             };
             // A generic parameter of the candidate: the condition is of
             // the type it stands for. `T == i64`, `T in {i64, f64}`.
@@ -4205,10 +4314,10 @@ fn holds_with_packs(
                 // the left where both do.
                 let left_value = option(left).filter(|name| (of.value_of)(name).is_some());
                 let right_value = option(right).filter(|name| (of.value_of)(name).is_some());
-                let (name, constant) = match (left_value, right_value) {
-                    (Some(name), _) => (name, right),
-                    (None, Some(name)) => (name, left),
-                    (None, None) => return None,
+                let named = match (left_value, right_value) {
+                    (Some(name), _) => Some((name, right)),
+                    (None, Some(name)) => Some((name, left)),
+                    (None, None) => None,
                 };
                 // The language's `==` (`ConstantValue::equals`). GEN-3:
                 // "An equality of two constants there is the `==` a
@@ -4216,18 +4325,26 @@ fn holds_with_packs(
                 // with `const k: f64`, `requires k == 0.0` holds where `k`
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
-                compared(&(of.value_of)(name)?, &operand(constant, name)?, of)
+                named
+                    .and_then(|(name, constant)| {
+                        compared(&(of.value_of)(name)?, &operand(constant, name)?, of)
+                    })
+                    .or_else(|| equal(left, right))
                     .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
             } else if within {
-                let name = option(left)?;
                 if !right.constraint_set() {
                     return None;
                 }
-                let value = (of.value_of)(name)?;
+                let named = option(left).and_then(|name| Some((name, (of.value_of)(name)?)));
                 // GEN-3: "the membership of a constant in a set of
                 // constants": it holds where it is one of them, and does
                 // not where it is known to be none.
-                one_of(&value, right.parts().map(|part| operand(&part, name)), of)
+                one_of(right.parts().map(|member| {
+                    named
+                        .as_ref()
+                        .and_then(|(name, value)| compared(value, &operand(&member, name)?, of))
+                        .or_else(|| equal(left, &member))
+                }))
             } else {
                 None
             }

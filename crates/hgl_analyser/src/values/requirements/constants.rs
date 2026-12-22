@@ -36,6 +36,45 @@ pub(in crate::values) fn resolved_default_argument(argument: &Argument) -> bool 
     }
 }
 
+/// Whether every generic argument of a call or an application is known:
+/// no part of one waits for a parameter, for a pack no call has given
+/// (GEN-17) or for a `type(...)` (TYPE-18), in a type held as a constant
+/// too. A `requires` not told for these is one this compiler cannot judge.
+pub(super) fn all_known(generics: &[Argument]) -> bool {
+    fn known_type(ty: &Type) -> bool {
+        !ty.any_part(
+            &|part| {
+                matches!(
+                    part,
+                    Type::Parameter { .. }
+                        | Type::PackMember { .. }
+                        | Type::Expansion { .. }
+                        | Type::Unknown
+                )
+            },
+            &|constant| !known_constant(&constant.value),
+        )
+    }
+    fn known_constant(value: &ConstantValue) -> bool {
+        match value {
+            ConstantValue::Type(ty) => known_type(ty),
+            ConstantValue::List(values) | ConstantValue::Tuple(values) => {
+                values.iter().all(known_constant)
+            }
+            ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
+            ConstantValue::DeferredTypeQuery(_)
+            | ConstantValue::DeferredDefaultQuery(_)
+            | ConstantValue::InstanceTypeQuery { .. } => false,
+            _ => resolved_default_constant(value),
+        }
+    }
+    generics.iter().all(|argument| match argument {
+        Argument::Type(ty) => known_type(ty),
+        Argument::Constant(constant) => known_constant(&constant.value),
+        Argument::NoResult => true,
+    })
+}
+
 /// True where `value` is, or holds, a constant this compiler does not
 /// work out: one held by its name (`ConstantValue::Named`), or one not
 /// worked out. A generic value parameter is none: it is given its value
@@ -69,16 +108,13 @@ pub(super) fn compared(
 }
 
 /// GEN-3: "the membership of a constant in a set of constants": it holds
-/// where `value` is one of `members`, and does not where it is known to be
-/// none. A member that is `None` is not known.
-pub(super) fn one_of(
-    value: &ConstantValue,
-    members: impl Iterator<Item = Option<ConstantValue>>,
-    of: &Condition,
-) -> Option<bool> {
+/// where the constant is one of them, and does not where it is known to be
+/// none. `told` says of each member whether it is the one, and `None` where
+/// that is not known.
+pub(super) fn one_of(told: impl Iterator<Item = Option<bool>>) -> Option<bool> {
     let mut found = Some(false);
-    for member in members {
-        match member.and_then(|member| compared(value, &member, of)) {
+    for member in told {
+        match member {
             Some(true) => return Some(true),
             Some(false) => {}
             None => found = None,

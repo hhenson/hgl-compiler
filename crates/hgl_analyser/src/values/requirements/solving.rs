@@ -301,6 +301,15 @@ impl<'a> Typer<'a> {
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
         };
+        let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
+            let typer = typer.borrow();
+            equal_operands(
+                (left, right),
+                parameters,
+                given,
+                (program, &typer.constants),
+            )
+        };
         // GEN-10: the pack entries the quantifiers' names stand for on this
         // pass go with the requirement to the nullable-tie replay.
         let quantified = |call: &SourceUse,
@@ -345,6 +354,7 @@ impl<'a> Typer<'a> {
                 used_value_type: trial.used_value_type,
                 options: trial.options,
                 constant: &constant,
+                equal: &equal,
                 callable: &callable,
                 quantified: &quantified,
                 unvalued: &unvalued,

@@ -777,6 +777,7 @@ impl<'a> Typer<'a> {
                     program,
                     value_of: &|_| None,
                     constant: &|_, _| None,
+                    equal: &|_, _, _| None,
                     type_of: &|written| (written == name).then(|| ty.clone()),
                     annotation: &|node| {
                         let read = program.written_of(node.owner, node.used)?;
@@ -2953,6 +2954,14 @@ impl<'a> Typer<'a> {
             program,
             value_of: &value_of,
             constant: &constant,
+            equal: &|left, right, keys| {
+                super::constants::equal_operands(
+                    (left, right),
+                    &signature.generics,
+                    &[map.as_slice(), keys].concat(),
+                    (program, &typer.borrow().constants),
+                )
+            },
             type_of: &type_of,
             annotation: &written,
             callable: &callable,
