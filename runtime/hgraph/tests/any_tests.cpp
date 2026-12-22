@@ -103,6 +103,44 @@ struct IndirectChecked {
     }
 };
 
+template <class T, int N>
+struct IndexedChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndexedChecked& a, const IndexedChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct DerefChecked {
+    T value;
+
+    friend bool operator==(const DerefChecked& a, const DerefChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct Edge {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const Edge&, const Edge&) = default;
+};
+
+struct Node {
+    std::optional<Edge<Node>> next;
+
+    friend bool operator==(const Node&, const Node&) = default;
+};
+
+struct ParameterAncestor {
+    hglrt::recursive<IndexedChecked<ParameterAncestor, 1>> indexed;
+    hglrt::recursive<DerefChecked<hglrt::recursive<ParameterAncestor>>> indirect;
+};
+
 struct MissingAncestor {
     hglrt::recursive<IndirectChecked<MissingAncestor>> next;
 };
@@ -398,6 +436,31 @@ struct hglrt::fields<CheckedField> {
 template <class T>
 struct hglrt::fields<IndirectChecked<T>> {
     static constexpr auto members = std::tuple{&IndirectChecked<T>::value};
+};
+
+template <class T, int N>
+struct hglrt::fields<IndexedChecked<T, N>> {
+    static constexpr auto members = std::tuple{&IndexedChecked<T, N>::value};
+};
+
+template <class T>
+struct hglrt::fields<DerefChecked<T>> {
+    static constexpr auto members = std::tuple{&DerefChecked<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<Edge<T>> {
+    static constexpr auto members = std::tuple{&Edge<T>::value};
+};
+
+template <>
+struct hglrt::fields<Node> {
+    static constexpr auto members = std::tuple{&Node::next};
+};
+
+template <>
+struct hglrt::fields<ParameterAncestor> {
+    static constexpr auto members = std::tuple{&ParameterAncestor::indexed, &ParameterAncestor::indirect};
 };
 
 template <>
@@ -776,6 +839,20 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     CHECK(any{IndirectChecked<i64>{1}} == any{IndirectChecked<i64>{1}});
     const any cycle = IndirectChecked<StableCyclicA>{StableCyclicA{}};
     CHECK(cycle == any{cycle});
+
+    // TYPE-3, TYPE-8: the stored payload matters regardless of the template signature.
+    check_missing_equality(IndexedChecked<ReflectedNoEqual, 1>{ReflectedNoEqual{1}});
+    check_missing_equality(DerefChecked<hglrt::recursive<ReflectedNoEqual>>{ReflectedNoEqual{1}});
+    check_missing_equality(ParameterAncestor{});
+    using Indexed = IndexedChecked<i64, 1>;
+    using Deref = DerefChecked<hglrt::recursive<i64>>;
+    CHECK(any{Indexed{1}} == any{Indexed{1}});
+    CHECK(any{Deref{1}} == any{Deref{1}});
+
+    // TYPE-6, TYPE-8: the cycle crosses an inline optional and a recursive payload.
+    static_assert(hglrt::detail::can_equal<Node>::value);
+    CHECK(any{Node{}} == any{Node{}});
+    CHECK(any{Edge<Node>{Node{}}} == any{Edge<Node>{Node{}}});
 
     // TYPE-6, TYPE-8: the missing operator can be on the active ancestor.
     // Entering through a nullable places the back edge on the wrapper.
