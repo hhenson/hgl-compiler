@@ -245,8 +245,10 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
         // A position of such a list read on its own is given the same
         // designation (`delta_value(q[0])`).
+        // `modified(q[0])` is such a read too (TYPE-11, END-8): a valid
+        // position of a list given to the reader is modified for it.
         if let ExprKind::ChildEndpoint {
-            operation: EndpointOperation::DeltaValue,
+            operation: EndpointOperation::DeltaValue | EndpointOperation::Modified,
             child,
         } = &expression.kind
             && let Some(local) = child_root(child, &bound)

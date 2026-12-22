@@ -405,16 +405,17 @@ result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& d
 /// `modified` of a position of a list whose reader observes the list it is
 /// given (TIME-10, TYPE-11, END-8): a valid position of a list given to the
 /// reader is modified for it, quiet as it may be, as the reader observes it
-/// from nothing; a window's arrival is not given (`position_has_delta`), so a
-/// window is as hgraph has it. A position of a list the reader keeps is
-/// modified where hgraph says so, and a quiet one stays silent.
+/// from nothing. That holds for a window too: its modification is separate
+/// from its delta, whose arrival is not given (`position_has_delta`). A
+/// position of a list the reader keeps is modified where hgraph says so, and
+/// a quiet one stays silent.
 template <class E, class D>
 bool fn_modified(const E& endpoint, const D& designation, bool held) {
     if (fn_modified(endpoint)) {
         return true;
     }
     const detail::taking mode = detail::taking_of(designation.modified(), held);
-    return mode != detail::taking::kept && fn_valid(endpoint) && !detail::is_window<schema_of<E>>::value;
+    return mode != detail::taking::kept && fn_valid(endpoint);
 }
 
 /// The number of designations made of a list, `designation`, including this

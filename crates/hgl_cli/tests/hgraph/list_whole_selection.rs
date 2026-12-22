@@ -530,6 +530,66 @@ test a_quiet_row_a_stable_list_keeps_stays_silent {
         (true, false, false), _, (false, true, false),
     ]
 }
+
+# TIME-8, CAP-4: a node that schedules a dated wake and has no `stop` of its own is given one that
+# finishes its drop log; it reads no input, so it takes no observer.
+fn dated_report(q: list<i64, 2>) -> tuple<bool, bool> {
+    inject scheduler, clock
+    when modified(q) {
+        schedule(scheduler, clock.evaluation_time)
+        let change = delta_value(q)
+        let held: dict<i64, i64> = {0: 8}
+        let gone: set<i64> = {1,}
+        return (change.updated == held, change.removed == gone)
+    }
+}
+test a_generated_stop_takes_no_observer {
+    assert eval dated_report([[5, 6], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]) == [(false, false), (true, true)]
+}
+
+# TYPE-11, TIME-10, END-8: `modified` alone samples a valid position of a list a reader is given.
+fn win_modified(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(q) {
+        let row = q[0]
+        return (modified(q[0]), modified(row), go)
+    }
+}
+fn shared_wins_modified(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_modified(go, pick_wins(go, left, right))
+}
+test modified_alone_samples_a_quiet_bound_row {
+    assert eval shared_wins_modified([false, true, _], [7, _, 9], [1], [2]) == [
+        (true, true, false), (true, true, true), (true, true, true),
+    ]
+}
+test modified_alone_keeps_a_quiet_row_of_a_stable_list_silent {
+    assert eval shared_wins_modified([false, false, _], [7, _, 9], [1], [2]) == [
+        (true, true, false), _, (true, true, false),
+    ]
+}
+
+# A sampled window is modified with no delta (TYPE-11): the delta read stays unavailable.
+fn win_sampled(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(q[0]) {
+        let inner = delta_value(q[0]).updated
+        let none: dict<i64, i64> = {:}
+        return (inner == none, modified(q[0][0]), go)
+    }
+}
+fn shared_wins_sampled(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_sampled(go, pick_wins(go, left, right))
+}
+test a_quiet_shared_window_is_modified_by_a_whole_switch {
+    assert eval shared_wins_sampled([false, true, _], [7, _, 9], [1], [2]) == [
+        (true, true, false), (true, true, true), (false, true, true),
+    ]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -546,7 +606,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 44 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 48 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

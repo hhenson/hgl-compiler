@@ -1150,8 +1150,12 @@ impl Emitter<'_> {
             }
             context.kind = Kind::Hook(Hook::Stop);
             // TIME-5, TIME-10: a stop reads the delta as the last evaluation
-            // did, with the observers it is given.
-            written.push_str(&held_declarations(&observed, &indent));
+            // did, with the observers it is given. A stop the compiler makes
+            // (to finish the drop log) is given no input parameters, so no
+            // observers either.
+            if stop.is_some() {
+                written.push_str(&held_declarations(&observed, &indent));
+            }
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut written);

@@ -310,7 +310,7 @@ hgraph: partial
   received (TIME-10, TYPE-11); a reader that held none (a first bind), and one the list stays with, receive
   each. A position read on its own (`delta_value(q[0])`, or through `let row = q[0]`) takes the list's
   designation. A runtime node counts the designations (`DesignationCount`), which the reader takes passively, so
-  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it and has a delta, quiet as it may be (`modified(q[0])`, `modified(row)`); a quiet position of a kept list stays silent. Left: a struct, tuple or dictionary position of a fixed list taken whole reports
+  a reader first evaluated at the switch still knows it held a list. A `stop` reads as the last evaluation did. A valid position of a list given to the reader is modified for it, quiet as it may be (`modified(q[0])`, `modified(row)`, a window too), with or without a delta read; modification is separate from delta availability, which a window lacks there. A quiet position of a kept list stays silent. Left: a struct, tuple or dictionary position of a fixed list taken whole reports
   its plain delta; a growing list is decided by hgraph's own report at the list; and a read through a reader
   variant (`result` or `T?` inputs) keeps the plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the
