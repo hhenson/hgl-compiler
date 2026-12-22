@@ -90,7 +90,9 @@ struct Checked {
 struct CheckedField {
     Checked<ReflectedNoEqual> field;
 
-    friend bool operator==(const CheckedField&, const CheckedField&) = default;
+    // TYPE-8: `any` must reject this type without calling the operator, so
+    // nothing uses it; clang warns about that without the attribute.
+    [[maybe_unused]] friend bool operator==(const CheckedField&, const CheckedField&) = default;
 };
 
 template <class T>
