@@ -14,6 +14,17 @@
 //!   (CTRL-14);
 //! * it stands in no anonymous function's body and in no operand of `type`.
 //!
+//! FN-3 counts a call of a graph whose declaration is known where the calling
+//! graph is declared. A module does not know the graphs of a module that
+//! imports it, so a round never crosses a module: one that a candidate of
+//! another module or of an application closes is accepted here.
+//!
+//! A call of an operator counts the candidate selected where the call is
+//! written: in a declaration of a module, what the module as released
+//! selects (TST-1); in one of a test or an application, what that selects.
+//! So a round that a test's candidate closes through a graph of its module
+//! is accepted here too.
+//!
 //! No condition's value is looked at. A round of one or more always-wired
 //! calls is reported in the declaration, whether or not anything calls it.
 //! Any other recursion is accepted here and is wiring's to bound.
@@ -24,17 +35,16 @@
 //! argument is no call of it, and a call of a function parameter is none of
 //! a graph this check knows (FN-17).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use petgraph::algo::kosaraju_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
 
 use super::Declared;
+use crate::codes;
 use crate::hir::{Body, Callee, Expr, ExprKind, Node, Stmt, ValueCategory, walk_block_nodes_if};
 use crate::program::{Phase, Program};
-use crate::types::Detail;
-use crate::{InstanceInputs, TestCandidateScope, codes};
 
 /// The always-wired calls of graphs each graph makes, in source order.
 type Wired = HashMap<Declared, Vec<(Location, Declared)>>;
@@ -43,100 +53,33 @@ type Wired = HashMap<Declared, Vec<(Location, Declared)>>;
 /// always-wired calls once: in its first graph, at that graph's first
 /// always-wired call of a graph of the set.
 pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
-    let mut reported = HashSet::new();
-    let ordinary: Vec<_> = program
-        .modules
-        .iter()
-        .enumerate()
-        .flat_map(|(module, unit)| {
-            (0..unit.declarations.len()).map(move |position| (module, position))
-        })
-        .collect();
-    report(
-        program,
-        &wired(program, ordinary, None),
-        &mut reported,
-        diagnostics,
-    );
-    // TST-1, UNIT-14: a test's or another application's own candidate can
-    // close a round through a module's graph that calls the operator. Such
-    // a round goes through the candidate.
-    for view in TestCandidateScope::all(program) {
-        let private: Vec<_> = program.modules[view.module()]
-            .declarations
-            .iter()
-            .enumerate()
-            .filter(|(_, declaration)| {
-                declaration.kind.candidate().is_some()
-                    && (declaration.test_owner.is_some()
-                        || program.modules[view.module()].application)
-                    && TestCandidateScope::sees(program, Some(view), view.module(), declaration)
-            })
-            .map(|(position, _)| (view.module(), position))
-            .collect();
-        report(
-            program,
-            &wired(program, private, Some(view)),
-            &mut reported,
-            diagnostics,
-        );
-    }
+    let wired = wired(program);
+    report(program, &wired, diagnostics);
 }
 
-/// The calls of the graphs among `from`, and of each graph they reach,
-/// read in `view`.
-fn wired(program: &Program, from: Vec<Declared>, view: Option<TestCandidateScope>) -> Wired {
+/// The calls of graphs of its own module that each graph makes. The body of
+/// a declaration is read in the view of the place it is written in, so a
+/// call there has the candidate that place selects.
+fn wired(program: &Program) -> Wired {
     let mut found = Wired::new();
-    let mut waiting = from;
-    while let Some(graph) = waiting.pop() {
-        if found.contains_key(&graph) || !is_graph(program, graph) {
-            continue;
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, body) in unit.bodies.iter().enumerate() {
+            let graph = (module, declaration);
+            let Some(body) = body.as_ref().filter(|_| is_graph(program, graph)) else {
+                continue;
+            };
+            let calls = always_wired(body)
+                .into_iter()
+                .filter(|&(_, called)| called.0 == module && is_graph(program, called))
+                .collect();
+            found.insert(graph, calls);
         }
-        let calls = body_in(program, graph, view, always_wired).unwrap_or_default();
-        let calls: Vec<_> = calls
-            .into_iter()
-            .filter(|&(_, called)| is_graph(program, called))
-            .collect();
-        waiting.extend(calls.iter().map(|&(_, called)| called));
-        found.insert(graph, calls);
     }
     found
 }
 
 fn is_graph(program: &Program, (module, declaration): Declared) -> bool {
     program.modules[module].phases.get(declaration) == Some(&Some(Phase::Graph))
-}
-
-/// Gives `read` the body of `graph` as `view` reads it: read again where
-/// it calls an operator that a test or an application has a candidate of.
-/// A test's own declarations are written in its view, and a generic body
-/// is judged where it is declared (GEN-7).
-fn body_in<R>(
-    program: &Program,
-    (module, declaration): Declared,
-    view: Option<TestCandidateScope>,
-    read: impl Fn(&Body) -> R,
-) -> Option<R> {
-    let unit = &program.modules[module];
-    let written = unit.bodies.get(declaration)?.as_ref()?;
-    let owner = unit.declarations[declaration].typing_owner();
-    let generic = matches!(
-        &unit.details[declaration],
-        Detail::Callable(signature) if !signature.generics.is_empty()
-    );
-    if let Some(view) = view
-        && !unit.declarations[declaration].test_only
-        && !generic
-        && program.private_operator_uses.borrow().contains(&owner)
-    {
-        let inputs = InstanceInputs {
-            test_candidates: Some(view),
-            ..InstanceInputs::default()
-        };
-        let made = program.make_instance((module, declaration), &[], &[], inputs)?;
-        return Some(read(program.instance(made).body()));
-    }
-    Some(read(written))
 }
 
 /// The always-wired calls in a graph's body, in source order.
@@ -264,13 +207,8 @@ impl Scan {
     }
 }
 
-/// Reports each set of `wired` that has no graph `reported` holds.
-fn report(
-    program: &Program,
-    wired: &Wired,
-    reported: &mut HashSet<Declared>,
-    diagnostics: &mut Diagnostics,
-) {
+/// Reports each set of `wired`.
+fn report(program: &Program, wired: &Wired, diagnostics: &mut Diagnostics) {
     // The order of two places (the errors chapter): modules by path, and a
     // test's declarations after the others of their module.
     let order = |&(module, declaration): &Declared| {
@@ -287,7 +225,11 @@ fn report(
     }
     for declared in &graphs {
         for (_, called) in &wired[declared] {
-            graph.update_edge(nodes[declared], nodes[called], ());
+            // A graph whose body was not read makes no call.
+            let Some(&called) = nodes.get(called) else {
+                continue;
+            };
+            graph.update_edge(nodes[declared], called, ());
         }
     }
     let mut findings = Vec::new();
@@ -302,10 +244,6 @@ fn report(
         else {
             continue;
         };
-        if members.iter().any(|member| reported.contains(member)) {
-            continue;
-        }
-        reported.extend(members.iter().copied());
         findings.push((first, at, round(wired, first, called)));
     }
     findings.sort_by(|left, right| order(&left.0).cmp(&order(&right.0)));
@@ -322,7 +260,7 @@ fn round(wired: &Wired, first: Declared, called: Declared) -> Vec<Declared> {
         if graph == first {
             break;
         }
-        for &(_, next) in &wired[&graph] {
+        for &(_, next) in wired.get(&graph).into_iter().flatten() {
             if let std::collections::hash_map::Entry::Vacant(entry) = from.entry(next) {
                 entry.insert(graph);
                 waiting.push_back(next);

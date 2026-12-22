@@ -134,14 +134,30 @@ fn a_set_of_graphs_is_reported_once() {
     );
 }
 
-/// The order of places: modules by path, whatever the files' order.
+/// FN-3: a module does not know the graphs of one that imports it, so a
+/// round never crosses a module. This one is left to wiring (#2383).
 #[test]
-fn a_round_through_two_modules_is_reported_in_the_first_by_path() {
+fn a_round_that_another_modules_candidate_closes_is_accepted() {
     let operator =
         "module a\nexport operator o(x: i64) -> i64\nexport fn w(x: i64) -> i64 => o(x)\n";
     let candidate = "module b\nuse a::{o, w}\nimpl fn o(x: i64) -> i64 => w(x)\n";
-    let expected = ["a.hgl:3:31 local:type/graph.recursive FN-3"];
     let (a, b) = (("a.hgl", operator), ("b.hgl", candidate));
+    assert_eq!(check(&[a, b]).summary(), NONE);
+    assert_eq!(check(&[b, a]).summary(), NONE);
+}
+
+/// Each module has a report of its own, by the order of places: modules by
+/// path, whatever the files' order.
+#[test]
+fn each_module_reports_its_own_rounds() {
+    let (a, b) = (
+        ("a.hgl", "module a\nfn f(x: i64) -> i64 => f(x)\n"),
+        ("b.hgl", "module b\nfn f(x: i64) -> i64 => f(x)\n"),
+    );
+    let expected = [
+        "a.hgl:2:24 local:type/graph.recursive FN-3",
+        "b.hgl:2:24 local:type/graph.recursive FN-3",
+    ];
     assert_eq!(check(&[a, b]).summary(), expected);
     assert_eq!(check(&[b, a]).summary(), expected);
 }
@@ -158,24 +174,51 @@ fn a_candidate_an_instance_selects_does_not_count() {
     );
 }
 
-/// TST-1, UNIT-14: a round that only a test's or another application's
-/// candidate closes.
+/// TST-1: a call counts the candidate selected where it is written. The
+/// module as released does not have a test's candidate, so `o(x)` in `w`
+/// closes no round, whatever tests there are. A round among a test's own
+/// graphs is reported there.
 #[test]
-fn a_private_candidate_can_close_the_round() {
+fn a_tests_candidate_closes_a_round_among_its_own_graphs_alone() {
     let lib = "module lib\nexport operator o<T>(x: T) -> T\nimpl fn o<T>(x: T) -> T => x\nexport fn w(x: i64) -> i64 => o(x)\n";
-    let expected = ["lib.hgl:4:31 local:type/graph.recursive FN-3"];
-    let test =
-        format!("{lib}test closed {{\n    impl fn o(x: i64) -> i64 => w(x)\n    assert true\n}}\n");
-    assert_eq!(check(&[("lib.hgl", &test)]).summary(), expected);
+    let own = "test own {\n    fn tw(x: i64) -> i64 => o(x)\n    impl fn o(x: i64) -> i64 => tw(x)\n    assert true\n}\n";
+    let expected = ["lib.hgl:6:29 local:type/graph.recursive FN-3"];
+    assert_eq!(
+        check(&[("lib.hgl", &format!("{lib}{own}"))]).summary(),
+        expected
+    );
+    for accepted in [
+        "test closed {\n    impl fn o(x: i64) -> i64 => w(x)\n    assert true\n}\n",
+        "test closed {\n    impl fn o(x: i64) -> i64 => w(x)\n    assert true\n}\ntest evaluated {\n    assert eval w(x: [1]) == [1]\n}\n",
+        "test through {\n    fn tw(x: i64) -> i64 => w(x)\n    impl fn o(x: i64) -> i64 => tw(x)\n    assert true\n}\n",
+    ] {
+        let text = format!("{lib}{accepted}");
+        assert_eq!(check(&[("lib.hgl", &text)]).summary(), NONE, "{accepted}");
+    }
+}
+
+/// UNIT-14: an application's candidate closes a round among its own graphs.
+/// The module's check does not depend on the applications.
+#[test]
+fn an_applications_candidate_closes_a_round_among_its_own_graphs_alone() {
+    let lib = "module lib\nexport operator o<T>(x: T) -> T\nimpl fn o<T>(x: T) -> T => x\nexport fn w(x: i64) -> i64 => o(x)\n";
     let application = |name: &str, candidate: &str| {
         format!(
             "application {name}\nuse lib::{{o, w}}\n{candidate}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
     let p = application("p", "");
-    let q = application("q", "impl fn o(x: i64) -> i64 => w(x)");
-    for order in [[p.as_str(), q.as_str()], [q.as_str(), p.as_str()]] {
-        let files = [("lib.hgl", lib), ("1.hgl", order[0]), ("2.hgl", order[1])];
-        assert_eq!(check(&files).summary(), expected);
+    let through_module = application("q", "impl fn o(x: i64) -> i64 => w(x)");
+    let own = application(
+        "q",
+        "impl fn o(x: i64) -> i64 => h(x)\nfn h(x: i64) -> i64 => o(x)",
+    );
+    for (q, rejected) in [(&through_module, false), (&own, true)] {
+        for (order, file) in [([&p, q], "2.hgl"), ([q, &p], "1.hgl")] {
+            let files = [("lib.hgl", lib), ("1.hgl", order[0]), ("2.hgl", order[1])];
+            let expected = format!("{file}:3:29 local:type/graph.recursive FN-3");
+            let expected = if rejected { vec![expected] } else { Vec::new() };
+            assert_eq!(check(&files).summary(), expected);
+        }
     }
 }

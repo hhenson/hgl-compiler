@@ -80,18 +80,6 @@ impl TestCandidateScope {
             .filter_map(|module| Self::of(program, module, false))
     }
 
-    /// The views of the program that have a candidate of their own beside
-    /// the ordinary one's: each application's, and the testing run's of
-    /// each module whose tests declare a candidate.
-    pub(crate) fn all(program: &Program) -> impl Iterator<Item = Self> + '_ {
-        let tests = program
-            .modules
-            .iter()
-            .filter(|module| declares_test_candidates(module))
-            .filter_map(|module| Self::of(program, module, true));
-        Self::applications(program).chain(tests)
-    }
-
     /// Whether a call read in the view `scope` sees `candidate`, a
     /// candidate that the module at `module` declares.
     pub(crate) fn sees(
