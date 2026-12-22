@@ -7,9 +7,13 @@ mod categories;
 mod fields;
 mod finite;
 mod line_reports;
+mod omitted;
 mod rejections;
 mod solving;
 mod type_pass;
+pub(crate) use omitted::default_arguments_settled;
+use omitted::default_passes_arguments;
+pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
@@ -3137,11 +3141,15 @@ use crate::INSTANCES;
 /// argument, through calls at any depth, and is reported at that call.
 /// Not told is never taken to hold: one still not told for a constant
 /// this compiler does not work out is reported too.
+///
+/// The first `read` of `diagnostics` are what reading the declarations
+/// reported.
 pub(super) fn instances_hold(
     program: &Program,
     mut given: Vec<Made>,
     source: &IndependentSourceBodies,
     store_keys: &mut crate::store_keys::KeyUses,
+    read: usize,
     diagnostics: &mut Diagnostics,
 ) {
     let declared_reports = diagnostics.len();
@@ -3212,22 +3220,27 @@ pub(super) fn instances_hold(
                 if !module.declarations[position].declares_default(default) {
                     continue;
                 }
-                let checks_on_omission = matches!(
-                    module.details.get(position),
-                    Some(Detail::Callable(signature)) if signature.parameters.get(slot).is_some_and(
-                        |parameter| super::operator_defaults::follows_omitted_default(parameter, default)
-                    )
-                );
+                let checks_on_omission = match module.details.get(position) {
+                    Some(Detail::Callable(signature)) => {
+                        signature.parameters.get(slot).is_some_and(|parameter| {
+                            super::operator_defaults::follows_omitted_default(
+                                parameter, default, &declared,
+                            )
+                        })
+                    }
+                    Some(Detail::Struct(_)) => !declared.is_empty(),
+                    _ => false,
+                };
                 if checks_on_omission {
-                    // UNIT-8: name resolution and dependencies have already
-                    // checked the written default. A generic-dependent
+                    // UNIT-8, TYPE-5: name resolution and dependencies have
+                    // already checked the written default. A generic-dependent
                     // helper is made only where this default is used.
                     let mut default_calls = Vec::new();
                     made_by(program, &default.value, &mut default_calls);
                     made.extend(
                         default_calls
                             .into_iter()
-                            .filter(|call| !default_passes_arguments(program, call, &declared)),
+                            .filter(|call| !default_passes_arguments(call, &declared)),
                     );
                 } else {
                     made_by(program, &default.value, &mut made);
@@ -3659,7 +3672,7 @@ pub(super) fn instances_hold(
                     (&made.generics, &made.answers),
                     inputs,
                     &mut instance_calls,
-                    (diagnostics, &|| chain.paths(program, &root_calls)),
+                    (diagnostics, read, &|| chain.paths(program, &root_calls)),
                     &mut body_reports,
                 )
             } else if recheck_graph
@@ -4239,6 +4252,11 @@ impl Drop for MakingPath {
 }
 
 impl MakingCall {
+    /// Where the call is written.
+    pub(super) fn at(&self) -> Location {
+        self.at
+    }
+
     pub(super) fn new(
         program: &Program,
         callee: (usize, usize),
@@ -5325,7 +5343,8 @@ fn changed_result_source(
     None
 }
 
-fn contains_location(outer: Location, inner: Location) -> bool {
+/// Whether `inner` lies within `outer`.
+pub(super) fn contains_location(outer: Location, inner: Location) -> bool {
     inner.file == outer.file
         && inner.span.start >= outer.span.start
         && inner.span.end <= outer.span.end
@@ -5409,112 +5428,6 @@ fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
     expression.walk(&mut |expression| {
         visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
     });
-}
-
-fn default_passes_arguments(program: &Program, call: &Made, declared: &[Location]) -> bool {
-    call.required.is_none()
-        && matches!(
-            program.modules[call.callee.0].details.get(call.callee.1),
-            Some(Detail::Callable(_))
-        )
-        && forwards_default_types(&call.generics, &call.type_packs, |at| {
-            declared.contains(&at)
-        })
-}
-
-/// A type-only forwarding step can be recovered from the specialized
-/// omitted default. Computed const arguments and packs still use the
-/// declaration's instance walk to evaluate their own obligations.
-pub(super) fn forwards_default_types(
-    generics: &[Argument],
-    type_packs: &[hir::TypePackArgument],
-    owns: impl Fn(Location) -> bool,
-) -> bool {
-    type_packs.is_empty()
-        && generics.iter().all(|argument| match argument {
-            Argument::Type(ty) => !ty.any_part(
-                &|part| matches!(part, Type::Unknown | Type::PackMember { .. }),
-                &|constant| !resolved_default_constant(&constant.value),
-            ),
-            other => resolved_default_argument(other),
-        })
-        && generics.iter().any(|argument| match argument {
-            Argument::Type(ty) => ty.any_part(
-                &|part| matches!(part, Type::Parameter { at, .. } if owns(*at)),
-                &|_| false,
-            ),
-            _ => false,
-        })
-}
-
-/// Only calls specialization makes, rather than calls already known
-/// when the written default was checked, get an omitted-default path.
-pub(super) fn dependent_default_call_sites(
-    program: &Program,
-    owner: (usize, usize),
-    expression: &Expr,
-) -> Vec<Location> {
-    let Detail::Callable(signature) = &program.modules[owner.0].details[owner.1] else {
-        return Vec::new();
-    };
-    let declared: Vec<_> = signature
-        .generics
-        .iter()
-        .map(|generic| generic.at)
-        .collect();
-    let mut calls = Vec::new();
-    made_by(program, expression, &mut calls);
-    calls
-        .into_iter()
-        .filter(|call| default_passes_arguments(program, call, &declared))
-        .map(|call| call.at)
-        .collect()
-}
-
-/// The calls an omitted, specialized default makes with resolved arguments
-/// and evidence. Follow these as ordinary instances, including helper bodies
-/// that can themselves omit an inherited default (GEN-16, UNIT-8).
-pub(super) fn concrete_default_calls(
-    program: &Program,
-    expression: &Expr,
-    (path, dependent_calls): (&Rc<MakingPath>, &[Location]),
-    made: &mut Vec<Made>,
-) {
-    fn concrete(answer: &hir::Answer) -> bool {
-        match answer {
-            hir::Answer::Candidate {
-                generics,
-                requirements,
-                ..
-            } => {
-                generics.iter().all(resolved_default_argument) && requirements.iter().all(concrete)
-            }
-            hir::Answer::Stated(_) | hir::Answer::Unread => false,
-        }
-    }
-    let mut calls = Vec::new();
-    made_by(program, expression, &mut calls);
-    made.extend(calls.into_iter().filter_map(|mut call| {
-        if call.required.is_some()
-            || !call.generics.iter().all(resolved_default_argument)
-            || !call.answers.iter().all(concrete)
-        {
-            return None;
-        }
-        if dependent_calls.contains(&call.at) {
-            call.via = Some(MakingPath::new(
-                MakingCall::new(
-                    program,
-                    call.callee,
-                    &call.generics,
-                    &call.type_packs,
-                    call.at,
-                ),
-                Some(path.clone()),
-            ));
-        }
-        Some(call)
-    }));
 }
 
 /// The callable reached by a call or a function reference.

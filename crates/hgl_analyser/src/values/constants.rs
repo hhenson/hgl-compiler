@@ -1039,9 +1039,34 @@ impl Program {
 }
 
 impl Program {
-    /// TYPE-5: true where the default of `field` is read again for each
-    /// application of the struct that writes it. One of a struct with no
-    /// generic parameter, a `null` and an empty collection are taken as
+    /// TYPE-5: true where the arguments a struct is applied to can decide
+    /// something of the default of `field`: its type, or its value.
+    pub(super) fn field_default_depends(&self, field: FieldRef) -> bool {
+        let Some(Detail::Struct(read)) = self
+            .modules
+            .get(field.module)
+            .and_then(|owner| owner.details.get(field.declaration))
+        else {
+            return false;
+        };
+        let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
+        let Some(member) = read.fields.get(field.field).filter(|_| !own.is_empty()) else {
+            return false;
+        };
+        // Only a field whose type takes `null` may write it (TYPE-4), and
+        // a field that overrides a parent's default writes no type.
+        self.declared_field_default(field).is_some_and(|default| {
+            !matches!(default.value.kind, ExprKind::Literal(Value::Null))
+                && member
+                    .ty
+                    .as_ref()
+                    .is_none_or(|ty| default.depends_on_generics(ty, &own))
+        })
+    }
+
+    /// TYPE-5: true where the default of `field` is written out again for
+    /// each application of the struct that writes it. One of a struct with
+    /// no generic parameter, a `null` and an empty collection are taken as
     /// the declaration read them.
     pub(crate) fn reads_field_default_per_application(&self, field: FieldRef) -> bool {
         let generic = self.modules.get(field.module).is_some_and(|owner| {

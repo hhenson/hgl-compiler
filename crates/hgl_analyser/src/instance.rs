@@ -214,11 +214,6 @@ impl Program {
         let Detail::Callable(signature) = &self.modules[operator.0].details[operator.1] else {
             return default.clone();
         };
-        // UNIT-8, EXPR-5: a literal's declaration-time type is provisional
-        // when the omitted parameter was generic. Read its default root again
-        // once the selected parameter supplies a concrete context.
-        let reread = default.needs_contextual_specialization(&parameter.ty);
-        let type_packs = if reread { type_packs } else { &[] };
         let types: Vec<_> = signature
             .generics
             .iter()
@@ -231,6 +226,25 @@ impl Program {
             ExprKind::StaticCallable(callee) => required_uses(callee, value.at, &mut uses),
             _ => {}
         });
+        // UNIT-8, EXPR-5: a literal's declaration-time type is provisional
+        // when the omitted parameter was generic. Read its default root again
+        // once the selected parameter supplies a concrete context.
+        // GEN-7l: a default that names a generic value parameter is read
+        // again too, since the argument can decide what a rule asks of it.
+        // GEN-16: a call that the declaration's `requires` answers keeps
+        // that answer, which a second reading would select anew.
+        let named = |given: &dyn Fn(&crate::GenericParameter) -> bool| -> Vec<Location> {
+            (signature.generics.iter().filter(|generic| given(generic)))
+                .map(|generic| generic.at)
+                .collect()
+        };
+        let own = named(&|_| true);
+        let values = named(&|generic| matches!(generic.kind, crate::GenericKind::Value(_)));
+        let reread = default.needs_contextual_specialization(&parameter.ty)
+            || uses.is_empty()
+                && default.names_generic_parameter(&values)
+                && crate::values::default_arguments_settled(default, &own, generics, type_packs);
+        let type_packs = if reread { type_packs } else { &[] };
         let reports = RefCell::new(Diagnostics::new());
         let requirements = if uses.is_empty() {
             Vec::new()

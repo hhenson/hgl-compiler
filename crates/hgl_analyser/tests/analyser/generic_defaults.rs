@@ -159,3 +159,202 @@ fn a_parameter_default_is_judged_by_its_value_where_it_is_left_out() {
         checked.report
     );
 }
+
+/// TYPE-5, UNIT-8: a default's own calls are followed where it is left out.
+/// Naming the type, or giving the field or the argument, makes none.
+#[test]
+fn a_default_makes_its_calls_only_where_it_is_left_out() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "const fn pick<const K: i64>() -> Side => Side(K)\n",
+        "const fn first<const K: i64, ...Ts>(t: tuple<...Ts>) -> Side => Side(K)\n",
+        "struct Boxed<const K: i64> { s: Side = pick<K>() }\n",
+        "const fn take<const K: i64>(s: Side = pick<K>()) -> Side => s\n",
+        "const fn packed<const K: i64>(s: Side = first<K>((1, 2))) -> Side => s\n",
+        "const fn given() -> Side => Boxed<7>(s: .buy).s\n",
+        "const fn typed(from: Boxed<7>) -> Side => from.s\n",
+        "const fn supplied() -> Side => if take<7>(.buy) == packed<7>(.buy) { .buy } else { .sell }\n",
+        "const fn good() -> Side => if take<1>() == Boxed<2>().s { packed<1>() } else { .sell }\n",
+        "const fn field() -> Side => Boxed<7>().s\n",
+        "const fn parameter() -> Side => take<7>()\n",
+        "const fn pack() -> Side => packed<7>()\n",
+        "const fn make<const K: i64>() -> Side => Boxed<K>().s\n",
+        "const fn through() -> Side => make<7>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:12:29 name/member.unknown TYPE-7",
+            "m.hgl:13:33 name/member.unknown TYPE-7",
+            "m.hgl:14:28 name/member.unknown TYPE-7",
+            "m.hgl:16:31 name/member.unknown TYPE-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-8, TYPE-10: an empty collection is held to the applied type too.
+#[test]
+fn an_empty_field_default_is_held_to_the_applied_type() {
+    let checked = module(concat!(
+        "struct Cell<T> { v: T = [] }\n",
+        "struct Fixed<const N: i64> { v: list<i64, N> = [] }\n",
+        "const fn wrong() -> i64 => Cell<i64>().v\n",
+        "const fn short() -> Fixed<1> => Fixed<1>()\n",
+        "const fn good() -> list<i64> => Cell<list<i64>>().v\n",
+        "const fn none() -> Fixed<0> => Fixed<0>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:28 type/type.mismatch EXPR-5",
+            "m.hgl:5:33 type/type.mismatch TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-8, GEN-10: an argument that only a type in the default names decides
+/// it too, and a call that also gives a type pack settles it.
+#[test]
+fn a_parameter_default_is_judged_whatever_names_the_argument() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "struct Member<const K: i64> { side: Side = Side(K) }\n",
+        "const fn read<const K: i64>(s: Side = Member<K>().side) -> Side => s\n",
+        "const fn pick<const K: i64, ...Ts>(t: tuple<...Ts>, s: Side = Side(K)) -> Side => s\n",
+        "const fn nested() -> Side => read<7>()\n",
+        "const fn beside() -> Side => pick<7>((1, 2))\n",
+        "const fn empty() -> Side => pick<7>(())\n",
+        "const fn good() -> Side => if read<1>() == pick<2>((1, \"a\")) { .buy } else { .sell }\n",
+        "struct Typed<T> { value: T = 1 }\n",
+        "const fn of<T>(s: T = Typed<T>().value) -> T => s\n",
+        "const fn text() -> str => of<str>()\n",
+        "const fn number() -> i64 => of<i64>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:30 name/member.unknown TYPE-7",
+            "m.hgl:7:30 name/member.unknown TYPE-7",
+            "m.hgl:8:29 name/member.unknown TYPE-7",
+            "m.hgl:12:27 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-9: a parameter's default its declaration rejects is reported there
+/// alone, and what an argument adds is reported at the call.
+#[test]
+fn a_parameter_default_its_declaration_rejects_is_reported_once() {
+    let checked = module(concat!(
+        "const fn some<const K: i64>(s: set<i64> = {1, 1, K}) -> set<i64> => s\n",
+        "const fn two() -> set<i64> => some<2>()\n",
+        "const fn three() -> set<i64> => some<3>()\n",
+        "const fn one() -> set<i64> => some<1>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:47 type/set.duplicate_member EXPR-9",
+            "m.hgl:5:31 type/set.duplicate_member EXPR-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-8: a list whose size the argument gives is read again for its type;
+/// a fault of a value in it is reported at each omission all the same.
+#[test]
+fn a_value_in_a_contextual_default_is_reported_where_it_is_left_out() {
+    let checked = module(concat!(
+        "enum One { sell = 2 }\n",
+        "const fn all<const K: i64>(xs: list<One, K> = [One(K)]) -> i64 => 1\n",
+        "const fn first() -> i64 => all<1>()\n",
+        "const fn second() -> i64 => all<1>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:28 name/member.unknown TYPE-7",
+            "m.hgl:5:29 name/member.unknown TYPE-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7a: a use that no argument of the enclosing generic decides is told
+/// where it is written, once, and not at each call of the generic.
+#[test]
+fn a_fixed_use_in_a_generic_is_told_where_it_is_written() {
+    let checked = module(concat!(
+        "enum Side { buy = 1, sell = 2 }\n",
+        "struct Member<const K: i64> { side: Side = Side(K) }\n",
+        "struct Outer<T> { a: Side = Member<7>().side\n    b: T }\n",
+        "const fn side<const K: i64, T>(x: T, s: Side = Side(K)) -> Side => s\n",
+        "const fn make<T>(x: T) -> Side => Member<7>().side\n",
+        "const fn call<T>(x: T) -> Side => side<7>(x)\n",
+        "const fn a() -> Side => make(1)\n",
+        "const fn b() -> Side => make(\"a\")\n",
+        "const fn c() -> Side => call(1)\n",
+        "const fn d() -> Side => call(\"a\")\n",
+        "const fn e() -> Side => Outer<i64>(b: 1).a\n",
+        "const fn f() -> Side => Outer<str>(b: \"a\").a\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:29 name/member.unknown TYPE-7",
+            "m.hgl:7:35 name/member.unknown TYPE-7",
+            "m.hgl:8:35 name/member.unknown TYPE-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: defaults whose instances never end are reported at the call that
+/// leaves the first one out, and not silently left unread.
+#[test]
+fn defaults_that_never_end_reach_the_instance_limit() {
+    let checked = module(concat!(
+        "const fn next<const K: i64>(x: i64 = next<(K + 1)>()) -> i64 => x\n",
+        "const fn left() -> i64 => next<0>()\n",
+        "const fn given() -> i64 => next<0>(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:38 name/default.cycle UNIT-8",
+            "m.hgl:3:27 type/generic.instance_limit GEN-13",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13: the limit counts instances, so every default of one instance is
+/// checked, however many it has.
+#[test]
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
+fn every_default_of_a_large_struct_is_judged() {
+    let fields: String = (0..4096)
+        .map(|index| format!("    f{index}: i64 = K + {index}\n"))
+        .collect();
+    let checked = module(&format!(
+        "enum Side {{ buy = 1, sell = 2 }}\nstruct Big<const K: i64> {{\n{fields}    \
+         s: Side = Side(K)\n}}\nconst fn bad() -> Side => Big<7>().s\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4102:27 name/member.unknown TYPE-7"],
+        "{}",
+        checked.report
+    );
+}
