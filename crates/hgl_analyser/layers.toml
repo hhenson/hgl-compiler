@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 89
+largest_cycle = 90
 modes_writers = 14
 program_writers = 23
 results_writers = 13
@@ -62,6 +62,7 @@ results_writers = 13
 "body/selected" = 4
 # 5 Constants
 "constant" = 5
+"constant/parts" = 5
 "constant_terms" = 5
 "laws" = 5
 # 6 Declarations

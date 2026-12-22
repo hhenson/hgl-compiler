@@ -1492,6 +1492,8 @@ impl ForwardingInstance {
                     crate::ConstantValue::Unknown
                         | crate::ConstantValue::Unevaluated
                         | crate::ConstantValue::Parameter { .. }
+                        | crate::ConstantValue::Field(..)
+                        | crate::ConstantValue::Entry(..)
                         | crate::ConstantValue::Unary(..)
                         | crate::ConstantValue::Binary(..)
                 ),

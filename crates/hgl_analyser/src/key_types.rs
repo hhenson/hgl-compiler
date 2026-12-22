@@ -15,7 +15,8 @@ use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
 use crate::pack_types::PackTypes;
 use crate::program_tables::{FloatStorage, StoredFloats};
-use crate::type_parts::{key_parameters, symbolic, too_large};
+use crate::type_facts::symbolic;
+use crate::type_parts::{key_parameters, too_large};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,

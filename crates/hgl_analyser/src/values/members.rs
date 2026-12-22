@@ -1124,26 +1124,14 @@ impl<'a> Typer<'a> {
             Err(Fault::NotConstant) => {}
             // GEN-7l: an index a generic argument decides selects its
             // element in the instance, where the place that takes it is
-            // checked.
+            // checked. ERR-9: one whose evaluation fails, `t[XS[9]]`, has
+            // no value to be within the length or not.
             Ok(value) => {
                 if let Some(node) = self.index_source(index, written)
                     && !self.defer_value_check(&value, node)
                     && report
-                    && self
-                        .typed_value(node, Some(INTEGER))
-                        .is_ok_and(|read| read.evaluation_failed())
                 {
-                    // ERR-9: the index is a required constant, and this
-                    // one has no value to be within the length or not.
-                    self.results.diagnostics.emit(error(
-                        Category::Type,
-                        codes::CONSTANT_FAILURE,
-                        index.at,
-                        "evaluating the index of a tuple fails: an operation in it is out of \
-                         its type's range, or divides by zero"
-                            .to_string(),
-                        "ERR-9",
-                    ));
+                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
                 }
                 return Type::Unknown;
             }
@@ -1204,8 +1192,10 @@ impl<'a> Typer<'a> {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) => named_key(operand),
-        ConstantValue::Binary(_, left, right) => named_key(left) || named_key(right),
+        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _) => named_key(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+            named_key(left) || named_key(right)
+        }
         _ => false,
     }
 }

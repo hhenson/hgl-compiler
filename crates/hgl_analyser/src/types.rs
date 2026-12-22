@@ -747,6 +747,14 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// A field of a struct that has no value here: of a generic value
+    /// parameter, `N.width`, or of a constant that a call computes
+    /// (FN-1). It is one constant with the same field of the same.
+    Field(Box<ConstantValue>, String),
+    /// An entry at a constant index or key, `N[0]`, of what has no value
+    /// here or at one that has none (FN-1). It is worked out once a
+    /// parameter in it is given a value.
+    Entry(Box<ConstantValue>, Box<ConstantValue>),
     /// The number of passes of a range with generic value bounds (EXPR-17).
     RangeLength(Box<ConstantValue>, Box<ConstantValue>),
     /// A constant expression whose value depends on a `type(...)` query

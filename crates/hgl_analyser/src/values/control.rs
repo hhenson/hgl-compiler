@@ -1944,6 +1944,9 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "CTRL-12",
                         ));
+                    } else if read.is_ok() {
+                        let at = label.at;
+                        self.report_failed_constant(written.view(), &of, at, "a `switch` label");
                     }
                     let constant = read.ok();
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };

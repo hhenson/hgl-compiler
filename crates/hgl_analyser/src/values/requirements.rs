@@ -4,6 +4,7 @@
 //! GEN-15, GEN-16). Part of the typing pass ([`super`]).
 
 mod categories;
+mod constants;
 mod fields;
 mod finite;
 mod line_reports;
@@ -11,6 +12,8 @@ mod omitted;
 mod rejections;
 mod solving;
 mod type_pass;
+pub(super) use constants::resolved_default_argument;
+use constants::{compared, resolved_default_constant, unworked};
 pub(crate) use omitted::default_arguments_settled;
 use omitted::default_passes_arguments;
 pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
@@ -4879,7 +4882,8 @@ fn argument_fails(
             );
             let why = if crate::constant::fails_when_given(&constant.value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, or divides by zero"
+                 type's range, divides by zero, or reads what a list or a dictionary does not \
+                 hold"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -5830,62 +5834,6 @@ pub(super) struct Condition<'c> {
     /// name, or one not worked out. Such a constant is not taken as
     /// known, so a `requires` not told for it is not taken to hold.
     pub(super) unvalued: &'c std::cell::Cell<bool>,
-}
-
-fn resolved_default_constant(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Member(member) => member.of.is_some(),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(resolved_default_constant)
-        }
-        ConstantValue::Parameter { .. }
-        | ConstantValue::Named { .. }
-        | ConstantValue::Constructed { .. }
-        | ConstantValue::Unary(..)
-        | ConstantValue::Binary(..)
-        | ConstantValue::Unevaluated
-        | ConstantValue::Unknown => false,
-        _ => true,
-    }
-}
-
-/// A concrete application names no type or value parameter and uses
-/// only known constant values, including those nested inside its types.
-pub(super) fn resolved_default_argument(argument: &Argument) -> bool {
-    match argument {
-        Argument::Type(ty) => !ty.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown),
-            &|constant| !resolved_default_constant(&constant.value),
-        ),
-        Argument::Constant(constant) => resolved_default_constant(&constant.value),
-        Argument::NoResult => true,
-    }
-}
-
-/// True where `value` is, or holds, a constant this compiler does not
-/// work out: one held by its name (`ConstantValue::Named`), or one not
-/// worked out. A generic value parameter is none: it is given its value
-/// where the call that gives it is read.
-fn unworked(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            unworked(operand)
-        }
-        ConstantValue::Binary(_, left, right) => unworked(left) || unworked(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),
-        _ => false,
-    }
-}
-
-/// [`ConstantValue::equals`] of two values a condition compares, noting
-/// in `of` where it is not told for a value not worked out.
-fn compared(left: &ConstantValue, right: &ConstantValue, of: &Condition) -> Option<bool> {
-    let told = left.equals(right);
-    if told.is_none() && (unworked(left) || unworked(right)) {
-        of.unvalued.set(true);
-    }
-    told
 }
 
 /// GEN-3: [`strip_null`], or with `keep` [`strip_null_where_resolved`]. A

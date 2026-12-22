@@ -46,12 +46,12 @@ pub(crate) fn contains_query(
     let nested = |value: &ConstantValue| contains_query(value, matches);
     match value {
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            nested(operand)
-        }
-        ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-            nested(left) || nested(right)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => nested(operand),
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right)
+        | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
         _ => matches(value),
     }
@@ -183,6 +183,13 @@ impl ConstantValue {
                 &[(**left).clone(), (**right).clone()],
                 &[(**other_left).clone(), (**other_right).clone()],
             )),
+            (V::Field(of, name), V::Field(other_of, other_name)) if name == other_name => {
+                alike(of.compared(other_of, floats))
+            }
+            (V::Entry(of, key), V::Entry(other_of, other_key)) => alike(all(
+                &[(**of).clone(), (**key).clone()],
+                &[(**other_of).clone(), (**other_key).clone()],
+            )),
             (V::RangeLength(lower, upper), V::RangeLength(other_lower, other_upper)) => {
                 alike(lower.compared(other_lower, floats).and_then(|same| {
                     if same {
@@ -204,24 +211,7 @@ impl ConstantValue {
                     ..
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
-            (
-                V::Parameter { .. }
-                | V::Named { .. }
-                | V::Constructed { .. }
-                | V::Unary(..)
-                | V::Binary(..)
-                | V::RangeLength(..),
-                _,
-            )
-            | (
-                _,
-                V::Parameter { .. }
-                | V::Named { .. }
-                | V::Constructed { .. }
-                | V::Unary(..)
-                | V::Binary(..)
-                | V::RangeLength(..),
-            ) => None,
+            (left, right) if left.symbolic_form() || right.symbolic_form() => None,
             (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => None,
             (V::Int(left), V::Int(right)) => Some(left == right),
             (V::Float(left), V::Float(right)) => Some(floats(*left, *right)),
@@ -260,6 +250,38 @@ impl ConstantValue {
             // Values of two types: no one place holds both.
             _ => Some(false),
         }
+    }
+
+    /// Whether this is an expression, or a constant held by its name,
+    /// and so says nothing of how it compares with another form.
+    fn symbolic_form(&self) -> bool {
+        use ConstantValue as V;
+        matches!(
+            self,
+            V::Parameter { .. }
+                | V::Named { .. }
+                | V::Constructed { .. }
+                | V::Unary(..)
+                | V::Binary(..)
+                | V::Field(..)
+                | V::Entry(..)
+                | V::RangeLength(..)
+        )
+    }
+}
+
+/// True when `value` names a generic value parameter, at any depth.
+pub(crate) fn symbolic(value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Parameter { .. } => true,
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _)
+        | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+            symbolic(left) || symbolic(right)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
+        _ => false,
     }
 }
 
@@ -385,6 +407,8 @@ impl ConstantValue {
             | V::Constructed { .. }
             | V::Unary(..)
             | V::Binary(..)
+            | V::Field(..)
+            | V::Entry(..)
             | V::RangeLength(..)
             | V::InstanceTypeQuery { .. }
             | V::DeferredTypeQuery(_)
@@ -514,10 +538,12 @@ impl ConstantValue {
                     Argument::NoResult => false,
                 })
             }
-            ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-                operand.names_one_of(own)
-            }
-            ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
+            ConstantValue::Unary(_, operand)
+            | ConstantValue::Field(operand, _)
+            | ConstantValue::Constructed { from: operand, .. } => operand.names_one_of(own),
+            ConstantValue::Binary(_, left, right)
+            | ConstantValue::Entry(left, right)
+            | ConstantValue::RangeLength(left, right) => {
                 left.names_one_of(own) || right.names_one_of(own)
             }
             ConstantValue::List(values) | ConstantValue::Tuple(values) => {
