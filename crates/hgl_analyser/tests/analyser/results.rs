@@ -1402,3 +1402,30 @@ fn deferred_capture_at_a_wrapper_keeps_its_report() {
         );
     }
 }
+
+/// TYPE-14, TYPE-3: a null is a value of every `T?`, so a nullable struct
+/// is a value of a nullable of its ancestor as it stands. ERR-12's read,
+/// which raises on a null, is for a place that takes none (#2308).
+#[test]
+fn a_nullable_struct_is_given_to_its_ancestors_nullable_unread() {
+    let checked = module(concat!(
+        "abstract struct Event { id: i64 }\n",
+        "struct Fill: Event { }\n",
+        "const fn whole(fill: Fill?) -> Event? => fill\n",
+        "const fn read(fill: Fill?) -> Event => fill\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let read = |name: &str| format!("{:?}", body(&checked, name)).contains("NullRead");
+    assert!(!read("whole"));
+    assert!(read("read"));
+
+    let unrelated = module(concat!(
+        "abstract struct Event { id: i64 }\n",
+        "struct Other { id: i64 }\n",
+        "const fn whole(other: Other?) -> Event? => other\n",
+    ));
+    assert_eq!(
+        unrelated.summary(),
+        ["m.hgl:4:44 type/type.mismatch EXPR-5"]
+    );
+}

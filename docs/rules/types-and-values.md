@@ -424,6 +424,7 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
+- A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
 - A conditional combines a null branch with an ordinary result to give `T?`,
   including when the binding leaves its type unwritten (CTRL-10). An `any` gives
@@ -448,6 +449,8 @@ hgraph: partial
   null, applies partial field deltas and refines in a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Compares a nullable of an abstract struct with a struct that inherits from it, or a
+  nullable of one, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Writes a nullable tuple whose positions (at any depth) are scalars other
   than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
   other than those three,

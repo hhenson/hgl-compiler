@@ -38,8 +38,8 @@ use super::types::{cpp_type_in, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
-use self::layouts::struct_delta_type;
 pub(super) use self::layouts::{indirect_payload, names_pack, struct_type};
+use self::layouts::{inherits, struct_delta_type};
 
 mod collections;
 mod construction;
@@ -264,18 +264,32 @@ impl Emitter<'_> {
         right: &Expr,
     ) -> Option<String> {
         let nullable_of = |nullable: &Type, other: &Type| matches!(nullable, Type::Nullable(payload) if **payload == *other || *nullable == *other);
-        if !nullable_of(&left.ty, &right.ty) && !nullable_of(&right.ty, &left.ty) {
+        // TYPE-3, OPS-2: beside a nullable of an abstract struct, a struct
+        // that inherits from it, nullable or not, is compared as that type.
+        let (mut left_ty, mut right_ty) = (left.ty.clone(), right.ty.clone());
+        let widens = |nullable: &Type, other: &Type| match (nullable, other) {
+            (Type::Nullable(to), Type::Nullable(from)) => inherits(self.program, from, to),
+            (Type::Nullable(to), from) => inherits(self.program, from, to),
+            _ => false,
+        };
+        let (left_widens, right_widens) =
+            (widens(&right_ty, &left_ty), widens(&left_ty, &right_ty));
+        if left_widens {
+            left_ty = right_ty.clone();
+        } else if right_widens {
+            right_ty = left_ty.clone();
+        } else if !nullable_of(&left_ty, &right_ty) && !nullable_of(&right_ty, &left_ty) {
             return None;
         }
         let symbol = if equal { "==" } else { "!=" };
         // OPS-2: the payloads are compared by what `==` selects for their
         // type, where that is, or reaches, one the program declares.
-        let payload = match (&left.ty, &right.ty) {
+        let payload = match (&left_ty, &right_ty) {
             (Type::Nullable(payload), _) | (_, Type::Nullable(payload)) => (**payload).clone(),
             _ => return None,
         };
         let by_parts = match self.nullable_structural_equality(
-            (&left.ty, &right.ty),
+            (&left_ty, &right_ty),
             &payload,
             (test_candidates, left.at),
         ) {
@@ -290,16 +304,21 @@ impl Emitter<'_> {
         let ordered = changes(left)
             || changes(right)
             || (self.may_fail_here(left) && self.may_fail_here(right));
-        let left_text = self.expression(scope, left);
-        let right_text = self.expression(scope, right);
+        let mut left_text = self.expression(scope, left);
+        let mut right_text = self.expression(scope, right);
         if !ordered {
+            if left_widens {
+                left_text = format!("{}({left_text})", self.written_type(&left_ty, left.at)?);
+            } else if right_widens {
+                right_text = format!("{}({right_text})", self.written_type(&right_ty, right.at)?);
+            }
             return Some(match &by_parts {
                 Some(lambda) => format!("({negation}{lambda}({left_text}, {right_text}))"),
                 None => format!("({left_text} {symbol} {right_text})"),
             });
         }
-        let left_type = self.written_type(&left.ty, left.at)?;
-        let right_type = self.written_type(&right.ty, right.at)?;
+        let left_type = self.written_type(&left_ty, left.at)?;
+        let right_type = self.written_type(&right_ty, right.at)?;
         let first = names::temporary("left", self.temporary());
         let second = names::temporary("right", self.temporary());
         scope.acted = true;

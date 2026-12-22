@@ -410,7 +410,12 @@ impl<'a> Typer<'a> {
             return true;
         }
         match expected {
-            Type::Nullable(inner) => self.admits(inner, ty),
+            // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
+            // is one where its U is a T. Nothing is read (ERR-12).
+            Type::Nullable(inner) => match ty {
+                Type::Nullable(payload) => self.admits(inner, payload),
+                _ => self.admits(inner, ty),
+            },
             Type::Named { .. } => self.inherits(ty, expected),
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is

@@ -499,3 +499,64 @@ fn a_nullable_tuple_runs_on_the_sdk() {
          executable cases: 6 passed, 0 failed, 0 not run\n"
     );
 }
+
+/// TYPE-14, TYPE-3, OPS-2: a nullable struct given to a nullable of its
+/// ancestor, by a result, a field, a local or a `result`, keeps its null,
+/// and is compared with one as the ancestor's nullable (#2308).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_struct_is_its_ancestors_nullable_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_struct_ancestor");
+    let file = write(
+        &root,
+        "src/audit/nullable_ancestor.hgl",
+        concat!(
+            "module audit.nullable_ancestor\n",
+            "abstract struct Event { id: i64 }\n",
+            "struct Fill: Event { }\n",
+            "struct Last { fill: Fill? = null }\n",
+            "const fn returned(fill: Fill?) -> Event? => fill\n",
+            "const fn field(last: Last) -> Event? => last.fill\n",
+            "const fn unwrapped(r: result<Fill?, error>) -> Event? => r\n",
+            "const fn same(fill: Fill?, event: Event?) -> bool => event == fill\n",
+            "const fn differ(fill: Fill?, event: Event?) -> bool => fill != event\n",
+            "const fn beside(fill: Fill, event: Event?) -> bool => event == fill\n",
+            "test a_null_is_given {\n",
+            "    let fill: Fill? = null\n",
+            "    let event: Event? = fill\n",
+            "    let r: result<Fill?, error> = ok(null)\n",
+            "    assert event == null\n",
+            "    assert returned(null) == null\n",
+            "    assert field(Last()) == null\n",
+            "    assert unwrapped(r) == null\n",
+            "    assert returned(Fill(id: 1)) != null\n",
+            "}\n",
+            "test they_compare {\n",
+            "    assert same(null, null)\n",
+            "    assert same(Fill(id: 1), Fill(id: 1))\n",
+            "    assert !same(Fill(id: 1), Fill(id: 2))\n",
+            "    assert !same(null, Fill(id: 1))\n",
+            "    assert !same(Fill(id: 1), null)\n",
+            "    assert !differ(null, null)\n",
+            "    assert differ(null, Fill(id: 1))\n",
+            "    assert beside(Fill(id: 1), Fill(id: 1))\n",
+            "    assert !beside(Fill(id: 1), null)\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
