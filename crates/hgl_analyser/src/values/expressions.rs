@@ -122,7 +122,14 @@ impl<'a> Typer<'a> {
         let expected = shape.as_ref().or(expected);
         self.expressing += 1;
         let reported = self.results.diagnostics.len();
-        let (mut value, source) = self.expression_read(node, expected, value_use, fit);
+        // ERR-7: the position is this node's alone. What is read inside it
+        // is the same reading wherever the node stands.
+        let holding = self.modes.holding_capture;
+        let (mut value, source) = self.with_position(
+            |modes| &mut modes.holding_capture,
+            holding.filter(|place| place.at() != node.at()),
+            |typer| typer.expression_read(node, expected, value_use, fit),
+        );
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
@@ -143,6 +150,9 @@ impl<'a> Typer<'a> {
                 "this call gives no result and cannot be used as a value".to_string(),
                 rule,
             ));
+        }
+        if self.results.diagnostics.len() == reported {
+            self.check_whole_capture(&value, holding);
         }
         self.expressing -= 1;
         let read = node.view().to(source);

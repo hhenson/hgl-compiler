@@ -1475,9 +1475,9 @@ fn a_graph_instance_recovers_a_deferred_captures_output() {
 fn deferred_capture_at_a_wrapper_keeps_its_report() {
     for (call, subject) in [
         ("let seen = capture(helper, input)", "`helper`"),
-        ("consume((capture(helper, input)))", "`helper`"),
+        ("consume((capture(helper, input)).value)", "`helper`"),
         ("capture(helper, input)", "the captured call"),
-        ("consume(capture(helper, input))", "the captured call"),
+        ("consume(capture(helper, input).value)", "`helper`"),
     ] {
         let checked = module(&format!(
             "operator helper<T>(input: T) -> i64\n\
@@ -1528,4 +1528,114 @@ fn a_nullable_struct_is_given_to_its_ancestors_nullable_unread() {
         unrelated.summary(),
         ["m.hgl:4:44 type/type.mismatch EXPR-5"]
     );
+}
+
+/// ERR-7: "What it gives is bound with `let` and read through two
+/// connections": any other use of a whole capture is a mismatch, at the
+/// capture (#2268, #2293).
+#[test]
+fn a_whole_capture_is_a_value_of_no_place() {
+    let graph = |result: &str, lines: &str| {
+        module(&format!(
+            "struct Quote {{ price: i64 }}\n\
+             fn twice(price: i64) -> i64 {{ when {{ return price * 2 }} }}\n\
+             fn sink(price: i64) {{ when {{ }} }}\n\
+             fn same<T>(value: T) -> T {{ when {{ return value }} }}\n\
+             fn quote(price: i64) -> {result} {{\n{lines}\n}}\n"
+        ))
+    };
+    for (result, lines) in [
+        ("i64", "return capture(twice, price)"),
+        ("i64", "capture(twice, price)"),
+        ("str", "return capture(twice, price)"),
+        ("str", "return capture(sink, price)"),
+        ("i64", "let seen = capture(twice, price)\nreturn seen"),
+        ("i64", "return twice(capture(twice, price))"),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nreturn twice(seen)",
+        ),
+        ("i64", "return same(capture(twice, price))"),
+        ("i64", "return capture(twice, price) + 1"),
+        (
+            "bool",
+            "let seen = capture(twice, price)\nreturn seen == null",
+        ),
+        (
+            "bool",
+            "let seen = capture(twice, price)\nreturn is_ok(seen)",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nreturn if seen { 1 } else { 2 }",
+        ),
+        ("Quote", "return Quote(price: capture(twice, price))"),
+        ("list<i64, 1>", "return [capture(twice, price)]"),
+        ("i64", "let s: i64 = capture(twice, price)\nreturn s"),
+        ("i64", "let seen = { capture(twice, price) }\nreturn price"),
+        ("i64", "return capture(twice, price)[0]"),
+        ("i64", "var seen = capture(twice, price)\nreturn price"),
+        (
+            "i64",
+            "var seen = capture(twice, price)\nseen.value = price\nreturn seen.value",
+        ),
+        (
+            "str",
+            "var seen = capture(twice, price)\nreturn seen.banana",
+        ),
+        // Its name is no value either, for a second `let` among others.
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again = seen\nreturn price",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again = (seen)\nreturn again.value",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nlet again: i64 = seen\nreturn again",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nvar again = seen\nreturn price",
+        ),
+        (
+            "i64",
+            "let seen = capture(twice, price)\nseen\nreturn price",
+        ),
+    ] {
+        let checked = graph(result, lines);
+        let summary = checked.summary();
+        assert!(
+            summary.len() == 1 && summary[0].ends_with("type/type.mismatch ERR-7"),
+            "{lines}: {}",
+            checked.report
+        );
+    }
+    for lines in [
+        "let seen = capture(twice, price)\nreturn seen.value",
+        "let seen = (capture(twice, price))\nreturn (seen).value",
+        "return capture(twice, price).value",
+        "let seen = capture(twice, price)\nlet known = seen.value\nlet failed = seen.error\nreturn known",
+        "let seen = capture(twice, price)\nreturn if price > 1 { seen.value } else { 1 }",
+        "capture(sink, price)\nreturn price",
+    ] {
+        let checked = graph("i64", lines);
+        assert_eq!(checked.summary(), NONE, "{lines}: {}", checked.report);
+    }
+    // Its output can settle only in an instance (GEN-7).
+    let checked = module(concat!(
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn echo<U>(value: U) -> U { when { return value } }\n",
+        "fn wrapper<T>(const input: T) -> str {\n",
+        "    let chosen = if predicate(input) { 1 }\n",
+        "    let seen = capture(echo, chosen)\n",
+        "    return seen.value\n",
+        "}\n",
+        "fn admitted() -> str => wrapper(1)\n",
+    ));
+    assert_eq!(checked.summary().len(), 1, "{}", checked.report);
 }

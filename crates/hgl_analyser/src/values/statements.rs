@@ -15,6 +15,7 @@ use super::candidates::Given;
 use super::control::{Outcome, ValueUse};
 use super::fit::open;
 use super::graph_instance::GraphReturnCheck;
+use super::modes::CapturePlace;
 use super::results::{captured_binding, captured_output};
 use crate::hir::{
     BinaryOperator, Body, ErrorPart, Expr, ExprKind, Hook, Local, Stmt, ValueCategory,
@@ -505,27 +506,39 @@ impl<'a> Typer<'a> {
             });
         let binds_child = annotation.is_none() && kind == LocalKind::Let && self.reads_children();
         let selections_before = self.results.selections().len();
+        // ERR-7: "What it gives is bound with `let`".
+        let binds_capture = annotation.is_none() && kind == LocalKind::Let;
         let value = binder.default.and_then(|v| node.child(v)).map(|value| {
+            let initializer = Some(value.ungrouped().at());
             let binding = if binds_child {
-                Some(value.ungrouped().at())
+                initializer
             } else {
                 self.modes.binding_child
             };
             // FN-7: a local with no written type still takes an anonymous
             // function (#2445). One with a type takes a value of it.
-            let holding = if annotation.is_none() {
+            let holding_function = if annotation.is_none() {
                 Some(value.ungrouped().at())
             } else {
                 self.modes.holding_function
             };
+            let holding_capture = initializer
+                .filter(|_| binds_capture)
+                .map(CapturePlace::Call);
             let value = self.with_position(
                 |modes| &mut modes.binding_child,
                 binding,
                 |typer| {
                     typer.with_position(
                         |modes| &mut modes.holding_function,
-                        holding,
-                        |typer| typer.expression(&value, annotation.as_ref()),
+                        holding_function,
+                        |typer| {
+                            typer.with_position(
+                                |modes| &mut modes.holding_capture,
+                                holding_capture,
+                                |typer| typer.expression(&value, annotation.as_ref()),
+                            )
+                        },
                     )
                 },
             );
@@ -580,10 +593,10 @@ impl<'a> Typer<'a> {
         if let Some(capability) = value.as_ref().and_then(|value| self.capability_of(value)) {
             self.flow.aliases.insert(local, capability);
         }
-        // ERR-7: "What it gives is bound with `let`".
-        if let Some(call) = value
-            .as_ref()
-            .and_then(|value| captured_binding(kind, value))
+        if binds_capture
+            && let Some(call) = value
+                .as_ref()
+                .and_then(|value| captured_binding(kind, value))
         {
             let output = captured_output(self.env.program, &self.flow.locals, call);
             self.flow.captures.insert(local, output);

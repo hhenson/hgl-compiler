@@ -22,7 +22,8 @@ use super::forms::received_type;
 use super::forwarded_packs::BoundPack;
 use super::inference::{placed, type_pack};
 
-use super::results::{captured_output, proof_binding};
+use super::modes::CapturePlace;
+use super::results::proof_binding;
 use super::{Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
@@ -360,16 +361,13 @@ impl<'a> Typer<'a> {
         {
             return self.enum_member(name, *module, declaration);
         }
-        let base = self.projection_base(base);
         // ERR-7: a capture is "read through two connections".
-        let captured = match &base.kind {
-            ExprKind::Local(local)
-            | ExprKind::Narrowed(local)
-            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
-            ExprKind::Capture(call) => Some(captured_output(program, &self.flow.locals, call)),
-            _ => None,
-        };
-        if let Some(output) = captured {
+        let base = self.with_position(
+            |modes| &mut modes.holding_capture,
+            Some(CapturePlace::Projected(base.ungrouped().at())),
+            |typer| typer.projection_base(base),
+        );
+        if let Some(output) = self.capture_of(&base) {
             return self.captured(base, name, output);
         }
         let at = Location::new(self.env.file, name.span);

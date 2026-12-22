@@ -12,6 +12,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::expressions::ExpressionFit;
 use super::fit::{is_integer_literal, not_null, nullable, open};
+use super::modes::CapturePlace;
 use super::operands::takes_its_type;
 
 use super::operands::ungrouped;
@@ -285,7 +286,17 @@ impl<'a> Typer<'a> {
                 typer.conditional(node, expected, value_use, fit)
             }
             _ => {
-                let (value, source) = typer.expression_with_fit(node, expected, value_use, fit);
+                // ERR-7: a statement that drops a capture uses it nowhere.
+                let holding = if value_use.is_used() {
+                    typer.modes.holding_capture
+                } else {
+                    Some(CapturePlace::Call(node.at()))
+                };
+                let (value, source) = typer.with_position(
+                    |modes| &mut modes.holding_capture,
+                    holding,
+                    |typer| typer.expression_with_fit(node, expected, value_use, fit),
+                );
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind

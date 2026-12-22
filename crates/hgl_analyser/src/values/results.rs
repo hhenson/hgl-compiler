@@ -14,6 +14,7 @@ use hgl_lexer::literal::decode_string;
 
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, whole};
+use super::modes::CapturePlace;
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{Callee, ErrorPart, Expr, ExprKind, Local, ValueCategory};
 use crate::program::Binding;
@@ -730,6 +731,51 @@ impl<'a> Typer<'a> {
             .arguments()
             .next()?;
         Some(callable.name()?.text.to_string())
+    }
+
+    /// ERR-7: what `value` gives through `.value`, where it is a whole
+    /// capture: the form itself, or a local bound to one.
+    pub(super) fn capture_of(&self, value: &Expr) -> Option<CapturedOutput> {
+        match &value.kind {
+            ExprKind::Local(local)
+            | ExprKind::Narrowed(local)
+            | ExprKind::DeferredPresent(local) => self.flow.captures.get(local).cloned(),
+            ExprKind::Capture(call) => {
+                Some(captured_output(self.env.program, &self.flow.locals, call))
+            }
+            _ => None,
+        }
+    }
+
+    /// ERR-7: "What it gives is bound with `let` and read through two
+    /// connections". A whole capture is a value of no type, so every other
+    /// place that uses one rejects it (EXPR-5).
+    pub(super) fn check_whole_capture(&mut self, value: &Expr, holding: Option<CapturePlace>) {
+        if self.capture_of(value).is_none() {
+            return;
+        }
+        let call = matches!(value.kind, ExprKind::Capture(_));
+        let stands = holding.is_some_and(|place| match place {
+            CapturePlace::Call(at) => call && at == value.at,
+            CapturePlace::Projected(at) => at == value.at,
+        });
+        if stands {
+            return;
+        }
+        self.results.diagnostics.emit(
+            error(
+                Category::Type,
+                codes::TYPE_MISMATCH,
+                value.at,
+                "this is a whole capture, and no place takes one as a value".to_string(),
+                "ERR-7",
+            )
+            .with_note(if call {
+                "bind it with `let` and read `.value` or `.error`"
+            } else {
+                "read its `.value` or `.error`"
+            }),
+        );
     }
 
     /// `seen.value` or `seen.error` (ERR-7): "`.value` retains the
