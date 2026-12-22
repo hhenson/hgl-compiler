@@ -26,6 +26,7 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+use super::lengths::Tries;
 use super::{
     Id, Position, Reader, default_of, is_empty_collection, is_null, missing, type_input,
     written_type,
@@ -490,7 +491,14 @@ impl Reader<'_> {
                         super::scan::call_entries(body, list.entries.iter().copied())
                             .map(|argument| self.location(argument))
                             .collect();
-                    let read = self.arguments(&list, Position::OPEN, interface, None, false);
+                    let read = self.arguments(
+                        &list,
+                        Position::OPEN,
+                        interface,
+                        None,
+                        false,
+                        &mut Tries::default(),
+                    );
                     places.into_iter().zip(read).collect()
                 })
                 .unwrap_or_default();

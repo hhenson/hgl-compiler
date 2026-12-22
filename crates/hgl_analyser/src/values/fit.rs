@@ -19,9 +19,7 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
-};
+use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type};
 use crate::{codes, error};
 
 /// FN-17a: true for the operand that stands for an input a function type
@@ -573,15 +571,9 @@ impl<'a> Typer<'a> {
                 continue;
             }
             applications.push(arguments.clone());
-            // Each generic parameter before a type pack, with the
-            // argument it is given.
-            let map: Vec<(Location, &Argument)> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(arguments)
-                .collect();
+            // Each generic parameter that is no pack, with the argument
+            // it is given.
+            let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
             // The struct's own parameters: one a parent still names
             // once the arguments are in place has been given none here.
             let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();

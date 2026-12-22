@@ -15,7 +15,8 @@ use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, parameters};
-use super::{Around, Holds, Id, Position, Reader, type_position};
+use super::lengths::Tries;
+use super::{Around, Binder, Holds, Id, Position, Reader, type_position};
 
 /// GEN-8, ERR-9: the entries paired with CallArguments, excluding
 /// misplaced tokens. The call reader uses the same order after projection.
@@ -280,7 +281,14 @@ impl Reader<'_> {
                     "GEN-8",
                 ));
             }
-            self.arguments(&list, Position::OPEN, None, None, false);
+            self.arguments(
+                &list,
+                Position::OPEN,
+                None,
+                None,
+                false,
+                &mut Tries::default(),
+            );
             return;
         }
 
@@ -389,15 +397,11 @@ impl Reader<'_> {
         let declared = self.body_of(callee).map(|(_, body)| body);
         let forms = declared.map(generic_forms).unwrap_or_default();
         let named_packs = declared.map(named_pack_names).unwrap_or_default();
-        let fixed_count = forms
-            .iter()
-            .take_while(|(_, _, form)| !matches!(form, Form::Pack(..)))
-            .count();
-        let positional_pack = forms.iter().find_map(|(_, name, form)| match form {
-            Form::Pack(minimum, maximum)
-                if !named_packs.iter().any(|named| *named == *name.text) =>
-            {
-                Some((name.text.to_string(), *minimum, *maximum))
+        let slots = written_slots(&forms, &named_packs);
+        let fixed_count = fixed_slots(&forms, &slots);
+        let positional_pack = slots.get(fixed_count).and_then(|&slot| match forms[slot] {
+            (_, name, Form::Pack(minimum, maximum)) => {
+                Some((name.text.to_string(), minimum, maximum))
             }
             _ => None,
         });
@@ -490,7 +494,14 @@ impl Reader<'_> {
             }
             Some(_) => {}
         }
-        self.arguments(list, Position::OPEN, Some(callee), None, false)
+        self.arguments(
+            list,
+            Position::OPEN,
+            Some(callee),
+            None,
+            false,
+            &mut Tries::default(),
+        )
     }
 
     /// Fixed written argument limit for `callee`, when it has no positional
@@ -499,15 +510,9 @@ impl Reader<'_> {
         let declared = self.body_of(callee).map(|(_, body)| body);
         let forms = declared.map(generic_forms).unwrap_or_default();
         let named_packs = declared.map(named_pack_names).unwrap_or_default();
-        let has_positional = forms.iter().any(|(_, name, form)| {
-            matches!(form, Form::Pack(..)) && !named_packs.iter().any(|named| *named == *name.text)
-        });
-        (!has_positional).then(|| {
-            forms
-                .iter()
-                .take_while(|(_, _, form)| !matches!(form, Form::Pack(..)))
-                .count()
-        })
+        let slots = written_slots(&forms, &named_packs);
+        let fixed = fixed_slots(&forms, &slots);
+        (fixed == slots.len()).then_some(fixed)
     }
 
     fn snapshot_instantiation(&self) -> InstantiationSnapshot {
@@ -881,7 +886,14 @@ impl Reader<'_> {
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
-            let arguments = self.arguments(&list, Position::ARGUMENT, None, callee, paired);
+            let arguments = self.arguments(
+                &list,
+                Position::ARGUMENT,
+                None,
+                callee,
+                paired,
+                &mut Tries::default(),
+            );
             self.read.insert(node.term, Type::Unknown);
             self.calls.push((
                 crate::body::TermKey::new(self.owner, node.term),
@@ -1073,6 +1085,33 @@ pub(super) fn named_pack_names(body: &OwnerBody) -> Vec<String> {
         }
     }
     names
+}
+
+/// The places among `forms` a written generic argument can be given to,
+/// in order: each but a named pack's, whose types are never written
+/// (GEN-8b). [`crate::types::Signature::written_generics`] says it of a
+/// signature, once there is one.
+pub(super) fn written_slots(
+    forms: &[(&Binder, &TokenSite, Form)],
+    named_packs: &[String],
+) -> Vec<usize> {
+    forms
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, name, form))| {
+            !(matches!(form, Form::Pack(..))
+                && named_packs.iter().any(|named| *named == *name.text))
+        })
+        .map(|(slot, _)| slot)
+        .collect()
+}
+
+/// How many of the written places `slots` come before a pack's.
+fn fixed_slots(forms: &[(&Binder, &TokenSite, Form)], slots: &[usize]) -> usize {
+    slots
+        .iter()
+        .take_while(|&&slot| !matches!(forms[slot].2, Form::Pack(..)))
+        .count()
 }
 
 /// Where the name of a constructor starts: its alias, when it has one.

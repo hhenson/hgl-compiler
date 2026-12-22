@@ -2897,7 +2897,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         if std::mem::take(&mut pending.width) {
-            self.check_settled_pack(*at, &structure.generics, applied);
+            self.check_settled_pack(*at, structure, applied);
         }
         self.index_instance_locals();
         for (source, node) in sources {

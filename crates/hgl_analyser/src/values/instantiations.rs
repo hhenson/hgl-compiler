@@ -162,23 +162,23 @@ fn resolve_arguments(
     signature: &Signature,
     arguments: &[Argument],
 ) -> Vec<Argument> {
+    let slots = signature.written_generics();
     arguments
         .iter()
         .enumerate()
-        .map(|(slot, argument)| match argument {
+        .map(|(index, argument)| match argument {
             Argument::Type(ty) => Argument::Type(typer.resolve_deferred_in_type(at, ty)),
             Argument::Constant(Constant {
                 text,
                 value: ConstantValue::DeferredTypeQuery(expr_at),
             }) => {
-                let expected = match signature.generics.get(slot).map(|generic| &generic.kind) {
+                let expected = match slots.get(index).map(|&slot| &signature.generics[slot].kind) {
                     Some(GenericKind::Value(pattern)) => {
                         // The argument is read in the owner's scope, with the
                         // type its callee's slot expects (GEN-8, EXPR-5).
-                        let map: Vec<_> = signature
-                            .generics
+                        let map: Vec<_> = slots
                             .iter()
-                            .map(|generic| generic.at)
+                            .map(|&slot| signature.generics[slot].at)
                             .zip(arguments)
                             .collect();
                         Some(substitute_within(pattern, &map))

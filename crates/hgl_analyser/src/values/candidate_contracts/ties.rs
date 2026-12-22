@@ -1183,6 +1183,7 @@ fn record_tied_call<'t>(
         return CachedOutcome::PublicUnfit;
     }
     let wanted = Wanted {
+        said: None,
         place: request.place.as_ref().or(witness.output),
         among: request.among,
         explicit_result: false,
