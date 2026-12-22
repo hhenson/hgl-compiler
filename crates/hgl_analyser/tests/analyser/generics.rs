@@ -789,3 +789,104 @@ fn a_range_pack_reads_a_named_value_by_its_places() {
         ]
     );
 }
+
+/// GEN-1c, GEN-2e: the first field declared decides a parameter,
+/// whichever is written first, and a later one of an abstract parent
+/// widens it, as for a call (GEN-2b). Arguments that are written, or that
+/// the place gives, are not widened (#2384).
+#[test]
+fn a_constructors_fields_decide_a_parameter_as_a_calls_arguments_do() {
+    let declarations = concat!(
+        "abstract struct Shape { id: i64 }\n",
+        "struct Round : Shape { r: f64 }\n",
+        "struct Square : Shape { s: f64 }\n",
+        "struct Pair<T> {\n    first: T\n    second: T\n}\n",
+        "struct Three<T> {\n    a: T\n    b: T\n    c: T\n}\n",
+        "struct Listed<T> {\n    items: list<T>\n    item: T\n}\n",
+    );
+    for phase in ["const fn", "fn"] {
+        for (made, result) in [
+            ("Pair(first: round, second: shape)", "Pair<Shape>"),
+            ("Pair(second: shape, first: round)", "Pair<Shape>"),
+            ("Pair(first: shape, second: round)", "Pair<Shape>"),
+            ("Three(a: round, b: round, c: shape)", "Three<Shape>"),
+            ("Pair(second: 1, first: 2.0)", "Pair<f64>"),
+            ("Pair(first: 2.0, second: 1)", "Pair<f64>"),
+            ("Pair(second: 1, first: real)", "Pair<f64>"),
+            ("Listed(item: 1, items: [2.0])", "Listed<f64>"),
+        ] {
+            let checked = module(&format!(
+                "{declarations}{phase} made(round: Round, shape: Shape, real: f64) -> {result} {{\n    \
+                 let made = {made}\n    return made\n}}\n"
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{phase} {made}: {}",
+                checked.report
+            );
+        }
+    }
+    for made in [
+        "Pair(second: 2.0, first: 1)",
+        "Pair(first: round, second: square)",
+        "Pair<Round>(first: round, second: shape)",
+    ] {
+        let checked = module(&format!(
+            "{declarations}const fn uses(round: Round, square: Square, shape: Shape) {{\n    \
+             let made = {made}\n}}\n"
+        ));
+        assert!(
+            checked.findings.len() == 1 && checked.findings[0].code == "type/type.mismatch",
+            "{made}: {}",
+            checked.report
+        );
+    }
+    let checked = module(&format!(
+        "{declarations}const fn uses(round: Round, shape: Shape) {{\n    \
+         let made: Pair<Round> = Pair(first: round, second: shape)\n}}\n"
+    ));
+    assert!(
+        checked.findings.len() == 1 && checked.findings[0].code == "type/type.mismatch",
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2e, condition 1: a field that does not widen what an earlier one
+/// decided is read as that struct: a constructor or a call takes its
+/// generic arguments from it, and it is reported once.
+#[test]
+fn a_field_takes_the_struct_an_earlier_field_decided() {
+    let declarations = concat!(
+        "abstract struct Shape { id: i64 }\n",
+        "struct Round : Shape { r: f64 }\n",
+        "struct Box<T> { value: T }\n",
+        "struct Pair<T> {\n    first: T\n    second: T\n}\n",
+        "const fn make<T>(a: T) -> Box<T> => Box<T>(value: a)\n",
+    );
+    for (held, given, rejected) in [
+        ("f64", "Box(value: 1)", None),
+        ("f64", "make(1)", None),
+        ("f64", "{value: 1}", None),
+        ("f64", "{\n        Box(value: 1)\n    }", None),
+        ("i64?", "Box(value: null)", None),
+        ("list<i64>", "Box(value: [])", None),
+        ("Shape", "Box(value: round)", None),
+        ("f64", "Box(value: \"a\")", Some("type/type.mismatch")),
+        ("f64", "other", Some("type/type.mismatch")),
+        ("f64", "missing(1)", Some("name/name.unknown")),
+    ] {
+        let checked = module(&format!(
+            "{declarations}const fn uses(p: Box<{held}>, other: Box<str>, round: Round) {{\n    \
+             let made = Pair(first: p, second: {given})\n}}\n"
+        ));
+        let codes: Vec<&str> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: Vec<&str> = rejected.into_iter().collect();
+        assert_eq!(codes, expected, "{held} {given}: {}", checked.report);
+    }
+}

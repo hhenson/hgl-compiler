@@ -14,7 +14,8 @@ use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
 use super::inference::{
-    Inferred, Places, has_tuple_equation, infer_complete, mentions, placed, revisit_tuple_inputs,
+    Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
+    revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
 use crate::declared::is_optional;
@@ -377,7 +378,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-2: finish inference for a constructor whose supplied fields
     /// included an unsettled value. As with source inference, the first
-    /// eligible field in written order decides each argument.
+    /// eligible field in declared order decides each argument (GEN-2e).
     pub(super) fn infer_settled_fields(
         &self,
         ty: Type,
@@ -507,8 +508,14 @@ impl<'a> Typer<'a> {
                 }
             })
             .collect();
+        // GEN-2e, GEN-1c: the first field declared decides, and a later one
+        // of an abstract parent widens what a field decided, not what the
+        // construction already had.
+        let inferred_here: Vec<_> = found.iter().map(Option::is_none).collect();
+        let mut order: Vec<_> = fields.iter().enumerate().collect();
+        order.sort_by_key(|(_, field)| field.parameter.unwrap_or(usize::MAX));
         let mut tuples = Vec::new();
-        for (position, field) in fields.iter().enumerate() {
+        for (position, field) in order {
             let Some(pattern) = field
                 .parameter
                 .and_then(|slot| structure.members.get(slot))
@@ -526,6 +533,17 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
+            if let Some(index) = bare_parameter(pattern, generics)
+                && inferred_here[index]
+                && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
+            {
+                if let Some(later) = input(&field.value)
+                    && self.widens(decided, &later)
+                {
+                    found[index] = Some(Argument::Type(later));
+                }
+                continue;
+            }
             if !mentions(pattern, &unfound) {
                 continue;
             }

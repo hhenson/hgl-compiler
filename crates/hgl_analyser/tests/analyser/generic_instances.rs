@@ -2516,10 +2516,11 @@ fn graph_instances_finish_inferred_constructor_arguments() {
     ));
 }
 
-/// GEN-2 and TYPE-5: an earlier written field settles before a later
-/// field can decide its generic type.
+/// GEN-2e and TYPE-5: a field declared earlier settles before a later
+/// one can decide its generic type, whichever is written first. The
+/// fields stay in written order.
 #[test]
-fn inferred_struct_fields_keep_written_order_after_settlement() {
+fn inferred_struct_fields_keep_declared_order_after_settlement() {
     let checked = module(
         r#"operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => true
@@ -2534,7 +2535,7 @@ struct Optional<U> {
 }
 
 fn through<T>(const input: T) -> f64 {
-    let pair = Pair(b: (if predicate(input) { 2.5 }), a: 0)
+    let pair = Pair(b: 0, a: (if predicate(input) { 2.5 }))
     let expected: Pair<f64> = Pair(b: pair.b, a: 0)
     let written = Pair<f64>(b: pair.b, a: 0)
     return pair.b
@@ -2590,9 +2591,43 @@ fn expected_fixed() -> Pair<i64> => required(1)"#,
     };
     assert_eq!(arguments[0].parameter, Some(1));
     assert_eq!(arguments[1].parameter, Some(0));
-    assert!(matches!(arguments[1].value.kind, ExprKind::Widen(_)));
+    assert!(matches!(arguments[0].value.kind, ExprKind::Widen(_)));
     let optional = instance_called_by(&checked, body(&checked, "optional_result"));
     assert_eq!(optional.locals[2].ty.to_string(), "Optional<f64>");
+}
+
+/// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
+/// earlier one decided, also where that one settles in the graph instance.
+#[test]
+fn a_field_that_settles_late_is_widened_by_a_later_one() {
+    for made in [
+        "Pair(first: chosen, second: as_base())",
+        "Pair(second: as_base(), first: chosen)",
+    ] {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+abstract struct Base {{ count: i64 }}
+struct Child : Base {{}}
+struct Pair<U> {{
+    first: U
+    second: U
+}}
+const fn as_base() -> Base => Child(count: 2)
+
+fn wide<T>(const input: T) -> i64 {{
+    let chosen = if predicate(input) {{ Child(count: 1) }}
+    let pair = {made}
+    return 0
+}}
+
+fn widened() -> i64 => wide(1)"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{made}: {}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "widened"));
+        assert_eq!(instance.locals[2].ty.to_string(), "Pair<Base>", "{made}");
+    }
 }
 
 /// TYPE-5, TYPE-7 and EXPR-9: a newly inferred field type supplies the

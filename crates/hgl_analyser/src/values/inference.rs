@@ -1389,11 +1389,11 @@ impl<'a> Typer<'a> {
     ///
     /// The value of a place whose type names a parameter not yet found
     /// says what the parameter is: `1` for `first: T`, `[1]` for
-    /// `values: list<T>`. Such values are read first, a call's in the
-    /// order its parameters are declared in (GEN-12) and a
-    /// construction's in the order written, with nothing expected of
-    /// them, but for `null` and `.member`, which take their type from
-    /// the place and say nothing of it.
+    /// `values: list<T>`. Such values are read first, in the order the
+    /// parameters of a call (GEN-12) or the fields of a construction
+    /// (GEN-2e) are declared in, with nothing expected of them, but for
+    /// `null` and `.member`, which take their type from the place and say
+    /// nothing of it.
     pub(super) fn infer_arguments(
         &mut self,
         name: &TokenSite,
@@ -1459,13 +1459,9 @@ impl<'a> Typer<'a> {
         // scope already, even when a later argument must be replayed.
         let ordered = first_block != assigned.len();
         // GEN-12: a call's parameters say what a generic is "in declared
-        // parameter order". A struct's fields have no order of their
-        // own (TYPE-5: named, "in any order"), so the first written
-        // decides (GEN-2).
-        let order = match takes {
-            Takes::Parameters => declared_order(&assigned),
-            Takes::Fields => (0..assigned.len()).collect(),
-        };
+        // parameter order". So do a struct's fields (GEN-2e), which may
+        // be written in any order (TYPE-5).
+        let order = declared_order(&assigned);
         // The generic parameters an argument decided: what the call
         // writes, or its place expects, is not widened (GEN-2).
         let mut by_argument = vec![false; generics.len()];
@@ -1574,13 +1570,7 @@ impl<'a> Typer<'a> {
             // struct". So a parameter that is `T` and nothing more is
             // read here though an earlier argument has said what `T`
             // is, where that is a struct.
-            let widenable = match bare_parameter(pattern, generics) {
-                Some(generic) if takes == Takes::Parameters && by_argument[generic] => {
-                    matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
-                        .then_some(generic)
-                }
-                _ => None,
-            };
+            let widenable = widenable(pattern, generics, &by_argument, &found);
             // TYPE-5: field names cannot decide a generic schema. A later
             // argument may supply it; an earlier inferred struct is already
             // the literal's expected type and cannot be widened by labels.
@@ -1675,8 +1665,7 @@ impl<'a> Typer<'a> {
                     {
                         // GEN-2 and GEN-12: the earlier unresolved
                         // input gets the first opportunity to bind
-                        // this parameter, in written field order or
-                        // declared parameter order.
+                        // this parameter, in declared order.
                         found[index] = None;
                     }
                     if unsettled
@@ -1748,8 +1737,15 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let reported = self.results.diagnostics.len();
+            let mark = (takes == Takes::Fields && widenable.is_some()).then(|| self.mark());
             let value = as_given(read_input(self, node, read_as));
             learn(self, &value, &mut found);
+            if let Some(mark) = mark
+                && self.reads_field_again(&value, widenable, &found, reported)
+            {
+                self.take_back(mark, false);
+                continue;
+            }
             // A value with no whole type while nothing is known of its
             // place, `[1, "x"]`, has not been judged. Neither has one
             // that is read as the type of its place, a sequence or a
@@ -2486,6 +2482,26 @@ impl<'a> Typer<'a> {
             rejected_dependent,
         }
     }
+
+    /// GEN-1c, GEN-2e: whether a field read as `value`, to see if it widens
+    /// the parameter `widenable` that an earlier field decided, is read
+    /// again as what `found` then says: a constructor takes its generic
+    /// arguments from it, and what it lacked with nothing expected, among
+    /// the reports from `reported` on, is no report.
+    fn reads_field_again(
+        &mut self,
+        value: &Expr,
+        widenable: Option<usize>,
+        found: &[Option<Argument>],
+        reported: usize,
+    ) -> bool {
+        let fits = widenable.is_some_and(|generic| {
+            matches!(&found[generic], Some(Argument::Type(decided))
+                if whole(&value.ty) && self.admits(decided, &value.ty))
+        });
+        (!fits || self.results.diagnostics.len() != reported) && self.may_reread()
+    }
+
     /// OPS-2, GEN-16: a callback read against its reflected template is
     /// part checked once the shared packs have settled and every argument
     /// has taken its place. Each error reported since the packs were read
@@ -2961,12 +2977,13 @@ pub(super) struct Inferred {
     pub(super) rejected_dependent: bool,
 }
 
-/// The positions of a call's arguments in the order their places are
-/// declared in, those given to no place last.
+/// The positions of a call's arguments, or of a constructor's fields, in
+/// the order their places are declared in, those given to no place last.
 ///
 /// GEN-12: "A prior binding constrains every later occurrence in
 /// declared parameter order." So in `same(right: 1, left: 2.0)` it is
-/// `left` that says what `T` is.
+/// `left` that says what `T` is, and in `Pair(second: 1, first: 2.0)`
+/// `first` (GEN-2e).
 fn declared_order(assigned: &[Assigned]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..assigned.len()).collect();
     // A stable sort: two arguments of one place keep their written
@@ -3016,6 +3033,19 @@ fn signal_decides<'s>(
         reports.push((value.at, name));
     }
     true
+}
+
+/// GEN-1c: the parameter that `pattern` is and nothing more, where an
+/// argument decided it as a struct, which a later one can widen.
+fn widenable(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    by_argument: &[bool],
+    found: &[Option<Argument>],
+) -> Option<usize> {
+    bare_parameter(pattern, generics).filter(|&generic| {
+        by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
+    })
 }
 
 /// The position among `generics` of the type parameter a type is, when
