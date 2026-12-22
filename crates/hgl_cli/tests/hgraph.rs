@@ -26,6 +26,8 @@ mod captured_lists;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
+#[path = "hgraph/constant_parts.rs"]
+mod constant_parts;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
 #[path = "hgraph/dict_runtime_keys.rs"]
