@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{Checked, check, module};
+use common::{Checked, check, module, selected};
 
 const CROSS: &str = "operator amb<A, B>(a: A, b: B) -> i64\n\
 impl const fn amb<B>(a: i64, b: B) -> i64 => 1\n\
@@ -3740,4 +3740,58 @@ fn a_nested_tie_holds_where_a_value_pack_takes_its_operands_as_read() {
     assert!(no_candidate(&checked), "{}", checked.report);
     let checked = describe_via(via, asked, "str");
     assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-5k, TYPE-3, TYPE-14: a nullable struct given to the nullable of a
+/// struct it inherits from is taken whole, widened. GEN-5l: a candidate
+/// that takes it as the type it is comes first.
+#[test]
+fn a_nullable_struct_is_taken_whole_as_its_ancestors_nullable() {
+    let candidates = [
+        (["Dog", "Animal?"], "Animal?"),
+        (["Animal", "Animal?"], "Animal?"),
+        (["Dog", "any"], "any"),
+        (["Animal", "Dog?"], "Dog?"),
+        (["Dog?", "Animal?"], "Dog?"),
+        (["T", "Animal?"], "T"),
+        (["T?", "Animal?"], "T?"),
+    ];
+    // The first pairs, in which one candidate reads the Dog.
+    const READ: usize = 4;
+    let mut text = String::from(
+        "abstract struct Animal { name: str }\n\
+         struct Dog : Animal { age: i64 }\n\
+         const fn found() -> result<i64, error> => ok(1)\n",
+    );
+    let mut body = String::new();
+    for (index, ([first, second], _)) in candidates.iter().enumerate() {
+        // Each order of declaration, alone; and beside a `result` read where
+        // both candidates take the operand whole. Beside one, a candidate
+        // that reads it is not outranked yet (GEN-5k, #2327).
+        for (order, types) in [[first, second], [second, first]].iter().enumerate() {
+            let name = format!("o{index}_{order}");
+            text += &format!("operator {name}<N, T>(n: N, value: T) -> str\n");
+            for ty in *types {
+                let generics = if ty.starts_with('T') { "<T>" } else { "" };
+                text += &format!(
+                    "impl const fn {name}{generics}(n: i64, value: {ty}) -> str => \"\"\n"
+                );
+            }
+            body += &format!("    let a{index}_{order} = {name}(1, d)\n");
+            if index >= READ {
+                body += &format!("    let b{index}_{order} = {name}(found(), d)\n");
+            }
+        }
+    }
+    let checked = module(&format!("{text}const fn calls(d: Dog?) {{\n{body}}}\n"));
+    let wanted: Vec<_> = (candidates.iter().enumerate())
+        .flat_map(|(index, (_, ty))| {
+            let calls: &[_] = if index < READ { &[0, 1] } else { &[0, 0, 1, 1] };
+            (calls.iter()).map(move |order| format!("o{index}_{order}(i64, {ty})"))
+        })
+        .collect();
+    let mut calls = selected(&checked, "calls");
+    calls.retain(|call| call.starts_with('o'));
+    assert_eq!(calls, wanted, "{}", checked.report);
+    assert!(!checked.report.contains("error["), "{}", checked.report);
 }

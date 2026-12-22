@@ -1907,9 +1907,8 @@ impl<'a> Typer<'a> {
             return Some(false);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
-            || matches!(expected, Type::Nullable(inner)
-                if !matches!(actual, Type::Nullable(_)) && self.admits(inner, actual))
-            || nullable_delta && self.admits(expected, actual)
+            || (matches!(expected, Type::Nullable(_)) || nullable_delta)
+                && self.admits(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }
