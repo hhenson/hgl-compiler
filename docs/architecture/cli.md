@@ -15,6 +15,12 @@ and all manifest checks (LIB-12). See the [generic stats example](../../examples
   Other entries use the locked commit in the library cache (LIB-11).
   A stale or required but missing lock, or a missing tree, calls for
   `hgl fetch`. Automatic fetching remains open (#1929).
+- Each root carries its tree: the manifest's directory, the library's name
+  where it has one, and whether it is the project, a path library or a
+  fetched one (`hgl_driver::tree`). Discovery gives each source file the
+  tree of its root, and a target driver looks a tree up by file. A file two
+  roots reach has the tree that holds it most closely. A root given on the
+  command line has no tree.
 - A library requiring a later compiler stops the command unless
   `--ignore-library-compiler` is given (FND-12, LIB-13). Project refusals
   exit 2 and go to standard error even with `check --json`.

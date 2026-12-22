@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use hgl_driver::progress::Phase;
+use hgl_driver::tree::SourcePath;
 use hgl_hgraph::{Executable, Output, application_stem};
 
 use super::{
@@ -333,7 +334,7 @@ impl Workspace {
     /// implicit path has its own directory under the cache.
     pub(super) fn open(
         keep: Option<&Path>,
-        roots: &[PathBuf],
+        roots: &[SourcePath],
         cache: &Path,
         debug: bool,
     ) -> Result<Workspace, String> {
@@ -344,8 +345,8 @@ impl Workspace {
             None => {
                 let mut hash = DefaultHasher::new();
                 for root in roots {
-                    fs::canonicalize(root)
-                        .unwrap_or_else(|_| root.clone())
+                    fs::canonicalize(&root.path)
+                        .unwrap_or_else(|_| root.path.clone())
                         .hash(&mut hash);
                 }
                 cache

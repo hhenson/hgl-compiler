@@ -1907,9 +1907,8 @@ impl<'a> Typer<'a> {
             return Some(false);
         }
         (matches!(expected, Type::Scalar(Scalar::Any))
-            || matches!(expected, Type::Nullable(inner)
-                if !matches!(actual, Type::Nullable(_)) && self.admits(inner, actual))
-            || nullable_delta && self.admits(expected, actual)
+            || (matches!(expected, Type::Nullable(_)) || nullable_delta)
+                && self.admits(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }
@@ -5329,6 +5328,38 @@ fn instance<'s>(
     for generic in &mut taken.generics {
         if let GenericKind::Value(ty) = &mut generic.kind {
             *ty = placed(substitute_within(ty, &map), &own);
+        }
+    }
+    // GEN-2b, GEN-5: a candidate is admitted only where what the call's
+    // types say a value parameter is has the type it declares. A value the
+    // call writes, or a default, is held to that type where it is read.
+    for (index, generic) in taken.generics.iter().enumerate() {
+        let written = bound.contains(&Place::Generic(index))
+            || defaulted.contains(&index)
+            || wanted.callback.as_ref().is_some_and(|callback| {
+                callback
+                    .values
+                    .iter()
+                    .any(|value| value.name == generic.name)
+            });
+        if !written
+            && let GenericKind::Value(expected) = &generic.kind
+            && let Argument::Constant(value) = &resolved[index]
+        {
+            let slot = given
+                .iter()
+                .zip(bound)
+                .find_map(|(given, place)| match place {
+                    Place::Parameter(slot) => typer.slot_type(
+                        generic.at,
+                        &signature.parameters[*slot].ty,
+                        &given.value.ty,
+                    ),
+                    _ => None,
+                });
+            if typer.unfit_inferred(&value.value, slot, expected).is_some() {
+                return None;
+            }
         }
     }
     taken.result = taken

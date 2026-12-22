@@ -16,6 +16,7 @@ use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
 use crate::progress::{self, Phase};
+use crate::tree::{SourcePath, SourceTrees, closeness};
 
 /// The path of core's module (UNIT-11).
 pub const CORE_MODULE: &str = Program::CORE;
@@ -37,47 +38,59 @@ pub fn read_source(path: &Path) -> Result<Vec<u8>, ExitCode> {
 /// 2026-11-13). The files come back in a fixed order, by name within each
 /// directory, so that a run prints the same thing on every machine; the
 /// analyser's result does not depend on the order (UNIT-1).
-fn find_sources(roots: &[PathBuf]) -> Result<Vec<PathBuf>, ExitCode> {
+fn find_sources(roots: &[SourcePath]) -> Result<Vec<SourcePath>, ExitCode> {
     discover_sources(roots, |_, _, _| {})
 }
 
 /// Visits every way a file is reached and returns each source once. The
 /// visitor gets the written path, canonical identity and first path used
 /// for that source, so a path selector can match an alternate spelling.
+/// Each source has the tree of the root that reached it; of several, the
+/// tree that holds the file most closely.
 pub fn discover_sources(
-    roots: &[PathBuf],
+    roots: &[SourcePath],
     mut visit: impl FnMut(&Path, &Path, &Path),
-) -> Result<Vec<PathBuf>, ExitCode> {
-    let mut found = Vec::new();
+) -> Result<Vec<SourcePath>, ExitCode> {
+    let mut found: Vec<SourcePath> = Vec::new();
     // A file reached twice, through two roots or a link, is read once.
     // `canonicalize` gives a file's one true path, whatever path led to it.
     let mut seen = HashMap::new();
-    let mut add = |path: PathBuf, found: &mut Vec<PathBuf>| {
+    let mut add = |path: PathBuf, root: &SourcePath, found: &mut Vec<SourcePath>| {
         let identity = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let index = if let Some(&index) = seen.get(&identity) {
+            let source: &mut SourcePath = &mut found[index];
+            if source.tree != root.tree
+                && closeness(root.tree.as_deref(), &identity)
+                    > closeness(source.tree.as_deref(), &identity)
+            {
+                source.tree.clone_from(&root.tree);
+            }
             index
         } else {
             let index = found.len();
             seen.insert(identity.clone(), index);
-            found.push(path.clone());
+            found.push(SourcePath {
+                path: path.clone(),
+                tree: root.tree.clone(),
+            });
             index
         };
-        visit(&path, &identity, &found[index]);
+        visit(&path, &identity, &found[index].path);
     };
     for root in roots {
-        if root.is_file() {
-            add(root.clone(), &mut found);
+        if root.path.is_file() {
+            add(root.path.clone(), root, &mut found);
             continue;
         }
-        let contains_source =
-            walk_sources(root, |path| add(path, &mut found)).map_err(|error| {
+        let contains_source = walk_sources(&root.path, |path| add(path, root, &mut found))
+            .map_err(|error| {
                 progress::end();
-                eprintln!("hgl: cannot read {}: {error}", root.display());
+                eprintln!("hgl: cannot read {}: {error}", root.path.display());
                 ExitCode::from(EXIT_FAILED)
             })?;
         if !contains_source {
             progress::end();
-            eprintln!("hgl: no .hgl file under {}", root.display());
+            eprintln!("hgl: no .hgl file under {}", root.path.display());
             return Err(ExitCode::from(EXIT_FAILED));
         }
     }
@@ -153,6 +166,8 @@ pub struct Parsed {
     pub example_diagnostics: Diagnostics,
     /// How many of `files` are core's, supplied by the compiler.
     pub supplied: usize,
+    /// The tree each of `files` was found in.
+    pub trees: SourceTrees,
 }
 
 /// Whether documentation examples are parsed (SDOC-9), and where what
@@ -184,24 +199,34 @@ impl Examples {
 pub struct ProgramSources {
     /// Written filenames and their original bytes, in discovery order.
     pub files: Vec<(String, Vec<u8>)>,
+    /// The tree each file was found in.
+    pub trees: SourceTrees,
 }
 
 impl ProgramSources {
     /// Discovers a program's sources and reads their bytes once.
-    pub fn read(roots: &[PathBuf]) -> Result<Self, ExitCode> {
+    pub fn read(roots: &[SourcePath]) -> Result<Self, ExitCode> {
         progress::begin(Phase::Reading);
         Self::read_paths(&find_sources(roots)?)
     }
 
     /// Reads a source list that has already been discovered and ordered.
-    pub fn read_paths(paths: &[PathBuf]) -> Result<Self, ExitCode> {
+    pub fn read_paths(paths: &[SourcePath]) -> Result<Self, ExitCode> {
         progress::begin(Phase::Reading);
         let files = paths
             .iter()
-            .map(|path| Ok((path.display().to_string(), read_source(path)?)))
+            .map(|source| {
+                Ok((
+                    source.path.display().to_string(),
+                    read_source(&source.path)?,
+                ))
+            })
             .collect::<Result<Vec<_>, ExitCode>>()?;
         progress::read(files.len());
-        Ok(Self { files })
+        Ok(Self {
+            files,
+            trees: SourceTrees::of(paths),
+        })
     }
 }
 
@@ -211,7 +236,7 @@ impl ProgramSources {
 /// Core is supplied when every explicit `module core` file owns a
 /// rejection case (UNIT-11, TST-18).
 pub fn parse_program(
-    roots: &[PathBuf],
+    roots: &[SourcePath],
     limits: Limits,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
@@ -226,7 +251,10 @@ pub fn parse_program(
 /// [`parse_program`], with the documentation examples parsed and what
 /// the parser reports of them kept apart, in
 /// [`Parsed::example_diagnostics`] (SDOC-6, SDOC-9): for `hgl emit`.
-pub fn parse_program_examples_apart(roots: &[PathBuf], limits: Limits) -> Result<Parsed, ExitCode> {
+pub fn parse_program_examples_apart(
+    roots: &[SourcePath],
+    limits: Limits,
+) -> Result<Parsed, ExitCode> {
     parse_sources_examples_apart(&ProgramSources::read(roots)?, limits)
 }
 
@@ -246,7 +274,7 @@ pub fn parse_sources_examples_apart(
 /// core, reading every annotation as a comment: for the instrumentation
 /// commands, which show the source as written.
 pub fn parse_program_as_written(
-    roots: &[PathBuf],
+    roots: &[SourcePath],
     limits: Limits,
     documentation_examples: bool,
 ) -> Result<Parsed, ExitCode> {
@@ -391,6 +419,7 @@ fn parse_sources_inner(
         diagnostics,
         example_diagnostics,
         supplied,
+        trees: inputs.trees.clone(),
     })
 }
 

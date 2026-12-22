@@ -713,6 +713,32 @@ TEST_CASE("a recursive nullable is the optional it stands for (TYPE-6)") {
                     .has_value());
 }
 
+TEST_CASE("a recursive nullable is given as its ancestor's (TYPE-3, TYPE-14)") {
+    const hglrt::recursive<Round> round{Round{1, 2.0}};
+    const hglrt::recursive<Round> none;
+    const std::optional<Shape> held = round;
+    REQUIRE(held.has_value());
+    CHECK(*held == Shape{Round{1, 2.0}});
+    CHECK(std::optional<Shape>(round) == held);
+    const std::optional<Shape> empty = none;
+    CHECK_FALSE(empty.has_value());
+    static_assert(!std::is_convertible_v<hglrt::recursive<Link>, std::optional<Shape>>);
+}
+
+TEST_CASE("a nullable given to a nullable's delta publishes its value alone (TYPE-14, TYPE-16g)") {
+    using Delta = hglrt::nullable_delta<i64, i64>;
+    const std::optional<i64> given = 7;
+    const std::optional<i64> none;
+    const std::optional<Delta> published = given;
+    CHECK(published == std::optional<Delta>{Delta{7}});
+    const std::optional<Delta> untouched = none;
+    CHECK_FALSE(untouched.has_value());
+    // Its property takes the nullable whole: a null there is published.
+    CHECK(Delta::of(given) == Delta{7});
+    CHECK(Delta::of(none) == Delta{});
+    CHECK(std::optional<Delta>{Delta::of(none)}.has_value());
+}
+
 TEST_CASE("a window of a recursive nullable keeps its outer list (TST-4, TYPE-6, TYPE-11)") {
     // hgl-compiler#2099: the emitter holds a self-holding struct's nullable
     // as `recursive<Link>`, so its window is `list<recursive<Link>>`.

@@ -465,6 +465,12 @@ impl Emitter<'_> {
                 });
             }
         }
+        // A `T?` given to a nullable's delta is what it published, a null
+        // among them (TYPE-16g).
+        let given_nullable = arguments.iter().any(|argument| {
+            matches!(argument.value.kind, ExprKind::Literal(Value::Null))
+                || matches!(argument.value.ty, Type::Nullable(_))
+        });
         let wrap_nullable_any = |text: String| -> String {
             match nullable_any_arg {
                 Some((true, _)) => text,
@@ -483,14 +489,22 @@ impl Emitter<'_> {
                     .pop()
                     .map(|value| wrap_nullable_any(value.text))
                     .unwrap_or_default();
-                format!("{ty}{{{text}}}")
+                if given_nullable {
+                    format!("{ty}::of({text})")
+                } else {
+                    format!("{ty}{{{text}}}")
+                }
             }
             Type::Atomic(inner) if matches!(&**inner, Type::Nullable(_)) => {
                 let text = given
                     .pop()
                     .map(|value| wrap_nullable_any(value.text))
                     .unwrap_or_default();
-                format!("{ty}{{{text}}}")
+                if given_nullable {
+                    format!("{ty}::of({text})")
+                } else {
+                    format!("{ty}{{{text}}}")
+                }
             }
             Type::List { element, .. } => {
                 // A position's delta, where the library's default is not
