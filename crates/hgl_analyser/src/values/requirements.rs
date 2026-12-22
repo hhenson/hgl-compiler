@@ -3188,11 +3188,8 @@ pub(super) fn instances_hold(
             // `requires` does not hold with its arguments").
             // TST-1: a test's own declaration sees the test's candidates.
             // UNIT-14: an application's sees the application's.
-            let scope = crate::TestCandidateScope::of(
-                program,
-                module,
-                module.declarations[position].test_only,
-            );
+            let test_only = module.declarations[position].test_only;
+            let scope = crate::TestCandidateScope::of(program, module, test_only);
             for written in program.owner_annotations(module.declarations[position].typing_owner()) {
                 applied_in(&written.ty, written.at, scope, &mut made);
             }
