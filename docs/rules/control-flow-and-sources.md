@@ -59,6 +59,9 @@ hgraph: partial
   route, including through calls that also use a switch capture's designation
   (CTRL-15, EXPR-17, TIME-10, FN-16, #2119).
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
+- A live keyed map entry follows the fresh window's first arrival and
+  samples the outer history on switching back (TYPE-11, MAP-10, #2177).
+  Reader deltas across generated projections remain under #2176.
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own

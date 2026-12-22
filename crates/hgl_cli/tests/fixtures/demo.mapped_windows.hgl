@@ -400,3 +400,141 @@ test clear_and_key_exit_both_reach_the_parent {
     assert eval removed_keys(xs: [{1: 10, 2: 20, 3: 30, 4: 40}, {1: 0, 3: 0, 4: 41}]) ==
         [_, [1, 2, 3], _, _, _]
 }
+
+# TYPE-11, CTRL-2, MAP-10. A fresh child starts at its own first arrival.
+# Repeating the selector keeps its history. Returning to the outer window
+# samples the history that continued to accumulate outside the branch.
+fn select_count(local: bool, x: i64, saved: rolling_window<i64, 2, 1>) -> rolling_window<i64, 2, 1> {
+    if local { recent(x) } else { saved }
+}
+
+fn counts(m: dict<i64, bool>, x: i64, y: i64) -> list<i64> =>
+    history(map(select_count, m, x, recent(y)))
+
+test fresh_count_replaces_history {
+    assert eval counts([{1: false}, {1: true}], [_, 7, 8], [6]) == [[6], [7], [7, 8]]
+    assert eval counts([{1: false}, {1: true}], [7, _, 8], [6]) == [[6], [7], [7, 8]]
+    assert eval counts([{1: false}, _, {1: true}, {1: true}], [_, _, 7, 7, 9], [4, 7]) ==
+        [[4], [4, 7], [7], [7, 7], [7, 9]]
+}
+
+test returning_samples_the_outer_history {
+    assert eval counts([{1: false}, {1: true}, {1: false}], [_, 7], [6, _, 9]) == [[6], [7], [6, 9]]
+    assert eval counts([{1: false}, {1: false}], [6, 7, 8], [6, 7, 8]) == [[6], [6, 7], [7, 8]]
+}
+
+# TYPE-11, END-3. A sampled outer price is held without an update.
+fn arrivals(d: dict<i64, rolling_window<i64, 2, 1>>) -> dict<i64, i64> {
+    when modified(d) { return delta_value(d).updated }
+}
+
+fn updates(m: dict<i64, bool>, x: i64, y: i64) -> dict<i64, i64> =>
+    arrivals(map(select_count, m, x, recent(y)))
+
+test fresh_arrival_and_sibling_update {
+    assert eval updates([{1: false, 2: true}, {1: true, 2: true}, {1: false, 2: true}], [6, 7, 8], [6, 7, 8]) ==
+        [{2: 6}, {1: 7, 2: 7}, {2: 8}]
+}
+
+# CTRL-13, END-4. Probe the gap independently of the dictionary's ticks.
+fn probe(step: i64, d: dict<i64, rolling_window<i64, 2, 1>>) -> bool {
+    when modified(step) { return valid(d[1]) }
+}
+
+fn during_gap(step: i64, m: dict<i64, bool>, x: i64, y: i64) -> bool =>
+    probe(step, map(select_count, m, x, recent(y)))
+
+test delayed_first_write {
+    assert eval counts([{1: false}, {1: true}], [_, _, 7, 8], [6]) == [[6], _, [7], [7, 8]]
+    assert eval during_gap([0, 1, 2, 3], [{1: false}, {1: true}], [_, _, _, 7], [6]) ==
+        [true, false, false, true]
+}
+
+# CTRL-7, MAP-10. Observe either key while the other continues or leaves.
+test switch_is_local_to_the_key {
+    assert eval counts([{1: false, 2: true}, {1: true, 2: true}], [6, 7, 8], [6]) ==
+        [[6], [7], [7, 8]]
+    assert eval counts([{1: true, 2: false}, {1: true, 2: true}], [6, 7, 8], [6]) ==
+        [[6], [6, 7], [7, 8]]
+    assert eval counts([{1: true, 2: false}, {2: true}], [6, 7, 8], [6]) == [[6], _, _]
+}
+
+# TYPE-11, END-9. One retained price can also mean a full window rolled.
+fn one(x: i64) -> rolling_window<i64, 1, 1> {
+    when { return x }
+}
+
+fn previous(d: dict<i64, rolling_window<i64, 1, 1>>) -> i64 {
+    when modified(d) {
+        let gone: result<i64, error> = removed_value(d[1])
+        if is_ok(gone) { return gone.value }
+    }
+}
+
+fn rolled(m: dict<i64, i64>) -> i64 => previous(map(one, m))
+
+test count_one_still_displaces {
+    assert eval rolled([{1: 6}, {1: 6}, {1: 7}]) == [_, 6, 6]
+}
+
+# TYPE-11, END-3, END-9. An expiry at the switch belongs to the old
+# window. A continuing window reports both the exit and the arrival.
+fn select_timed(local: bool, x: i64, saved: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> {
+    if local { timed(x) } else { saved }
+}
+
+fn event(d: dict<i64, rolling_window<i64, 2us, 0us>>) -> tuple<i64?, i64?> {
+    when modified(d) {
+        if !valid(d[1]) { return }
+        let enter: result<i64, error> = delta_value(d[1])
+        let leave: result<i64, error> = removed_value(d[1])
+        if is_ok(leave) {
+            if is_ok(enter) { return (enter.value, leave.value) }
+            return (null, leave.value)
+        }
+        if is_ok(enter) { return (enter.value, null) }
+        return (null, null)
+    }
+}
+
+fn events(m: dict<i64, bool>, x: i64, y: i64) -> tuple<i64?, i64?> =>
+    event(map(select_timed, m, x, timed(y)))
+
+test switch_at_expiry {
+    assert eval events([{1: false}, _, _, {1: true}], [_, _, _, 7], [6, _, _, 7]) ==
+        [(null, null), _, _, (7, null), _, _, (null, 7)]
+    assert eval events([{1: false}, _, _, {1: false}], [_, _, _, 7], [6, _, _, 7]) ==
+        [(null, null), _, _, (7, 6), _, _, (null, 7)]
+}
+
+test old_expiry_cancelled_new_expiry_kept {
+    assert eval events([{1: false}, {1: true}, _, _, {1: true}], [_, 7, _, _, 8], [6]) ==
+        [(null, null), (7, null), _, _, (8, 7), _, _, (null, 8)]
+}
+
+# TYPE-11, CTRL-4, CTRL-14. The two outputs exchange roles on a switch.
+fn pair(local: bool, x: i64, saved: rolling_window<i64, 2, 1>, const first: bool) -> rolling_window<i64, 2, 1> {
+    var a: rolling_window<i64, 2, 1>
+    var b: rolling_window<i64, 2, 1>
+    if local {
+        a = recent(x)
+        b = saved
+    } else {
+        a = saved
+        b = recent(x)
+    }
+    if first { a } else { b }
+}
+
+fn first(m: dict<i64, bool>, x: i64, y: i64) -> list<i64> =>
+    history(map(pair, m, x, recent(y), true))
+
+fn second(m: dict<i64, bool>, x: i64, y: i64) -> list<i64> =>
+    history(map(pair, m, x, recent(y), false))
+
+test switched_outputs_keep_separate_histories {
+    assert eval first([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
+        [[6], [7], [7, 8]]
+    assert eval second([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
+        [[6], [6, 7], [8]]
+}

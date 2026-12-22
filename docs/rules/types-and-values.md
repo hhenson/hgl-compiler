@@ -350,6 +350,8 @@ hgraph: partial
   list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed child that clears its own window restarts both count and
   duration history at the next arrival (END-4, END-9, #2161).
+  A live map key switching to a fresh window retains only that window's
+  samples, including when its first arrival is delayed (CTRL-2, #2177).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).

@@ -116,7 +116,22 @@ void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     } else if (!target.valid() || source.delta_is_sampled_rebind()) {
         publish_map_entry(target, source);
     } else if (target.schema()->kind == hgraph::TSTypeKind::TSW) {
-        hgraph::forward_delta(target, source);
+        // TYPE-11, CTRL-2, MAP-10. An arrival alone, with no departure,
+        // leaves no earlier history to carry across this binding. A single
+        // retained sample can also be a continuing window's rollover or
+        // simultaneous expiry and arrival. Forward those departures intact.
+        const auto window = source.as_window();
+        if (window.size() == 1 && !window.has_removed_value() && detail::window_has_arrival(window)) {
+            // END-9. Even an empty destination can have an exit from the
+            // old producer this cycle. Clear and push in one mutation so
+            // the slot publishes just the arrival, including through a link.
+            const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+            auto mutation = owner.as_window().begin_mutation(target.evaluation_time());
+            mutation.clear();
+            mutation.push(window.delta_value());
+        } else {
+            hgraph::forward_delta(target, source);
+        }
     } else if (target.schema()->kind == hgraph::TSTypeKind::TSD) {
         forward_dictionary(target, source);
     } else {
