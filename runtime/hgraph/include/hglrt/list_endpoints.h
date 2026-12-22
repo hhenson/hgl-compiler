@@ -211,12 +211,18 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 namespace detail {
 
 /// Whether a valid position `child` of the form `C` has a delta to report in a
-/// list taken whole: a window's own arrival (TYPE-11), and any other form's
-/// value.
+/// list taken whole: any other form's value, and a window's arrival only where
+/// it is the window's first value (TYPE-11, TIME-10, END-3). A window the old
+/// list also held keeps its producer through the switch, so hgraph reports no
+/// rebind and admits the arrival of the cycle; the reader holds that value
+/// rather than receiving it, as at a sampled rebind (`window_has_arrival`). A
+/// window with nothing before the arrival is new to the reader (a first bind
+/// that hgraph does not sample), and the arrival is its own.
 template <class C, class P>
 bool position_has_delta(const P& child) {
-    if constexpr (requires { endpoint_read<C>::has_delta(child); }) {
-        return endpoint_read<C>::has_delta(child);
+    if constexpr (is_window<C>::value) {
+        const auto& window = viewed(child);
+        return window_has_arrival(window) && window.size() <= 1 && !window.has_removed_value();
     } else {
         return true;
     }

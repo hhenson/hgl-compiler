@@ -20,7 +20,8 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// bid), a shrink that moves the last row and one that keeps the first (each
 /// recorded and read by `delta_value`), a list captured into a branch by a
 /// temporal `if` (stable, and whole-switched under a node whose `ref` result
-/// follows a child), and a whole switch onto a shared row of a list of lists.
+/// follows a child), a whole switch onto a shared row of a list of lists, and onto a shared row of
+/// windows (its arrival of the cycle is held; a continuing one is received).
 const SOURCE: &str = r#"module probe.list_whole_selection
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
@@ -322,6 +323,52 @@ test a_whole_switch_samples_a_shared_nested_row_recording {
         }),
     ]
 }
+
+# TYPE-11, TIME-10: a window row the old list also held keeps its producer through a whole switch,
+# so its arrival of the cycle is held, not received; a continuing arrival still is.
+fn make_fixed(x: i64) -> list<rolling_window<i64, 2, 1>, 1> {
+    when {
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: [0]) }
+        return delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: x})
+    }
+}
+fn pick_wins(go: bool, ref a: list<list<rolling_window<i64, 2, 1>, 1>, 2>,
+             ref b: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> ref list<list<rolling_window<i64, 2, 1>, 1>, 2> {
+    when modified(go) {
+        if go { return b }
+        return a
+    }
+}
+fn win_report(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(q) {
+        let inner = delta_value(q).updated[0].updated
+        let none: dict<i64, i64> = {:}
+        let nine: dict<i64, i64> = {0: 9}
+        return (inner == none, inner == nine, go)
+    }
+}
+fn shared_wins(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_report(go, pick_wins(go, left, right))
+}
+fn shared_wins_rec(go: bool, x: i64, a: i64, b: i64) -> list<list<rolling_window<i64, 2, 1>, 1>, 2> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return pick_wins(go, left, right)
+}
+test a_whole_switch_holds_a_shared_window_arrival {
+    assert eval shared_wins([false, true, _], [7, 8, 9], [1], [2]) == [(true, false, false), (true, false, true), (false, true, true)]
+}
+test a_whole_switch_holds_a_shared_window_arrival_recording {
+    assert eval shared_wins_rec([false, true, _], [7, 8, 9], [1], [2]) == [
+        delta<list<list<rolling_window<i64, 2, 1>, 1>, 2>>(updated: {0: delta<list<rolling_window<i64, 2, 1>, 1>>(), 1: delta<list<rolling_window<i64, 2, 1>, 1>>()}),
+        delta<list<list<rolling_window<i64, 2, 1>, 1>, 2>>(updated: {0: delta<list<rolling_window<i64, 2, 1>, 1>>(), 1: delta<list<rolling_window<i64, 2, 1>, 1>>()}),
+        delta<list<list<rolling_window<i64, 2, 1>, 1>, 2>>(updated: {0: delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: 9})}),
+    ]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -338,7 +385,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 32 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 34 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
