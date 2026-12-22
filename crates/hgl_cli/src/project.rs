@@ -146,9 +146,10 @@ fn roots(
     cache: impl Fn() -> Result<Cache, String>,
     warnings: &mut Vec<Warning>,
 ) -> Result<Vec<SourcePath>, String> {
-    let mine = tree(project, TreeKind::Project);
+    let mine = tree(project, TreeKind::Project, None);
     let mut roots = source_roots(project, &mine)?;
     if test && let Some(tests) = &project.tests {
+        let mine = tree(project, TreeKind::Tests, None);
         roots.extend(tests.iter().map(|path| root(&mine, path)));
     }
     let (lock, mut paths) = checked_lock(project, warnings)?;
@@ -160,6 +161,11 @@ fn roots(
             continue;
         }
         let name = &library.name;
+        let release = match &library.source {
+            Source::Path { .. } => None,
+            Source::Release { release, .. } => Some(release.to_string()),
+            Source::Rev { rev, .. } => Some(rev.clone()),
+        };
         let (manifest, kind) = match library.source {
             // check_in_step verified the name and path against the project.
             Source::Path { .. } => (
@@ -194,7 +200,7 @@ fn roots(
                  Upgrade or pass --ignore-library-compiler to continue"
             ));
         }
-        roots.extend(source_roots(&manifest, &tree(&manifest, kind))?);
+        roots.extend(source_roots(&manifest, &tree(&manifest, kind, release))?);
     }
     Ok(roots)
 }
@@ -249,10 +255,11 @@ fn source_roots(manifest: &Manifest, tree: &Arc<Tree>) -> Result<Vec<SourcePath>
 }
 
 /// The tree `manifest` heads.
-fn tree(manifest: &Manifest, kind: TreeKind) -> Arc<Tree> {
+fn tree(manifest: &Manifest, kind: TreeKind, release: Option<String>) -> Arc<Tree> {
     Arc::new(Tree {
         directory: manifest.directory().to_path_buf(),
         library: manifest.library.as_ref().map(|table| table.name.clone()),
+        release,
         kind,
     })
 }
@@ -354,6 +361,7 @@ mod tests {
         let project = project(dir);
         let cached = |name: &str| dir.join("cache").join(name).join(COMMIT);
         let mine = ("mine", dir.to_path_buf(), TreeKind::Project);
+        let cases = ("mine", dir.to_path_buf(), TreeKind::Tests);
         let local = ("local", dir.join("local"), TreeKind::Path);
         let far = ("far", cached("far"), TreeKind::Fetched);
         let probe = ("probe", cached("probe"), TreeKind::Fetched);
@@ -363,7 +371,7 @@ mod tests {
                 true,
                 vec![
                     ("src", &mine),
-                    ("cases", &mine),
+                    ("cases", &cases),
                     ("lib", &far),
                     ("lib", &local),
                     ("lib", &probe),
@@ -382,6 +390,7 @@ mod tests {
                     tree: Some(Arc::new(Tree {
                         directory: directory.clone(),
                         library: Some(name.to_string()),
+                        release: (*kind == TreeKind::Fetched).then(|| COMMIT.to_string()),
                         kind: *kind,
                     })),
                 })

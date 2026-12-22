@@ -84,7 +84,7 @@ catalogue! {
     PART_EQUALITY = "a part compared by `{}`, which is generic or takes options", Some("OPS-2"), None;
     UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
-    NATIVE_FUNCTION = "the native function `{}`", Some("NATIVE-7"), Some(519);
+    NATIVE_FUNCTION = "the native function `{}`{}", Some("NATIVE-7"), Some(519);
     ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
     VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
