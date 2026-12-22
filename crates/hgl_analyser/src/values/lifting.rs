@@ -342,10 +342,13 @@ impl<'a> Typer<'a> {
     /// True when `value` is a connection of a graph's body: what a
     /// temporal input or a graph's result is given in composition.
     pub(super) fn composes(&self, value: &Expr) -> bool {
-        self.modes.graph
-            && !self.env.testing()
-            && self.modes.hook.is_none()
-            && self.category(value) == ValueCategory::Connection
+        self.in_composition() && self.category(value) == ValueCategory::Connection
+    }
+
+    /// True while a graph's composition is read, where a place expects a
+    /// connection (FN-3).
+    pub(super) fn in_composition(&self) -> bool {
+        self.modes.graph && !self.env.testing() && self.modes.hook.is_none()
     }
 }
 

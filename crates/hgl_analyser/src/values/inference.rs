@@ -13,7 +13,7 @@ use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{publications, trace_input_type, trace_pack_type};
-use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
+use super::fit::{not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
@@ -1880,9 +1880,7 @@ impl<'a> Typer<'a> {
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = this.inferred_from(listed, value, takes);
                 let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
-                let field_pattern =
-                    (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
-                        .then(|| field_value_type(pattern));
+                let field_pattern = this.payload_pattern(takes == Takes::Fields, value, pattern);
                 let pattern = field_pattern.as_ref().unwrap_or(pattern);
                 let actual =
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);

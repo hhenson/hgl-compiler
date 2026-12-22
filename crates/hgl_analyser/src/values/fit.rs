@@ -161,6 +161,8 @@ impl<'a> Typer<'a> {
             .then(|| self.singleton_type_bound(expected))
             .flatten();
         let expected = bound.as_ref().unwrap_or(expected);
+        let payload = self.wired_atomic(expected, &value);
+        let expected = payload.as_ref().unwrap_or(expected);
         if context.is_none() && matches!(expected, Type::Nullable(_)) {
             self.record_result_read(&value, Some((expected, what)));
         }
@@ -207,6 +209,38 @@ impl<'a> Typer<'a> {
             || self.window_read(value)
             || self.checked_whole_read(value)
             || reads_delta(value)
+    }
+
+    /// FN-3, TYPE-9: in composition an ordinary V given where an
+    /// `atomic<V>` is expected is wired as that connection's constant: V,
+    /// which the value is then held to, as a field and a default hold
+    /// theirs. `None` for every other value and place.
+    pub(super) fn wired_atomic(&self, expected: &Type, value: &Expr) -> Option<Type> {
+        (self.wires_constant(expected, value) && !self.admits(expected, &value.ty))
+            .then(|| field_value_type(expected))
+    }
+
+    /// True where composition wires the ordinary `value` into a place of
+    /// an `atomic<...>` type (FN-3), so that the atomic's payload is what
+    /// the value is held to and says the generics of.
+    pub(super) fn wires_constant(&self, expected: &Type, value: &Expr) -> bool {
+        self.in_composition()
+            && is_atomic_field(expected)
+            && self.category(value) == ValueCategory::Value
+    }
+
+    /// What `value` says the generics of where it is not the whole of
+    /// `pattern`: the payload, for an ordinary value given to an
+    /// `atomic<V>` field or wired into an `atomic<V>` parameter (FN-3,
+    /// TYPE-5, TYPE-9).
+    pub(super) fn payload_pattern(
+        &self,
+        of_field: bool,
+        value: &Expr,
+        pattern: &Type,
+    ) -> Option<Type> {
+        let field = of_field && !self.composes(value) && is_atomic_field(pattern);
+        (field || self.wires_constant(pattern, value)).then(|| field_value_type(pattern))
     }
 
     /// ERR-14: a checked temporal read takes its form at this use.

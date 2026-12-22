@@ -4,6 +4,7 @@ mod common;
 
 mod admission_and_scheduling;
 mod applications;
+mod atomic_constants;
 mod capabilities;
 mod children;
 mod deltas;

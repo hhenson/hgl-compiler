@@ -15,8 +15,8 @@ use hgl_diagnostics::{Category, Location};
 
 use super::control::{Outcome, ValueUse, branch_is_null, branch_takes_its_type};
 use super::fit::{
-    accepts_float, fitted_input_pattern, hook_payload_type, is_integer_literal, not_null, nullable,
-    open, whole,
+    accepts_float, field_value_type, fitted_input_pattern, hook_payload_type, is_atomic_field,
+    is_integer_literal, not_null, nullable, open, whole,
 };
 use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
@@ -170,6 +170,34 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// True where `node` writes its value out, a literal, a collection, a
+    /// tuple, a keyed literal or a constructor, so that its place can give
+    /// it a type (EXPR-5, EXPR-8, EXPR-9, TYPE-5).
+    fn written_out(&self, node: &SourceUse) -> bool {
+        if !node.direct() {
+            return false;
+        }
+        match node.term() {
+            Term::Iterate {
+                collect: CollectionMode::List,
+                ..
+            } => true,
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            } => node.callee().is_none_or(|callee| {
+                self.named_declarations(&callee)
+                    .is_some_and(|(module, declarations)| {
+                        declarations.iter().all(|&declaration| {
+                            self.env.program.modules[module].declarations[declaration].kind
+                                == DeclarationKind::Struct
+                        })
+                    })
+            }),
+            _ => node.literal() || node.view().aggregate().is_some() && !node.view().pair(),
+        }
+    }
+
     /// [`Typer::expression`], counted.
     fn expression_read(
         &mut self,
@@ -211,6 +239,18 @@ impl<'a> Typer<'a> {
             && !written_null(node)
         {
             return self.expression_with_fit(node, Some(&lifted), ValueUse::Required, fit);
+        }
+        // FN-3, TYPE-9: in composition a value written out where an
+        // `atomic<V>` is expected is V's constant, and takes its type from
+        // V. A block and an `if` keep the place's type, so that a branch
+        // may give the connection itself; each value in them is read here
+        // in its turn.
+        if let Some(atomic) = expected.filter(|ty| is_atomic_field(ty))
+            && self.in_composition()
+            && self.written_out(node)
+        {
+            let payload = field_value_type(atomic);
+            return self.expression_with_fit(node, Some(&payload), value_use, fit);
         }
         let at = node.at();
         let own = node.view().own().used;

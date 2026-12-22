@@ -14,6 +14,8 @@ mod any_values;
 mod application_output;
 #[path = "hgraph/atomic_collection_fields.rs"]
 mod atomic_collection_fields;
+#[path = "hgraph/atomic_constants.rs"]
+mod atomic_constants;
 #[path = "hgraph/atomic_field_constructors.rs"]
 mod atomic_field_constructors;
 #[path = "hgraph/atomic_struct_dict.rs"]

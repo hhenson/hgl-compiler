@@ -30,6 +30,7 @@ analyser: partial
 - So does value code, a test's outside an `eval` or a `run` and an application's statements, where a temporal function called is `call.role`, the code proposed (TST-3, UNIT-14)
 - A node's hook is read as value code: a temporal parameter that is not `ref` is a value of its declared type, a `ref` one an endpoint (FN-16), and a temporal function called there is rejected (`call.role`)
 - A graph's body calls any function: a temporal parameter and the result of a temporal or lifted call are connections, and a connection given to a `const` parameter, or as a tuple's index (EXPR-7, #1611), is rejected (`connection.as_constant`)
+- An ordinary value of V is taken wherever composition expects an `atomic<V>`: an argument, a result, a binding, a branch, a keyed literal or a written collection, and a candidate's parameter, a generic one among them, ranked below a candidate that takes it as V (GEN-5, #2374). A connection of a structural struct is not
 - What each expression is, a connection or an ordinary value, is recorded on it for the stages after the analyser, and on an instance's body with its candidates in place: a symbol, `&&`, `||` and `!` among them, and a construction, a result form, an element or a field of a connection is one
 - Left: A graph accepts a connection as the size of a local fixed list (#929, TYPE-10). Graph iteration over changing membership remains under CTRL-7 and CTRL-15 (#373).
 
@@ -48,6 +49,11 @@ hgraph: partial
   or returned from a graph.
 - A nonempty tuple with supported member forms publishes all its positions together
   at graph start (TIME-7).
+- An ordinary struct wired into an `atomic` of it publishes once on its one endpoint
+  (TYPE-9, #2374). A candidate that takes the value as a V outranks one that has it
+  wired; two that wire it rank by what their atomics hold. Atomic lists, sets,
+  dictionaries and tuples, and `atomic<V>?`, are not written as temporal values,
+  constant or not.
 - Left: ordinary growing lists (#818) and ordinary structs (#449) wired as
   constant connections. Empty tuple endpoints and fieldless structs are under #1173.
 

@@ -49,8 +49,8 @@ use super::dependent_packs::{
     specialize_named_pack,
 };
 use super::fit::{
-    accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
-    lifted_value, negated, not_null, whole,
+    accepts_float, arithmetic, checked_child_result, field_value_type, fixed_list_for_unsized,
+    is_integer_literal, lifted_value, negated, not_null, whole,
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
@@ -1845,14 +1845,25 @@ impl<'a> Typer<'a> {
                     let right = (right, right_place, right_type);
                     callback_match(left, right, given)
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
+                    // FN-3: a candidate that takes an ordinary value as it
+                    // is outranks one that has it wired into an atomic; two
+                    // that wire it rank by what their atomics hold.
+                    let wired = |expected| self.wired_atomic(expected, &argument.value);
                     let widens = |expected| self.argument_widening(argument, expected, widening);
                     let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
-                    match (widens(left), widens(right)) {
-                        (Some(false), Some(true)) => Specific::More,
-                        (Some(true), Some(false)) => Specific::Less,
-                        _ if lifted(left, right) => Specific::More,
-                        _ if lifted(right, left) => Specific::Less,
-                        _ => Specific::Same,
+                    match (wired(left), wired(right)) {
+                        (None, Some(_)) => Specific::More,
+                        (Some(_), None) => Specific::Less,
+                        (held_left, held_right) => match (
+                            widens(held_left.as_ref().unwrap_or(left)),
+                            widens(held_right.as_ref().unwrap_or(right)),
+                        ) {
+                            (Some(false), Some(true)) => Specific::More,
+                            (Some(true), Some(false)) => Specific::Less,
+                            _ if lifted(left, right) => Specific::More,
+                            _ if lifted(right, left) => Specific::Less,
+                            _ => Specific::Same,
+                        },
                     }
                 } else {
                     Specific::Same
@@ -2936,6 +2947,12 @@ impl<'a> Typer<'a> {
         // time value. Generic value parameters (`Place::Generic`) keep
         // exact size identity.
         self.admits(ty, given.ty())
+            // FN-3, TYPE-9: in composition a temporal candidate's
+            // `atomic<V>` place takes an ordinary V, as a function's does.
+            || !value_candidate
+                && self
+                    .wired_atomic(ty, &given.value)
+                    .is_some_and(|payload| self.admits(&payload, given.ty()))
             // TYPE-12: "`signal` is a complete temporal input
             // constraint with no readable payload", so in a graph
             // a temporal candidate's `signal` place, an option
@@ -5645,7 +5662,16 @@ fn candidate_bindings(
             } else {
                 actual
             };
-            infer(&parameter.ty, input, generics, &mut found);
+            // FN-3, TYPE-9: an ordinary value wired into a temporal
+            // candidate's `atomic<V>` place says what V is.
+            let payload = (!value_candidate && typer.wires_constant(&parameter.ty, &given.value))
+                .then(|| field_value_type(&parameter.ty));
+            infer(
+                payload.as_ref().unwrap_or(&parameter.ty),
+                input,
+                generics,
+                &mut found,
+            );
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
