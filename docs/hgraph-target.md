@@ -209,7 +209,8 @@ namespace hgl_native::std_hgl::text_hgl::n_
 }
 ```
 
-- Line 1 is the mark. A file that does not start with it is the author's.
+- Line 1 is the mark, the same in every format but for the number. A file
+  whose first line is not wholly that is the author's.
 - The namespace comes from the module's path alone. Each name takes the
   suffix every HGL name does in generated code.
 - The functions are in source order, their parameters as declared. An

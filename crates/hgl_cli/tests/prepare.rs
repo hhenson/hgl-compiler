@@ -17,9 +17,14 @@ const STUB: &str = "native/hgraph/demo/text.cpp";
 const NATIVE: &str = "module demo.text\nexport native const fn trim(value: str) -> str\n";
 
 fn prepare(dir: &Path, args: &[&str], status: i32) -> Output {
+    prepare_with(dir, &dir.join("libraries"), args, status)
+}
+
+/// As [`prepare`], with the library cache at `cache`.
+fn prepare_with(dir: &Path, cache: &Path, args: &[&str], status: i32) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
         .current_dir(dir)
-        .env("HGL_LIBRARY_CACHE", dir.join("libraries"))
+        .env("HGL_LIBRARY_CACHE", cache)
         .env_remove("HGL_HGRAPH_SDK")
         .env_remove("HGL_HGRAPH_DEPS")
         .arg("prepare")
@@ -258,4 +263,170 @@ fn a_linked_directory_is_refused() {
     let output = prepare(dir, &[], 2);
     assert!(text(&output.stderr).contains("is a link"), "{output:?}");
     assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+
+    // Nor is another tree's header, reached through the link, this
+    // project's to call unneeded.
+    write(
+        other.path(),
+        "hgraph/far.hpp",
+        "// Written by hgl prepare, format 1: the provider of module far for hgraph. Do not edit.\n",
+    );
+    let output = prepare(dir, &[], 2);
+    assert!(!text(&output.stdout).contains("unneeded"), "{output:?}");
+}
+
+/// LIB-10, LIB-11: a library's tree and the cache are not written, nor
+/// searched for old headers, where they lie under the project's own
+/// `native/hgraph/`.
+#[test]
+fn another_tree_inside_the_directory_is_not_written() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    let table = "dependencies]\nlocal = { path = 'native/hgraph/vendor' }\n";
+    write(dir, "hgl.toml", &format!("source = ['src']\n[{table}"));
+    write(
+        dir,
+        "hgl.lock",
+        &format!("[project.{table}[[library]]\nname = 'local'\npath = 'native/hgraph/vendor'\n"),
+    );
+    write(
+        dir,
+        "native/hgraph/vendor/hgl.toml",
+        "source = ['lib']\n[library]\nname = 'local'\n",
+    );
+    write(dir, "native/hgraph/vendor/lib/m.hgl", "module local\n");
+    let old = "// Written by hgl prepare, format 1: the provider of module old for hgraph. Do \
+               not edit.\n";
+    write(dir, "native/hgraph/vendor/old.hpp", old);
+    write(dir, "native/hgraph/kept/old.hpp", old);
+    for module in ["kept", "vendor"] {
+        write(
+            dir,
+            &format!("src/{module}.hgl"),
+            &format!("module {module}.calc\nnative const fn one() -> i64\n"),
+        );
+    }
+    let before = tree(dir);
+    let output = prepare_with(dir, &dir.join("native/hgraph/kept"), &[], 2);
+    assert_eq!(
+        text(&output.stdout),
+        "refused    native/hgraph/kept/calc.hpp\nrefused    native/hgraph/vendor/calc.hpp\n"
+    );
+    let error = text(&output.stderr);
+    assert!(
+        error.contains("vendor has its own hgl.toml") && error.contains("is the library cache"),
+        "{error}"
+    );
+    assert_eq!(tree(dir), before);
+}
+
+/// A name that is there and is no file is neither replaced nor taken for
+/// the author's source, and a comment that only starts as the mark does
+/// is the author's.
+#[test]
+fn an_entry_that_is_not_ours_is_kept() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    let mine = "// Written by hgl prepare, format notes follow\n";
+    write(dir, HEADER, mine);
+    prepare(dir, &[], 2);
+    assert_eq!(read(dir, HEADER), mine);
+
+    fs::remove_file(dir.join(HEADER)).unwrap();
+    fs::create_dir(dir.join(STUB)).unwrap();
+    let output = prepare(dir, &[], 2);
+    assert_eq!(
+        text(&output.stdout),
+        format!("written    {HEADER}\nrefused    {STUB}\n")
+    );
+
+    #[cfg(unix)]
+    {
+        let link = |path: &str, to: &Path| {
+            std::os::unix::fs::symlink(to, dir.join(path)).unwrap();
+        };
+        fs::remove_dir(dir.join(STUB)).unwrap();
+        link(STUB, &dir.join("gone.cpp"));
+        let output = prepare(dir, &[], 2);
+        let said = text(&output.stdout);
+        assert!(said.contains(&format!("refused    {STUB}")), "{said}");
+        // A source kept elsewhere is the author's choice.
+        write(dir, "gone.cpp", "int mine;\n");
+        prepare(dir, &[], 0);
+        assert_eq!(read(dir, STUB), "int mine;\n");
+
+        fs::remove_file(dir.join(HEADER)).unwrap();
+        link(HEADER, &dir.join("gone.hpp"));
+        prepare(dir, &[], 2);
+        assert!(fs::symlink_metadata(dir.join(HEADER)).unwrap().is_symlink());
+        assert!(!dir.join("gone.hpp").exists());
+    }
+}
+
+/// Two names that differ in case alone are one on some systems: neither
+/// two modules' nor a module's and an entry already there are written.
+#[test]
+fn a_spelling_that_differs_in_case_alone_is_refused() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    write(
+        dir,
+        "src/other.hgl",
+        "module Demo.other\nnative const fn one() -> i64\n",
+    );
+    let output = prepare(dir, &[], 2);
+    let mut said: Vec<_> = text(&output.stdout).lines().map(str::to_string).collect();
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "refused    native/hgraph/Demo/other.hpp".to_string(),
+            format!("refused    {HEADER}")
+        ]
+    );
+    assert!(!dir.join("native").exists());
+
+    fs::remove_file(dir.join("src/other.hgl")).unwrap();
+    fs::create_dir_all(dir.join("native/hgraph/Demo")).unwrap();
+    let output = prepare(dir, &[], 2);
+    assert!(
+        text(&output.stderr).contains("Demo differs from it in case alone"),
+        "{output:?}"
+    );
+    fs::rename(
+        dir.join("native/hgraph/Demo"),
+        dir.join("native/hgraph/demo"),
+    )
+    .unwrap();
+    write(dir, "native/hgraph/demo/Text.cpp", "int mine;\n");
+    let output = prepare(dir, &[], 2);
+    assert_eq!(
+        text(&output.stdout),
+        format!("written    {HEADER}\nrefused    {STUB}\n")
+    );
+}
+
+/// An old header is named where the project has no source file left.
+#[test]
+fn a_project_with_no_source_names_its_old_headers() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    prepare(dir, &[], 0);
+    write(dir, "hgl.toml", "source = []\n");
+    let output = prepare(dir, &[], 0);
+    assert_eq!(
+        text(&output.stdout),
+        format!("nothing to prepare for hgraph\nunneeded   {HEADER}\n")
+    );
+}
+
+/// The help offers no root, as none is taken.
+#[test]
+fn the_help_shows_no_root() {
+    let dir = tempdir().unwrap();
+    let help = prepare(dir.path(), &["--help"], 0);
+    assert!(!text(&help.stdout).contains("ROOT"), "{help:?}");
 }

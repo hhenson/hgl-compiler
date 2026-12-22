@@ -6,7 +6,7 @@
 //! texts is a new `provider::FORMAT`, never an edit of the test alone.
 
 use hgl_diagnostics::Diagnostics;
-use hgl_hgraph::provider::{MARK, Provider, providers};
+use hgl_hgraph::provider::{FORMAT, Provider, marked, providers};
 
 use super::analysed;
 
@@ -80,7 +80,7 @@ namespace hgl_native::demo_hgl::kinds_hgl::n_
 }
 "
     );
-    assert!(provider.text.starts_with(MARK));
+    assert_eq!(marked(provider.text.as_bytes()), Some(FORMAT));
     assert_eq!(
         provider.stub,
         "\
@@ -230,4 +230,35 @@ namespace hgl_native::mixed_hgl::n_
 }
 "
     );
+}
+
+/// The whole first line is the mark, of any format, module and line end. A
+/// comment of the author's that starts as it does is none.
+#[test]
+fn only_a_whole_first_line_is_the_mark() {
+    let line = "// Written by hgl prepare, format 7: the provider of module a.b_1 for hgraph. \
+                Do not edit.";
+    for text in [
+        line.to_string(),
+        format!("{line}\n"),
+        format!("{line}\r\nint x;"),
+    ] {
+        assert_eq!(marked(text.as_bytes()), Some(7), "{text:?}");
+    }
+    for text in [
+        String::new(),
+        "// Written by hgl prepare, format notes follow".to_string(),
+        "// Written by hgl prepare, format 7".to_string(),
+        format!(" {line}"),
+        format!("{line} Really."),
+        format!("\n{line}"),
+        line.replace("format 7", "format x"),
+        line.replace("format 7", "format +7"),
+        line.replace("a.b_1", "a..b"),
+        line.replace("a.b_1", ""),
+        line.replace("hgraph", "other"),
+    ] {
+        assert_eq!(marked(text.as_bytes()), None, "{text:?}");
+    }
+    assert_eq!(marked(b"\xff\n"), None);
 }

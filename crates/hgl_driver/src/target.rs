@@ -33,6 +33,18 @@ impl LimitArgs {
     }
 }
 
+/// The project whose providers are prepared.
+pub struct PrepareArgs {
+    /// The directory of its `hgl.toml`, which its providers are kept under.
+    pub directory: PathBuf,
+    /// The name of a manifest. A directory below that has one of its own is
+    /// another tree.
+    pub manifest: &'static str,
+    /// The library cache, where there is one. It may lie in the project,
+    /// and is never changed (LIB-11).
+    pub cache: Option<PathBuf>,
+}
+
 /// The inputs of a build, including a rebuild that first cleans its workspace.
 pub struct BuildArgs {
     /// Source roots of the program, each with its tree (LIB-12).
@@ -113,13 +125,14 @@ pub trait TargetDriver {
     ) -> ExitCode;
 
     /// Writes what the author of the project's native value functions
-    /// implements for this target, in the project's tree (NATIVE-7). It
+    /// implements for this target, in the tree of `project` (NATIVE-7). It
     /// writes no library's: `trees` gives the tree of each file.
     fn prepare(
         &self,
         program: &Program,
         sources: &SourceMap,
         trees: &SourceTrees,
+        project: &PrepareArgs,
         diagnostics: Diagnostics,
     ) -> ExitCode;
 

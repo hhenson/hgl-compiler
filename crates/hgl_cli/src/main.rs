@@ -140,6 +140,8 @@ enum Command {
     Emit(EmitArgs),
     /// Write the headers of the project's native value functions, and a
     /// source to implement each in where there is none, beside `hgl.toml`.
+    // The roots are the manifest's. One given is still read, to say so.
+    #[command(mut_arg("roots", |arg| arg.hide(true)))]
     Prepare(PrepareArgs),
     /// Build a program's units and executables without running them.
     Build(BuildArgs),
@@ -1061,6 +1063,10 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
 /// `hgl prepare`: checks the project, and has the target write what the
 /// author of its native value functions implements (NATIVE-7).
 fn prepare(arguments: &PrepareArgs) -> ExitCode {
+    let project = arguments
+        .project
+        .prepared()
+        .expect("`resolve` refuses to prepare without a manifest");
     match accepted(&arguments.project.roots, arguments.limits.limits()) {
         Ok(Accepted {
             program,
@@ -1070,7 +1076,7 @@ fn prepare(arguments: &PrepareArgs) -> ExitCode {
         }) => arguments
             .target
             .driver()
-            .prepare(&program, &sources, &trees, diagnostics),
+            .prepare(&program, &sources, &trees, &project, diagnostics),
         Err(status) => status,
     }
 }

@@ -28,9 +28,36 @@ use super::values::parameter_type;
 /// and a later compiler still accepts a header of an earlier one.
 pub const FORMAT: u32 = 1;
 
-/// How the first line of every header starts, whatever its format. A file
-/// that starts otherwise is the author's own.
-pub const MARK: &str = "// Written by hgl prepare, format ";
+/// How the first line of every header starts, whatever its format.
+const MARK: &str = "// Written by hgl prepare, format ";
+
+/// What the first line has between the format's number and the module.
+const OF: &str = ": the provider of module ";
+
+/// The first line of a header, which every format has: it is how a file
+/// this compiler may replace is told from the author's own.
+fn first_line(format: u32, module: &str) -> String {
+    format!(
+        "{MARK}{format}{OF}{module} for {}. Do not edit.",
+        crate::TARGET
+    )
+}
+
+/// The format number of `text` where it is a header `hgl prepare` wrote for
+/// this target, of any module and any format. The whole first line is
+/// compared, so a comment of the author's that starts as it does is none.
+pub fn marked(text: &[u8]) -> Option<u32> {
+    let line = text.split(|byte| *byte == b'\n').next()?;
+    // A checkout may have turned the line ends into the system's.
+    let line = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)).ok()?;
+    let (format, rest) = line.strip_prefix(MARK)?.split_once(OF)?;
+    let (module, _) = rest.split_once(' ')?;
+    let named = module.split('.').all(|part| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    let format = format.parse().ok()?;
+    (named && line == first_line(format, module)).then_some(format)
+}
 
 /// The provider of one module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,9 +243,7 @@ fn provider(path: &str, includes: &BTreeSet<&str>, functions: Vec<Function>) -> 
     let header = format!("{stem}.hpp");
     let name = header.rsplit('/').next().unwrap_or(&header);
     let namespace = provider_namespace(path);
-    let mut text = format!(
-        "{MARK}{FORMAT}: the provider of module {path} for {target}. Do not edit.\n#pragma once\n\n"
-    );
+    let mut text = format!("{}\n#pragma once\n\n", first_line(FORMAT, path));
     for include in includes {
         text.push_str(&format!("#include <{include}>\n"));
     }

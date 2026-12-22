@@ -41,7 +41,7 @@ pub mod runtime;
 
 /// The header and the first source of a module's provider (NATIVE-7).
 pub mod provider {
-    pub use crate::emit::provider::{FORMAT, Function, MARK, Provider, providers};
+    pub use crate::emit::provider::{FORMAT, Function, Provider, marked, providers};
 }
 
 use std::time::Duration;

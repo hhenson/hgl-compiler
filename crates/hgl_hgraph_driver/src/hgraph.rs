@@ -36,6 +36,7 @@ use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{Interrupt, Workspace, write_if_changed};
 use hgl_driver::progress::{self, Phase};
+use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use plan::{Action, NativeTest, TestCase};
 use results::{Said, read_results};
@@ -87,9 +88,10 @@ impl TargetDriver for Hgraph {
         program: &Program,
         sources: &SourceMap,
         trees: &SourceTrees,
+        project: &PrepareArgs,
         diagnostics: Diagnostics,
     ) -> ExitCode {
-        prepare::run(program, sources, trees, diagnostics)
+        prepare::run(program, sources, trees, project, diagnostics)
     }
 
     fn build(&self, arguments: &BuildArgs) -> ExitCode {

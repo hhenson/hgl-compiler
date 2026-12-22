@@ -4,13 +4,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::builder::{PathBufValueParser, TypedValueParser};
 use clap::{Args, CommandFactory};
 use hgl_driver::EXIT_FAILED;
+use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourcePath, Tree, TreeKind};
 use hgl_fetch::Cache;
 use hgl_manifest::{
@@ -31,6 +32,24 @@ pub(super) struct ProjectArgs {
     /// Use libraries that require a later compiler release (LIB-13).
     #[arg(long)]
     ignore_library_compiler: bool,
+
+    /// The directory of the project's manifest, where the roots came from
+    /// one. It is no option: `resolve` sets it.
+    #[arg(skip)]
+    directory: Option<PathBuf>,
+}
+
+impl ProjectArgs {
+    /// The project a target prepares, once `resolve` has found it.
+    pub(super) fn prepared(&self) -> Option<PrepareArgs> {
+        Some(PrepareArgs {
+            directory: self.directory.clone()?,
+            manifest: MANIFEST_FILE,
+            cache: Cache::from_environment()
+                .ok()
+                .map(|cache| cache.root().to_path_buf()),
+        })
+    }
 }
 
 /// Reads a root of the command line: a path with no tree (LIB-12).
@@ -92,6 +111,7 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         &mut warnings,
     )
     .map_err(failure)?;
+    args.directory = Some(project.directory().to_path_buf());
     for warning in warnings {
         eprintln!("hgl: {warning}");
     }
@@ -264,8 +284,6 @@ fn missing_std(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use hgl_driver::source::discover_sources;
     use tempfile::tempdir;
 
