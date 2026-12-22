@@ -663,6 +663,85 @@ fn public_input_context_only_fixes_the_literals_it_types() {
     );
 }
 
+/// EXPR-9, GEN-5g: an `any` expects no collection, so brackets given to it
+/// are a list, at any depth. That list ranks before a set (#2387).
+#[test]
+fn brackets_given_to_an_any_are_a_list_reading() {
+    let checked = common::module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:any)->i64=>1\n",
+        "impl const fn pick(x:set<i64>)->i64=>2\n",
+        "operator maybe<T>(x:T)->i64\n",
+        "impl const fn maybe(x:set<i64>)->i64=>1\n",
+        "impl const fn maybe(x:any?)->i64=>2\n",
+        "operator nested<T>(x:T)->i64\n",
+        "impl const fn nested(x:list<any>)->i64=>1\n",
+        "impl const fn nested(x:list<set<i64>>)->i64=>2\n",
+        "operator within<T>(x:T)->i64\n",
+        "impl const fn within(x:any)->i64=>1\n",
+        "impl const fn within(x:tuple<set<i64>,i64>)->i64=>2\n",
+        "const fn plain()->i64=>pick([1,2])\n",
+        "const fn nullable()->i64=>maybe([1,2])\n",
+        "const fn entry()->i64=>nested([[1,2]])\n",
+        "const fn position()->i64=>within(([1,2],3))\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:29 warning/operator.sequence_reading GEN-5",
+            "m.hgl:15:33 warning/operator.sequence_reading GEN-5",
+            "m.hgl:16:32 warning/operator.sequence_reading GEN-5",
+            "m.hgl:17:35 warning/operator.sequence_reading GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("read as a list (`list<i64>`) and a set reading also fits"),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-9, GEN-5g: brackets whose entries make no list are none at an `any`
+/// either, and a set that its place supplies is no choice (#2387).
+#[test]
+fn an_any_reads_no_list_where_the_entries_make_none_or_the_set_is_given() {
+    let checked = common::module(concat!(
+        "operator pick<T>(x:T)->i64\n",
+        "impl const fn pick(x:any)->i64=>1\n",
+        "impl const fn pick(x:set<any>)->i64=>2\n",
+        "const fn mixed()->i64=>pick([1,\"a\"])\n",
+        "const fn empty()->i64=>pick([])\n",
+        "const fn public()->i64=>pick<set<i64>>([1,2])\n",
+        "const fn bound()->i64 {\n",
+        "    let members: set<i64> = [1,2]\n",
+        "    return pick(members)\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-5g, condition 3: an `any` beside a set at each of two arguments
+/// crosses, as a list there does (#2387).
+#[test]
+fn any_readings_that_cross_stay_ambiguous() {
+    let checked = common::module(concat!(
+        "operator two<A,B,C>(a:A,b:B,c:C)->i64\n",
+        "impl const fn two(a:any,b:set<i64>,c:i64)->i64=>1\n",
+        "impl const fn two(a:set<i64>,b:any,c:any)->i64=>2\n",
+        "const fn crossed()->i64=>two([1],[2],3)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 operator/operator.ambiguous GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
 /// ERR-2 supplies the success or failure payload's type from the
 /// candidate. Compare the literals of both tagged arguments together.
 #[test]

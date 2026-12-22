@@ -33,6 +33,8 @@ mod application_candidates;
 mod application_output;
 #[path = "emit/expectations.rs"]
 mod expectations;
+#[path = "emit/fixed_lists.rs"]
+mod fixed_lists;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]

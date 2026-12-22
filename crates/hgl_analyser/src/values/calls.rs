@@ -1268,6 +1268,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: Type::Unknown,
                     required: false,
                     pack: parameter.pack,
@@ -1762,6 +1763,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: taken(parameter, known(&parameter.ty)),
                     required: required(parameter),
                     pack: parameter.pack,
@@ -1869,6 +1871,7 @@ impl<'a> Typer<'a> {
             .map(|parameter| Slot {
                 name: &parameter.name,
                 configuration: parameter.configuration,
+                constant: parameter.constant,
                 ty: match &parameter.ty {
                     Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -2743,6 +2746,7 @@ impl<'a> Typer<'a> {
                 let slot = Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty,
                     required: false,
                     pack: parameter.pack,
@@ -2910,6 +2914,7 @@ impl<'a> Typer<'a> {
             let slot = Slot {
                 name: &structure.members[index].name,
                 configuration: false,
+                constant: false,
                 ty: types[index].clone(),
                 required: false,
                 pack: None,

@@ -1936,6 +1936,7 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|input| Slot {
                 configuration: false,
+                constant: false,
                 name: input.name().unwrap_or(""),
                 ty: input.ty().clone(),
                 required: !matches!(input.ty(), Type::Nullable(_)),
@@ -2108,6 +2109,7 @@ impl<'a> Typer<'a> {
                 };
                 Slot {
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     name,
                     ty: project(&parameter.ty),
                     required: parameter.var
