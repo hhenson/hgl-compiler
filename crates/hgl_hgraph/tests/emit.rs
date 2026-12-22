@@ -31,6 +31,8 @@ mod any_values;
 mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
+#[path = "emit/atomic_constants.rs"]
+mod atomic_constants;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/fixed_lists.rs"]

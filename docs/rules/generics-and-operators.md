@@ -32,6 +32,7 @@ analyser: partial
 - A default whose evaluation fails with what the call gives rejects the call, `generic.argument_constant`, only where its value is required: by a `requires` or a type the call is fitted to that reads it, or because the candidate that takes it is selected. A candidate that loses without its default being read does not reject the call. A side of `&&` or `||` that is skipped reads nothing, and one that an enclosing parameter decides is judged in each instance (EXPR-6). A default constructed as an enum member that the enum lacks fails too (TYPE-7), and one whose type the call decides is judged in that type (EXPR-5). An operator's own default is held to the same, and one a candidate inherits may name a parameter only the operator declares. A candidate whose default fails is no callback and meets no requirement (FN-17, GEN-16). An equality of the candidate's `requires` comes before a default that fails (GEN-2d, GEN-6g, GEN-8c, ERR-9). Left: a call does not bind from an equality of the operator's own `requires` ([#2435](https://github.com/hhenson/hgl-compiler/issues/2435))
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
+- A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
 lowering: partial
@@ -103,6 +104,7 @@ hgraph: done
 
 analyser: partial
 
+- In composition, a value candidate and a temporal one that take the same values select the temporal one for a connection: its `atomic` parameter is compared as the payload, and its window as the list, that lifting passes (FN-4, FN-12, #2474).
 - Under a membership, the analyser resolves queries in the requested result as well as the operands before selecting a candidate. The request can come from the context or an explicit output argument (GEN-7 D2, TYPE-18, #1836).
 - When list and set candidates admit the same inline sequence, select among the list candidates. A fixed list takes the literal's written extent. A parameter of type `any` expects no collection, so brackets that make a list are read as one there too (#2387). A failed extent or requirement can leave only the set reading. After ERR-15 chooses the fewest result payload reads, compare all ambiguous literal positions together. Crossed surviving readings and a tie within one reading are ambiguous. Within the selected reading, parameter and result type matches settle numeric literal precision before conditions, including when an exact match fails its condition.
 

@@ -996,12 +996,17 @@ fn matches_requested_parameter(
     {
         return types_match_exact(c_elem, r_elem, open_public);
     }
-    // TYPE-3, GEN-5: a concrete struct operand fits an inherited abstract
-    // parent parameter, matching `Typer::admits` / `Typer::inherits`.
-    if matches!(cand_ty, Type::Named { .. })
-        && matches!(req_ty, Type::Named { .. })
-        && !mentions_open_type(req_ty, open_public)
-        && typer.inherits(req_ty, cand_ty)
+    // TYPE-3, GEN-5: a concrete struct operand, or an atomic of one, fits an
+    // inherited abstract parent parameter, matching `Typer::admits` /
+    // `Typer::inherits`.
+    let (child, parent) = match (req_ty, cand_ty) {
+        (Type::Atomic(child), Type::Atomic(parent)) => (&**child, &**parent),
+        _ => (req_ty, cand_ty),
+    };
+    if matches!(parent, Type::Named { .. })
+        && matches!(child, Type::Named { .. })
+        && !mentions_open_type(child, open_public)
+        && typer.inherits(child, parent)
     {
         return true;
     }

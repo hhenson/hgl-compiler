@@ -23,9 +23,9 @@ use super::expressions::ExpressionFit;
 use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, bare_parameter, generic_value_place, has_tuple_equation,
-    infer_complete, infer_from_place, mentions, pack_bounds, placed, revisit_tuple_inputs,
-    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+    ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
+    infer_from_place, may_widen, mentions, pack_bounds, placed, revisit_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
 use super::node::RefRead;
@@ -3475,10 +3475,8 @@ impl<'a> Typer<'a> {
         }
         for (pattern, actual, partial) in &inputs {
             let actual = actual.clone();
-            let widenable = bare_parameter(pattern, &signature.generics).filter(|&index| {
-                inferred_here[index]
-                    && matches!(&found[index], Some(Argument::Type(Type::Named { .. })))
-            });
+            let widenable = widenable_parameter(pattern, &signature.generics)
+                .filter(|&index| inferred_here[index] && may_widen(&found[index]));
             let tuple = has_tuple_equation(pattern, &signature.generics);
             if !tuple
                 && widenable.is_none()
@@ -3492,10 +3490,11 @@ impl<'a> Typer<'a> {
             }
             let actual = without_packs(pattern, actual, &signature.generics, partial);
             let actual = self.inference_input(pattern, &actual, &signature.generics, found, None);
-            // GEN-2: a later abstract parent can widen a bare
-            // parameter inferred from an earlier argument.
-            if let Some(index) = widenable {
-                if let Some(Argument::Type(decided)) = &found[index]
+            // GEN-2: a later abstract parent can widen a parameter
+            // inferred from an earlier argument.
+            if widenable.is_some() {
+                if let Some((index, actual)) = widening_input(pattern, actual, &signature.generics)
+                    && let Some(Argument::Type(decided)) = &found[index]
                     && self.widens(decided, actual)
                 {
                     found[index] = Some(Argument::Type(actual.clone()));
