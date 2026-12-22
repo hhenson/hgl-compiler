@@ -19,7 +19,9 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
+};
 use crate::{codes, error};
 
 /// FN-17a: true for the operand that stands for an input a function type
@@ -386,6 +388,14 @@ impl<'a> Typer<'a> {
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
+    }
+
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same

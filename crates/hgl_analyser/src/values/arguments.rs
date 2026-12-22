@@ -450,6 +450,16 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-1c: what an earlier field decided once the field `value`, of type
+    /// `later`, is read. `None` while its type can still widen it (GEN-7).
+    fn widened_by(&self, decided: &Type, later: Option<Type>, value: &Expr) -> Option<Type> {
+        match later {
+            Some(later) if self.widens(decided, &later) => Some(later),
+            None if self.may_widen(decided) && waiting_for_input(self, value) => None,
+            _ => Some(decided.clone()),
+        }
+    }
+
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
     /// from its children. None means the field still needs a graph pass.
     pub(super) fn infer_fields_with(
@@ -537,11 +547,9 @@ impl<'a> Typer<'a> {
                 && inferred_here[index]
                 && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
             {
-                if let Some(later) = input(&field.value)
-                    && self.widens(decided, &later)
-                {
-                    found[index] = Some(Argument::Type(later));
-                }
+                let later = input(&field.value);
+                let widened = self.widened_by(decided, later, &field.value)?;
+                found[index] = Some(Argument::Type(widened));
                 continue;
             }
             if !mentions(pattern, &unfound) {

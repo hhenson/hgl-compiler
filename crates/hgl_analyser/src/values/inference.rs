@@ -1628,10 +1628,12 @@ impl<'a> Typer<'a> {
                     tuple_slots.push(index);
                 }
                 if let Some(generic) = widenable {
-                    if let Some(Argument::Type(decided)) = &found[generic]
-                        && this.widens(decided, actual)
-                    {
-                        found[generic] = Some(Argument::Type(actual.clone()));
+                    let at = generics[generic].at;
+                    let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
+                    let replayed = takes == Takes::Fields && unsettled && !fixed;
+                    if this.widen_or_reopen(&mut found[generic], actual, replayed) {
+                        by_argument[generic] = false;
+                        late.insert(at);
                     }
                     return;
                 }
@@ -2481,6 +2483,23 @@ impl<'a> Typer<'a> {
             type_packs,
             rejected_dependent,
         }
+    }
+
+    /// GEN-1c: widens the struct `found` holds where a later argument of type
+    /// `actual` does. True where it is left open instead: the argument can
+    /// still widen it once its type settles, and the graph instance then
+    /// decides it again (GEN-7), as `replayed` says.
+    fn widen_or_reopen(&self, found: &mut Option<Argument>, actual: &Type, replayed: bool) -> bool {
+        let Some(Argument::Type(decided)) = &*found else {
+            return false;
+        };
+        if self.widens(decided, actual) {
+            *found = Some(Argument::Type(actual.clone()));
+        } else if replayed && self.may_widen(decided) {
+            *found = None;
+            return true;
+        }
+        false
     }
 
     /// GEN-1c, GEN-2e: whether a field read as `value`, to see if it widens
