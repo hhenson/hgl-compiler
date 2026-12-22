@@ -99,7 +99,7 @@ impl std::fmt::Debug for SourceUse {
 
 impl Declaration {
     /// The complete written declaration, including any annotations.
-    pub(super) fn extent(&self, program: &Program) -> Span {
+    pub(crate) fn extent(&self, program: &Program) -> Span {
         let body = program.body_tree.owner(self.typing_owner());
         body.origin(body.at).span
     }

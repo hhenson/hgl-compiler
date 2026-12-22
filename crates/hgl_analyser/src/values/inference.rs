@@ -907,15 +907,12 @@ impl<'a> Typer<'a> {
         }
         // GEN-7, GEN-8: what the declared body settled for the result of
         // this call is its argument in the instance, as if written there.
-        let at = Location::new(
-            self.env.file,
-            hgl_source::Span::new(name.span.start, call.span().end),
-        );
+        // It is found by the whole call, a qualifier of its name included.
         if let Some((parameter, ty)) = self
             .env
             .inputs
             .settled_results
-            .and_then(|settled| settled.get(&at))
+            .and_then(|settled| settled.get(&call.at()))
             && let Some(index) = generics.iter().position(|own| own.at == *parameter)
             && fixed[index].is_none()
         {

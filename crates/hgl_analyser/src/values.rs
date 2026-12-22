@@ -57,7 +57,9 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
-pub(crate) use requirements::{default_arguments_settled, instance_name};
+pub(crate) use requirements::{
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
+};
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
@@ -819,7 +821,7 @@ fn in_instance<R>(
             ))
         })
         .collect();
-    let settled_results = settled_results(program, owner.bodies.get(declaration), map);
+    let settled_results = settled_results(program, (module, declaration), map);
     let env = Env {
         inputs: InstanceInputs {
             settled_results: Some(&settled_results),
@@ -840,8 +842,23 @@ fn in_instance<R>(
     read(env, found, &reading)
 }
 
-/// GEN-7, GEN-8: what the `declared` body settled for the result parameter
-/// of each of its calls, where that is a type parameter for which the
+/// Visits each call of the body of `declaration` of `module` and of its
+/// `expect` lines (FN-20), as read where it is declared.
+pub(crate) fn walk_declared_calls(
+    module: &crate::program::Module,
+    declaration: usize,
+    visit: &mut dyn FnMut(&hir::Expr),
+) {
+    if let Some(Some(body)) = module.bodies.get(declaration) {
+        walk_body_calls(body, visit);
+    }
+    if let Some(lines) = module.expectations.get(declaration) {
+        walk_body_calls(&lines.as_body(), visit);
+    }
+}
+
+/// GEN-7, GEN-8: what the body and the `expect` lines of a declaration
+/// settled for the result parameter of each of their calls, where that is a type parameter for which the
 /// instance of `map` has a nullable type: by the call, the callee's
 /// parameter and that type. In the declaration the place `V` said what the
 /// result is. In the instance the same place is an `i64?`, which leaves a
@@ -849,7 +866,7 @@ fn in_instance<R>(
 /// declaration has.
 fn settled_results(
     program: &Program,
-    declared: Option<&Option<hir::Body>>,
+    (module, declaration): (usize, usize),
     map: &[(Location, &crate::Argument)],
 ) -> HashMap<Location, (Location, Type)> {
     let nullable: Vec<(Location, &Type)> = map
@@ -860,10 +877,10 @@ fn settled_results(
         })
         .collect();
     let mut settled = HashMap::new();
-    let Some(Some(body)) = declared.filter(|_| !nullable.is_empty()) else {
+    if nullable.is_empty() {
         return settled;
-    };
-    walk_body_calls(body, &mut |call| {
+    }
+    walk_declared_calls(&program.modules[module], declaration, &mut |call| {
         let hir::ExprKind::Call {
             callee:
                 hir::Callee::Function {

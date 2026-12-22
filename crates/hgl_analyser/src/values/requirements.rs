@@ -3621,8 +3621,7 @@ pub(super) fn instances_hold(
                 || recheck_labels;
             // TIME-12: a store operation the instance selects is read only
             // for the type it binds its key to. Nothing else is judged.
-            let store_payloads = program.generic_payload_bodies.contains(&made.callee);
-            let read_for_keys = store_payloads && !rechecked && !selecting.is_empty();
+            let read_for_keys = !rechecked && program.leaves_store_payloads(made.callee);
             let mut body_reports = Diagnostics::new();
             let mut instance_calls = Vec::new();
             let made_instance = if configured.contains(&made.callee) {
@@ -3758,17 +3757,10 @@ pub(super) fn instances_hold(
             }
             // TIME-12: an instance not read, or read for its keys alone and
             // not typed, still gives the declared body's uses their types.
-            let keyed = match &instance {
-                Some(instance) if !body_reports.has_errors() => Some((&instance.body, &[][..])),
-                Some(_) if !read_for_keys => None,
-                _ if store_payloads => unit.bodies[made.callee.1]
-                    .as_ref()
-                    .map(|declared| (declared, &map[..])),
-                _ => None,
-            };
-            if let Some((body, given)) = keyed {
-                store_keys.in_instance(program, body, given, made.at);
-            }
+            let checked = instance.filter(|_| !body_reports.has_errors());
+            let declared_uses = instance.is_none() || read_for_keys;
+            let paths = || chain.paths(program, &root_calls);
+            store_keys.in_instance(program, made.callee, (checked, declared_uses), &map, &paths);
             if inner.is_empty() && selecting.is_empty() && instance_calls.is_empty() {
                 continue;
             }
@@ -4165,7 +4157,7 @@ fn reads_pending_entry(call: &Made) -> bool {
 
 /// One call in a chain of concrete instances, shown with the instance it makes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct MakingCall {
+pub(crate) struct MakingCall {
     at: Location,
     instance: String,
 }
@@ -4213,7 +4205,7 @@ impl Drop for MakingPath {
 
 impl MakingCall {
     /// Where the call is written.
-    pub(super) fn at(&self) -> Location {
+    pub(crate) fn at(&self) -> Location {
         self.at
     }
 
@@ -4383,7 +4375,7 @@ fn drop_forwarded_repeats(diagnostics: &mut Diagnostics, report: &Diagnostic, in
 }
 
 /// Report an instance error with a label that identifies its failing source.
-pub(super) fn emit_labeled_instance_report(
+pub(crate) fn emit_labeled_instance_report(
     report: Diagnostic,
     paths: &[&[MakingCall]],
     diagnostics: &mut Diagnostics,

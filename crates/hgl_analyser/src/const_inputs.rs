@@ -2396,7 +2396,7 @@ pub(crate) fn demands(
                 }
                 if let Some(key) = program.store_key_argument(callee, arguments) {
                     read_compile_time_value(key, Demand::StoreKey);
-                    if binds_generic_type(callee)
+                    if binds_generic_type(callee, signature)
                         && known_store_key_in(program, Some(owner), key).is_some()
                     {
                         generic_payloads.insert(caller);
@@ -2529,15 +2529,16 @@ pub(crate) fn demands(
     )
 }
 
-/// Whether a call is given a type that names a generic parameter.
-fn binds_generic_type(callee: &Callee) -> bool {
+/// Whether a call in the body of `caller` is given a type that names a
+/// generic parameter of it, in a constant too: `T`, `list<i64, N>`.
+fn binds_generic_type(callee: &Callee, caller: &Signature) -> bool {
     let (Callee::Function { generics, .. } | Callee::Candidate { generics, .. }) = callee else {
         return false;
     };
-    generics.iter().any(|given| {
-        matches!(given, GenericArgument::Type(ty)
-            if ty.any_part(&|part| matches!(part, Type::Parameter { .. }), &|_| false))
-    })
+    let own: Vec<Location> = caller.generics.iter().map(|generic| generic.at).collect();
+    generics.iter().any(
+        |given| matches!(given, GenericArgument::Type(ty) if crate::type_facts::mentions(ty, &own)),
+    )
 }
 
 fn names_generic_value(value: &Expr) -> bool {

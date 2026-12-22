@@ -10,15 +10,18 @@
 //! a `get` of another type than an earlier use of the key has (TIME-12,
 //! core's CAP-6); the later use".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
 use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind, walk_statements};
+use crate::instance_set::CheckedInstance;
 use crate::program::Program;
-use crate::types::{Argument, Type};
+use crate::type_facts::{mentions_any, type_has_instance_query};
+use crate::types::{Argument, Detail, Type};
+use crate::values::{MakingCall, emit_labeled_instance_report, walk_declared_calls};
 use crate::{codes, error};
 
 /// One use of a key: the key, the type the use binds it to, and where
@@ -27,7 +30,9 @@ struct KeyUse {
     key: String,
     ty: Type,
     at: Location,
-    made_at: Option<Location>,
+    /// For a use of an instance, the calls that make the instance, from
+    /// the innermost out (GEN-7p). Empty for one read where it is declared.
+    made_by: Vec<MakingCall>,
 }
 
 /// Store uses made concrete while reading a callable instance.
@@ -35,20 +40,44 @@ struct KeyUse {
 pub(crate) struct KeyUses(Vec<KeyUse>);
 
 impl KeyUses {
-    /// `body` is the instance's own, or the declared one and what the
-    /// instance gives its generic parameters.
+    /// The uses in an instance of `callee`, in its body and in its
+    /// `expect` lines (FN-20). They are read from the instance where it is
+    /// checked. Otherwise, where `declared_uses` asks for it, those with a
+    /// payload of a generic type are read from the declaration, with what the
+    /// instance gives its generic parameters. `paths` tells the calls that
+    /// make the instance, a path for each call outside every instance that
+    /// leads to it.
     pub(crate) fn in_instance(
         &mut self,
         program: &Program,
-        body: &Body,
+        callee: (usize, usize),
+        (checked, declared_uses): (Option<&CheckedInstance>, bool),
         given: &[(Location, &Argument)],
-        made_at: Location,
+        paths: &dyn Fn() -> Vec<Vec<MakingCall>>,
     ) {
-        crate::values::walk_body_calls(body, &mut |expression| {
-            if let Some(found) = key_use(program, None, expression, given, Some(made_at)) {
-                self.0.push(found);
+        let mut found = Vec::new();
+        match checked {
+            Some(instance) => instance.walk_calls_with_lines(&mut |expression| {
+                found.extend(key_use(program, None, expression, &[]));
+            }),
+            None if declared_uses && program.generic_payload_bodies.contains(&callee) => {
+                walk_declared_calls(&program.modules[callee.0], callee.1, &mut |expression| {
+                    found.extend(key_use(program, None, expression, given));
+                });
             }
-        });
+            None => {}
+        }
+        if found.is_empty() {
+            return;
+        }
+        for made_by in paths() {
+            self.0.extend(found.iter().map(|used| KeyUse {
+                key: used.key.clone(),
+                ty: used.ty.clone(),
+                at: used.at,
+                made_by: made_by.clone(),
+            }));
+        }
     }
 }
 
@@ -78,51 +107,111 @@ pub(crate) fn key_types(
                     .filter_map(|(test, body)| body.as_ref().map(|body| (Some(test.owner), body))),
             )
             .chain(module.store_body.as_ref().map(|body| (None, body)));
-        for (owner, body) in bodies {
+        let mut read = |owner: Option<OwnerId>, body: &Body| {
             walk_statements(&body.statements, &mut |expression| {
-                if let Some(found) = key_use(program, owner, expression, &[], None) {
-                    uses.push(found);
-                }
+                uses.extend(key_use(program, owner, expression, &[]));
             });
+        };
+        for (owner, body) in bodies {
+            read(owner, body);
+        }
+        // FN-20: a condition uses a key as the body does.
+        for (declaration, lines) in module.declarations.iter().zip(&module.expectations) {
+            if !lines.lines.is_empty() {
+                read(declaration.owner, &lines.as_body());
+            }
         }
     }
     let position = |at: Location| (file_order.get(&at.file).copied(), at.span.start);
     uses.extend(instances);
-    uses.sort_by_key(|used| (position(used.at), used.made_at.map(position)));
+    // The uses in the order written; those of one place in the order of the
+    // calls that make their instances, from the outermost in.
+    uses.sort_by_cached_key(|used| {
+        let made_by: Vec<_> = used
+            .made_by
+            .iter()
+            .rev()
+            .map(|call| position(call.at()))
+            .collect();
+        (position(used.at), made_by)
+    });
     // The type each key has so far, and the use that gave it.
     let mut first: HashMap<&str, &KeyUse> = HashMap::new();
-    let mut reported = std::collections::HashSet::new();
+    let mut reported = HashSet::new();
+    // The uses rejected where they are declared, which no instance repeats.
+    let mut declared: Vec<&KeyUse> = Vec::new();
     for found in &uses {
         let Some(earlier) = first.get(found.key.as_str()).copied() else {
             first.insert(found.key.as_str(), found);
             continue;
         };
-        if earlier.ty == found.ty {
+        if earlier.ty == found.ty
+            || declared
+                .iter()
+                .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
+        {
             continue;
         }
-        let at = if found.at == earlier.at {
-            found.made_at.unwrap_or(found.at)
-        } else {
-            found.at
-        };
+        let path = rejected_path(program, found);
+        if path.is_empty() {
+            declared.push(found);
+        }
+        let at = path.last().map_or(found.at, MakingCall::at);
         if !reported.insert((at, found.key.as_str())) {
             continue;
         }
-        diagnostics.emit(
-            error(
-                Category::Injectable,
-                codes::STORE_KEY_TYPE,
-                at,
-                format!(
-                    "the key `\"{}\"` of the global store is used here as `{}`, and before as \
-                     `{}`: a key has one type in a program",
-                    found.key, found.ty, earlier.ty
-                ),
-                "TIME-12",
-            )
-            .with_related(earlier.at, "used here before"),
-        );
+        let report = error(
+            Category::Injectable,
+            codes::STORE_KEY_TYPE,
+            found.at,
+            format!(
+                "the key `\"{}\"` of the global store is used here as `{}`, and before as \
+                 `{}`: a key has one type in a program",
+                found.key, found.ty, earlier.ty
+            ),
+            "TIME-12",
+        )
+        .with_related(earlier.at, "used here before");
+        if path.is_empty() {
+            diagnostics.emit(report);
+        } else {
+            let source = "the instance uses the key here";
+            emit_labeled_instance_report(report, &[path], diagnostics, source);
+        }
     }
+}
+
+/// GEN-7p: the calls from the instance of `found` out to the first one
+/// written outside every generic body, which is the call rejected. Empty
+/// where the use itself is written outside every generic body.
+fn rejected_path<'a>(program: &Program, found: &'a KeyUse) -> &'a [MakingCall] {
+    if found.made_by.is_empty() || !in_generic_body(program, found.at) {
+        return &[];
+    }
+    let outside = found
+        .made_by
+        .iter()
+        .position(|call| !in_generic_body(program, call.at()));
+    outside.map_or(&found.made_by, |last| &found.made_by[..=last])
+}
+
+/// Whether `at` is in a declaration with generic parameters.
+fn in_generic_body(program: &Program, at: Location) -> bool {
+    program.modules.iter().any(|module| {
+        module
+            .declarations
+            .iter()
+            .zip(&module.details)
+            .any(|(declaration, detail)| {
+                let Detail::Callable(signature) = detail else {
+                    return false;
+                };
+                let span = declaration.extent(program);
+                !signature.generics.is_empty()
+                    && declaration.at.file == at.file
+                    && (span.start..span.end).contains(&at.span.start)
+            })
+    })
 }
 
 impl Program {
@@ -217,7 +306,7 @@ impl Program {
         if !private_put && !store_operation(&declared.name) {
             return None;
         }
-        let crate::types::Detail::Callable(signature) = unit.details.get(declaration)? else {
+        let Detail::Callable(signature) = unit.details.get(declaration)? else {
             return None;
         };
         let store = self.capability_type("global_state")?;
@@ -247,7 +336,7 @@ pub(crate) fn deferred_key<'a>(
     if !store_operation(&unit.declarations[operator.declaration].name) {
         return None;
     }
-    let crate::types::Detail::Callable(signature) = unit.details.get(operator.declaration)? else {
+    let Detail::Callable(signature) = unit.details.get(operator.declaration)? else {
         return None;
     };
     let store = signature
@@ -271,7 +360,6 @@ fn key_use(
     owner: Option<OwnerId>,
     expression: &Expr,
     given: &[(Location, &Argument)],
-    made_at: Option<Location>,
 ) -> Option<KeyUse> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -290,10 +378,14 @@ fn key_use(
         }
         _ => return None,
     };
-    let unknown = ty.any_part(
-        &|part| matches!(part, Type::Unknown | Type::Parameter { .. }),
-        &|_| false,
-    );
+    // A type with a part, or a constant, that only an instance knows is
+    // compared there. A constant that is not known to be the same as
+    // itself has no value to compare.
+    let unknown = mentions_any(&ty)
+        || type_has_instance_query(&ty)
+        || ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
+            constant.value.same(&constant.value) != Some(true)
+        });
     if unknown {
         return None;
     }
@@ -301,6 +393,6 @@ fn key_use(
         key: crate::const_inputs::known_store_key_in(program, owner, key)?,
         ty,
         at: expression.at,
-        made_at,
+        made_by: Vec::new(),
     })
 }
