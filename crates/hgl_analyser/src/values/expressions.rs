@@ -681,6 +681,10 @@ impl<'a> Typer<'a> {
                 };
             }
             let declared = &owner.declarations[declaration];
+            if declared.kind == DeclarationKind::Adaptor {
+                self.adaptor_use(name.text.as_ref(), at, declared.at, "is no value");
+                return unread;
+            }
             if matches!(
                 declared.kind,
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
@@ -895,6 +899,8 @@ impl<'a> Typer<'a> {
                     DeclarationKind::Function(_)
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
+                        // SVC-3a: a service is what a function is.
+                        | DeclarationKind::Interface(_)
                 )
             })
             .then_some((module, first))

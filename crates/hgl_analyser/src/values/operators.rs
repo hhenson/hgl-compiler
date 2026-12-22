@@ -559,6 +559,7 @@ impl<'a> Typer<'a> {
             let argument = node.ungrouped();
             ready.is_none()
                 && argument.reference()
+                && !argument.bare_function()
                 && self.env.call_of(argument.owner, argument.used).is_none()
                 && matches!(
                     self.env.written_of(argument.owner, argument.used),
@@ -2247,7 +2248,7 @@ impl<'a> Typer<'a> {
     /// complete an operator or a bare generic function.
     fn uses_callback_evidence(&self, node: &SourceUse) -> bool {
         let node = ungrouped(node.clone());
-        let bare = node.is_name();
+        let bare = node.bare_function();
         if !(bare || node.reference()) || self.source_local(&node).is_some() {
             return false;
         }

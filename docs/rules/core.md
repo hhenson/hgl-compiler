@@ -178,7 +178,8 @@ analyser: partial
 - In a value function a symbol is the call of the core operator it stands for, and admits the operand types that operator's candidates declare, core's and a module's own; any other pairing rejected (`operator.no_candidate`)
 - Its operands are read as the call's arguments are, and the type its place expects is requested of the candidates
 - Numeric arithmetic and text concatenation use the same candidate selection in node hooks and graph composition.
-- Left: a calendar given as a connection to a date symbol (#493).
+- A constant expression is worked out for numbers, text and tenors, and for durations: `+`, `-`, `*` and `/` with an `i64`, and `//` and `%` of two.
+- Left: a calendar given as a connection to a date symbol (#493); a constant duration times or divided by an `f64`, or divided by a duration, and an instant's arithmetic, have a type and no value.
 
 hgraph: done
 
@@ -325,6 +326,10 @@ hgraph: partial
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
 ## OPS-13
+
+analyser: done
+
+- A constant `a % b` of two durations is worked out as the floor remainder, with the divisor's sign.
 
 hgraph: done
 
@@ -1167,6 +1172,7 @@ hgraph: partial
 hgraph: partial
 
 - A fixed-size map composes a child for each position at build time. A live map composes each child on entry, including its store calls and fallible ordinary work (FN-9). Updating a key keeps its child. Removal runs the child’s `stop` hook. Re-entry in a later cycle composes a fresh child.
+- A key enters the keyed map's result as its child starts, and leaves as it stops, whether or not the child ever published (SET-1, #2043).
 - Common keys keep their children across switches. Changing only the explicit key set leaves those children idle unless another input wakes them (#2061).
 - One split growing list starts a child as it grows to a position and stops it as it shrinks past one, and a position that returns starts a new child.
 - Left: child lifetimes for several split growing lists (#370).
@@ -1200,7 +1206,10 @@ hgraph: partial
 hgraph: partial
 
 - Fixed-size results hold the children's publications. A callback with no result runs at each fixed position, and the map gives no result. A failure that leaves a child leaves either form. A fixed list of size zero has no child to run, and both fixed-size forms give the empty list (#829).
-- The native keyed map holds published entries, including a child's first empty dictionary, and publishes a valid empty dictionary once if no child publishes. Lifecycle changes of an unpublished child leave an already valid result silent (TIME-7). A child failure propagates, and an entry is removed when its child stops.
+- The native keyed map holds an entry for each live child. The entry has no value until the child first publishes, and that publication fills the entry a reader may already follow (TIME-10, END-9, hgl_core#640, #2043). `all_valid` counts it unless it is optional (END-7), and a whole read leaves it out.
+- The result is valid while it is empty or a child has a value (TIME-9). A start or stop of a child without a value does not tick a valid result (TIME-7). A result whose last value leaves while a child stays becomes invalid, which wakes its readers without a tick (TIME-3). When the last child stops it publishes the valid empty dictionary.
+- The entries without a value pass through nested maps, a second map, a `ref` reader and a switch. A branch of a switch starts without the keys of the branch before it (CTRL-2).
+- A child failure propagates.
 - A live child can return a field of a local node or the value of a growing-list element (EXPR-7, EXPR-9).
 - Proposed. Invalidating a child result removes its entry until that child publishes again. Under explicit keys, a pass-through result withdraws when its split entry leaves, while the child remains alive (MAP-8).
 - On first publication or republication, the dictionary holds the child's
@@ -1214,7 +1223,7 @@ hgraph: partial
   expiry, even an exit due in that cycle. A continuing window keeps its
   departures and arrivals (CTRL-2, TYPE-11, END-9, #2177).
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
-- Left: other native result shapes (#370).
+- Left: other native result shapes (#370). A later change of keys in a dictionary without a value inside a child's struct or list result is not passed on. Where a map splits a dictionary of dictionaries that a switch or a `ref` result gives, a key without a value that comes or goes in a row reaches it only as it next runs (#2497).
 
 ## RED-1
 
@@ -1278,6 +1287,7 @@ hgraph: planned
 hgraph: partial
 
 - The value candidate gives the dictionary's keys. The temporal candidate projects hgraph's key set, which publishes membership changes and is silent on a value-only update.
+- The keys of a map's result include those of children without a value, also while the result itself is invalid (MAP-10, #2043).
 - Core's private `_dict_keys` binds to the value candidate's provider.
 - Staged dictionaries of atomic structs keep keys silent when a whole write
   cancels or a clear or invalidation restores the same membership (#1812).

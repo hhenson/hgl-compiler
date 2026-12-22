@@ -2,6 +2,7 @@
 
 mod common;
 
+mod adaptors;
 mod assembly;
 mod body_tree;
 mod core;

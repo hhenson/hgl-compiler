@@ -475,6 +475,16 @@ pub enum ValueCategory {
 /// One statement.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
+    /// An adaptor's assignment of the output of an interface it serves
+    /// (SVC-10 item 4): `ticks = expression`.
+    Output {
+        /// The interface: its module and its declaration there.
+        interface: (usize, usize),
+        /// What is assigned, a connection of the output's type (SVC-9).
+        value: Expr,
+        /// Where the statement is written.
+        at: Location,
+    },
     /// `let name = value`, `var name: T = value`, `var name: T`: the
     /// local begins, with its first value when one is written.
     Declare {
@@ -809,9 +819,38 @@ pub enum IfInference {
     Otherwise,
 }
 
+/// The members an adaptor reads of a service it serves (SVC-9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceMember {
+    /// `keys` of a `subscribe`: the keys in use, a set.
+    Keys,
+    /// `requests` of a `request`: the outstanding ones, a dictionary.
+    Requests,
+}
+
+impl ServiceMember {
+    /// The member's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServiceMember::Keys => "keys",
+            ServiceMember::Requests => "requests",
+        }
+    }
+}
+
 /// What an expression is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
+    /// A member of an interface an adaptor serves, read in its body
+    /// (SVC-10 item 3): `quotes.keys`, `place.requests`.
+    ServiceMember {
+        /// The interface: its module and its declaration there.
+        interface: (usize, usize),
+        /// The generic arguments the adaptor's `serves` gives it.
+        arguments: Vec<GenericArgument>,
+        /// The member.
+        member: ServiceMember,
+    },
     /// A literal.
     Literal(Value),
     /// A compile-time callable argument (FN-17). It is erased before emission.
@@ -2180,6 +2219,7 @@ impl Expr {
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
             | ExprKind::StaticCallable(_)
+            | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
@@ -2355,6 +2395,7 @@ impl Expr {
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
             | ExprKind::StaticCallable(_)
+            | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
@@ -2585,7 +2626,9 @@ pub fn walk_statement_nodes_mut(statements: &mut [Stmt], visit: &mut dyn FnMut(N
                     value.walk_nodes_mut(visit);
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => value.walk_nodes_mut(visit),
+            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
+                value.walk_nodes_mut(visit)
+            }
             Stmt::Assert { condition, .. } => condition.walk_nodes_mut(visit),
             Stmt::AssignPlace { place, value, .. } => {
                 place.walk_nodes_mut(visit);
@@ -2709,7 +2752,9 @@ fn walk_statement_nodes_if_at<'a, E>(
                     value.walk_nodes_at(child, visit)?;
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Expr(value) => value.walk_nodes_at(child, visit)?,
+            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
+                value.walk_nodes_at(child, visit)?
+            }
             Stmt::Assert { condition, .. } => condition.walk_nodes_at(child, visit)?,
             Stmt::AssignPlace { place, value, .. } => {
                 place.walk_nodes_at(child, visit)?;

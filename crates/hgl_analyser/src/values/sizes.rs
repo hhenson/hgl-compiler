@@ -104,6 +104,16 @@ impl Typer<'_> {
                         | Slot::Requires
                         | Slot::PropertyDomain(_)
                 ),
+                // SVC-2, SVC-10: the same header, with what is served.
+                OwnerRole::Interface | OwnerRole::Adaptor => matches!(
+                    slot,
+                    Slot::GenericType(_)
+                        | Slot::ConfigType(_)
+                        | Slot::ParamType(_)
+                        | Slot::Result
+                        | Slot::Served(_)
+                        | Slot::Requires
+                ),
                 _ => false,
             })
             .peekable();

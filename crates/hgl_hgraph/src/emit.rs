@@ -304,6 +304,8 @@ impl Emitter<'_> {
             // library's (NATIVE-7), and a contract body describes it:
             // each call is checked where it is written.
             DeclarationKind::Operator
+            | DeclarationKind::Interface(_)
+            | DeclarationKind::Adaptor
             | DeclarationKind::NativeFunction(_)
             | DeclarationKind::NativeImplementation(_)
             | DeclarationKind::NativeCandidate(..)

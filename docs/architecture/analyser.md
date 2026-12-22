@@ -250,6 +250,40 @@ Each has a row of the catalogue: `struct.parent`,
 `field.null_default`, `enum.value`, `enum.duplicate_value`,
 `enum.overflow` and `enum.duplicate_member`.
 
+## Services and adaptors
+
+To every pass that reads calls an interface is a temporal function with
+no body, with an option `path` its declaration does not write
+(`Parameter::unwritten`), and an adaptor a graph with no parameter. What
+a function has no rule for is in two modules. `services` judges the
+declarations: `settle` gives an adaptor's generic parameters the types of
+the interface's (SVC-35), and `check` judges shapes, keys, `serves` and
+where each output is assigned. `values::services` types what a body reads
+(`ExprKind::ServiceMember`) and assigns (`Stmt::Output`), and holds a
+call's options, and those of a service given as a function, to their
+rules.
+
+These rejections have no row of the catalogue, so each has a local code
+(hhenson/hgl_spec#479):
+
+| Rejected | Code | Rule |
+| --- | --- | --- |
+| A form the interface's kind does not have: its parameters and their marks, its result, an option other than a `request`'s `timeout` | `interface.form` | SVC-2, SVC-3, SVC-7 |
+| A key or a request that is not one atomic argument with no `?`, where a `set` of the type has no code | `interface.parameter` | SVC-42 |
+| A `path` that is no compile-time constant | `service.path` | SVC-3 |
+| A `timeout` that is not more than zero | `service.timeout` | SVC-7 |
+| A channel given as a function, or options written for one that is no service | `service.reference` | SVC-3a |
+| An adaptor called, given or read as a value | `adaptor.use` | SVC-10 |
+| A `serves` that names no interface, or one twice | `adaptor.serves` | SVC-10 |
+| Generic arguments of a `serves` that do not pair off | `adaptor.generics` | SVC-35 |
+| A binding that hides a served interface or its alias | `adaptor.hides_served` | SVC-43 |
+| A node's construct or a `return` in an adaptor's body | `adaptor.body` | SVC-10 |
+| An output never assigned, assigned twice, in a block, in part, outside its adaptor, or by a name `serves` does not write | `adaptor.output` | SVC-10, SVC-38 |
+| A member the interface does not give, or read outside the adaptor's body | `adaptor.member` | SVC-10 |
+
+Channels, native adaptors and `bind` are `services.unsupported` (#1996).
+Nothing of a service is lowered yet.
+
 ## Generic kinds
 
 A generic parameter is a type, a type pack or a value (GEN-13). `...Ts`

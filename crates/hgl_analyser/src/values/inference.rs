@@ -436,10 +436,11 @@ impl<'a> Typer<'a> {
             let Some(name) = name.filter(|_| brace || !braces_only) else {
                 continue;
             };
-            if signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.configuration && parameter.name == name.text.as_ref())
+            // EXPR-10: only braces give a configuration parameter.
+            if brace
+                && signature.parameters.iter().any(|parameter| {
+                    parameter.configuration && parameter.name == name.text.as_ref()
+                })
             {
                 continue;
             }

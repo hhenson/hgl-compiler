@@ -2982,6 +2982,14 @@ pub(crate) fn agree(left: &Type, right: &Type) -> bool {
     agree_as(left, right, Agreement::Known)
 }
 
+/// True when two types are one but for what of either is not read: a
+/// type not known, or a constant not valued, which is the same as
+/// nothing, itself included ([`ConstantValue::same`]). A generic
+/// parameter is read, and is the same as itself alone.
+pub(crate) fn agree_as_read(left: &Type, right: &Type) -> bool {
+    agree_as(left, right, Agreement::AsRead)
+}
+
 /// TYPE-10: an unsized list in an input pattern can match a fixed list
 /// at the same position. This comparison keeps every supplied extent
 /// and otherwise checks the known parts as type agreement does.
@@ -3074,6 +3082,13 @@ enum Agreement {
     BraceInput,
     Possible,
     CandidateResult,
+    AsRead,
+}
+
+/// True for a constant that is not valued: it is not even known to be
+/// the same as itself.
+fn unread(constant: &Constant) -> bool {
+    constant.value.same(&constant.value) != Some(true)
 }
 
 /// Compare the known parts, deciding whether an unresolved constant
@@ -3086,10 +3101,20 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
     let constants_agree = |left: &Constant, right: &Constant| {
         matches!(left.value, ConstantValue::Unknown)
             || matches!(right.value, ConstantValue::Unknown)
-            || left.value.same(&right.value).unwrap_or(matches!(
-                agreement,
-                Agreement::Possible | Agreement::CandidateResult
-            ))
+            || left
+                .value
+                .same(&right.value)
+                .unwrap_or_else(|| match agreement {
+                    Agreement::Possible | Agreement::CandidateResult => true,
+                    Agreement::AsRead => unread(left) || unread(right),
+                    _ => false,
+                })
+    };
+    // An atomic or a delta normalizes once its payload is known (TYPE-9,
+    // TYPE-16): with a part not known it may be another form.
+    let unread_form = |ty: &Type| {
+        matches!(ty, Type::Atomic(_) | Type::Delta(_))
+            && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
     };
     // Two lists of types agree when they are as long as each other and
     // agree place by place.
@@ -3208,6 +3233,8 @@ fn agree_as(left: &Type, right: &Type, agreement: Agreement) -> bool {
             left == right
                 || (matches!(agreement, Agreement::CandidateResult)
                     && (open_result_form(left) || open_result_form(right)))
+                || (matches!(agreement, Agreement::AsRead)
+                    && (unread_form(left) || unread_form(right)))
         }
     }
 }

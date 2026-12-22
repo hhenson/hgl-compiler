@@ -18,10 +18,10 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 91
+largest_cycle = 94
 modes_writers = 14
 program_writers = 23
-results_writers = 13
+results_writers = 12
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
 [layers]
@@ -54,7 +54,6 @@ results_writers = 13
 "lookup" = 3
 # 4 Names
 "assemble" = 4
-"services" = 4
 "declare" = 4
 "imports" = 4
 "error_codes" = 4
@@ -77,6 +76,7 @@ results_writers = 13
 "pack_types" = 6
 "type_parts" = 6
 "type_values" = 6
+"services" = 6
 # 7 Typing: state
 "values/env" = 7
 "values/modes" = 7
@@ -98,6 +98,7 @@ results_writers = 13
 "values/capabilities" = 8
 "values/type_queries" = 8
 "values/constants" = 8
+"values/places" = 8
 # 9 Typing: generic selection
 "values/inference" = 9
 "values/requirements" = 9
@@ -124,6 +125,7 @@ results_writers = 13
 "values/braces" = 10
 "values/attribute_reads" = 10
 "values/position_selection" = 10
+"values/services" = 10
 # 11 Typing: expressions
 "values/expressions" = 11
 "values/members" = 11
@@ -212,7 +214,6 @@ results_writers = 13
 [exceptions."values/call_checks"]
 "const_inputs" = 1
 "values/evals" = 1
-"values/statements" = 5
 
 [exceptions."values/callback_phases"]
 "instance" = 1
@@ -383,6 +384,9 @@ results_writers = 13
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
+
+[exceptions."values/services"]
+"values/expressions" = 2
 
 [exceptions."values/sizes"]
 "values/expressions" = 2
