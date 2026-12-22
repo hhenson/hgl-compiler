@@ -1065,6 +1065,65 @@ fn a_losing_candidates_default_waits_for_what_skips_it_in_a_quantifier() {
     }
 }
 
+/// GEN-10a, GEN-10f: a quantifier over no element reads nothing its body
+/// names, so a default only that body names does not reject the call. One
+/// over the caller's own pack waits for the instance.
+#[test]
+fn a_quantifier_over_no_element_reads_no_default() {
+    let fails = |at: &str| Some(format!("m.hgl:{at} type/generic.argument_constant GEN-8"));
+    for quantifier in ["each", "any"] {
+        for (view, call, expected) in [
+            ("types(Us)", "wide(1, a: 0)", None),
+            ("types(Us)", "wide(1, 2, a: 0)", fails("10:27")),
+            ("arg_keys(Us)", "wide(1, a: 0)", None),
+            ("arg_keys(Us)", "wide(1, 2, a: 0)", fails("10:27")),
+            ("types(Us)", "outer()", None),
+            ("types(Us)", "outer(2)", fails("10:27")),
+            ("field_types(T)", "wide(1, a: 0)", None),
+            ("field_types(T)", "wide(Empty(), a: 0)", None),
+            ("field_types(T)", "wide(Row(id: 1), a: 0)", fails("10:27")),
+            ("field_types(Empty)", "wide(1, a: 0)", None),
+            ("field_types(Row)", "wide(1, a: 0)", fails("10:27")),
+        ] {
+            let checked = module(&format!(
+                "struct Empty {{ }}\n\
+                 struct Row {{ id: i64 }}\n\
+                 operator wide<T, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
+                 impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires ({quantifier} U in {view} {{ b == 1 }}) || a == 0 => b\n\
+                 impl const fn wide<const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
+                 impl const fn wide<const a: i64, ...Us>(x: Empty, r: ...Us) -> i64 => 1\n\
+                 impl const fn wide<const a: i64, ...Us>(x: Row, r: ...Us) -> i64 => 1\n\
+                 const fn outer<...Vs>(v: ...Vs) -> i64 => wide(1, ...v, a: 0)\n\
+                 const fn used() -> i64 => {call}\n",
+            ));
+            assert_eq!(
+                checked.summary(),
+                Vec::from_iter(expected),
+                "{quantifier} {view} {call}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-10a: the same where the operator's `requires` holds the quantifier.
+#[test]
+fn an_operators_quantifier_over_no_element_reads_no_default() {
+    for quantifier in ["each", "any"] {
+        let checked = module(&format!(
+            "operator wide<T, const a: i64, ...Us, const b: i64>(x: T, r: ...Us) -> i64 requires ({quantifier} U in types(Us) {{ b == 1 }}) || a == 0\n\
+             impl const fn wide<T, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 => b\n\
+             impl const fn wide<const a: i64, ...Us, const b: i64 = 2>(x: i64, r: ...Us) -> i64 => x\n\
+             const fn used() -> i64 => wide(1, a: 0)\n",
+        ));
+        assert!(
+            checked.summary().is_empty(),
+            "{quantifier}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-2d: an equality of the `requires` binds from what the call gives
 /// before any default is taken, so it does not hand one default on in place
 /// of another that fails, in whichever order they are declared.

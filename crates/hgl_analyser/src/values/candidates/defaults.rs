@@ -4,6 +4,7 @@
 use super::*;
 use crate::body::terms::{Operand, Predicate};
 use crate::values::inference::{failing_default, generic_value_place};
+use crate::values::requirements::tests_its_body;
 
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
@@ -369,8 +370,9 @@ impl Typer<'_> {
 
     /// GEN-2d, EXPR-6: where the generic parameters are declared that
     /// `part`, a part of the `requires` of `callee`, reads for a call that
-    /// gives it `generics`: a side that `&&` or `||` skips reads none, and
-    /// one it may skip in an instance reads there.
+    /// gives it `generics`: a side that `&&` or `||` skips reads none, nor
+    /// does the body of a quantifier over no element (GEN-10a), and one
+    /// that may be skipped in an instance reads there.
     pub(in crate::values) fn read_by_requirement(
         &mut self,
         callee: (usize, usize),
@@ -410,20 +412,29 @@ impl Typer<'_> {
         let given: Vec<_> = (own.iter().map(|own| own.at)).zip(generics.0).collect();
         let mut read = Vec::new();
         let mut conditions = Vec::new();
-        // What the body of a quantifier joins is judged as here.
         part.visit(|node| {
+            // What the body of a quantifier joins is judged as here.
             let joined = matches!(node.predicate(), Some(Predicate::And | Predicate::Or))
                 && node.predicate_pair().is_some();
             let value = !joined && node.value_connective().is_some();
+            let body = (node.quantifier()).and_then(|_| node.iteration_body());
+            let descends = !joined && !value && body.is_none();
             if joined {
-                conditions.push(node.clone());
+                conditions.push((node.clone(), Read::Yes));
+            } else if let Some(body) = body {
+                match tests_its_body(program, own, generics, node) {
+                    Some(true) => conditions.push((body, Read::Yes)),
+                    Some(false) => {}
+                    None => conditions.push((body, Read::InSomeInstance)),
+                }
             } else if value || matches!(node.term(), crate::body::Term::Ref(_)) {
                 read.extend(self.read_by_value(node, &given));
             }
-            !joined && !value
+            descends
         });
-        for condition in conditions {
-            read.extend(self.read_by_requirement(callee, generics, facts, &condition));
+        for (condition, most) in conditions {
+            let condition = self.read_by_requirement(callee, generics, facts, &condition);
+            read.extend(condition.into_iter().map(|(at, read)| (at, read.min(most))));
         }
         read
     }
