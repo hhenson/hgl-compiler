@@ -9,10 +9,10 @@ use crate::constant::{Fault, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 use super::declarations::{Form, Kind, generic_forms};
-use super::lengths::{Range as Beside, Stretch, some_lengths_fit};
+use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
@@ -125,13 +125,13 @@ impl Slots {
     /// gives every parameter an argument, one of its kind where `kinds`,
     /// and the pack a number it takes. A pack spread twice has one length
     /// (GEN-10d, condition 4). For arguments with parameters after the pack.
-    fn placed(&self, list: &[Written], kinds: bool) -> bool {
+    fn placed(&self, list: &[Written], kinds: bool, tries: &mut Tries) -> Result<bool, Undecided> {
         let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
         let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
         if !kinds {
-            return some_lengths_fit(&spread.lengths, &[whole]);
+            return some_lengths_fit(&spread.lengths, &[whole], tries);
         }
-        self.matched(list, &spread, (0, 0), &mut vec![whole])
+        self.matched(list, &spread, (0, 0), &mut vec![whole], tries)
     }
 
     /// How many arguments the parameters in `places` take: one each, and
@@ -157,16 +157,19 @@ impl Slots {
     /// itself: only the side of the pack shows that what is spread there
     /// twice cannot be an odd number.
     /// An argument or a parameter whose kind nothing tells may be either.
+    /// A match that fails counts in `tries`, and past their limit there is no
+    /// answer.
     fn matched(
         &self,
         list: &[Written],
         spread: &Spread,
         (argument, parameter): (usize, usize),
         stretches: &mut Vec<Stretch>,
-    ) -> bool {
+        tries: &mut Tries,
+    ) -> Result<bool, Undecided> {
         // What the matches so far leave no lengths for needs no more tried.
-        if !some_lengths_fit(&spread.lengths, stretches) {
-            return false;
+        if !some_lengths_fit(&spread.lengths, stretches, tries)? {
+            return Ok(false);
         }
         let may_be_value = |kind| matches!(kind, Kind::Value | Kind::Unknown);
         // Up to the first that must be matched, each may be the next one.
@@ -180,7 +183,7 @@ impl Slots {
             parameter,
         );
         if last_argument.is_none() && last_parameter.is_none() {
-            return true;
+            return Ok(true);
         }
         let arguments = argument..last_argument.map_or(list.len(), |last| last + 1);
         let parameters = parameter..last_parameter.map_or(self.parameters.len(), |last| last + 1);
@@ -198,14 +201,15 @@ impl Slots {
                 let known = stretches.len();
                 stretches.push(spread.stretch(0..at, self.takes(0..to)));
                 stretches.push(spread.stretch(at + 1..list.len(), behind));
-                let fits = self.matched(list, spread, (at + 1, to + 1), stretches);
+                let fits = self.matched(list, spread, (at + 1, to + 1), stretches, tries)?;
                 stretches.truncate(known);
                 if fits {
-                    return true;
+                    return Ok(true);
                 }
+                tries.fail()?;
             }
         }
-        false
+        Ok(false)
     }
 
     /// The first of `places`, where each is of a kind `is` admits.
@@ -364,7 +368,14 @@ impl Reader<'_> {
             if let Some(list) = generic_list(body, node) {
                 // TYPE-18 gives Type no parameters. Still read supplied
                 // arguments so their own errors are not hidden (GEN-2).
-                self.arguments(&list, Position::ARGUMENT, None, None, false);
+                self.arguments(
+                    &list,
+                    Position::ARGUMENT,
+                    None,
+                    None,
+                    false,
+                    &mut Tries::default(),
+                );
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
@@ -413,6 +424,7 @@ impl Reader<'_> {
         // Where an ordinary value type is required, the arguments of a
         // generic type are held to it too: a `Box<atomic<Quote>>` is no
         // more an ordinary value than a `list<atomic<Quote>>` is.
+        let mut tries = Tries::default();
         let arguments = list.as_ref().map_or(Vec::new(), |list| {
             self.arguments(
                 list,
@@ -423,6 +435,7 @@ impl Reader<'_> {
                 target,
                 None,
                 false,
+                &mut tries,
             )
         });
         // No binding: the name is left for the prelude, or the resolver
@@ -472,7 +485,14 @@ impl Reader<'_> {
                 let arguments = match (&list, self.defaults_of((*module, index))) {
                     (None, Some(defaults)) if !position.bare => defaults,
                     _ => {
-                        self.argument_count(name, (*module, index), list.as_ref(), position);
+                        let of = (*module, index);
+                        if !tries.past() {
+                            self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                        }
+                        // Past the limit neither check has an answer.
+                        if tries.past() {
+                            self.length_limit(name, declaration);
+                        }
                         arguments
                     }
                 };
@@ -633,6 +653,7 @@ impl Reader<'_> {
         target: Id,
         list: Option<&GenericList>,
         position: Position,
+        tries: &mut Tries,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
         // How many the type declares: its fixed parameters, and what a
@@ -713,7 +734,8 @@ impl Reader<'_> {
                 let whole = spread.stretch(0..sources.len(), (fewest, most));
                 if !too_many
                     && !too_few
-                    && !some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole))
+                    && some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries)
+                        == Ok(false)
                 {
                     let given = self.each_given(&whole, &sources);
                     let problem =
@@ -752,6 +774,27 @@ impl Reader<'_> {
                 problem,
                 "GEN-2",
             )
+            .with_related(declaration.at, "declared here"),
+        );
+    }
+
+    /// Reports an application whose arguments the compiler stopped trying
+    /// to fit to the parameters. It is a limit of this compiler, and says
+    /// nothing of whether they fit (GEN-10).
+    fn length_limit(&mut self, name: &TokenSite, declaration: &Declaration) {
+        self.diagnostics.emit(
+            local_error(
+                Category::Type,
+                codes::local::LENGTH_LIMIT,
+                self.at(name.span),
+                format!(
+                    "the compiler stopped before it could tell whether these arguments fit \
+                     `{}`: the type packs among them have too many possible lengths",
+                    declaration.name
+                ),
+                "GEN-10",
+            )
+            .with_note("give the type packs exact cardinalities, such as `{2}`")
             .with_related(declaration.at, "declared here"),
         );
     }
@@ -840,6 +883,10 @@ impl Reader<'_> {
     /// constants among them are read for, where that is not `target`: a
     /// function or an operator the arguments are written after, which is
     /// no type (GEN-8).
+    ///
+    /// `tries` counts the failed tries of the check that the arguments fit
+    /// a struct's parameters. Where it is past its limit afterwards, that
+    /// is not known, and the caller reports it.
     pub(super) fn arguments(
         &mut self,
         list: &GenericList,
@@ -847,6 +894,7 @@ impl Reader<'_> {
         target: Option<Id>,
         values_of: Option<Id>,
         defer_contextual: bool,
+        tries: &mut Tries,
     ) -> Vec<Argument> {
         // The name and kind of each written generic parameter of the target.
         // GEN-8: a callable's named pack (`...{Fields}`) takes no written
@@ -1291,8 +1339,8 @@ impl Reader<'_> {
         if given.after > 0
             && self.diagnostics.len() == reported
             && let Some(argument) = ranged
-            && given.placed(&written, false)
-            && !given.placed(&written, true)
+            && given.placed(&written, false, tries) == Ok(true)
+            && given.placed(&written, true, tries) == Ok(false)
         {
             let message = format!(
                 "no number of types that `{}` may hold gives each parameter of `{target_name}` \

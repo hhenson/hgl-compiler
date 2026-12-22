@@ -10,6 +10,38 @@
 /// is no limit.
 pub(super) type Range = (u64, Option<u64>);
 
+/// How many tries that fit nothing one application may take. Sums of this
+/// kind can state hard puzzles, so a list made for it could take a search
+/// without an end in sight. It counts tries, not time, so that every
+/// machine gives the same answer.
+const LIMIT: u32 = 10_000;
+
+/// The third answer, beside fits and does not fit: the search passed its
+/// limit before it could tell. As an error it ends every search it is in,
+/// since `?` passes it on.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Undecided;
+
+/// The tries of one application that fitted nothing, counted over all its
+/// checks.
+#[derive(Default)]
+pub(super) struct Tries {
+    failed: u32,
+}
+
+impl Tries {
+    /// Counts one more, and stops the search where it is past the limit.
+    pub(super) fn fail(&mut self) -> Result<(), Undecided> {
+        self.failed += 1;
+        if self.past() { Err(Undecided) } else { Ok(()) }
+    }
+
+    /// True once a search has been stopped.
+    pub(super) fn past(&self) -> bool {
+        self.failed > LIMIT
+    }
+}
+
 /// A stretch of a list, and how many arguments it must be.
 #[derive(Clone)]
 pub(super) struct Stretch {
@@ -32,10 +64,14 @@ struct Sum {
 /// stretch a number of arguments it must be. A pack has the same length in
 /// every stretch and each time it is spread.
 ///
-/// The answer is exact, with no limit on the work. Sums of this kind can
-/// encode hard puzzles, so a list made for it can take long. Each length
-/// tried narrows the others first, which settles a written list at once.
-pub(super) fn some_lengths_fit(lengths: &[Range], stretches: &[Stretch]) -> bool {
+/// An answer is exact, and there is none past the limit of `tries`. Each
+/// length tried narrows the others first, which settles a written list at
+/// once: only a list made for it reaches the limit.
+pub(super) fn some_lengths_fit(
+    lengths: &[Range],
+    stretches: &[Stretch],
+    tries: &mut Tries,
+) -> Result<bool, Undecided> {
     // A length above every bound does no more than one at the greatest
     // bound, so a pack without a limit is given that one. `u128` holds any
     // sum of `u64` lengths that a list can write.
@@ -69,7 +105,7 @@ pub(super) fn some_lengths_fit(lengths: &[Range], stretches: &[Stretch]) -> bool
         let most = match stretch.takes.1 {
             Some(most) => match u128::from(most).checked_sub(single) {
                 Some(most) => most,
-                None => return false,
+                None => return Ok(false),
             },
             None => u128::MAX,
         };
@@ -80,26 +116,34 @@ pub(super) fn some_lengths_fit(lengths: &[Range], stretches: &[Stretch]) -> bool
         });
     }
     let ranges = columns.into_iter().map(|(_, range)| range).collect();
-    solve(ranges, &sums)
+    solve(ranges, &sums, tries)
 }
 
 /// Whether some choice within `ranges` meets every sum.
-fn solve(mut ranges: Vec<(u128, u128)>, sums: &[Sum]) -> bool {
+fn solve(
+    mut ranges: Vec<(u128, u128)>,
+    sums: &[Sum],
+    tries: &mut Tries,
+) -> Result<bool, Undecided> {
     if !narrow(&mut ranges, sums) {
-        return false;
+        return Ok(false);
     }
     // The fewest choices first. With none open, `narrow` has checked the
     // sums themselves.
     let open = (0..ranges.len()).filter(|&at| ranges[at].0 < ranges[at].1);
     let Some(at) = open.min_by_key(|&at| ranges[at].1 - ranges[at].0) else {
-        return true;
+        return Ok(true);
     };
     let (least, most) = ranges[at];
-    (least..=most).any(|length| {
+    for length in least..=most {
         let mut chosen = ranges.clone();
         chosen[at] = (length, length);
-        solve(chosen, sums)
-    })
+        if solve(chosen, sums, tries)? {
+            return Ok(true);
+        }
+        tries.fail()?;
+    }
+    Ok(false)
 }
 
 /// Takes from `ranges` the lengths that some sum rules out, until none
@@ -161,7 +205,12 @@ fn common_divisor(mut one: u128, mut other: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Range, Stretch, some_lengths_fit};
+    use super::{Range, Stretch, Tries, Undecided, some_lengths_fit};
+
+    /// The answer for a list by itself.
+    fn answer(lengths: &[Range], stretches: &[Stretch]) -> Result<bool, Undecided> {
+        some_lengths_fit(lengths, stretches, &mut Tries::default())
+    }
 
     /// Every choice of lengths up to `limit`, tried one by one.
     fn tried(lengths: &[Range], stretches: &[Stretch], limit: u64) -> bool {
@@ -184,7 +233,7 @@ mod tests {
     }
 
     /// GEN-10d, condition 4: the answer is the one that trying every
-    /// length gives, for many small lists.
+    /// length gives, for many small lists, none of which reaches the limit.
     #[test]
     fn the_answer_is_that_of_trying_every_length() {
         // A fixed sequence of numbers that look random: a linear
@@ -218,8 +267,8 @@ mod tests {
             let expected = tried(&lengths, &stretches, 12);
             fitting += usize::from(expected);
             assert_eq!(
-                some_lengths_fit(&lengths, &stretches),
-                expected,
+                answer(&lengths, &stretches),
+                Ok(expected),
                 "{lengths:?} {:?}",
                 stretches
                     .iter()
@@ -241,11 +290,9 @@ mod tests {
             takes,
         };
         let any = [(0, Some(u64::MAX)), (0, None)];
-        assert!(some_lengths_fit(&any, &[twice((8, Some(8)))]));
-        assert!(!some_lengths_fit(
-            &any,
-            &[twice((u64::MAX, Some(u64::MAX)))]
-        ));
-        assert!(some_lengths_fit(&any, &[twice((u64::MAX, None))]));
+        assert_eq!(answer(&any, &[twice((8, Some(8)))]), Ok(true));
+        let odd = twice((u64::MAX, Some(u64::MAX)));
+        assert_eq!(answer(&any, &[odd]), Ok(false));
+        assert_eq!(answer(&any, &[twice((u64::MAX, None))]), Ok(true));
     }
 }

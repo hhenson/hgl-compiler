@@ -1309,6 +1309,39 @@ fn what_is_before_the_first_value_is_counted_by_itself() {
     );
 }
 
+/// GEN-10: a list made to need more failed tries than the compiler makes is
+/// refused as undecided, by that one report at the struct's name. The odd
+/// count stands between the first two values here, where no count is taken.
+#[test]
+fn a_list_past_the_limit_is_refused_as_undecided() {
+    let each_of = |text: &str, count: usize| -> String {
+        let one = |at: usize| text.replace('#', &at.to_string());
+        (1..=count).map(one).collect()
+    };
+    let list = |pairs: usize| {
+        let odd = pairs + 1;
+        let (between, parameters) = (each_of("B#, ", odd), each_of("const n#: i64, A#, ", pairs));
+        let types = each_of("A#, ", pairs);
+        let bounded = each_of("...X#{0:1}, ...Y#{0:1}, ", pairs);
+        let twice = each_of("...Y#, ...Y#, ", pairs);
+        let beside = each_of("1, ...X#, ...Y#, ", pairs);
+        format!(
+            "struct R<...Ts, const first: i64, {between}{parameters}const last: i64> \
+             {{ x: tuple<{between}{types}i64> }}\n\
+             const fn f<{bounded}...Z{{0:1}}>(t: R<1, {twice}...Z, {beside}1, ...Z>) -> i64 => 1\n"
+        )
+    };
+    // 14 pairs need little more than the limit, and 12 about a quarter of it.
+    for pairs in [14, 20] {
+        assert_eq!(
+            faults(&list(pairs)),
+            ["local:type/generic.length_limit R"],
+            "{pairs}"
+        );
+    }
+    assert_eq!(faults(&list(12)), ["type/generic.argument_kind Y1"]);
+}
+
 /// GEN-13, GEN-14: a parameter whose kind its own declaration does not
 /// tell may be a type or a value among the arguments.
 #[test]

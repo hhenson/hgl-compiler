@@ -15,6 +15,7 @@ use crate::types::{Argument, CallArguments, DeltaInput, InstantiationCheck, Type
 use crate::{codes, error};
 
 use super::declarations::{Form, Kind, generic_forms, parameters};
+use super::lengths::Tries;
 use super::{Around, Binder, Holds, Id, Position, Reader, type_position};
 
 /// GEN-8, ERR-9: the entries paired with CallArguments, excluding
@@ -275,7 +276,14 @@ impl Reader<'_> {
                     "GEN-8",
                 ));
             }
-            self.arguments(&list, Position::OPEN, None, None, false);
+            self.arguments(
+                &list,
+                Position::OPEN,
+                None,
+                None,
+                false,
+                &mut Tries::default(),
+            );
             return;
         }
 
@@ -481,7 +489,14 @@ impl Reader<'_> {
             }
             Some(_) => {}
         }
-        self.arguments(list, Position::OPEN, Some(callee), None, false)
+        self.arguments(
+            list,
+            Position::OPEN,
+            Some(callee),
+            None,
+            false,
+            &mut Tries::default(),
+        )
     }
 
     /// Fixed written argument limit for `callee`, when it has no positional
@@ -866,7 +881,14 @@ impl Reader<'_> {
                 .collect();
             let callee = self.callable_named(node);
             let paired = self.callable_has_pair(node);
-            let arguments = self.arguments(&list, Position::ARGUMENT, None, callee, paired);
+            let arguments = self.arguments(
+                &list,
+                Position::ARGUMENT,
+                None,
+                callee,
+                paired,
+                &mut Tries::default(),
+            );
             self.read.insert(node.term, Type::Unknown);
             self.calls.push((
                 crate::body::TermKey::new(self.owner, node.term),
