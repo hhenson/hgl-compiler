@@ -114,3 +114,6 @@ fn a_value_assigned_to_a_window_place_arrives_on_the_sdk() {
     let passed = "executable cases: 6 passed, 0 failed, 0 not run";
     assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
 }
+
+#[path = "map_children.rs"]
+mod map_children;

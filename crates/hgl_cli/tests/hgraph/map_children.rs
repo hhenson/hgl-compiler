@@ -1,6 +1,6 @@
 //! A map's entries before their children have a value (hgl_core#640).
 
-use super::{argument, hgl_in, scratch, sdk_named, text, write};
+use crate::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const START: &str = include_str!("../fixtures/demo.map_child_start.hgl");
 const ROUTES: &str = include_str!("../fixtures/demo.map_child_routes.hgl");
