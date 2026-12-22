@@ -206,10 +206,16 @@ pub fn prepare_program(
         let name = sources.file(file).name().to_string();
         let Parsed {
             sources: read_again,
-            files: read_files,
+            files: mut read_files,
             diagnostics: read_diagnostics,
             ..
         } = parse_sources(inputs, limits, Some((&name, &text)), documentation_examples)?;
+        if let Some(read) = read_files
+            .iter_mut()
+            .find(|read| read_again.file(read.file).name() == name)
+        {
+            read.supplied_configuration = edits.supplied_configuration;
+        }
         let mut found = Diagnostics::new();
         program = surviving_program(
             &read_again,

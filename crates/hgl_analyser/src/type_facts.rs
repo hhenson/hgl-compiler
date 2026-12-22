@@ -521,24 +521,30 @@ impl ConstantValue {
     /// at one of `own`, itself or anywhere inside it: `N`, `N + 1`,
     /// `[N]`, `Side(N)`.
     pub(crate) fn names_one_of(&self, own: &[Location]) -> bool {
+        self.names_where(&|at| own.contains(&at))
+    }
+
+    /// [`ConstantValue::names_one_of`] of the parameters `named` holds of,
+    /// each told by where it is declared.
+    fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
-            ConstantValue::Parameter { at, .. } => own.contains(at),
-            ConstantValue::Type(ty) => mentions(ty, own),
+            ConstantValue::Parameter { at, .. } => named(*at),
+            ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 bindings.iter().any(|(_, arg)| match arg {
-                    Argument::Type(ty) => mentions(ty, own),
-                    Argument::Constant(c) => c.value.names_one_of(own),
+                    Argument::Type(ty) => mentions_where(ty, named),
+                    Argument::Constant(c) => c.value.names_where(named),
                     Argument::NoResult => false,
                 })
             }
             ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-                operand.names_one_of(own)
+                operand.names_where(named)
             }
             ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {
-                left.names_one_of(own) || right.names_one_of(own)
+                left.names_where(named) || right.names_where(named)
             }
             ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                values.iter().any(|value| value.names_one_of(own))
+                values.iter().any(|value| value.names_where(named))
             }
             _ => false,
         }
@@ -574,7 +580,25 @@ pub(crate) fn names_parameter(ty: &Type) -> bool {
 /// True when a type, a size or a constant argument nested in it names a
 /// parameter of the enclosing generic declaration (GEN-2, TYPE-18).
 pub(crate) fn mentions(ty: &Type, own: &[Location]) -> bool {
-    names_one_of(ty, own) || ty.any_part(&|_| false, &|constant| constant.value.names_one_of(own))
+    !own.is_empty() && mentions_where(ty, &|at| own.contains(&at))
+}
+
+/// [`mentions`] of a parameter of any declaration.
+pub(crate) fn mentions_any(ty: &Type) -> bool {
+    mentions_where(ty, &|_| true)
+}
+
+/// [`mentions`] of the parameters `named` holds of, each told by where it
+/// is declared.
+fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+    ty.any_part(
+        &|part| match part {
+            Type::Parameter { at, .. } => named(*at),
+            Type::PackMember { pack, .. } => named(*pack),
+            _ => false,
+        },
+        &|constant| constant.value.names_where(named),
+    )
 }
 
 // ---- Spelling and identity ----

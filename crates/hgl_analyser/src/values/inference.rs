@@ -1167,6 +1167,19 @@ impl<'a> Typer<'a> {
             written.forwarded_from = written.tuple_sources.first().copied();
             pack = Some(written);
         }
+        // GEN-7, GEN-8: what the declared body settled for the result of
+        // this call is its argument in the instance, as if written there.
+        // It is found by the whole call, a qualifier of its name included.
+        if let Some((parameter, ty)) = self
+            .env
+            .inputs
+            .settled_results
+            .and_then(|settled| settled.get(&call.at()))
+            && let Some(index) = generics.iter().position(|own| own.at == *parameter)
+            && fixed[index].is_none()
+        {
+            fixed[index] = Some(Argument::Type(ty.clone()));
+        }
         Some(ExplicitGenerics {
             sources,
             fixed,
