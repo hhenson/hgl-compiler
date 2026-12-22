@@ -657,7 +657,11 @@ fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:54 injectable/capability.as_value TIME-8"]
+        [
+            // FN-17: a function is no result.
+            "m.hgl:6:30 type/function.value FN-17",
+            "m.hgl:6:54 injectable/capability.as_value TIME-8",
+        ]
     );
 }
 

@@ -435,7 +435,7 @@ fn a_cache_is_initialized_from_state_and_configuration() {
 /// anonymous function called on the spot, `return value + 1` under
 /// `valid([])`, `start { last = value }`, `stop { last = value }`, and a
 /// `state`'s and a `cache`'s initializer. A call of what such a call
-/// gives is read too.
+/// gives is read too, though a function is no result (FN-17).
 #[test]
 fn an_anonymous_function_reads_where_it_is_written() {
     let checked = module(concat!(
@@ -469,6 +469,7 @@ fn an_anonymous_function_reads_where_it_is_written() {
             "m.hgl:13:28 phase/payload.unguarded TIME-5",
             "m.hgl:16:32 phase/state.input_read TIME-5",
             "m.hgl:17:32 phase/cache.input_read TIME-5",
+            "m.hgl:21:39 type/function.value FN-17",
             "m.hgl:21:56 phase/payload.unguarded TIME-4",
         ]
     );
@@ -485,7 +486,8 @@ fn an_anonymous_function_reads_where_it_is_written() {
 /// "`start` reads no temporal input"), a `state`'s initializer (TIME-5:
 /// "State initializers cannot read current temporal inputs") and
 /// `stop { last = value }` (TIME-5: "each payload read is dominated by a
-/// guard").
+/// guard"). The branch and the entry are value places, which take no
+/// function (FN-17).
 #[test]
 fn a_callee_is_read_where_it_is_written() {
     let checked = module(concat!(
@@ -513,11 +515,19 @@ fn a_callee_is_read_where_it_is_written() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:3:37 type/function.value FN-17",
             "m.hgl:3:45 phase/payload.unguarded TIME-4",
+            "m.hgl:3:64 type/function.value FN-17",
+            "m.hgl:6:30 type/function.value FN-17",
             "m.hgl:6:38 phase/payload.unguarded TIME-4",
+            "m.hgl:10:31 type/function.value FN-17",
             "m.hgl:10:39 phase/input.lifecycle TIME-5",
+            "m.hgl:10:54 type/function.value FN-17",
+            "m.hgl:14:24 type/function.value FN-17",
             "m.hgl:14:32 phase/state.input_read TIME-5",
+            "m.hgl:20:30 type/function.value FN-17",
             "m.hgl:20:38 phase/payload.unguarded TIME-5",
+            "m.hgl:20:53 type/function.value FN-17",
         ]
     );
 }
@@ -529,8 +539,8 @@ fn a_callee_is_read_where_it_is_written() {
 /// element of a list, the value of an `if`, a sum and a local. The
 /// callee is read first, for what it reads (TIME-4: "A payload read
 /// under manual admission must be dominated by a successful guard").
-/// An anonymous function, a local bound to one, and what one returns
-/// are called.
+/// An anonymous function and a local bound to one are called. What one
+/// returns is a value, and so no function (FN-17).
 #[test]
 fn a_call_of_what_is_no_function_is_rejected() {
     let checked = module(concat!(
@@ -565,6 +575,7 @@ fn a_call_of_what_is_no_function_is_rejected() {
             "m.hgl:10:37 phase/payload.unguarded TIME-4",
             "m.hgl:12:37 type/type.mismatch FN-7",
             "m.hgl:15:12 type/type.mismatch FN-7",
+            "m.hgl:19:30 type/function.value FN-17",
         ]
     );
 }

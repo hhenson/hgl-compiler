@@ -328,11 +328,25 @@ impl<'a> Typer<'a> {
                 ..
             } => self.member(node.view()),
             // The body has its own scope and result (FN-7, FN-14).
-            // The function itself has no general callable type.
+            // The function itself "is no value" (FN-17): what accepts one,
+            // a parameter that takes a function or a direct call, reads it
+            // before this.
             Term::Lambda { .. } => {
                 let parameters = self.anonymous_parameters(node);
                 let result = self.anonymous_result(node).unwrap_or(Type::Unknown);
                 self.anonymous_body(node, parameters, &result);
+                // FN-10: the parser has reported a bare operand.
+                if self.modes.holding_function != Some(at) && !node.bare_operand() {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::FUNCTION_VALUE,
+                        at,
+                        "an anonymous function cannot be read as a value: call it, or give it \
+                         to a parameter that takes a function"
+                            .to_string(),
+                        "FN-17",
+                    ));
+                }
                 (ExprKind::Unread, Type::Unknown)
             }
             Term::Apply {
@@ -802,7 +816,8 @@ impl<'a> Typer<'a> {
     /// not read or for a parameter whose type was rejected. A function
     /// named there may be what a parameter takes (FN-17), so it is left
     /// unread rather than reported as a value. A function reference is
-    /// left so too.
+    /// left so too, and an anonymous function reports only what its body
+    /// does.
     pub(super) fn unknown_operand(&mut self, node: &SourceUse) -> Expr {
         if self.deferred_function(node) {
             return Expr {
@@ -813,7 +828,11 @@ impl<'a> Typer<'a> {
                 widened: false,
             };
         }
-        self.expression(node, Some(&Type::Unknown))
+        self.with_position(
+            |modes| &mut modes.holding_function,
+            Some(node.ungrouped().at()),
+            |typer| typer.expression(node, Some(&Type::Unknown)),
+        )
     }
 
     /// The module and first declaration of a name that names only

@@ -511,10 +511,23 @@ impl<'a> Typer<'a> {
             } else {
                 self.modes.binding_child
             };
+            // FN-7: a local with no written type still takes an anonymous
+            // function (#2445). One with a type takes a value of it.
+            let holding = if annotation.is_none() {
+                Some(value.ungrouped().at())
+            } else {
+                self.modes.holding_function
+            };
             let value = self.with_position(
                 |modes| &mut modes.binding_child,
                 binding,
-                |typer| typer.expression(&value, annotation.as_ref()),
+                |typer| {
+                    typer.with_position(
+                        |modes| &mut modes.holding_function,
+                        holding,
+                        |typer| typer.expression(&value, annotation.as_ref()),
+                    )
+                },
             );
             match &annotation {
                 Some(annotation) => self.fit(value, annotation, "the type written for it"),

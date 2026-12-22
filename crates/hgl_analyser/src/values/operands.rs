@@ -422,6 +422,45 @@ impl SourceUse {
         self.parent_edge().map(|(parent, _)| parent)
     }
 
+    /// FN-10: whether this is the operand of an operator, a range or a
+    /// projection with no parentheses around it, which the parser rejects
+    /// where it is an anonymous function.
+    pub(super) fn bare_operand(&self) -> bool {
+        self.parent().is_some_and(|parent| {
+            // `g += e` holds a whole value in the slot of an operand: the
+            // operator stands where the assignment does.
+            let compound = parent.parent().is_some_and(|outer| {
+                outer.site() == parent.site()
+                    && matches!(
+                        outer.term(),
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Store),
+                            ..
+                        }
+                    )
+            });
+            !compound
+                && matches!(
+                    parent.term(),
+                    Term::Apply {
+                        head: Head::Identity(_) | Head::Primitive(Primitive::Range),
+                        ..
+                    }
+                )
+                && [
+                    Operand::Base,
+                    Operand::Left,
+                    Operand::Right,
+                    Operand::Sole,
+                    Operand::Lower,
+                    Operand::Upper,
+                ]
+                .into_iter()
+                .filter_map(|slot| parent.operand(slot))
+                .any(|operand| operand.at() == self.at())
+        })
+    }
+
     /// CTRL-10: the tail value of a block without its statement wrapper.
     pub(super) fn tail(&self) -> Option<Self> {
         let Term::Region {

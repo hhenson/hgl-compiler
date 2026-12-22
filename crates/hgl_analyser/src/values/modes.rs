@@ -39,6 +39,10 @@ pub(super) struct Modes {
     pub(super) designating: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     pub(super) binding_child: Option<Location>,
+    /// Where an anonymous function stands that is not reported as a value:
+    /// one a `let` or a `var` with no written type holds, or an operand
+    /// whose place is not known (FN-7, FN-17).
+    pub(super) holding_function: Option<Location>,
     /// The argument of `capture` that names the callable, omitted from its argument list (ERR-7).
     pub(super) callable: Option<Site>,
     /// An `expect` line's condition, which is no hook (FN-20): a `ref`

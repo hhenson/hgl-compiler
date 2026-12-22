@@ -359,7 +359,8 @@ fn a_return_is_of_the_result_type() {
 
 /// FN-7 checks a body's result and the use of its parameters against
 /// their annotations or the context of a direct call. CTRL-5 targets
-/// the anonymous function for a return inside it.
+/// the anonymous function for a return inside it. A function given as a
+/// result is no value (FN-17), and its body is checked all the same.
 #[test]
 fn an_anonymous_body_is_checked_with_its_own_types() {
     let checked = module(concat!(
@@ -385,6 +386,7 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
             "m.hgl:4:50 type/type.mismatch CTRL-10",
             "m.hgl:5:60 type/type.mismatch EXPR-5",
             "m.hgl:8:34 type/type.mismatch EXPR-5",
+            "m.hgl:12:21 type/function.value FN-17",
             "m.hgl:12:36 type/type.mismatch EXPR-5",
         ]
     );
