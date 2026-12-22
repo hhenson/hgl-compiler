@@ -11,6 +11,8 @@
 //! hgl doc [roots]       program --[document]--> JSON API model
 //! hgl test [roots]      the program's cases, each checked; the outcome of each
 //! hgl emit [roots]      program --[transpile]--> files for a target, written
+//! hgl prepare           program --[transpile]--> the headers of the project's own
+//!                       native functions, for their author to implement
 //! hgl build [roots]     program --[transpile and build]--> native artifacts
 //! hgl run [roots]       an application of the program, run on a target
 //! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
@@ -69,7 +71,7 @@ use hgl_driver::target::{
     BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
     RunArgs as TargetRunArgs, TestArgs as TargetTestArgs,
 };
-use hgl_driver::tree::SourcePath;
+use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
 use hgl_lexer::{Token, TokenKind, lex, literal};
 use hgl_parser::{Entry, Limits};
@@ -136,6 +138,11 @@ enum Command {
     Test(TestArgs),
     /// Write a program for a target, into a directory.
     Emit(EmitArgs),
+    /// Write the headers of the project's native value functions, and a
+    /// source to implement each in where there is none, beside `hgl.toml`.
+    // The roots are the manifest's. One given is still read, to say so.
+    #[command(mut_arg("roots", |arg| arg.hide(true)))]
+    Prepare(PrepareArgs),
     /// Build a program's units and executables without running them.
     Build(BuildArgs),
     /// Run an application of a program on a target, and print its
@@ -314,6 +321,20 @@ struct EmitArgs {
     /// and a file already in it with a written file's name is replaced.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
+
+    #[command(flatten)]
+    limits: LimitArgs,
+}
+
+/// Arguments of `hgl prepare`.
+#[derive(Args)]
+struct PrepareArgs {
+    #[command(flatten)]
+    project: project::ProjectArgs,
+
+    /// The target to prepare for.
+    #[arg(long, value_enum, default_value_t)]
+    target: Target,
 
     #[command(flatten)]
     limits: LimitArgs,
@@ -517,6 +538,10 @@ fn main() -> ExitCode {
         Command::Emit(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
             on_stack_of(stack, move || emit(&arguments))
+        }
+        Command::Prepare(arguments) => {
+            let stack = analysis_stack(arguments.limits.limits());
+            on_stack_of(stack, move || prepare(&arguments))
         }
         Command::Build(arguments) => {
             let stack = analysis_stack(arguments.limits.limits());
@@ -967,10 +992,20 @@ fn concrete_instances(program: &Program) -> String {
     out
 }
 
-/// `hgl emit`: checks the program, and writes it for the target when
-/// it is accepted and the target can write all of it. Nothing is
-/// written otherwise: half a program is of no use to run.
-fn emit(arguments: &EmitArgs) -> ExitCode {
+/// A program accepted for a target, as `hgl emit` and `hgl prepare` read
+/// it.
+struct Accepted {
+    program: Program,
+    sources: SourceMap,
+    trees: SourceTrees,
+    /// The warnings of the check.
+    diagnostics: Diagnostics,
+}
+
+/// Reads and checks a program to write something of it. Where it is
+/// rejected, the reasons and `nothing written` have been printed, and the
+/// exit status is returned.
+fn accepted(roots: &[SourcePath], limits: Limits) -> Result<Accepted, ExitCode> {
     let Parsed {
         sources,
         files: parsed,
@@ -978,10 +1013,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         example_diagnostics,
         trees,
         ..
-    } = match parse_program_examples_apart(&arguments.project.roots, arguments.limits.limits()) {
-        Ok(program) => program,
-        Err(status) => return status,
-    };
+    } = parse_program_examples_apart(roots, limits)?;
     // TST-13: rejection owners are not written (#1940), and each case is
     // checked with the documentation examples, which are not written
     // either, and do not reject what is (SDOC-6, SDOC-9).
@@ -998,12 +1030,55 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
     );
     if diagnostics.has_errors() {
         println!("nothing written: the program is rejected");
-        return report(&sources, diagnostics);
+        return Err(report(&sources, diagnostics));
     }
-    arguments
-        .target
-        .driver()
-        .emit(&program, &sources, &trees, diagnostics, &arguments.out)
+    Ok(Accepted {
+        program,
+        sources,
+        trees,
+        diagnostics,
+    })
+}
+
+/// `hgl emit`: checks the program, and writes it for the target when
+/// it is accepted and the target can write all of it. Nothing is
+/// written otherwise: half a program is of no use to run.
+fn emit(arguments: &EmitArgs) -> ExitCode {
+    match accepted(&arguments.project.roots, arguments.limits.limits()) {
+        Ok(Accepted {
+            program,
+            sources,
+            trees,
+            diagnostics,
+        }) => {
+            arguments
+                .target
+                .driver()
+                .emit(&program, &sources, &trees, diagnostics, &arguments.out)
+        }
+        Err(status) => status,
+    }
+}
+
+/// `hgl prepare`: checks the project, and has the target write what the
+/// author of its native value functions implements (NATIVE-7).
+fn prepare(arguments: &PrepareArgs) -> ExitCode {
+    let project = arguments
+        .project
+        .prepared()
+        .expect("`resolve` refuses to prepare without a manifest");
+    match accepted(&arguments.project.roots, arguments.limits.limits()) {
+        Ok(Accepted {
+            program,
+            sources,
+            trees,
+            diagnostics,
+        }) => arguments
+            .target
+            .driver()
+            .prepare(&program, &sources, &trees, &project, diagnostics),
+        Err(status) => status,
+    }
 }
 
 /// `hgl test`: checks the cases of a program and prints the outcome of

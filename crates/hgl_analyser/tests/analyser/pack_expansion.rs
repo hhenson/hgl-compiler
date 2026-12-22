@@ -1510,6 +1510,36 @@ fn an_operators_requirement_reads_what_the_call_writes() {
     );
 }
 
+/// GEN-2d, GEN-3: what a call writes for the operator alone is given to the
+/// operator's defaults, and says whether its `requires` reads one. The first
+/// candidate of `g` loses, so its default rejects only a call that reads it.
+#[test]
+fn a_written_argument_reaches_the_operators_defaults() {
+    each(
+        "operator e<const N: i64, const K: i64 = 10 // N>() -> i64\n\
+         impl const fn e() -> i64 => 1\n\
+         operator g<T, const N: i64, U, const K: i64 = 10 // N>(x: U) -> i64 \
+         requires T == i64 || K == 5\n\
+         impl const fn g<U>(x: U) -> i64 => 1\n\
+         impl const fn g<const K: i64 = 5>(x: i64) -> i64 => 2\n",
+        &[
+            "const fn f() -> i64 => e<1>()\n",
+            "const fn f() -> i64 => g<i64, 0>(1)\n",
+            "const fn f() -> i64 => g<str, 2>(1)\n",
+        ],
+        &[
+            (
+                "const fn f() -> i64 => e<0>()\n",
+                "type/generic.argument_constant e",
+            ),
+            (
+                "const fn f() -> i64 => g<str, 0>(1)\n",
+                "type/generic.argument_constant g",
+            ),
+        ],
+    );
+}
+
 /// GEN-8b, FN-17: an operator given as a function is settled and tested with
 /// what the reference writes, as a call of it is.
 #[test]
