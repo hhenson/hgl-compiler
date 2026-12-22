@@ -126,6 +126,7 @@ consteval bool trait_reach(const trait_node* start) {
 }
 
 struct eq_tag {};
+struct eq_operator_tag {};
 struct hash_tag {};
 struct f64_tag {};
 struct name_tag {};
@@ -200,15 +201,18 @@ struct is_trait_compound<std::expected<V, E>> : std::true_type {};
 template <class T>
 struct trait_base<eq_tag, T> {
     static constexpr bool value = [] {
-        // TYPE-8: checking a compound's defaulted equality can instantiate
-        // an invalid comparison before the graph reaches its children.
-        if constexpr (is_trait_compound<T>::value) {
+        // TYPE-3, TYPE-8: a struct's defaulted equality can instantiate
+        // an invalid compound comparison before we reach its children.
+        if constexpr (is_trait_compound<T>::value || requires { fields<T>::members; }) {
             return true;
         } else {
             return std::equality_comparable<T>;
         }
     }();
 };
+
+template <class T>
+struct trait_base<eq_operator_tag, T> : std::bool_constant<std::equality_comparable<T>> {};
 
 template <class T>
 struct trait_base<hash_tag, T> {
@@ -385,11 +389,18 @@ constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
 
-/// True when `T` and its parts support `==` without instantiating an
-/// ill-formed container or struct body (for example `list<NoEqual>`).
+// Keep each walk in a class template so std::conjunction can skip the
+// operator checks entirely if a leaf lacks equality or a key lacks a hash.
+template <class Tag, class T>
+struct equality_walk
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<Tag, std::remove_cvref_t<T>>::value)> {};
+
+/// TYPE-1, TYPE-3, TYPE-6, TYPE-8: once the parts are safe to compare,
+/// check operators throughout the graph. A list can declare equality
+/// even when a reflected element has comparable fields but no operator.
 template <class T>
 struct can_equal
-    : std::bool_constant<trait_reach<false>(&trait_node_holder<eq_tag, std::remove_cvref_t<T>>::value)> {};
+    : std::conjunction<equality_walk<eq_tag, T>, equality_walk<eq_operator_tag, T>> {};
 
 /// True when `T` and its parts can be hashed by `hglrt::hash_of` without
 /// triggering a hard compile error on containers or generated structs whose

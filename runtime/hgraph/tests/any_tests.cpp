@@ -70,6 +70,10 @@ struct NoEqual {
     i64 value;
 };
 
+struct ReflectedNoEqual {
+    i64 value;
+};
+
 class Shape {
   public:
     struct of_ : hglrt::held_value {
@@ -324,6 +328,11 @@ struct std::hash<CyclicAnyB> {
     std::size_t operator()(const CyclicAnyB& value) const {
         return ::hglrt::detail::combined(::hglrt::hash_of(value.a), ::hglrt::hash_of(value.payload));
     }
+};
+
+template <>
+struct hglrt::fields<ReflectedNoEqual> {
+    static constexpr auto members = std::tuple{&ReflectedNoEqual::value};
 };
 
 template <>
@@ -646,6 +655,37 @@ TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argume
     CHECK(hglrt::type_name<int_result>() == "result<i64, error>");
     const any named = Wrap<int_result>{int_result{7}};
     CHECK(named.text() == "Wrap<result<i64, error>>(inner: ok(7))");
+}
+
+TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before defaulted equality") {
+    const auto check_missing_equality = []<class T>(const T& value) {
+        static_assert(!hglrt::detail::can_equal<T>::value);
+        const any box = value;
+        const any copy = box;
+        CHECK(box != any{1});
+        try {
+            static_cast<void>(box == copy);
+            FAIL("expected missing equality");
+        } catch (const hglrt::Failure& failure) {
+            CHECK_FALSE(failure.error().code.has_value());
+            CHECK(failure.error().message == "the value held by `any` has no equality");
+        }
+    };
+
+    check_missing_equality(Wrap{hglrt::list<NoEqual>{NoEqual{1}}});
+    check_missing_equality(Wrap{hglrt::set<NoHash>{}});
+    check_missing_equality(Wrap{hglrt::dict<NoHash, i64>{}});
+
+    // Comparable fields alone cannot supply a missing struct operator.
+    static_assert(hglrt::detail::trait_base<hglrt::detail::eq_tag, ReflectedNoEqual>::value);
+    check_missing_equality(ReflectedNoEqual{1});
+    check_missing_equality(hglrt::list<ReflectedNoEqual>{ReflectedNoEqual{1}});
+
+    using Comparable = Wrap<hglrt::list<i64>>;
+    static_assert(hglrt::detail::can_equal<Comparable>::value);
+    const any box = Comparable{{1}};
+    CHECK(box == any{Comparable{{1}}});
+    CHECK(box != any{Comparable{{2}}});
 }
 
 TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {
