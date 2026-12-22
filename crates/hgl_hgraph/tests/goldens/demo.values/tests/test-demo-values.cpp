@@ -16,8 +16,8 @@ void evaluation_follows_the_order_written_hgl();
 void a_type_declared_after_its_use_hgl();
 void a_var_parameter_is_its_place_hgl();
 void an_overflow_fails_with_its_code_hgl();
-void a_place_is_looked_up_after_its_value_hgl();
-void a_place_is_looked_up_after_its_indices_and_arguments_hgl();
+void a_place_is_checked_before_its_value_hgl();
+void a_place_fails_at_its_list_first_hgl();
 void a_list_fails_before_its_index_hgl();
 }  // namespace hgl::demo_hgl::values_hgl::m_::t_
 
@@ -37,8 +37,8 @@ const ::hglrt::testing::Registration test_9_{"demo.values::evaluation_follows_th
 const ::hglrt::testing::Registration test_10_{"demo.values::a_type_declared_after_its_use", &::hgl::demo_hgl::values_hgl::m_::t_::a_type_declared_after_its_use_hgl};
 const ::hglrt::testing::Registration test_11_{"demo.values::a_var_parameter_is_its_place", &::hgl::demo_hgl::values_hgl::m_::t_::a_var_parameter_is_its_place_hgl};
 const ::hglrt::testing::Registration test_12_{"demo.values::an_overflow_fails_with_its_code", &::hgl::demo_hgl::values_hgl::m_::t_::an_overflow_fails_with_its_code_hgl};
-const ::hglrt::testing::Registration test_13_{"demo.values::a_place_is_looked_up_after_its_value", &::hgl::demo_hgl::values_hgl::m_::t_::a_place_is_looked_up_after_its_value_hgl};
-const ::hglrt::testing::Registration test_14_{"demo.values::a_place_is_looked_up_after_its_indices_and_arguments", &::hgl::demo_hgl::values_hgl::m_::t_::a_place_is_looked_up_after_its_indices_and_arguments_hgl};
+const ::hglrt::testing::Registration test_13_{"demo.values::a_place_is_checked_before_its_value", &::hgl::demo_hgl::values_hgl::m_::t_::a_place_is_checked_before_its_value_hgl};
+const ::hglrt::testing::Registration test_14_{"demo.values::a_place_fails_at_its_list_first", &::hgl::demo_hgl::values_hgl::m_::t_::a_place_fails_at_its_list_first_hgl};
 const ::hglrt::testing::Registration test_15_{"demo.values::a_list_fails_before_its_index", &::hgl::demo_hgl::values_hgl::m_::t_::a_list_fails_before_its_index_hgl};
 }  // namespace
 

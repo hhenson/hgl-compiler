@@ -689,3 +689,40 @@ fn an_invalid_field_default_type_does_not_cascade_to_constant_failure() {
         checked.report
     );
 }
+
+/// EXPR-7, GEN-7l: the default a call takes has the position its generic
+/// argument works out, not the arithmetic that gives it.
+#[test]
+fn an_omitted_default_keeps_the_position_an_argument_decides() {
+    let checked = module(concat!(
+        "const fn pick<const N: i64>(x: i64 = (3, 4)[N + 1]) -> i64 => x\n",
+        "const fn second() -> i64 => pick<0>()\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let (callee, _) = sole_call(&checked, "second");
+    let owner = callee.declaration().unwrap();
+    let hgl_analyser::Detail::Callable(signature) =
+        &checked.program.modules[owner.0].details[owner.1]
+    else {
+        unreachable!()
+    };
+    let Some(LeftOut::Default(default)) =
+        left_out(&checked.program, &callee, 0, &signature.parameters[0])
+    else {
+        panic!("`pick<0>()` takes its default");
+    };
+    let mut positions = Vec::new();
+    default.walk(&mut |value| {
+        assert!(
+            !matches!(
+                value.kind,
+                ExprKind::Binary { .. } | ExprKind::GenericValue { .. }
+            ),
+            "{value:?}"
+        );
+        if let ExprKind::Literal(Value::Int(literal)) = value.kind {
+            positions.push(literal);
+        }
+    });
+    assert_eq!(positions, [3, 4, 1]);
+}

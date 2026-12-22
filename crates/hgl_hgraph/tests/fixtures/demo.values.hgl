@@ -129,7 +129,7 @@ const fn list_first() -> i64 {
     return picked
 }
 
-# GEN-20a, FN-15: a place is looked up once the value assigned to it has run.
+# EXPR-3: a place is checked before the value assigned to it runs.
 const fn replaced_first() -> list<i64> {
     var items = [10]
     items[2] = {
@@ -139,8 +139,8 @@ const fn replaced_first() -> list<i64> {
     return items
 }
 
-# FN-15: a place's list is looked up after its index, the value and every
-# other argument: as an assignment's place, and as a `var` argument.
+# EXPR-2: a place's list is looked up before its index, where both may
+# fail: as an assignment's place, and as a `var` argument.
 const fn placed_at(divisor: i64) -> list<list<i64>> {
     var rows = [[10]]
     rows[2][1 // divisor] = 0
@@ -151,18 +151,6 @@ const fn bumped_at(divisor: i64) -> list<list<i64>> {
     var rows = [[10]]
     bump(rows[2][1 // divisor], 1)
     return rows
-}
-
-const fn value_fails(divisor: i64) -> list<i64> {
-    var items = [10]
-    items[9] = 1 // divisor
-    return items
-}
-
-const fn argument_fails(divisor: i64) -> list<i64> {
-    var items = [10]
-    bump(items[4], 1 // divisor)
-    return items
 }
 
 # EXPR-2: a place's indices are evaluated in the order written, an
@@ -409,30 +397,20 @@ test an_overflow_fails_with_its_code {
     }
 }
 
-# GEN-20a, FN-15: the place an assignment writes is looked up after its
-# value runs, here in the list the value replaced it with.
-test a_place_is_looked_up_after_its_value {
-    assert replaced_first() == [10, 20, 5]
-    assert raises("numeric.division_by_zero") {
-        let assigned = value_fails(0)
-    }
+# EXPR-3: the place an assignment writes is checked before its value
+# runs, here against the list before the value replaced it.
+test a_place_is_checked_before_its_value {
     assert raises("value.index_out_of_range") {
-        let assigned = value_fails(1)
+        let replaced = replaced_first()
     }
 }
 
-test a_place_is_looked_up_after_its_indices_and_arguments {
-    assert raises("numeric.division_by_zero") {
+test a_place_fails_at_its_list_first {
+    assert raises("value.index_out_of_range") {
         let assigned = placed_at(0)
     }
-    assert raises("numeric.division_by_zero") {
-        let given = bumped_at(0)
-    }
-    assert raises("numeric.division_by_zero") {
-        let given = argument_fails(0)
-    }
     assert raises("value.index_out_of_range") {
-        let given = argument_fails(1)
+        let given = bumped_at(0)
     }
 }
 

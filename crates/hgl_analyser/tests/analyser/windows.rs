@@ -618,3 +618,26 @@ fn a_value_held_by_a_window_in_out_is_not_assigned() {
     ));
     assert_eq!(checked.summary(), [""; 0]);
 }
+
+/// TYPE-14, TYPE-16: the `?` of a window's field marks that it may be left
+/// out, and changes nothing of what is published to it.
+#[test]
+fn an_assignment_to_a_window_that_may_be_left_out_takes_an_arrival() {
+    let quote = "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1>?\n    last: rolling_window<f64?, 3>? }\n";
+    let checked = module(&format!(
+        "{quote}fn field(x: f64) -> Quote {{ inject out\n    when {{ out.prices = x\n        out.last = null }} }}\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(&format!(
+        "{quote}{}{}",
+        "fn listed(x: f64) -> Quote { inject out\n    when { out.prices = [x] } }\n",
+        "fn none(x: f64) -> Quote { inject out\n    when { out.prices = null } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:25 type/type.mismatch EXPR-5",
+            "m.hgl:8:25 type/type.mismatch TYPE-14",
+        ]
+    );
+}

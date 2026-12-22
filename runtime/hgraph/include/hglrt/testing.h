@@ -67,8 +67,8 @@ std::optional<std::string> escaping_code(const std::exception_ptr& failure);
 std::string refused(std::string_view code, const std::exception_ptr& failure);
 
 /// Notes, while it lives, the first node of a run on this thread whose
-/// `stop` failed as the run was cleaned up after a failure. hgraph lets the
-/// first failure out and drops that of the cleanup.
+/// `stop` failed after a failure of the run, another node's `stop` among
+/// them. hgraph lets the first failure out and drops the later ones.
 class Cleanup {
   public:
     Cleanup() noexcept;

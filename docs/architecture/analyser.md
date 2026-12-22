@@ -1303,7 +1303,11 @@ instance. `checked_instance` reads the body again where one needs a
 reading. A typer that reads a body where it is declared records a use
 of a selected result whose check the provisional type fails
 (`Program::defer_to_instances`, I3) in place of rejecting it; every
-instance then reads it, and reports at the call that makes it. A
+instance then reads it, and reports at the call that makes it. A rule
+that rejects a constant for its value records the use the same way
+where the constant names a generic value parameter
+(`Typer::defer_value_check`, I8): a repeated key or member, an enum's
+member, a wake's duration, a tuple's index. A
 membership trial types an argument that is a selected operator call's
 result as the member's instance selects it (`Typer::trial_values`).
 
