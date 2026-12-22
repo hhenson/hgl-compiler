@@ -67,6 +67,9 @@ export fn filled(event: atomic<Event>) -> i64 {
     }
 }
 
+/** What one fill of `quantity` adds: the graph has the whole event, so it writes it. */
+export fn one_fill(const quantity: i64) -> i64 => filled(Event(action: .fill, quantity: quantity))
+
 /** A line of text for an order's status: each status is a child graph of its own. */
 export fn describe(status: Status, filled: i64) -> str {
     switch status {
@@ -138,4 +141,8 @@ test each_event_plays_after_the_one_before {
 
 test a_cancel_needs_no_fill {
     assert eval order(quantity: 100, events: [(1s, Event(action: .cancel))]) == [1s: "cancelled"]
+}
+
+test a_fill_the_graph_writes_is_filled_at_its_start {
+    assert eval one_fill(quantity: 40) == [40]
 }

@@ -516,3 +516,26 @@ fn plain(x: i64, y: i64) -> i64 => keep(x, y)
         assert_eq!(fallback(1), admits, "{name}");
     }
 }
+
+/// FN-3, TYPE-9, hgl-compiler#2374: an ordinary struct given to an
+/// `atomic<S>?` input is the constant of an `atomic<S>`, and no structural S.
+#[test]
+fn a_constant_given_to_a_nullable_atomic_is_an_atomic_constant() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         struct S { a: i64 }\n\
+         fn take(q: atomic<S>?) -> i64 { when valid(q) { return q.a } }\n\
+         fn give() -> i64 => take(S(a: 1))\n",
+    )]);
+    let at = At::new(&program, "give", 0);
+    let run = wire::value(&at.site(false, true), returned(at.body)).unwrap();
+    let constant = run.steps.iter().find_map(|step| match step {
+        Step::Wire(Wire {
+            what: Wired::Constant { ty, .. },
+            ..
+        }) => Some(ty),
+        _ => None,
+    });
+    assert!(matches!(constant, Some(Type::Atomic(_))), "{constant:?}");
+}

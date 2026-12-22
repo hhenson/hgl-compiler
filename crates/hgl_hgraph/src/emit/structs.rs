@@ -25,6 +25,7 @@
 //! | `whole(quote).bid` of an atomic struct in a graph | `::hglrt::atomic_field<0, S>(wiring_, port)`, a node that publishes the field at each whole publication |
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
 //! | A tuple field, `cells: tuple<str, i64>`, of a concrete struct or a pack's (TYPE-9, GEN-10) | the tuple's own form, this family's `UnNamedTSB`; the struct's nominal bundle holds the field as that form's value, hgraph's structural bundle of its positions, `::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>`, and a pack struct's bundle takes each of the pack's types as an argument, `::hglrt::bundle_value<Ts_p_>...` |
+//! | An ordinary struct wired into an `atomic` of it (FN-3) | `::hglrt::constant<S, ::hgraph::TS<S>>`, one publication of the whole struct |
 //! | A list field, `counts: list<i64>`, a list position (TYPE-9) | the list's own form, the `lists` family's `TSL`, asked of the dispatch point; the struct's nominal bundle holds the field as the value hgraph holds that `TSL` as, `::hglrt::list_value<::hgraph::Int>`; read and published through the list's own form (endpoints.h, `whole` and `publisher`) |
 //!
 //! An atomic struct that holds an optional field, at any depth, is one
@@ -43,8 +44,8 @@
 //! list's or a window's element in a struct's bundle, a struct or a
 //! tuple with a part whose form is not a scalar's, an enum's, a nullable's, a
 //! list's, a window's or another of this family's (a set or a dictionary), a
-//! constant connection of a struct or of a tuple with an empty tuple endpoint
-//! (FN-3, #1173 for empty tuples), and a read of a part of `out`.
+//! constant connection of a structural struct or of a tuple with an empty tuple
+//! endpoint (FN-3, #1173 for empty tuples), and a read of a part of `out`.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt, Value};
 use hgl_analyser::{
@@ -529,13 +530,23 @@ impl Family for Structs {
 
     // FN-3: a tuple wired as a constant publishes its whole value once at
     // graph start. The bundle publisher sends each position through its own
-    // temporal form (TIME-7).
+    // temporal form (TIME-7). An `atomic<S>` publishes its S on its one
+    // endpoint (TYPE-9).
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
-        if !matches!(ty, Type::Tuple(_)) || has_empty_tuple_endpoint(ty) {
-            return None;
-        }
-        let schema = self.schema(emitter, ty)?;
-        let written = emitter.named_type(ty)?;
+        let (written, schema) = match ty {
+            Type::Tuple(_) if !has_empty_tuple_endpoint(ty) => {
+                let schema = self.schema(emitter, ty)?;
+                (emitter.named_type(ty)?, schema)
+            }
+            Type::Atomic(_) => {
+                let Form::Atomic(written) = form(emitter, ty)? else {
+                    return None;
+                };
+                let schema = self.schema(emitter, ty)?;
+                (written, schema)
+            }
+            _ => return None,
+        };
         Some(format!(
             "::{}::constant<{written}, {schema}>({WIRING}, {value})",
             runtime::NAMESPACE

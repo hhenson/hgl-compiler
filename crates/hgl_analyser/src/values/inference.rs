@@ -13,7 +13,7 @@ use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
 use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::evals::{publications, trace_input_type, trace_pack_type};
-use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
+use super::fit::{not_null, open, whole};
 use super::forms::Taken;
 use super::operands::{constant_text, generic_default};
 use super::operands::{has_ordered_block, takes_its_type, written_null};
@@ -98,7 +98,7 @@ impl<'a> Typer<'a> {
                     .enumerate()
                     .any(|(i, (generic, value))| {
                         widenable_by_later.get(i).copied().unwrap_or(false)
-                            && matches!(value, Some(Argument::Type(Type::Named { .. })))
+                            && may_widen(value)
                             && mentions(pattern, &[generic.at])
                     })
                 && self.anonymous_parameters(&fn_node).iter().enumerate().all(
@@ -1848,10 +1848,11 @@ impl<'a> Typer<'a> {
             // GEN-2: "One later argument changes what an earlier
             // argument decided: an abstract struct that the type
             // decided inherits from widens the parameter to that
-            // struct". So a parameter that is `T` and nothing more is
-            // read here though an earlier argument has said what `T`
-            // is, where that is a struct.
-            let widenable = widenable(pattern, generics, &by_argument, &found);
+            // struct". So a parameter written with `T`, a `T?` or an
+            // `atomic<T>` is read here though an earlier argument has
+            // said what `T` is, where that is a struct. GEN-1c: and so is
+            // a struct's field written `T`.
+            let widenable = widenable(pattern, generics, takes, &by_argument, &found);
             // TYPE-5: field names cannot decide a generic schema. A later
             // argument may supply it; an earlier inferred struct is already
             // the literal's expected type and cannot be widened by labels.
@@ -1898,9 +1899,7 @@ impl<'a> Typer<'a> {
                     && this.category(value) == ValueCategory::Unsettled;
                 let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
                 let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
-                let field_pattern =
-                    (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
-                        .then(|| field_value_type(pattern));
+                let field_pattern = this.payload_pattern(takes == Takes::Fields, value, pattern);
                 let pattern = field_pattern.as_ref().unwrap_or(pattern);
                 let actual =
                     this.inference_input(pattern, &actual, generics, found, *result_fallback);
@@ -1912,7 +1911,9 @@ impl<'a> Typer<'a> {
                     let at = generics[generic].at;
                     let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
                     let replayed = takes == Takes::Fields && unsettled && !fixed;
-                    if this.widen_or_reopen(&mut found[generic], actual, replayed) {
+                    if let Some((_, actual)) = widening_input(pattern, actual, generics)
+                        && this.widen_or_reopen(&mut found[generic], actual, replayed)
+                    {
                         reopened.push(at);
                     }
                     return;
@@ -2009,7 +2010,9 @@ impl<'a> Typer<'a> {
             let as_given = |value: hir::Expr| {
                 if listed { publications(value) } else { value }
             };
-            if ordered {
+            if ordered
+                || widenable.is_some_and(|at| read_only_to_widen(pattern, generics, &found[at]))
+            {
                 if self.may_reread() {
                     let mark = self.mark();
                     let value = as_given(read_input(self, node, read_as));
@@ -2773,7 +2776,9 @@ impl<'a> Typer<'a> {
     /// a later field can still widen. It is read as that struct, which a keyed
     /// literal takes its fields from (TYPE-5). One that is another struct is
     /// read alone, for the wider one may take both. The graph instance reads
-    /// it again in the place it then has.
+    /// it again in the place it then has. A block with statements is not read
+    /// again, for they would run twice (CTRL-10): the instance fits the value
+    /// it has to that place.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
@@ -2785,9 +2790,6 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
-        if has_ordered_block(node) {
-            return argument;
-        }
         if self.results.diagnostics.len() != reported
             && !node.ungrouped().view().keyed()
             && self.may_reread()
@@ -2800,7 +2802,10 @@ impl<'a> Typer<'a> {
                 argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
             }
         }
-        if self.results.diagnostics.len() == reported && whole(&argument.value.ty) {
+        if !has_ordered_block(node)
+            && self.results.diagnostics.len() == reported
+            && whole(&argument.value.ty)
+        {
             self.retain_read(super::Read::Contextual, node.at(), node.view());
             contextual.push(hir::ContextualArgument {
                 position,
@@ -3410,14 +3415,20 @@ fn signal_decides<'s>(
     true
 }
 
-/// GEN-1c: the parameter that `pattern` is and nothing more, where an
-/// argument decided it as a struct, which a later one can widen.
+/// The parameter that an argument or field at `pattern` can widen, where
+/// an argument decided it as a struct. A field's is `T` and nothing more
+/// (GEN-1c); an argument's may have something written around it (GEN-2b).
 fn widenable(
     pattern: &Type,
     generics: &[GenericParameter],
+    takes: Takes,
     by_argument: &[bool],
     found: &[Option<Argument>],
 ) -> Option<usize> {
+    if takes == Takes::Parameters {
+        return widenable_parameter(pattern, generics)
+            .filter(|&generic| by_argument[generic] && may_widen(&found[generic]));
+    }
     bare_parameter(pattern, generics).filter(|&generic| {
         by_argument[generic] && matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
     })
@@ -3430,6 +3441,73 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
     match ty {
         Type::Parameter { at, .. } => generics.iter().position(|generic| generic.at == *at),
         _ => None,
+    }
+}
+
+/// GEN-2b, condition 6: the generic parameter an argument at `pattern`
+/// can widen. The condition holds whatever is written around the
+/// parameter: a `T?`, an `atomic<T>` or a `delta<atomic<T>>` place widens
+/// as a bare `T` does.
+pub(super) fn widenable_parameter(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) => widenable_parameter(inner, generics),
+        // TYPE-16: the atomic's twin, which is W itself.
+        Type::Delta(inner) if matches!(**inner, Type::Atomic(_)) => {
+            widenable_parameter(inner, generics)
+        }
+        _ => bare_parameter(ty, generics),
+    }
+}
+
+/// The parameter [`widenable_parameter`] finds in `pattern`, and what
+/// `actual` would widen it to: the part of `actual` that stands where
+/// the parameter does. A value given at a `T?` or an `atomic<T>` place
+/// is that part itself (TYPE-14, FN-3).
+pub(super) fn widening_input<'t>(
+    pattern: &Type,
+    actual: &'t Type,
+    generics: &[GenericParameter],
+) -> Option<(usize, &'t Type)> {
+    match (pattern, actual) {
+        (Type::Delta(pattern), actual) if matches!(**pattern, Type::Atomic(_)) => {
+            let actual = match actual {
+                Type::Delta(actual) => actual,
+                actual => actual,
+            };
+            widening_input(pattern, actual, generics)
+        }
+        (Type::Nullable(pattern), Type::Nullable(actual))
+        | (Type::Atomic(pattern), Type::Atomic(actual)) => {
+            widening_input(pattern, actual, generics)
+        }
+        (Type::Nullable(pattern) | Type::Atomic(pattern), actual) => {
+            widening_input(pattern, actual, generics)
+        }
+        _ => bare_parameter(pattern, generics).map(|generic| (generic, actual)),
+    }
+}
+
+/// GEN-2b, GEN-2e: true where the argument at `pattern` is read early only
+/// to widen what `decided` says, as something is written around the
+/// parameter or an atomic connection decided it. That reading has no place,
+/// so it is taken back and the argument is read with the type decided,
+/// which says what a constructor written there is of.
+fn read_only_to_widen(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    decided: &Option<Argument>,
+) -> bool {
+    bare_parameter(pattern, generics).is_none()
+        || matches!(decided, Some(Argument::Type(Type::Atomic(_))))
+}
+
+/// True where a later argument can widen what `found` says: a struct,
+/// or an atomic connection of one (TYPE-3).
+pub(super) fn may_widen(found: &Option<Argument>) -> bool {
+    match found {
+        Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
+        Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
+        _ => false,
     }
 }
 
