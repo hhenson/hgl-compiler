@@ -5,7 +5,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId};
 use hgl_diagnostics::Location;
 
 use crate::emit::Emitter;
-use crate::emit::calls::changes;
+use crate::emit::calls::{changes, may_fail};
 use crate::emit::names;
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
@@ -187,11 +187,14 @@ impl Emitter<'_> {
             runtime::NAMESPACE,
             if adds { "entry" } else { "entry_at" }
         );
+        // LEX-12: a key that names a zone is a literal that may fail, and is
+        // held in its turn as any other key is.
         let held = holds
-            && !matches!(
-                index.kind,
-                ExprKind::Literal(_) | ExprKind::EnumMember { .. }
-            );
+            && (may_fail(index)
+                || !matches!(
+                    index.kind,
+                    ExprKind::Literal(_) | ExprKind::EnumMember { .. }
+                ));
         let written = self.expression(scope, index);
         let key_type = self.named_type(&index.ty)?;
         if held {
