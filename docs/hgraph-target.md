@@ -187,6 +187,54 @@ warm-up.
 | Compile without a precompiled header | 3.84 s | 2.21 s |
 | Build the precompiled header | 7.23 s, 320.8 MiB | 6.44 s, 278.9 MiB |
 
+## Providers
+
+A library implements its native declarations for this target in C++ it keeps
+under `native/hgraph/` beside its `hgl.toml` (NATIVE-4). Module `std.socket`
+has `native/hgraph/std/socket.hpp`, which
+[`hgl prepare`](architecture/cli.md#preparing-providers) writes, and
+`native/hgraph/std/socket.cpp`, which it creates once and the author fills
+in. Both are committed. No command builds or calls a provider yet (#2354).
+
+```cpp
+// Written by hgl prepare, format 1: the provider of module std.text for hgraph. Do not edit.
+#pragma once
+
+#include <hgraph/types/primitive_types.h>
+#include <optional>
+
+namespace hgl_native::std_hgl::text_hgl::n_
+{
+::std::optional<::hgraph::Int> find_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& part_hgl);
+}
+```
+
+- Line 1 is the mark. A file that does not start with it is the author's.
+- The namespace comes from the module's path alone. Each name takes the
+  suffix every HGL name does in generated code.
+- The functions are in source order, their parameters as declared. An
+  argument the caller leaves out is filled in by the caller (UNIT-8).
+- A parameter is taken by value, and by `const` reference where it can hold
+  memory of its own: `str`, `bytes`, a nullable of either, a list.
+- The header includes what its signatures name, and not `<hglrt/hglrt.h>`.
+- The source defines nothing until the author does, so a function not
+  implemented cannot run and give a made-up result (NATIVE-7).
+
+**The format number.** The same declarations give the same bytes in every
+release and on every platform. A change to what is written for an unchanged
+declaration, its includes and comments among it, is a new number, and the
+compiler goes on accepting the earlier ones: a released library's header is
+committed, and its users cannot repair it. So the headers format 1 includes,
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h` and
+`hglrt/values.h`, stay where they are.
+
+Written so far: a `native const fn` whose parameters and result are `i64`,
+`f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
+nullable of one, or a `list` of one with no fixed size. Reported and left
+out: a native candidate, a native type, a native temporal function, a
+generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
+function with no result, one declared for tests, and any other type (#2106).
+
 ## Debugging tests
 
 `hgl test ROOTS --target hgraph --debug-build DIR` builds the selected test

@@ -30,7 +30,7 @@ and all manifest checks (LIB-12). See the [generic stats example](../../examples
 
 ## Target commands
 
-The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `build`,
+The CLI uses `hgl_targets` to select a `TargetDriver` for `emit`, `prepare`, `build`,
 `run`, and `test --target`. That crate owns the accepted target names,
 the default driver, and the compiler version text. The interface, shared
 program preparation, and reports live in `hgl_driver`. `build --clean`
@@ -40,6 +40,36 @@ implementation lives in `hgl_hgraph_driver`.
 
 The integration test `target_boundary` checks filenames and contents under
 `crates/hgl_cli/src` for `cmake`, `ninja`, and `hgraph`, ignoring case.
+
+## Preparing providers
+
+`hgl prepare [--target NAME]` writes what the author of the project's native
+value functions implements for a target (NATIVE-4, NATIVE-7), under
+`native/NAME/` beside `hgl.toml`. It finds the project as `build` does and
+reads the same roots, checks the program, and needs no C++ compiler and no
+SDK. [Providers](../hgraph-target.md#providers) says what the files hold.
+
+```text
+$ hgl prepare
+written    native/hgraph/std/text.hpp
+written    native/hgraph/std/text.cpp
+```
+
+| File | What happens |
+| --- | --- |
+| A module's header, absent, or marked and different | Written |
+| A marked header that already matches | `unchanged`: not written again |
+| A header without the mark | `refused`: the author's file is kept, no source is made for it, and the status is 2 |
+| A module's source, absent | Created once, with no definition in it |
+| A module's source, present | `unchanged`: never opened |
+| A marked header no module needs any more | `unneeded`: named and left in place |
+
+- Only the project's own tree is written, and no directory in it that is a
+  link. A path library with natives is named: run the command there. A
+  fetched library's tree is never changed (LIB-11).
+- A root given has no manifest to write beside, and is refused (LIB-12).
+- A native the target does not write yet is a warning, and the rest of its
+  module is written. A rejected program writes nothing, with status 1.
 
 ## Progress
 

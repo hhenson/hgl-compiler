@@ -112,6 +112,17 @@ pub trait TargetDriver {
         out: &Path,
     ) -> ExitCode;
 
+    /// Writes what the author of the project's native value functions
+    /// implements for this target, in the project's tree (NATIVE-7). It
+    /// writes no library's: `trees` gives the tree of each file.
+    fn prepare(
+        &self,
+        program: &Program,
+        sources: &SourceMap,
+        trees: &SourceTrees,
+        diagnostics: Diagnostics,
+    ) -> ExitCode;
+
     /// Builds or reuses the requested artifacts without running them.
     fn build(&self, arguments: &BuildArgs) -> ExitCode;
 

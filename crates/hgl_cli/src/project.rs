@@ -45,18 +45,28 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         Command::Doc(args) => ("doc", &mut args.project),
         Command::Test(args) => ("test", &mut args.project),
         Command::Emit(args) => ("emit", &mut args.project),
+        Command::Prepare(args) => ("prepare", &mut args.project),
         Command::Build(args) => ("build", &mut args.project),
         Command::Run(args) => ("run", &mut args.project),
         _ => return Ok(()),
     };
+    let prepare = name == "prepare";
     if !args.roots.is_empty() {
+        if prepare {
+            return Err(failure(
+                "a source root given has no hgl.toml to write beside. Run `hgl prepare` with \
+                 none, in the project whose native functions it is to prepare",
+            ));
+        }
         return Ok(());
     }
     let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
         // Let clap produce the original usage error, including the options
         // actually given on this invocation.
-        let required = Cli::command()
-            .mut_subcommand(name, |cmd| cmd.mut_arg("roots", |arg| arg.required(true)));
+        // `prepare` has no roots to be given.
+        let required = Cli::command().mut_subcommand(name, |cmd| {
+            cmd.mut_arg("roots", |arg| arg.required(!prepare))
+        });
         if let Err(error) = required.try_get_matches() {
             let _ = error.print();
         }
@@ -68,6 +78,12 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         manifest: project,
         mut warnings,
     } = Manifest::read_project(&file).map_err(failure)?;
+    if prepare && in_cache(&project) {
+        return Err(failure(format!(
+            "{}: a fetched library's tree is never changed (LIB-11)",
+            project.directory().display()
+        )));
+    }
     args.roots = roots(
         &project,
         name == "test",
@@ -83,6 +99,16 @@ pub(super) fn resolve(command: &mut Command) -> Result<(), ExitCode> {
         hgl_driver::report::install_hint(missing_std);
     }
     Ok(())
+}
+
+/// Whether `project` is a library's tree in the cache, entered by hand.
+fn in_cache(project: &Manifest) -> bool {
+    let canonical = |path: &Path| path.canonicalize().ok();
+    let cache = Cache::from_environment().ok();
+    cache
+        .and_then(|cache| canonical(cache.root()))
+        .zip(canonical(project.directory()))
+        .is_some_and(|(cache, project)| project.starts_with(cache))
 }
 
 fn failure(message: impl std::fmt::Display) -> ExitCode {

@@ -10,6 +10,7 @@ mod clean;
 mod commands;
 mod debug_tests;
 mod plan;
+mod prepare;
 mod results;
 mod sdk;
 mod stamp;
@@ -79,6 +80,16 @@ impl TargetDriver for Hgraph {
             }
         }
         report(sources, diagnostics)
+    }
+
+    fn prepare(
+        &self,
+        program: &Program,
+        sources: &SourceMap,
+        trees: &SourceTrees,
+        diagnostics: Diagnostics,
+    ) -> ExitCode {
+        prepare::run(program, sources, trees, diagnostics)
     }
 
     fn build(&self, arguments: &BuildArgs) -> ExitCode {
