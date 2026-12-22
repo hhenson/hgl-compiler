@@ -3,22 +3,37 @@
 //! or that callbacks share with other callbacks or positional and named values.
 //! Part of the typing pass ([`super`]).
 //!
+//! A tuple that captures its pack only in part, as `(1, null)` does,
+//! decides nothing (GEN-2b, item 4): the end of this file finds what else
+//! does, and which packs are left with no source.
+//!
 //! The first source in declared parameter order binds the pack whole, and
 //! each later one is held to it (GEN-2, FN-17). A source the call wrote
 //! before any of them, a written pack or a result place, comes first.
 
-use hgl_diagnostics::{Category, Location};
+use std::collections::HashSet;
 
-use super::arguments::{Assigned, Slot};
+use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
+
+use super::arguments::{Assigned, Slot, Takes};
 use super::candidates::{Given, Place};
-use super::dependent_packs::reflected_bounds;
-use super::fit::whole;
-use super::inference::{has_tuple_equation, tuple_pack_cardinality, type_pack};
-use super::{SourceUse, Typer};
+use super::dependent_packs::{PackTypes, reflected_bounds};
+use super::fit::{accepts_float, is_integer_literal, not_null, nullable, whole};
+use super::inference::{
+    expanded_pack, has_tuple_equation, infer, infer_complete, revisit_tuple_inputs,
+    tuple_pack_bindings, tuple_pack_cardinality, type_pack,
+};
+use super::lifting::{contextual_type_is_pending, fill_type};
+use super::operands::{has_ordered_block, takes_its_type};
+use super::{SourceUse, Typer, Written};
+use crate::body::terms::{Aggregate, Term};
 use crate::declared::mentions;
-use crate::hir::{Expr, PackKey, TypePackArgument};
-use crate::program::Role;
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
+use crate::program::{Program, Role};
+use crate::types::{
+    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
+    Type,
+};
 use crate::{codes, error};
 
 /// What a call gave one pack, as the parameters and arguments say it.
@@ -1334,4 +1349,2085 @@ pub(super) enum PackConflict {
     Candidate,
     /// A tuple and a callback disagree at this argument.
     Tuple(Location, String),
+}
+
+/// A call's arguments and the places they are given to.
+pub(super) struct PartialGiven<'a> {
+    /// Where the callee is named, for a report on the call as one.
+    pub(super) at: Location,
+    /// The generic parameters of the callee.
+    pub(super) generics: &'a [GenericParameter],
+    /// Each place, and the type it is declared with.
+    pub(super) slots: &'a [Slot<'a>],
+    pub(super) patterns: &'a [&'a Type],
+    /// The arguments, and the reading each has so far.
+    pub(super) assigned: &'a [Assigned],
+    pub(super) values: &'a [Option<Expr>],
+    /// The pack whose types the call writes, which nothing else decides.
+    pub(super) named: Option<usize>,
+    /// Whether a callable or a constructor takes them.
+    pub(super) takes: Takes,
+    /// Each tuple equation read so far, and what was found of the generics.
+    pub(super) evidence: &'a [(Type, Type)],
+    /// The place each of those equations comes from.
+    pub(super) evidence_slots: &'a [usize],
+    pub(super) found: &'a [Option<Argument>],
+}
+
+impl PartialGiven<'_> {
+    /// GEN-2, GEN-2b (item 4): what the first tuple that will be whole, once
+    /// its graph values settle, says of the pack at `index`: the types it has
+    /// now, nothing where even its width is to come. `None` for no such tuple.
+    fn deciding_tuple(&self, index: usize) -> Option<Option<TypePackArgument>> {
+        let at = self.generics[index].at;
+        let supplies = |slot: usize| {
+            self.assigned
+                .iter()
+                .filter(|entry| entry.slot == Some(slot))
+                .all(|entry| !never_supplies(&entry.value, self.patterns[slot], self.generics, at))
+        };
+        let ((pattern, actual), _) = self
+            .evidence
+            .iter()
+            .zip(self.evidence_slots)
+            .find(|((pattern, _), slot)| mentions(pattern, &[at]) && supplies(**slot))?;
+        let mut found = vec![None; self.generics.len()];
+        infer(pattern, actual, self.generics, &mut found);
+        let captured = tuple_pack_bindings(self.generics, &mut found, &[]);
+        Some(captured.into_iter().find(|pack| pack.parameter == index))
+    }
+}
+
+/// What the values given to a pack say of its types.
+enum PackValues {
+    /// Every value has a whole type of its own.
+    Whole(Vec<Type>),
+    /// A graph value has yet to settle.
+    Pending,
+    /// A value has no type of its own, or none is given.
+    Open,
+}
+
+/// A pack bound to a tuple that left one of its types unknown.
+pub(super) fn open_pack(found: &Option<Argument>) -> bool {
+    matches!(found, Some(Argument::Type(Type::Tuple(types))) if !types.iter().all(whole))
+}
+
+/// True for a type pack among a declaration's parameters (GEN-10).
+pub(super) fn is_pack(generic: &GenericParameter) -> bool {
+    matches!(generic.kind, GenericKind::Pack { .. })
+}
+
+/// The parts of a value that its place gives no type.
+#[derive(Default)]
+struct OwnParts {
+    /// Constructors of a struct whose place names an open pack.
+    structs: Vec<Location>,
+    /// Entries of an open pack.
+    entries: Vec<Location>,
+    /// Entries of a list that give a pack another type than the first does.
+    conflicts: Vec<Location>,
+    /// Tuples that spread two open packs, so no entry has a known place.
+    unplaced: Vec<Location>,
+}
+
+/// Whether `report` is about something written inside a location.
+fn within(report: &Diagnostic) -> impl Fn(&Location) -> bool {
+    let at = report.primary;
+    move |part| {
+        part.file == at.file && part.span.start <= at.span.start && at.span.end <= part.span.end
+    }
+}
+
+/// GEN-10d: whether a tuple in `pattern` spreads two packs.
+pub(super) fn spreads_two_packs(pattern: &Type, generics: &[GenericParameter]) -> bool {
+    pattern.any_part(
+        &|part| match part {
+            Type::Tuple(types) => {
+                let spread = types
+                    .iter()
+                    .filter(|ty| expanded_pack(ty, generics).is_some());
+                spread.count() > 1
+            }
+            _ => false,
+        },
+        &|_| false,
+    )
+}
+
+/// GEN-2: how an argument offering `offer` for `pattern` supplies the pack
+/// at `at`. `whole` where every part that names the pack has a whole type,
+/// though another part has none; `alone` where one part that spreads it
+/// and no other pack in a tuple has a whole type, so its width is known.
+#[derive(Clone, Copy)]
+pub(super) struct Supply {
+    /// Every part that names the pack is whole.
+    pub(super) whole: bool,
+    /// A tuple that spreads the pack beside no other is whole.
+    pub(super) alone: bool,
+}
+
+/// GEN-2: the [`Supply`] of the pack at `at` in `offer`.
+pub(super) fn supplies_pack(
+    pattern: &Type,
+    offer: &Type,
+    at: Location,
+    generics: &[GenericParameter],
+) -> Supply {
+    let mut parts = Vec::new();
+    pack_parts(pattern, offer, (at, generics), &mut parts);
+    Supply {
+        whole: parts.iter().all(|(part, _)| whole(part)),
+        alone: parts.iter().any(|(part, alone)| *alone && whole(part)),
+    }
+}
+
+/// The parts of `offer` that settle the pack at `at` in `pattern`, each
+/// with whether it is the range that a tuple spreading that pack beside no
+/// other captures (GEN-30); the types written beside it are judged apart.
+fn pack_parts(
+    pattern: &Type,
+    offer: &Type,
+    (at, generics): (Location, &[GenericParameter]),
+    parts: &mut Vec<(Type, bool)>,
+) {
+    if !mentions(pattern, &[at]) {
+        return;
+    }
+    let given = (at, generics);
+    match (pattern, offer) {
+        (Type::Tuple(types), Type::Tuple(offers)) => {
+            let own =
+                |ty: &Type| expanded_pack(ty, generics).is_some_and(|pack| generics[pack].at == at);
+            if let Some(places) = entry_places(types, offers.len(), (generics, &[at])) {
+                let entries: Vec<_> = places.into_iter().zip(offers).collect();
+                // GEN-10d: one capture of a pack spread more than once, where
+                // it is spread first; the others are held to it.
+                let mut spreads = types.iter().filter(|ty| own(ty)).map(|spread| {
+                    let captured = entries.iter().filter(|(ty, _)| std::ptr::eq(*ty, spread));
+                    let captured = captured.map(|(_, offer)| (*offer).clone());
+                    (spread, captured.collect::<Vec<_>>())
+                });
+                let first = spreads.next();
+                let differs =
+                    |(_, first): &(&Type, Vec<Type>)| spreads.any(|(_, own)| own != *first);
+                let conflict = first.as_ref().is_some_and(differs);
+                // In the order written, the first part comes first (GEN-2b).
+                for ty in types {
+                    match &first {
+                        Some((spread, captured)) if std::ptr::eq(*spread, ty) => {
+                            if conflict {
+                                parts.push((Type::Unknown, false));
+                            }
+                            parts.push((Type::Tuple(captured.clone()), true));
+                        }
+                        _ if own(ty) => {}
+                        _ => {
+                            for (place, offer) in &entries {
+                                if std::ptr::eq(*place, ty) {
+                                    pack_parts(place, offer, given, parts);
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            let Some((before, after)) = written_sides(types, offers.len(), generics) else {
+                parts.push((offer.clone(), false));
+                return;
+            };
+            let (last, end) = (types.len() - after, offers.len() - after);
+            let written = (types[..before].iter().zip(&offers[..before]))
+                .chain(types[last..].iter().zip(&offers[end..]));
+            for (pattern, offer) in written {
+                pack_parts(pattern, offer, given, parts);
+            }
+            // GEN-2b: the range between two packs' spreads binds neither
+            // (proposed GEN-31.3).
+            if types[before..last].iter().any(|ty| mentions(ty, &[at])) {
+                parts.push((Type::Unknown, false));
+            }
+        }
+        (Type::Nullable(inner), _) => {
+            let offer = not_null(Some(offer)).unwrap_or(offer);
+            pack_parts(inner, offer, given, parts);
+        }
+        (
+            Type::List { element, .. },
+            Type::List {
+                element: offered, ..
+            },
+        )
+        | (Type::Set(element), Type::Set(offered)) => pack_parts(element, offered, given, parts),
+        _ => parts.push((offer.clone(), false)),
+    }
+}
+
+/// GEN-2, GEN-30: the types that `offer` captures for the pack at `at` in the
+/// first tuple of `pattern` that spreads it beside no other, where they are
+/// whole. A later tuple gives the first nothing (GEN-2b, item 4).
+fn captured_pack(
+    pattern: &Type,
+    offer: &Type,
+    at: Location,
+    generics: &[GenericParameter],
+) -> Option<Vec<Type>> {
+    let mut parts = Vec::new();
+    pack_parts(pattern, offer, (at, generics), &mut parts);
+    let first = parts.into_iter().find_map(|(part, alone)| match part {
+        Type::Tuple(types) if alone => Some(types),
+        _ => None,
+    });
+    first.filter(|types| types.iter().all(whole))
+}
+
+/// GEN-2b.1, GEN-2b.2: the types that `inputs`, each a pattern and what is
+/// offered for it in declared order, give the packs of `generics`. A pack
+/// that one of them settles splits the tuples that spread it beside another,
+/// so they are read again until none settles more.
+pub(super) fn settled_packs(
+    inputs: &[(&Type, &Type)],
+    generics: &[GenericParameter],
+) -> Vec<Option<Vec<Type>>> {
+    let mut settled = vec![None; generics.len()];
+    loop {
+        let mut more = false;
+        for (pattern, offer) in inputs {
+            let pattern = bind_packs(pattern, generics, &|index| settled[index].clone());
+            for (index, generic) in generics.iter().enumerate() {
+                if is_pack(generic) && settled[index].is_none() {
+                    settled[index] = captured_pack(&pattern, offer, generic.at, generics);
+                    more |= settled[index].is_some();
+                }
+            }
+        }
+        if !more {
+            return settled;
+        }
+    }
+}
+
+/// GEN-2b, GEN-10: `place` for a value of type `ty`, with each part that
+/// names an open pack unknown and the types written beside those kept.
+fn known_place(place: &Type, ty: &Type, given: (&[GenericParameter], &[Location])) -> Type {
+    let (generics, open) = given;
+    if !mentions(place, open) {
+        return place.clone();
+    }
+    let known = |place: &Type, ty: &Type| Box::new(known_place(place, ty, given));
+    match (place, ty) {
+        (Type::Nullable(inner), _) => {
+            Type::Nullable(known(inner, not_null(Some(ty)).unwrap_or(ty)))
+        }
+        (Type::Tuple(types), Type::Tuple(entries)) => {
+            let places = entry_places(types, entries.len(), given).or_else(|| {
+                let (before, after) = written_sides(types, entries.len(), generics)?;
+                let between = std::iter::repeat_n(&Type::Unknown, entries.len() - before - after);
+                let last = &types[types.len() - after..];
+                Some(types[..before].iter().chain(between).chain(last).collect())
+            });
+            places.map_or(Type::Unknown, |places| {
+                let parts = places.iter().zip(entries);
+                Type::Tuple(parts.map(|(place, ty)| *known(place, ty)).collect())
+            })
+        }
+        (Type::List { element, size }, Type::List { element: ty, .. }) => Type::List {
+            element: known(element, ty),
+            size: size.clone(),
+        },
+        (Type::Set(element), Type::Set(ty)) => Type::Set(known(element, ty)),
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: key_type,
+                value: value_type,
+            },
+        ) => Type::Dict {
+            key: known(key, key_type),
+            value: known(value, value_type),
+        },
+        _ => Type::Unknown,
+    }
+}
+
+/// GEN-2b, GEN-10: `pattern` with each expanded pack that `bound` gives the
+/// types of written out, so that the positions of the others can be found.
+pub(super) fn bind_packs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    bound: &dyn Fn(usize) -> Option<Vec<Type>>,
+) -> Type {
+    let bind = |ty: &Type| Box::new(bind_packs(ty, generics, bound));
+    match pattern {
+        Type::Tuple(types) => Type::Tuple(
+            types
+                .iter()
+                .flat_map(|ty| match expanded_pack(ty, generics).and_then(bound) {
+                    Some(types) => types,
+                    None => vec![bind_packs(ty, generics, bound)],
+                })
+                .collect(),
+        ),
+        Type::List { element, size } => Type::List {
+            element: bind(element),
+            size: size.clone(),
+        },
+        Type::Set(element) => Type::Set(bind(element)),
+        Type::Nullable(inner) => Type::Nullable(bind(inner)),
+        Type::Dict { key, value } => Type::Dict {
+            key: bind(key),
+            value: bind(value),
+        },
+        Type::Result { value, error } => Type::Result {
+            value: bind(value),
+            error: bind(error),
+        },
+        _ => pattern.clone(),
+    }
+}
+
+/// GEN-30: how many of `count` entries a tuple of `types` places before its
+/// first spread and after its last, in the types written there. `None` where
+/// the count does not fit them; a tuple with no spread places all.
+fn written_sides(
+    types: &[Type],
+    count: usize,
+    generics: &[GenericParameter],
+) -> Option<(usize, usize)> {
+    let spread = |ty: &Type| expanded_pack(ty, generics).is_some();
+    let Some(before) = types.iter().position(spread) else {
+        return (types.len() == count).then_some((count, 0));
+    };
+    let after = types.iter().rev().position(spread).unwrap_or(0);
+    (before + after <= count).then_some((before, after))
+}
+
+/// GEN-2b: the type in `types` of each of `count` entries, where one pack in
+/// `open` can take what the others leave. `None` where the count fits none.
+fn entry_places<'t>(
+    types: &'t [Type],
+    count: usize,
+    (generics, open): (&[GenericParameter], &[Location]),
+) -> Option<Vec<&'t Type>> {
+    let spread = types.iter().position(|ty| {
+        expanded_pack(ty, generics).is_some_and(|pack| open.contains(&generics[pack].at))
+    });
+    let Some(index) = spread else {
+        return (types.len() == count).then(|| types.iter().collect());
+    };
+    if let Some(taken) = expansion(types, index, count, generics) {
+        let after = &types[index + 1..];
+        let entries = taken.map(|_| &types[index]);
+        return Some(types[..index].iter().chain(entries).chain(after).collect());
+    }
+    // GEN-30: one pack spread more than once has one width at each spread.
+    let pack = expanded_pack(&types[index], generics);
+    let spreads = types
+        .iter()
+        .filter(|ty| expanded_pack(ty, generics).is_some());
+    let repeated = spreads
+        .clone()
+        .all(|ty| expanded_pack(ty, generics) == pack);
+    let spreads = spreads.count();
+    let fixed = types.len() - spreads;
+    let width = count
+        .checked_sub(fixed)
+        .filter(|rest| repeated && rest % spreads == 0)?;
+    let width = width / spreads;
+    let place = |ty: &'t Type| {
+        let times = if expanded_pack(ty, generics).is_some() {
+            width
+        } else {
+            1
+        };
+        std::iter::repeat_n(ty, times)
+    };
+    Some(types.iter().flat_map(place).collect())
+}
+
+/// EXPR-5: true of a report that a value does not fit its place.
+fn is_two_types(report: &Diagnostic) -> bool {
+    report.code == Code::Catalogued(codes::TYPE_MISMATCH) && report.rule == Some("EXPR-5")
+}
+
+/// TYPE-7, TYPE-14, EXPR-9: true where `node` has no type but the one its
+/// place gives it, whatever the graph settles: `null`, `[]`, `.member`, a
+/// result form, or a tuple, sequence, block or `if` made of them alone.
+fn lacks_type(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    if takes_its_type(&node) || node.empty_collection() {
+        return true;
+    }
+    if node.block() {
+        return node.tail().is_some_and(|tail| lacks_type(&tail));
+    }
+    if node.conditional() {
+        return every_branch_value(&node, lacks_type);
+    }
+    let entries = written_entries(&node);
+    match node.view().aggregate() {
+        Some(Aggregate::Product) => entries.iter().any(lacks_type),
+        Some(Aggregate::Sequence | Aggregate::Braces) => entries.iter().all(lacks_type),
+        None => false,
+    }
+}
+
+/// CTRL-10, CTRL-13: true where `holds` is true of each branch that gives the
+/// `if` its value, one at least. A branch that returns gives none.
+fn every_branch_value(node: &SourceUse, holds: impl Fn(&SourceUse) -> bool) -> bool {
+    let branches = value_branches(node);
+    !branches.is_empty() && branches.iter().all(holds)
+}
+
+/// CTRL-10: the branches of an `if` that give it a value.
+fn value_branches(node: &SourceUse) -> Vec<SourceUse> {
+    [true, false]
+        .into_iter()
+        .filter_map(|yes| node.branch(yes))
+        .filter(gives_a_value)
+        .collect()
+}
+
+fn gives_a_value(node: &SourceUse) -> bool {
+    let node = node.ungrouped();
+    if node.block() {
+        return node.tail().is_some_and(|tail| gives_a_value(&tail));
+    }
+    !node.conditional()
+        || [true, false]
+            .into_iter()
+            .filter_map(|yes| node.branch(yes))
+            .any(|branch| gives_a_value(&branch))
+}
+
+fn written_entries(node: &SourceUse) -> Vec<SourceUse> {
+    node.view().entries().map(Written::retain).collect()
+}
+
+/// GEN-2b, item 4: true where `node`, given to a place of type `pattern`,
+/// leaves a type of the pack at `at` unknown whatever the graph settles, so
+/// that it can never decide that pack.
+fn never_supplies(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    at: Location,
+) -> bool {
+    written_evidence(node, pattern, generics, at) != Some(Evidence::Whole)
+}
+
+/// What a value as written says of a pack, before a graph value settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    /// It lacks a type of the pack, whatever the graph settles.
+    Partial,
+    /// It can give the pack each of its types.
+    Whole,
+}
+
+/// GEN-2b, item 4: what `node`, given to a place of type `pattern`, says of the
+/// pack at `at`. `None` where it says nothing, not even how many types the pack
+/// has, as a `null` or a `[]` there does (TYPE-14, EXPR-9). Where two parts of
+/// a tuple name the pack, the first that says anything of it decides, and
+/// takes nothing from a later one.
+fn written_evidence(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    at: Location,
+) -> Option<Evidence> {
+    let evidence = |node: &SourceUse, pattern: &Type| written_evidence(node, pattern, generics, at);
+    // Any of several values of one place can supply the pack.
+    let any_of = |parts: &mut dyn Iterator<Item = Option<Evidence>>| {
+        parts.fold(None, |known, part| match part {
+            Some(Evidence::Whole) => part,
+            _ => known.or(part),
+        })
+    };
+    let node = node.ungrouped();
+    if node.block() {
+        return match node.tail() {
+            Some(tail) => evidence(&tail, pattern),
+            None => Some(Evidence::Whole),
+        };
+    }
+    if node.conditional() {
+        let branches = value_branches(&node);
+        if branches.is_empty() {
+            return Some(Evidence::Whole);
+        }
+        return any_of(&mut branches.iter().map(|branch| evidence(branch, pattern)));
+    }
+    if node.view().null() || node.empty_collection() {
+        return None;
+    }
+    let entries = written_entries(&node);
+    match (pattern, node.view().aggregate()) {
+        (Type::Nullable(inner), _) => evidence(&node, inner),
+        (
+            Type::List { element, .. } | Type::Set(element),
+            Some(Aggregate::Sequence | Aggregate::Braces),
+        ) => any_of(&mut entries.iter().map(|entry| evidence(entry, element))),
+        // EXPR-9: the entries of a dictionary are pairs, and each side that
+        // names the pack stands alone.
+        (Type::Dict { key, value }, Some(_)) => {
+            let sides = [&**key, &**value];
+            let naming = (0..2).filter(|side| mentions(sides[*side], &[at]));
+            any_of(&mut naming.flat_map(|side| {
+                entries.iter().map(move |entry| {
+                    written_entries(entry)
+                        .get(side)
+                        .map_or(Some(Evidence::Whole), |part| evidence(part, sides[side]))
+                })
+            }))
+        }
+        // ERR-2: the form written gives the types of one side alone.
+        (Type::Result { value, error }, _) => match node.view().tagged_payload() {
+            Some((success, payload)) => {
+                let side = if success { value } else { error };
+                mentions(side, &[at])
+                    .then(|| evidence(&payload.retain(), side))
+                    .flatten()
+            }
+            None => Some(Evidence::Whole),
+        },
+        (Type::Tuple(types), Some(Aggregate::Product)) => {
+            let spread = types
+                .iter()
+                .position(|ty| expanded_pack(ty, generics).is_some());
+            let given = match spread {
+                Some(index) => expansion(types, index, entries.len(), generics),
+                None => (types.len() == entries.len()).then_some(0..0),
+            };
+            let Some(given) = given else {
+                return Some(Evidence::Whole);
+            };
+            types
+                .iter()
+                .enumerate()
+                .filter(|(_, ty)| mentions(ty, &[at]))
+                .find_map(|(index, ty)| match spread {
+                    Some(spread) if index == spread => {
+                        let lacks = entries[given.clone()].iter().any(lacks_type);
+                        Some(if lacks {
+                            Evidence::Partial
+                        } else {
+                            Evidence::Whole
+                        })
+                    }
+                    Some(spread) if index > spread => {
+                        evidence(&entries[given.end + index - spread - 1], ty)
+                    }
+                    _ => evidence(&entries[index], ty),
+                })
+        }
+        _ if takes_its_type(&node) => None,
+        _ => Some(Evidence::Whole),
+    }
+}
+
+/// GEN-2 and GEN-2b, item 4: true where `node`, given to a place of type
+/// `pattern` before its graph value settles, may still decide `generic`.
+pub(super) fn may_supply(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    generic: &GenericParameter,
+) -> bool {
+    mentions(pattern, &[generic.at])
+        && !(is_pack(generic) && never_supplies(node, pattern, generics, generic.at))
+}
+
+/// GEN-2b, item 4: the packs `pattern` names that `node` never decides.
+pub(super) fn partial_packs(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+) -> Vec<usize> {
+    let never = |generic: &GenericParameter| {
+        is_pack(generic)
+            && mentions(pattern, &[generic.at])
+            && never_supplies(node, pattern, generics, generic.at)
+    };
+    (0..generics.len())
+        .filter(|&index| never(&generics[index]))
+        .collect()
+}
+
+/// GEN-2b, item 4: `actual`, read against `pattern`, without what it says of
+/// the `packs` it does not decide. A part another argument gave a type would
+/// otherwise make its tuple look whole. The other parts are kept.
+pub(super) fn without_packs(
+    pattern: &Type,
+    actual: Type,
+    generics: &[GenericParameter],
+    packs: &[usize],
+) -> Type {
+    if packs.is_empty() {
+        return actual;
+    }
+    let within = |pattern: &Type, actual: Type| without_packs(pattern, actual, generics, packs);
+    let boxed = |pattern: &Type, actual: Box<Type>| Box::new(within(pattern, *actual));
+    match (pattern, actual) {
+        (Type::Nullable(inner), Type::Nullable(actual)) => Type::Nullable(boxed(inner, actual)),
+        (Type::Nullable(inner), actual) => within(inner, actual),
+        (Type::Set(inner), Type::Set(actual)) => Type::Set(boxed(inner, actual)),
+        (Type::List { element, .. }, Type::List { element: own, size }) => Type::List {
+            element: boxed(element, own),
+            size,
+        },
+        (
+            Type::Dict { key, value },
+            Type::Dict {
+                key: own_key,
+                value: own_value,
+            },
+        ) => Type::Dict {
+            key: boxed(key, own_key),
+            value: boxed(value, own_value),
+        },
+        (
+            Type::Result { value, error },
+            Type::Result {
+                value: own_value,
+                error: own_error,
+            },
+        ) => Type::Result {
+            value: boxed(value, own_value),
+            error: boxed(error, own_error),
+        },
+        (Type::Tuple(types), Type::Tuple(own)) => {
+            let count = own.len();
+            let spread = types
+                .iter()
+                .position(|ty| expanded_pack(ty, generics).is_some());
+            let taken = match spread {
+                Some(index) => expansion(types, index, count, generics),
+                None => (types.len() == count).then_some(count..count),
+            };
+            let Some(taken) = taken else {
+                return Type::Unknown;
+            };
+            let part = |(position, own): (usize, Type)| {
+                if taken.contains(&position) {
+                    let pack = spread.and_then(|index| expanded_pack(&types[index], generics));
+                    return match pack {
+                        Some(pack) if packs.contains(&pack) => Type::Unknown,
+                        _ => own,
+                    };
+                }
+                let index = if position < taken.start {
+                    position
+                } else {
+                    types.len() - (count - position)
+                };
+                within(&types[index], own)
+            };
+            Type::Tuple(own.into_iter().enumerate().map(part).collect())
+        }
+        (_, actual) => actual,
+    }
+}
+
+/// GEN-10: the entries, of `count`, that the expansion at `index` of a
+/// tuple's `types` takes. `None` where another expansion shares them.
+fn expansion(
+    types: &[Type],
+    index: usize,
+    count: usize,
+    generics: &[GenericParameter],
+) -> Option<std::ops::Range<usize>> {
+    let after = types.len() - index - 1;
+    let shared = types
+        .iter()
+        .enumerate()
+        .any(|(other, ty)| other != index && expanded_pack(ty, generics).is_some());
+    (!shared && index + after <= count).then(|| index..count - after)
+}
+
+/// GEN-2b, item 4: `actual`, the type of `node`, without the packs it never
+/// decides, where it is still `unsettled`. A later part gives an earlier one
+/// nothing, though the graph value it waits for hides that it lacks a type.
+pub(super) fn without_later_parts(
+    actual: Type,
+    unsettled: bool,
+    (node, pattern): (&SourceUse, &Type),
+    generics: &[GenericParameter],
+) -> Type {
+    if !unsettled {
+        return actual;
+    }
+    let partial = partial_packs(node, pattern, generics);
+    without_packs(pattern, actual, generics, &partial)
+}
+
+/// GEN-2b, item 4: takes back what a partial tuple said of a pack, so that
+/// a later whole input decides it. Where there is none, the caller reads
+/// the evidence again for the width alone. A pack that callbacks reflect
+/// is settled with them, in order (GEN-17), and one that a graph value may
+/// still complete is left to the instance (GEN-7).
+pub(super) fn reopen(
+    (generics, patterns): (&[GenericParameter], &[&Type]),
+    evidence: &[(Type, Type)],
+    by_argument: &[bool],
+    (late, pending): (&HashSet<Location>, &HashSet<Location>),
+    found: &mut [Option<Argument>],
+) {
+    let mut reopened = false;
+    for (index, generic) in generics.iter().enumerate() {
+        let reflected = patterns.iter().any(|pattern| {
+            matches!(pattern, Type::Function(template)
+                if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+        });
+        if by_argument[index]
+            && !reflected
+            && !pending.contains(&generic.at)
+            && open_pack(&found[index])
+        {
+            found[index] = None;
+            reopened = true;
+        }
+    }
+    if !reopened {
+        return;
+    }
+    let late: Vec<_> = late.iter().copied().collect();
+    let inputs: Vec<_> = evidence
+        .iter()
+        .filter(|(pattern, _)| !mentions(pattern, &late))
+        .map(|(pattern, actual)| (pattern, actual))
+        .collect();
+    revisit_tuple_inputs(&inputs, generics, found, infer_complete);
+}
+
+/// GEN-2b (item 4), GEN-17: what is found where a callback of type
+/// `pattern` stands, without the packs that earlier tuples said only a part
+/// of: in its declared order the callback decides those, before a later
+/// tuple does. One that a graph value of an earlier tuple can still decide
+/// is kept (GEN-7). `None` where the callback has none to decide.
+pub(super) fn without_partial_packs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+    pending: &HashSet<Location>,
+) -> Option<Vec<Option<Argument>>> {
+    let mut taken = found.to_vec();
+    let mut any = false;
+    for (generic, value) in generics.iter().zip(&mut taken) {
+        if open_pack(value) && mentions(pattern, &[generic.at]) && !pending.contains(&generic.at) {
+            *value = None;
+            any = true;
+        }
+    }
+    any.then_some(taken)
+}
+
+/// GEN-2b (item 4), EXPR-9: the packs whose only sources are tuples read
+/// without a type, as the entries of a list with a contextual part are, so
+/// that not even a width was captured and nothing pending can give one.
+fn uncaptured_packs(
+    given: &PartialGiven<'_>,
+    (late, pending): (&HashSet<Location>, &HashSet<Location>),
+) -> Vec<Location> {
+    let names = |pattern: &Type, at| mentions(pattern, &[at]);
+    given
+        .generics
+        .iter()
+        .enumerate()
+        .filter(|&(index, generic)| is_pack(generic) && given.found[index].is_none())
+        .map(|(index, generic)| (index, generic.at))
+        .filter(|(_, at)| !late.contains(at) && !pending.contains(at))
+        .filter(|&(_, at)| {
+            given
+                .evidence
+                .iter()
+                .any(|(pattern, actual)| names(pattern, at) && !whole(actual))
+                // ERR-2: an `ok` or an `err` is not read before its place
+                // is known, so it leaves no evidence but how it is written.
+                || given.assigned.iter().any(|entry| {
+                    entry.slot.is_some_and(|slot| {
+                        entry.value.ungrouped().view().tagged_payload().is_some()
+                            && never_supplies(
+                                &entry.value,
+                                given.patterns[slot],
+                                given.generics,
+                                at,
+                            )
+                    })
+                })
+        })
+        .filter(|&(index, at)| {
+            given.assigned.iter().filter_map(|entry| entry.slot).all(|slot| {
+                given.slots[slot].type_pack != Some(index)
+                    && !matches!(given.patterns[slot], Type::Function(_) if names(given.patterns[slot], at))
+            })
+        })
+        .map(|(_, at)| at)
+        .collect()
+}
+
+/// GEN-2b (item 4), FN-17: takes into `found` what a callback decided in
+/// `trial`, which began as `opened`. Each pack stands alone: one the callback
+/// left undecided keeps what its tuples said, and the answer is then false,
+/// for the callback is still to be read in its order.
+pub(super) fn adopt_decided_packs(
+    found: &mut Vec<Option<Argument>>,
+    opened: &[Option<Argument>],
+    trial: Vec<Option<Argument>>,
+) -> bool {
+    let decided = |index: usize| trial[index].is_some() && !open_pack(&trial[index]);
+    let taken: Vec<_> = (0..found.len())
+        .filter(|&index| found[index].is_some() && opened[index].is_none())
+        .collect();
+    if taken.iter().all(|&index| decided(index)) {
+        *found = trial;
+        return true;
+    }
+    for index in taken {
+        if decided(index) {
+            found[index].clone_from(&trial[index]);
+        }
+    }
+    false
+}
+
+/// GEN-10: a pack nothing has decided has no width either. A tuple of it is
+/// no tuple of one unknown type, so a callback's place in `template` is left
+/// open and the callback's own written input says what the pack is (GEN-2).
+pub(super) fn open_callback_inputs(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    found: &[Option<Argument>],
+    template: &mut FunctionType,
+) {
+    let Type::Function(declared) = pattern else {
+        return;
+    };
+    let open: Vec<_> = generics
+        .iter()
+        .zip(found)
+        .filter(|(generic, value)| is_pack(generic) && value.is_none())
+        .map(|(generic, _)| generic.at)
+        .collect();
+    for (input, place) in template.parameters.iter_mut().zip(&declared.parameters) {
+        if let FunctionParameter::Fixed { ty, .. } = input
+            && mentions(place.ty(), &open)
+        {
+            *ty = Type::Unknown;
+        }
+    }
+}
+
+impl Typer<'_> {
+    /// GEN-7: the packs `pattern` names, where a graph value in `value` has
+    /// yet to settle and can still give them a type.
+    pub(super) fn pending_packs(
+        &self,
+        (node, value): (&SourceUse, &Expr),
+        pattern: &Type,
+        generics: &[GenericParameter],
+    ) -> Vec<Location> {
+        if !self.modes.graph || self.modes.hook.is_some() || whole(&value.ty) {
+            return Vec::new();
+        }
+        // EXPR-9: a list whose parts have all settled only waits to be
+        // joined, which gives none of them a type.
+        if self.category(value) != ValueCategory::Unsettled && !waiting_for_part(self, value) {
+            return Vec::new();
+        }
+        generics
+            .iter()
+            .filter(|generic| is_pack(generic) && mentions(pattern, &[generic.at]))
+            .filter(|generic| !never_supplies(node, pattern, generics, generic.at))
+            .map(|generic| generic.at)
+            .collect()
+    }
+
+    /// GEN-2b, GEN-10, FN-8: gives each partial pack the types of the values
+    /// that share it, where those are whole, and tells which packs are left
+    /// with a type that nothing will give. The second answer is of those whose
+    /// width is still to come, which are then `late` and without an entry.
+    pub(super) fn settle_partial_packs(
+        &mut self,
+        given: &PartialGiven<'_>,
+        packs: &mut Vec<TypePackArgument>,
+        late: &mut HashSet<Location>,
+        pending: &mut HashSet<Location>,
+    ) -> (Vec<Location>, Vec<usize>) {
+        let mut open = Vec::new();
+        let mut undecided = Vec::new();
+        for pack in packs.iter_mut() {
+            let at = given.generics[pack.parameter].at;
+            if pack.types.iter().all(whole)
+                || pack.reflected.is_some()
+                || pack.forwarded_from.is_some()
+                || late.contains(&at)
+                || given.named == Some(pack.parameter)
+            {
+                continue;
+            }
+            if !pending.contains(&at) {
+                match self.types_from_values(given, pack) {
+                    PackValues::Whole(types) => {
+                        pack.types = types;
+                        continue;
+                    }
+                    PackValues::Open => open.push(at),
+                    PackValues::Pending => {
+                        pending.insert(at);
+                    }
+                }
+            }
+            // GEN-2, GEN-7: a tuple that is whole once its graph values
+            // settle decides the pack, its width included, and the types it
+            // has now are those of the pack.
+            match given.deciding_tuple(pack.parameter) {
+                Some(Some(binding)) if pending.contains(&at) => {
+                    *pack = binding;
+                    pack.bounds_judged = true;
+                    self.check_tuple_pack(given.at, &given.generics[pack.parameter], pack);
+                }
+                Some(None) if pending.contains(&at) => {
+                    late.insert(at);
+                    undecided.push(pack.parameter);
+                }
+                // GEN-2b, item 4: what a tuple that is not whole says is no
+                // place for another argument. Only its width is kept.
+                _ => pack.types.fill(Type::Unknown),
+            }
+        }
+        packs.retain(|pack| !undecided.contains(&pack.parameter));
+        open.extend(uncaptured_packs(given, (late, pending)));
+        (open, undecided)
+    }
+
+    /// GEN-2b, EXPR-8, EXPR-9: fits a settled value to a type found only
+    /// now. The entries of a tuple or a list written out each have their own
+    /// place in it, as where the type is known when they are read.
+    pub(super) fn fit_parts(&mut self, value: Expr, expected: &Type, place: &str) -> Expr {
+        if value.ty != *expected && whole(&value.ty) {
+            let mark = self.mark();
+            let before = self.results.diagnostics.len();
+            if let Some(fitted) = self.fit_entries(&value, expected)
+                && self.results.diagnostics.len() == before
+            {
+                return fitted;
+            }
+            self.take_back(mark, false);
+        }
+        self.fit_input(value, expected, place)
+    }
+
+    fn fit_entries(&mut self, value: &Expr, expected: &Type) -> Option<Expr> {
+        let mut value = value.clone();
+        // CTRL-13, EXPR-9: a written `null` is a value of a `T?` alone.
+        let places_null =
+            |entry: &Expr, ty: &Type| !matches!(ty, Type::Nullable(_)) && gives_null(entry);
+        let mut fit = |entry: &mut Expr, ty: &Type| {
+            *entry = self.fit_parts(entry.clone(), ty, "this entry");
+        };
+        // TYPE-14: a value written for a `T?` has the parts of a `T`.
+        let shape = not_null(Some(expected)).unwrap_or(expected);
+        match (&mut value.kind, shape) {
+            (ExprKind::Tuple(entries), Type::Tuple(types)) if entries.len() == types.len() => {
+                for (entry, ty) in entries.iter_mut().zip(types) {
+                    if places_null(entry, ty) {
+                        return None;
+                    }
+                    fit(entry, ty);
+                }
+            }
+            (ExprKind::Sequence(entries), Type::List { element, size }) if matches!(&value.ty, Type::List { size: own, .. } if own == size) => {
+                for entry in entries {
+                    fit(entry, element);
+                }
+            }
+            (ExprKind::Sequence(entries), Type::Set(element))
+                if matches!(&value.ty, Type::Set(_)) =>
+            {
+                for entry in entries {
+                    fit(entry, element);
+                }
+            }
+            (ExprKind::Pairs(entries), Type::Dict { key, value: item })
+                if matches!(&value.ty, Type::Dict { .. }) =>
+            {
+                for (own_key, own_item) in entries {
+                    if places_null(own_item, item) {
+                        return None;
+                    }
+                    fit(own_key, key);
+                    fit(own_item, item);
+                }
+            }
+            // CTRL-10, EXPR-5: the place of a block is its last value's.
+            (
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+                _,
+            ) => {
+                fit(tail, expected);
+                value.ty = tail.ty.clone();
+                return Some(self.fit_input(value, expected, "this value"));
+            }
+            // CTRL-13: an `if` keeps the `?` it has of its own, which its
+            // place then judges.
+            (
+                ExprKind::If {
+                    then,
+                    otherwise,
+                    inference,
+                    ..
+                },
+                _,
+            ) => {
+                let ty = match &value.ty {
+                    Type::Nullable(_) => nullable(expected.clone()),
+                    _ => expected.clone(),
+                };
+                if *inference != IfInference::Otherwise {
+                    fit(then, &ty);
+                }
+                if *inference != IfInference::Then
+                    && let Some(otherwise) = otherwise
+                {
+                    fit(otherwise, &ty);
+                }
+                value.ty = ty;
+                return Some(self.fit_input(value, expected, "this value"));
+            }
+            _ => return None,
+        }
+        value.ty = shape.clone();
+        Some(self.fit_input(value, expected, "this value"))
+    }
+
+    /// GEN-2b, item 4: an argument that leaves a pack in `open` without a
+    /// type says what it lacks, and its other parts keep their own places.
+    /// `packs` and `map` are what the call decided, but for `unfound`. One
+    /// already read as `placeless` speaks first, and `from` is where it began.
+    pub(super) fn report_open_argument(
+        &mut self,
+        node: &SourceUse,
+        (pattern, slot): (&Type, &Slot<'_>),
+        (packs, map, unfound): (&PackTypes<'_>, &[(Location, &Argument)], &[Location]),
+        given: (&[GenericParameter], &[Location]),
+        (from, placeless): (usize, bool),
+    ) {
+        let (generics, open) = given;
+        if open.is_empty()
+            || placeless && self.results.diagnostics.len() != from
+            || matches!(pattern, Type::Trace { .. })
+            || matches!(slot.ty, Type::Endpoint(_) | Type::Function(_))
+        {
+            return;
+        }
+        let place = match slot.type_pack {
+            Some(pack) if open.contains(&generics[pack].at) => Type::Unknown,
+            Some(_) => return,
+            None => {
+                let known: Vec<_> = map
+                    .iter()
+                    .copied()
+                    .filter(|(at, _)| !unfound.contains(at))
+                    .collect();
+                packs.project_known(pattern, &known, &[]).0
+            }
+        };
+        self.report_missing_context(node, &place, given, (from, false));
+    }
+
+    /// GEN-2b (item 4), GEN-8: reads again each part of `node` that stands
+    /// where `place` has no type and nothing will give it one, with nothing
+    /// expected of it, so that it reports the context it lacks (TYPE-7,
+    /// TYPE-14, EXPR-9). The parts whose place is known keep that place.
+    /// A pack in `open` that `place` still names has no width of its own.
+    /// `from` is where the reports of the argument's own reading begin: a
+    /// part one of them explains is left at that (ERR-9). `inside` is true
+    /// in a block, whose names are not in scope here (CTRL-10).
+    pub(super) fn report_missing_context(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        (from, inside): (usize, bool),
+    ) {
+        let open = given.1;
+        let node = node.ungrouped();
+        let known = !matches!(place, Type::Unknown)
+            && !matches!(place, Type::Parameter { at, .. } if open.contains(at));
+        let undecided = !whole(place) || mentions(place, open);
+        if undecided && !inside && self.has_own_type(&node) {
+            self.report_two_types(&node, place, given, from);
+            let parts = matches!(
+                place,
+                Type::Tuple(_) | Type::Nullable(_) | Type::Named { .. }
+            );
+            if !parts || node.block() || node.conditional() {
+                return;
+            }
+        }
+        let entries = written_entries(&node);
+        let product = node.view().aggregate() == Some(Aggregate::Product);
+        if !known && !product {
+            if lacks_type(&node) && !has_ordered_block(&node)
+                || !inside && !node.literal() && !matches!(node.term(), Term::Ref(_))
+            {
+                self.read_alone(&node, from);
+                return;
+            }
+        } else if !known {
+            for entry in &entries {
+                self.report_missing_context(entry, place, given, (from, inside));
+            }
+            return;
+        }
+        if node.block() {
+            // CTRL-10: what stands before the last value can name something.
+            let scoped = inside || node.parts().nth(1).is_some();
+            if let Some(tail) = node.tail() {
+                self.report_missing_context(&tail, place, given, (from, scoped));
+            }
+            // Its names are in scope where it is read whole.
+            if scoped && !inside && undecided {
+                self.report_block(&node, place, given, from);
+            }
+            return;
+        }
+        if node.conditional() {
+            for branch in [true, false].into_iter().filter_map(|yes| node.branch(yes)) {
+                self.report_missing_context(&branch, place, given, (from, inside));
+            }
+            return;
+        }
+        match (place, node.view().aggregate()) {
+            (Type::Nullable(inner), _) if !node.view().null() => {
+                self.report_missing_context(&node, inner, given, (from, inside));
+            }
+            (Type::Tuple(types), Some(Aggregate::Product)) => {
+                let Some(places) = entry_places(types, entries.len(), given) else {
+                    return;
+                };
+                self.report_parts(entries.iter().zip(places), given, (from, inside));
+            }
+            (
+                Type::List { element, .. } | Type::Set(element),
+                Some(Aggregate::Sequence | Aggregate::Braces),
+            ) => {
+                let before = self.results.diagnostics.len();
+                let parts = entries.iter().map(|entry| (entry, &**element));
+                self.report_parts(parts, given, (from, inside));
+                if undecided && !inside && self.results.diagnostics.len() == before {
+                    self.report_two_types(&node, place, given, from);
+                }
+            }
+            (Type::Dict { key, value }, Some(_)) => {
+                for entry in &entries {
+                    if let [k, v] = written_entries(entry).as_slice() {
+                        self.report_missing_context(k, key, given, (from, inside));
+                        self.report_missing_context(v, value, given, (from, inside));
+                    }
+                }
+            }
+            (Type::Result { value, error }, _) => {
+                if let Some((success, payload)) = node.view().tagged_payload() {
+                    let side = if success { value } else { error };
+                    self.report_missing_context(&payload.retain(), side, given, (from, inside));
+                }
+            }
+            // GEN-2, TYPE-5: a struct built where the pack is open takes its
+            // type from its fields, and has no place to give them. Where that
+            // reading reports nothing, each field is read as a part.
+            (Type::Named { .. }, None) if undecided => {
+                let before = self.results.diagnostics.len();
+                if !inside {
+                    self.read_alone(&node, from);
+                }
+                if self.results.diagnostics.len() == before {
+                    let fields = self.written_fields(&node, place).unwrap_or_default();
+                    let parts = fields.iter().map(|(field, place)| (field, place));
+                    self.report_parts(parts, given, (from, inside));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// GEN-2b, EXPR-9: the same for each of `parts` where its place says. A
+    /// pack that one of them decides gives the parts after it their type.
+    fn report_parts<'t>(
+        &mut self,
+        parts: impl Iterator<Item = (&'t SourceUse, &'t Type)>,
+        (generics, open): (&[GenericParameter], &[Location]),
+        (from, inside): (usize, bool),
+    ) {
+        let mut open = open.to_vec();
+        // The entries of one expanded pack decide it together.
+        let mut lacking = Vec::new();
+        let mut parts = parts.peekable();
+        while let Some((part, place)) = parts.next() {
+            let before = self.results.diagnostics.len();
+            let spread = expanded_pack(place, generics).map(|pack| generics[pack].at);
+            if let Some(at) = spread {
+                if !open.contains(&at) {
+                    continue;
+                }
+                self.report_missing_context(
+                    part,
+                    &Type::Unknown,
+                    (generics, &open),
+                    (from, inside),
+                );
+                if self.results.diagnostics.len() != before || lacks_type(part) {
+                    lacking.push(at);
+                }
+                let more = parts
+                    .peek()
+                    .is_some_and(|(_, next)| std::ptr::eq(*next, place));
+                open.retain(|pack| *pack != at || more || lacking.contains(pack));
+                continue;
+            }
+            self.report_missing_context(part, place, (generics, &open), (from, inside));
+            if self.results.diagnostics.len() == before {
+                let decided = self.packs_decided(part, place, (generics, &open), inside);
+                open.retain(|pack| !decided.contains(pack));
+            }
+        }
+    }
+
+    /// GEN-2b: the packs in `open` that `part` gives every type of, where its
+    /// place names them. The names of a block that it is `inside` are not in
+    /// scope, and it is then judged as it is written.
+    fn packs_decided(
+        &mut self,
+        part: &SourceUse,
+        place: &Type,
+        (generics, open): (&[GenericParameter], &[Location]),
+        inside: bool,
+    ) -> Vec<Location> {
+        let named = open.iter().filter(|pack| mentions(place, &[**pack]));
+        if inside || !self.may_reread() {
+            let written = |pack: &&Location| {
+                !part.empty_collection() && !never_supplies(part, place, generics, **pack)
+            };
+            return named.filter(written).copied().collect();
+        }
+        let mark = self.mark();
+        let value = self.read_source(part, None);
+        self.take_back(mark, false);
+        let mut inputs = Vec::new();
+        contextual_inputs(self.env.program, generics, place, &value, &mut inputs);
+        let decides = |pack: Location| {
+            inputs.iter().any(|(pattern, input)| {
+                let (Type::Tuple(types), Type::Tuple(given)) = (pattern, &input.ty) else {
+                    return mentions(pattern, &[pack]) && whole(&input.ty);
+                };
+                let spread = types.iter().position(|ty| {
+                    expanded_pack(ty, generics).is_some_and(|index| generics[index].at == pack)
+                });
+                spread
+                    .and_then(|index| expansion(types, index, given.len(), generics))
+                    .is_some_and(|taken| given[taken].iter().all(whole))
+            })
+        };
+        named.copied().filter(|pack| decides(*pack)).collect()
+    }
+
+    /// TYPE-5, GEN-2: the fields `node` writes, each with the type that the
+    /// struct `place` gives it, where `node` constructs that struct and
+    /// leaves its generic arguments to be found.
+    fn written_fields(&self, node: &SourceUse, place: &Type) -> Option<Vec<(SourceUse, Type)>> {
+        let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = place
+        else {
+            return None;
+        };
+        let program = self.env.program;
+        let (owner, named) = self.named_declarations(&node.callee()?)?;
+        let Detail::Struct(read) = &program.modules[*module].details[*declaration] else {
+            return None;
+        };
+        if owner != *module || !named.contains(declaration) {
+            return None;
+        }
+        let types = program.specialized_members(read, arguments)?;
+        Some(
+            node.view()
+                .arguments()
+                .filter_map(|(name, value)| {
+                    let name = name?;
+                    let mut members = read.members.iter().zip(&types);
+                    let (_, ty) = members.find(|(member, _)| member.name == *name.text)?;
+                    Some((value.retain(), ty.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    /// GEN-2, TYPE-5: whether a struct in a value of type `offer` is not the
+    /// one of its settled `place`, where `pattern` names a parameter there that
+    /// the value is `deciding`.
+    pub(super) fn builds_another(
+        &self,
+        pattern: &Type,
+        (place, offer): (&Type, &Type),
+        given: (&[GenericParameter], &[Location]),
+    ) -> bool {
+        let (generics, deciding) = given;
+        if !mentions(pattern, deciding) {
+            return false;
+        }
+        let differs = |pattern: &Type, place: &Type, offer: &Type| {
+            self.builds_another(pattern, (place, offer), given)
+        };
+        match (pattern, place, offer) {
+            (_, Type::Named { .. }, Type::Named { .. }) => !self.admits(place, offer),
+            (Type::Nullable(pattern), Type::Nullable(place), _) => {
+                differs(pattern, place, not_null(Some(offer)).unwrap_or(offer))
+            }
+            (Type::Tuple(patterns), Type::Tuple(places), Type::Tuple(offers))
+                if places.len() == offers.len() =>
+            {
+                let spread = patterns
+                    .iter()
+                    .position(|ty| expanded_pack(ty, generics).is_some());
+                let taken = match spread {
+                    Some(index) => expansion(patterns, index, places.len(), generics),
+                    None => (patterns.len() == places.len()).then_some(0..0),
+                };
+                taken.is_some_and(|taken| {
+                    places
+                        .iter()
+                        .zip(offers)
+                        .enumerate()
+                        .any(|(at, (place, offer))| {
+                            let pattern = match spread {
+                                Some(index) if taken.contains(&at) => &patterns[index],
+                                Some(_) if at >= taken.end => {
+                                    &patterns[patterns.len() - (places.len() - at)]
+                                }
+                                _ => &patterns[at],
+                            };
+                            differs(pattern, place, offer)
+                        })
+                })
+            }
+            (
+                Type::List { element, .. },
+                Type::List { element: place, .. },
+                Type::List { element: offer, .. },
+            )
+            | (Type::Set(element), Type::Set(place), Type::Set(offer)) => {
+                differs(element, place, offer)
+            }
+            (
+                Type::Dict { key, value },
+                Type::Dict { key: k, value: v },
+                Type::Dict {
+                    key: own_key,
+                    value: own_value,
+                },
+            ) => differs(key, k, own_key) || differs(value, v, own_value),
+            _ => false,
+        }
+    }
+
+    /// Reads `node` with nothing expected of it for its reports alone, where
+    /// no report since `from` is about a part of it already (ERR-9).
+    pub(super) fn read_alone(&mut self, node: &SourceUse, from: usize) {
+        self.report_alone(node, from, |_| true);
+    }
+
+    /// GEN-10d, TYPE-14: the same for the parts of `node` that `place` gives
+    /// no type, where it spreads two packs in one tuple. A part whose type
+    /// `place` writes keeps that place.
+    pub(super) fn read_unplaced(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        from: usize,
+    ) {
+        let own = self.own_parts_of(node, place, given);
+        self.report_alone(node, from, |report| {
+            let parts = (own.structs.iter().chain(&own.entries)).chain(&own.unplaced);
+            { parts }.any(within(report))
+                || is_two_types(report) && own.conflicts.iter().any(within(report))
+        });
+    }
+
+    /// EXPR-5, EXPR-8: fits `node` to what `place` says of it, for a field
+    /// that nothing reads in its place later. Only a value that does not fit
+    /// is reported: a part that names an open pack has no place here.
+    pub(super) fn fit_known_place(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+    ) {
+        if !self.may_reread() {
+            return;
+        }
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        let ty = self.read_source(node, None).ty;
+        self.take_back(mark, false);
+        let place = known_place(place, &ty, given);
+        let mark = self.mark();
+        let value = self.read_source(node, Some(&place));
+        self.fit(value, &place, "this field");
+        let reports = self.results.diagnostics.as_slice()[before..].to_vec();
+        self.take_back(mark, false);
+        for report in reports.into_iter().filter(is_two_types) {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    /// EXPR-9: the same for the entries of one list that have two types of
+    /// their own (EXPR-5), where the type is not one that `place` writes.
+    fn report_two_types(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        from: usize,
+    ) {
+        let own = self.own_parts_of(node, place, given);
+        self.report_alone(node, from, |report| {
+            let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
+            is_two_types(report) && parts.clone().any(within(report))
+        });
+    }
+
+    /// CTRL-10, TYPE-5: the same for a block, whose names are in scope where
+    /// it is read whole. A part whose type `place` writes keeps that place,
+    /// and so does an entry of a pack that the block decides.
+    fn report_block(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        from: usize,
+    ) {
+        let decided = self.packs_decided(node, place, given, false);
+        let decided = (given.1.iter())
+            .filter(|pack| mentions(place, &[**pack]))
+            .all(|pack| decided.contains(pack));
+        let own = self.own_parts_of(node, place, given);
+        // EXPR-9: entries of two types reject, whatever the pack is.
+        self.report_alone(node, from, |report| {
+            own.structs.iter().any(within(report))
+                || is_two_types(report) && own.conflicts.iter().any(within(report))
+                || !decided && own.entries.iter().any(within(report))
+        });
+    }
+
+    /// GEN-2b, TYPE-5, EXPR-9: the parts of `node` whose own type is all
+    /// there is to judge them by. That reading is taken back.
+    fn own_parts_of(
+        &mut self,
+        node: &SourceUse,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+    ) -> OwnParts {
+        let mut own = OwnParts::default();
+        if self.may_reread() {
+            let mark = self.mark();
+            let value = self.read_source(node, Some(&Type::Unknown));
+            self.take_back(mark, false);
+            self.own_parts(&value, place, given, &mut own);
+        }
+        own
+    }
+
+    /// The same for `value`, read with no type known for its place.
+    fn own_parts(
+        &self,
+        value: &Expr,
+        place: &Type,
+        given: (&[GenericParameter], &[Location]),
+        own: &mut OwnParts,
+    ) {
+        let (generics, open) = given;
+        if matches!(place, Type::Unknown) || expanded_pack(place, generics).is_some() {
+            own.entries.push(value.at);
+            return;
+        }
+        if !mentions(place, open) && whole(place) {
+            return;
+        }
+        match (place, &value.kind) {
+            (
+                _,
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+            ) => self.own_parts(tail, place, given, own),
+            (
+                _,
+                ExprKind::If {
+                    then, otherwise, ..
+                },
+            ) => {
+                for branch in std::iter::once(then).chain(otherwise) {
+                    self.own_parts(branch, place, given, own);
+                }
+            }
+            (Type::Nullable(inner), _) => self.own_parts(value, inner, given, own),
+            (Type::Tuple(types), ExprKind::Tuple(entries)) => {
+                let Some(places) = entry_places(types, entries.len(), given) else {
+                    self.unplaced_parts((types, entries), value.at, given, own);
+                    return;
+                };
+                for (entry, place) in entries.iter().zip(places) {
+                    self.own_parts(entry, place, given, own);
+                }
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+                let mut typed = entries.iter().filter(|entry| !gives_null(entry));
+                if let Some(first) = typed.next() {
+                    own.conflicts.extend(
+                        typed
+                            .filter(|entry| self.two_types(element, (&first.ty, &entry.ty), given))
+                            .map(|entry| entry.at),
+                    );
+                }
+                for entry in entries {
+                    self.own_parts(entry, element, given, own);
+                }
+            }
+            (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.own_parts(k, key, given, own);
+                    self.own_parts(v, value, given, own);
+                }
+            }
+            (Type::Dict { key, value }, ExprKind::Sequence(entries)) => {
+                for entry in entries {
+                    if let ExprKind::Tuple(pair) = &entry.kind
+                        && let [k, v] = pair.as_slice()
+                    {
+                        self.own_parts(k, key, given, own);
+                        self.own_parts(v, value, given, own);
+                    }
+                }
+            }
+            (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+                let side = if *success { value } else { error };
+                self.own_parts(payload, side, given, own);
+            }
+            (Type::Named { .. }, _) => own.structs.push(value.at),
+            _ => {}
+        }
+    }
+
+    /// GEN-30, TYPE-14: the entries of a tuple that spreads two packs. Those
+    /// before the first spread and after the last keep the types written
+    /// there; the range between has no known place.
+    fn unplaced_parts(
+        &self,
+        (types, entries): (&[Type], &[Expr]),
+        at: Location,
+        given: (&[GenericParameter], &[Location]),
+        own: &mut OwnParts,
+    ) {
+        let Some((before, after)) = written_sides(types, entries.len(), given.0) else {
+            own.unplaced.push(at);
+            return;
+        };
+        let tail = entries.len() - after;
+        let written = (types[..before].iter().zip(&entries[..before]))
+            .chain(types[types.len() - after..].iter().zip(&entries[tail..]));
+        for (place, entry) in written {
+            self.own_parts(entry, place, given, own);
+        }
+        own.unplaced
+            .extend(entries[before..tail].iter().map(|entry| entry.at));
+    }
+
+    /// EXPR-9: whether two entries of a list of `element` differ where that
+    /// names an open pack. A type that `element` writes is the place of both.
+    fn two_types(
+        &self,
+        element: &Type,
+        (first, later): (&Type, &Type),
+        given: (&[GenericParameter], &[Location]),
+    ) -> bool {
+        let (generics, open) = given;
+        if !mentions(element, open) {
+            return false;
+        }
+        match (element, first, later) {
+            (Type::Nullable(element), _, _) => {
+                let bare = |ty| not_null(Some(ty)).unwrap_or(ty);
+                self.two_types(element, (bare(first), bare(later)), given)
+            }
+            (Type::Tuple(types), Type::Tuple(first), Type::Tuple(later))
+                if expanded_pack(element, generics).is_none() =>
+            {
+                let places = entry_places(types, first.len(), given);
+                let pairs = || first.iter().zip(later);
+                first.len() != later.len()
+                    || match places {
+                        Some(places) => (places.iter().zip(pairs()))
+                            .any(|(place, pair)| self.two_types(place, pair, given)),
+                        // GEN-30: two spreads; the types written around them
+                        // are places, and the range between is the packs'
+                        // where nothing is written there.
+                        None => written_sides(types, first.len(), generics).is_some_and(
+                            |(before, after)| {
+                                let (last, end) = (types.len() - after, first.len() - after);
+                                let written = (types[..before].iter())
+                                    .chain(&types[last..])
+                                    .zip(pairs().take(before).chain(pairs().skip(end)));
+                                let mut spread = pairs().take(end).skip(before);
+                                let known = (types[before..last].iter())
+                                    .all(|ty| expanded_pack(ty, generics).is_some());
+                                written
+                                    .into_iter()
+                                    .any(|(place, pair)| self.two_types(place, pair, given))
+                                    || known
+                                        && spread.any(|(first, later)| {
+                                            whole(first) && whole(later) && first != later
+                                        })
+                            },
+                        ),
+                    }
+            }
+            (
+                Type::List { element, .. },
+                Type::List { element: first, .. },
+                Type::List { element: later, .. },
+            )
+            | (Type::Set(element), Type::Set(first), Type::Set(later)) => {
+                self.two_types(element, (first, later), given)
+            }
+            (
+                Type::Dict { key, value },
+                Type::Dict {
+                    key: first_key,
+                    value: first_value,
+                },
+                Type::Dict {
+                    key: later_key,
+                    value: later_value,
+                },
+            ) => {
+                self.two_types(key, (first_key, later_key), given)
+                    || self.two_types(value, (first_value, later_value), given)
+            }
+            // An entry of the pack is of the first entry's type.
+            _ => whole(first) && whole(later) && first != later,
+        }
+    }
+
+    /// EXPR-9: whether one of the reports since `from` is of that kind.
+    pub(super) fn reports_two_types(&self, from: usize) -> bool {
+        let reports = &self.results.diagnostics.as_slice()[from..];
+        reports.iter().any(is_two_types)
+    }
+
+    fn report_alone(&mut self, node: &SourceUse, from: usize, keep: impl Fn(&Diagnostic) -> bool) {
+        let at = node.at();
+        let explained = self.results.diagnostics.as_slice()[from..]
+            .iter()
+            .any(|report| {
+                report.severity == Severity::Error
+                    && report.primary.file == at.file
+                    && at.span.start <= report.primary.span.start
+                    && report.primary.span.end <= at.span.end
+            });
+        if explained || !self.may_reread() {
+            return;
+        }
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        self.read_source(node, None);
+        let reports = self.results.diagnostics.as_slice()[before..].to_vec();
+        self.take_back(mark, false);
+        for report in reports.into_iter().filter(keep) {
+            self.results.diagnostics.emit(report);
+        }
+    }
+
+    /// GEN-2b, EXPR-9: true where `node` has a whole type with nothing
+    /// expected of it. A list takes that of its first entry with one, which
+    /// is then the place of the others.
+    fn has_own_type(&mut self, node: &SourceUse) -> bool {
+        if !self.may_reread() {
+            return false;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, None);
+        self.take_back(mark, false);
+        whole(&value.ty)
+    }
+
+    /// GEN-10, FN-8: the types the values given to `pack` have on their
+    /// own. Each is read with nothing expected of it, and that reading is
+    /// taken back.
+    fn types_from_values(
+        &mut self,
+        given: &PartialGiven<'_>,
+        pack: &TypePackArgument,
+    ) -> PackValues {
+        let shared: Vec<_> = given
+            .assigned
+            .iter()
+            .zip(given.values)
+            .filter_map(|(entry, value)| {
+                let slot = entry.slot?;
+                (given.slots[slot].type_pack == Some(pack.parameter)
+                    && !matches!(given.patterns[slot], Type::Trace { .. } | Type::Endpoint(_)))
+                .then_some((&entry.value, value, given.slots[slot].listed))
+            })
+            .collect();
+        // The count is held to the tuple's width where the pack settles.
+        if shared.is_empty() || shared.len() != pack.types.len() {
+            return PackValues::Open;
+        }
+        let mut types = Vec::with_capacity(shared.len());
+        let mut unsettled = false;
+        for (node, value, listed) in shared {
+            if takes_its_type(node) {
+                return PackValues::Open;
+            }
+            let (ty, waits) = if let Some(value) = value {
+                self.type_offered(value, listed, given.takes)
+            } else {
+                if !self.may_reread() {
+                    return PackValues::Open;
+                }
+                let mark = self.mark();
+                let value = self.read_source(node, Some(&Type::Unknown));
+                let offered = self.type_offered(&value, listed, given.takes);
+                self.take_back(mark, false);
+                offered
+            };
+            unsettled |= waits && !whole(&ty);
+            types.push(ty);
+        }
+        if types.iter().all(whole) {
+            PackValues::Whole(types)
+        } else if unsettled && self.modes.graph {
+            PackValues::Pending
+        } else {
+            PackValues::Open
+        }
+    }
+
+    /// GEN-2b, EXPR-9, TYPE-5: reconstruct the type offered to a bare
+    /// parameter or an expansion. A provisional place can leave the
+    /// aggregate incomplete even after every graph input has settled.
+    /// Keep the HIR untouched until the final contextual read.
+    pub(super) fn contextual_input_type(&self, value: &Expr) -> Type {
+        if whole(&value.ty) {
+            return if self.conflicting(value) {
+                Type::Unknown
+            } else {
+                value.ty.clone()
+            };
+        }
+        let part = |entry: &Expr| self.contextual_input_type(entry);
+        match &value.kind {
+            // CTRL-10: one branch gives a `null` beside it its type.
+            ExprKind::If {
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => match (part(then), part(otherwise)) {
+                (ty, _) if gives_null(otherwise) => nullable(ty),
+                (_, ty) if gives_null(then) => nullable(ty),
+                (first, second) if !whole(&first) || !whole(&second) => Type::Unknown,
+                (first, second) if self.admits(&second, &first) => second,
+                (first, _) => first,
+            },
+            ExprKind::Block {
+                value: Some(tail), ..
+            } => part(tail),
+            ExprKind::Tuple(entries) => Type::Tuple(entries.iter().map(part).collect()),
+            ExprKind::Construct {
+                arguments, pending, ..
+            } => self
+                .infer_fields_with(
+                    value.ty.clone(),
+                    (arguments, &pending.contextual),
+                    |field| {
+                        Some(if offers_input(field) {
+                            part(field)
+                        } else {
+                            Type::Unknown
+                        })
+                    },
+                )
+                .unwrap_or_else(|| value.ty.clone()),
+            ExprKind::Sequence(entries) => {
+                let element = Box::new(self.contextual_element(entries.iter(), true));
+                match &value.ty {
+                    Type::Set(_) => Type::Set(element),
+                    Type::List { size, .. } => Type::List {
+                        element,
+                        size: size.clone(),
+                    },
+                    _ => Type::Unknown,
+                }
+            }
+            ExprKind::Pairs(entries) => Type::Dict {
+                key: Box::new(self.contextual_element(entries.iter().map(|(key, _)| key), false)),
+                value: Box::new(
+                    self.contextual_element(entries.iter().map(|(_, value)| value), false),
+                ),
+            },
+            _ => value.ty.clone(),
+        }
+    }
+
+    /// EXPR-9: whether a list or a set written out holds entries of two
+    /// types. It took the first one's as it settled, and has none to offer.
+    fn conflicting(&self, value: &Expr) -> bool {
+        match (&value.kind, &value.ty) {
+            (
+                ExprKind::Block {
+                    value: Some(tail), ..
+                },
+                _,
+            ) => self.conflicting(tail),
+            (ExprKind::Tuple(entries), _) => entries.iter().any(|entry| self.conflicting(entry)),
+            (ExprKind::Sequence(entries), Type::List { element, .. } | Type::Set(element)) => {
+                entries.iter().any(|entry| {
+                    let widens = is_integer_literal(entry) && accepts_float(element);
+                    !widens && whole(&entry.ty) && !self.admits(element, &entry.ty)
+                        || self.conflicting(entry)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// EXPR-9: only whole entries decide a collection's element type. Those of
+    /// a list or a set, of `one_type`, decide none where they are of two; a
+    /// dictionary's first value does, and is the place of the others.
+    fn contextual_element<'e>(
+        &self,
+        entries: impl Iterator<Item = &'e Expr>,
+        one_type: bool,
+    ) -> Type {
+        let mut known = Vec::new();
+        let mut nullable = false;
+        for entry in entries {
+            let tail = super::lifting::block_tail(entry);
+            if matches!(tail.kind, ExprKind::Literal(Value::Null)) {
+                nullable = true;
+            } else {
+                let ty = self.contextual_input_type(tail);
+                if whole(&ty) {
+                    known.push((ty, is_integer_literal(tail)));
+                }
+            }
+        }
+        let types: Vec<_> = known.iter().map(|(ty, _)| ty).collect();
+        super::lifting::settled_element(&types, nullable)
+            .filter(|element| {
+                !one_type
+                    || known.iter().all(|(ty, literal)| {
+                        self.admits(element, ty) || *literal && accepts_float(element)
+                    })
+            })
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// The type a value says a parameter is, and whether it can change.
+    fn type_offered(&self, value: &Expr, listed: bool, takes: Takes) -> (Type, bool) {
+        (
+            self.inferred_from(listed, value, takes).clone(),
+            self.category(value) == ValueCategory::Unsettled,
+        )
+    }
+}
+
+/// GEN-7: graph traversal is preorder. Wait for a pending aggregate
+/// update as well as the graph leaves that supply that update.
+pub(super) fn waiting_for_input(typer: &Typer<'_>, value: &Expr) -> bool {
+    waiting(typer, value, true)
+}
+
+/// GEN-7: the same for the graph leaves alone.
+pub(super) fn waiting_for_part(typer: &Typer<'_>, value: &Expr) -> bool {
+    waiting(typer, value, false)
+}
+
+fn waiting(typer: &Typer<'_>, value: &Expr, aggregates: bool) -> bool {
+    let mut waiting = false;
+    value.walk(&mut |part| {
+        if waiting || whole(&part.ty) {
+            return;
+        }
+        waiting = match &part.kind {
+            ExprKind::Tuple(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Block { .. } => aggregates && contextual_type_is_pending(typer, part),
+            ExprKind::Construct {
+                arguments,
+                infer_types: true,
+                pending,
+                ..
+            } => typer
+                .infer_settled_fields(part.ty.clone(), (arguments, &pending.contextual))
+                .is_some_and(|ty| fill_type(&mut part.ty.clone(), ty)),
+            // CTRL-10: an `if` takes its type from its branches, and a
+            // branch with no type of its own gives it none.
+            ExprKind::If {
+                then,
+                otherwise,
+                inference,
+                ..
+            } => match (inference, otherwise) {
+                (IfInference::Then, _) | (_, None) => whole(&then.ty),
+                (IfInference::Otherwise, Some(otherwise)) => whole(&otherwise.ty),
+                (IfInference::Both, Some(otherwise)) => whole(&then.ty) && whole(&otherwise.ty),
+                // Its place alone gives it a type.
+                (IfInference::None, Some(_)) => false,
+            },
+            ExprKind::Literal(Value::Null)
+            | ExprKind::Unread
+            | ExprKind::StaticCallable(_)
+            | ExprKind::Construct { .. }
+            | ExprKind::Tagged { .. } => false,
+            _ => true,
+        };
+    });
+    waiting
+}
+
+/// GEN-2b, GEN-7, EXPR-9: a contextual aggregate retains the type
+/// of its original place even after its children settle. Follow the
+/// declared shape to the children that can give independent evidence.
+/// Keep tuple expansions together so a sibling can determine a split.
+pub(super) fn contextual_inputs<'a>(
+    program: &Program,
+    generics: &[GenericParameter],
+    pattern: &Type,
+    value: &'a Expr,
+    inputs: &mut Vec<(Type, &'a Expr)>,
+) {
+    let mut visit = |ty: &Type, child: &'a Expr| {
+        contextual_inputs(program, generics, ty, child, inputs);
+    };
+    match (pattern, &value.kind) {
+        (_, ExprKind::Literal(Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_)) => {}
+        (
+            _,
+            ExprKind::Block {
+                value: Some(tail), ..
+            },
+        ) => visit(pattern, tail),
+        (Type::Nullable(inner), _) if !matches!(value.ty, Type::Nullable(_)) => visit(inner, value),
+        // CTRL-10: an `if` that is not whole says what it can by its branches.
+        (
+            _,
+            ExprKind::If {
+                then,
+                otherwise: Some(otherwise),
+                ..
+            },
+        ) if !whole(&value.ty) => {
+            visit(pattern, then);
+            visit(pattern, otherwise);
+        }
+        (Type::Tuple(types), ExprKind::Tuple(entries))
+            if types.len() == entries.len()
+                && !types.iter().any(|ty| expanded_pack(ty, generics).is_some()) =>
+        {
+            for (ty, entry) in types.iter().zip(entries) {
+                visit(ty, entry);
+            }
+        }
+        (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                visit(element, entry);
+            }
+        }
+        // EXPR-9: without a known dictionary place the first reading
+        // represents key-value entries as a sequence of pairs.
+        (Type::Dict { key, value }, ExprKind::Sequence(entries)) => {
+            for entry in entries {
+                if let ExprKind::Tuple(pair) = &entry.kind
+                    && let [k, v] = pair.as_slice()
+                {
+                    visit(key, k);
+                    visit(value, v);
+                }
+            }
+        }
+        (Type::Dict { key, value }, ExprKind::Pairs(entries)) => {
+            for (k, v) in entries {
+                visit(key, k);
+                visit(value, v);
+            }
+        }
+        (Type::Result { value, error }, ExprKind::Tagged { success, payload }) => {
+            visit(if *success { value } else { error }, payload);
+        }
+        (
+            Type::Named {
+                module,
+                declaration,
+                arguments,
+                ..
+            },
+            ExprKind::Construct {
+                module: m,
+                declaration: d,
+                arguments: fields,
+                ..
+            },
+        ) if (module, declaration) == (m, d)
+            && let Detail::Struct(read) = &program.modules[*module].details[*declaration]
+            && let Some(types) = program.specialized_members(read, arguments) =>
+        {
+            for field in fields {
+                if let Some(ty) = field.parameter.and_then(|slot| types.get(slot)) {
+                    visit(ty, &field.value);
+                }
+            }
+        }
+        _ if offers_input(value) => inputs.push((pattern.clone(), value)),
+        _ => {}
+    }
+}
+
+/// GEN-10: whether an equation has any evidence, settled or pending.
+/// Its source must not disappear when just one child settles.
+pub(super) fn offers_input(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Literal(Value::Null) | ExprKind::Unread | ExprKind::StaticCallable(_) => false,
+        ExprKind::Block {
+            value: Some(tail), ..
+        } => offers_input(tail),
+        ExprKind::Tuple(entries) => entries.is_empty() || entries.iter().any(offers_input),
+        ExprKind::Sequence(entries) => entries.iter().any(offers_input),
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(k, v)| offers_input(k) || offers_input(v)),
+        ExprKind::Construct { arguments, .. } => {
+            whole(&value.ty) || arguments.iter().any(|field| offers_input(&field.value))
+        }
+        ExprKind::Tagged { payload, .. } => offers_input(payload),
+        _ => true,
+    }
+}
+
+/// True when a branch of `value` is a written `null` (CTRL-10, CTRL-13).
+fn gives_null(value: &Expr) -> bool {
+    match value.kind.branch_values() {
+        Some(values) => values.into_iter().any(gives_null),
+        None => matches!(value.kind, ExprKind::Literal(Value::Null)),
+    }
 }

@@ -24,6 +24,9 @@ use super::lifting::{
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
+use super::shared_packs::{
+    bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
+};
 use super::statements::{
     child_loop_return, child_loop_write, missing_return, place_assignment_category,
 };
@@ -142,6 +145,7 @@ impl GraphDestinations {
                     callee: Callee::Function { contextual, .. },
                     ..
                 } => !contextual.is_empty(),
+                ExprKind::Construct { pending, .. } => !pending.contextual.is_empty(),
                 _ => false,
             };
         });
@@ -499,13 +503,14 @@ impl GraphDestinations {
                     ExprKind::Construct {
                         arguments,
                         infer_types,
+                        pending,
                         ..
                     },
                 ty,
                 at,
                 ..
             }) => {
-                self.fit_fields(typer, ty, arguments, *infer_types, *at);
+                self.fit_fields(typer, ty, (arguments, pending), *infer_types, *at);
                 return;
             }
             // TYPE-16: the constructor already bound each named
@@ -549,45 +554,38 @@ impl GraphDestinations {
                 at,
                 ..
             }) if whole(element) && !self.list_assignments.contains(at) => {
+                let settled = self.expressions.contains(at);
                 for entry in entries {
-                    if self.expressions.contains(at) {
-                        // A newly inferred type constrains earlier known
-                        // entries as well as the one that just settled.
-                        if matches!(entry.kind, ExprKind::Literal(Value::Null))
-                            && matches!(**element, Type::Nullable(_))
-                        {
-                            entry.ty = (**element).clone();
-                        } else if whole(&entry.ty) && entry.ty != **element {
-                            *entry =
-                                typer.fit(entry.clone(), element, "an element, as the first is,");
-                        }
-                    } else {
-                        self.fit(typer, entry, element, "an element", false);
-                    }
+                    self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Sequence(entries),
                 ty: Type::Set(element),
+                at,
                 ..
             }) if whole(element) => {
+                let settled = self.expressions.contains(at);
                 for entry in entries {
-                    self.fit(typer, entry, element, "an element", false);
+                    self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
             }
             NodeMut::Expression(Expr {
                 kind: ExprKind::Pairs(entries),
                 ty: Type::Dict { key, value },
+                at,
                 ..
             }) => {
+                let settled = (self.expressions.contains(at), true);
                 for (entry_key, entry_value) in entries {
                     if whole(key) {
-                        self.fit(typer, entry_key, key, "a dictionary's key", false);
+                        self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);
                     }
                     if whole(value) {
-                        self.fit(typer, entry_value, value, "a dictionary's value", false);
+                        let place = "a dictionary's value";
+                        self.fit_entry(typer, entry_value, value, place, settled);
                     }
                 }
                 return;
@@ -615,6 +613,35 @@ impl GraphDestinations {
                 typer.fit_input(value.clone(), ty, place)
             } else {
                 typer.fit(value.clone(), ty, place)
+            };
+        }
+    }
+
+    /// EXPR-9: fits an entry of a collection to the type its entries share.
+    /// One `settled` only in this graph constrains the entries that were
+    /// already known as well as those that just settled. With `parts`, as in
+    /// a dictionary, a later entry is read with the first one's type as its
+    /// place, and otherwise it has to be of that type itself.
+    fn fit_entry(
+        &self,
+        typer: &mut Typer<'_>,
+        entry: &mut Expr,
+        ty: &Type,
+        place: &str,
+        (settled, parts): (bool, bool),
+    ) {
+        if !settled {
+            self.fit(typer, entry, ty, place, false);
+        } else if matches!(entry.kind, ExprKind::Literal(Value::Null))
+            && matches!(ty, Type::Nullable(_))
+        {
+            entry.ty = ty.clone();
+        } else if whole(&entry.ty) && entry.ty != *ty {
+            let place = format!("{place}, as the first is,");
+            *entry = if parts {
+                typer.fit_parts(entry.clone(), ty, &place)
+            } else {
+                typer.fit(entry.clone(), ty, &place)
             };
         }
     }
@@ -784,16 +811,98 @@ impl GraphDestinations {
         }
     }
 
+    /// GEN-2b (item 4), TYPE-5: every field of a construction of `ty` has
+    /// settled and none decides its type pack. Each field kept for this
+    /// reports the context it lacks, as where no graph settles first.
+    fn report_open_fields(
+        &self,
+        typer: &mut Typer<'_>,
+        ty: &Type,
+        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+    ) {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+        else {
+            return;
+        };
+        let program = typer.env.program;
+        let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
+            return;
+        };
+        let open: Vec<_> = structure
+            .generics
+            .iter()
+            .filter(|generic| is_pack(generic))
+            .map(|generic| generic.at)
+            .collect();
+        if open.is_empty()
+            || fields
+                .iter()
+                .any(|field| waiting_for_input(typer, &field.value))
+        {
+            return;
+        }
+        // GEN-30: a field that spreads a pack beside no other gives its width.
+        let generics = structure.generics.as_slice();
+        let mut inputs: Vec<_> = (fields.iter().enumerate())
+            .filter_map(|(position, field)| {
+                let slot = field.parameter?;
+                let offer = (contextual.iter())
+                    .find(|source| source.position == position)
+                    .and_then(|source| source.offers.as_ref());
+                let member = structure.members.get(slot)?;
+                Some((slot, (&member.ty, offer.unwrap_or(&field.value.ty))))
+            })
+            .collect();
+        inputs.sort_by_key(|(slot, _)| *slot);
+        let inputs: Vec<_> = inputs.into_iter().map(|(_, input)| input).collect();
+        let settled = settled_packs(&inputs, generics);
+        let bound = |index: usize| settled[index].clone();
+        let unbound: Vec<_> = (generics.iter().enumerate())
+            .filter(|(index, generic)| open.contains(&generic.at) && bound(*index).is_none())
+            .map(|(_, generic)| generic.at)
+            .collect();
+        for source in contextual {
+            let Some(member) = fields[source.position]
+                .parameter
+                .and_then(|slot| structure.members.get(slot))
+            else {
+                continue;
+            };
+            if let Some(node) = typer.contextual_source(source.at) {
+                let from = typer.results.diagnostics.len();
+                typer.index_instance_locals();
+                let place = bind_packs(&member.ty, generics, &bound);
+                let given = (generics, unbound.as_slice());
+                typer.report_missing_context(&node, &place, given, (from, false));
+                // GEN-10d: where one tuple spreads two packs, no position is
+                // known, and the parts there say what they lack on their own.
+                if typer.results.diagnostics.len() == from && spreads_two_packs(&place, generics) {
+                    typer.read_unplaced(&node, &place, given, from);
+                }
+                if typer.results.diagnostics.len() == from {
+                    typer.fit_known_place(&node, &place, given);
+                }
+            }
+        }
+    }
+
     /// TYPE-5: the selected struct type supplies each constructor field's type.
     fn fit_fields(
         &self,
         typer: &mut Typer<'_>,
         ty: &Type,
-        arguments: &mut [hir::Argument],
+        (arguments, pending): (&mut [hir::Argument], &mut hir::PendingFields),
         infer_types: bool,
         at: Location,
     ) {
         let completed = self.expressions.contains(&at) && whole(ty);
+        if infer_types && self.expressions.contains(&at) && !completed {
+            self.report_open_fields(typer, ty, (arguments, &pending.contextual));
+        }
         if !completed && !arguments.iter().any(|argument| self.known(&argument.value)) {
             return;
         }
@@ -814,6 +923,11 @@ impl GraphDestinations {
             return;
         };
         let before = typer.results.diagnostics.len();
+        // GEN-2b, GEN-10c: a pack the fields decided only now has its final
+        // width only now.
+        if completed && std::mem::take(&mut pending.width) {
+            typer.check_settled_pack(at, &structure.generics, generic_arguments);
+        }
         for argument in arguments {
             let Some(slot) = argument.parameter else {
                 continue;
@@ -839,7 +953,7 @@ impl GraphDestinations {
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                *value = typer.fit(value.clone(), &field_expected, &place);
+                *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
             }
