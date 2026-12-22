@@ -271,9 +271,16 @@ impl<'a> Typer<'a> {
                     defaulted,
                     type_packs,
                     contextual,
+                    reopened,
                     ..
                 } = self.infer_arguments(name, list, &places, found, Takes::Fields);
-                if read.generics.iter().any(is_pack) {
+                // GEN-1c, GEN-7: the graph instance decides these.
+                for (generic, found) in read.generics.iter().zip(&mut found) {
+                    if reopened.contains(&generic.at) {
+                        *found = None;
+                    }
+                }
+                if !reopened.is_empty() || read.generics.iter().any(is_pack) {
                     pending.contextual = contextual;
                     self.set_reported_aside(before, &mut arguments, &mut pending.contextual);
                     pending.width = self.modes.graph

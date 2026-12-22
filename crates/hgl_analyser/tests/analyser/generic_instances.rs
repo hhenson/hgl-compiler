@@ -6,6 +6,7 @@
 //! rule.
 
 mod pack_replay;
+mod struct_widening;
 mod value_checks;
 
 use crate::common;
@@ -2594,120 +2595,6 @@ fn expected_fixed() -> Pair<i64> => required(1)"#,
     assert!(matches!(arguments[0].value.kind, ExprKind::Widen(_)));
     let optional = instance_called_by(&checked, body(&checked, "optional_result"));
     assert_eq!(optional.locals[2].ty.to_string(), "Optional<f64>");
-}
-
-/// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
-/// earlier one decided, also where that one settles in the graph instance.
-#[test]
-fn a_field_that_settles_late_is_widened_by_a_later_one() {
-    for made in [
-        "Pair(first: chosen, second: as_base())",
-        "Pair(second: as_base(), first: chosen)",
-    ] {
-        let checked = module(&format!(
-            r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => false
-impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
-abstract struct Base {{ count: i64 }}
-struct Child : Base {{}}
-struct Pair<U> {{
-    first: U
-    second: U
-}}
-const fn as_base() -> Base => Child(count: 2)
-
-fn wide<T>(const input: T) -> i64 {{
-    let chosen = if predicate(input) {{ Child(count: 1) }}
-    let pair = {made}
-    return 0
-}}
-
-fn widened() -> i64 => wide(1)"#
-        ));
-        assert_eq!(checked.summary(), NONE, "{made}: {}", checked.report);
-        let instance = instance_called_by(&checked, body(&checked, "widened"));
-        assert_eq!(instance.locals[2].ty.to_string(), "Pair<Base>", "{made}");
-    }
-}
-
-/// GEN-1c, GEN-2e, GEN-7: a field whose type settles in the graph instance
-/// widens what an earlier one decided, whichever is written first. Where it
-/// does not, the parameter is what the earlier one decided.
-#[test]
-fn a_field_that_settles_late_widens_an_earlier_one() {
-    for (chosen, made, result) in [
-        (
-            "as_base()",
-            "Pair(second: chosen, first: Child(count: 1))",
-            "Pair<Base>",
-        ),
-        (
-            "as_base()",
-            "Pair(first: Child(count: 1), second: chosen)",
-            "Pair<Base>",
-        ),
-        (
-            "Child(count: 2)",
-            "Pair(first: Child(count: 1), second: chosen)",
-            "Pair<Child>",
-        ),
-        (
-            "as_base()",
-            "Three(a: Child(count: 1), b: chosen, c: Child(count: 3))",
-            "Three<Base>",
-        ),
-        (
-            "Child(count: 2)",
-            "Three(a: Child(count: 1), b: chosen, c: as_base())",
-            "Three<Base>",
-        ),
-    ] {
-        let source = |chosen: &str, made: &str| {
-            format!(
-                r#"operator predicate<T>(input: T) -> bool
-impl const fn predicate<T>(input: T) -> bool => false
-impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
-abstract struct Base {{ count: i64 }}
-struct Child : Base {{}}
-struct Other {{ count: i64 }}
-struct Pair<U> {{
-    first: U
-    second: U
-}}
-struct Three<U> {{
-    a: U
-    b: U
-    c: U
-}}
-const fn as_base() -> Base => Child(count: 2)
-
-fn wide<T>(const input: T) -> i64 {{
-    let chosen = if predicate(input) {{ {chosen} }}
-    let made = {made}
-    return 0
-}}
-
-fn widened() -> i64 => wide(1)"#
-            )
-        };
-        let checked = module(&source(chosen, made));
-        assert_eq!(
-            checked.summary(),
-            NONE,
-            "{chosen} {made}: {}",
-            checked.report
-        );
-        let instance = instance_called_by(&checked, body(&checked, "widened"));
-        assert_eq!(instance.locals[2].ty.to_string(), result, "{chosen} {made}");
-
-        // A field that settles as an unrelated struct is still reported.
-        let checked = module(&source("Other(count: 2)", made));
-        assert!(
-            checked.findings.len() == 1 && checked.findings[0].code == "type/type.mismatch",
-            "{made}: {}",
-            checked.report
-        );
-    }
 }
 
 /// TYPE-5, TYPE-7 and EXPR-9: a newly inferred field type supplies the
