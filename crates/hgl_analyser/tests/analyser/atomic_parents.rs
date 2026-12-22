@@ -64,6 +64,79 @@ fn chosen(r: atomic<Round>) -> i64 => tag(r)
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-5l, TYPE-14: a `?` that marks omission, on the argument or on a
+/// parameter, does not stop the candidate for the atomic itself outranking
+/// the one for an atomic of its parent.
+#[test]
+fn an_exact_atomic_candidate_outranks_an_atomic_parent_past_omission_marks() {
+    for (exact, parent, given) in [
+        ("atomic<Round>", "atomic<Shape>", "atomic<Round>?"),
+        ("atomic<Round>?", "atomic<Shape>?", "atomic<Round>?"),
+        ("atomic<Round>?", "atomic<Shape>", "atomic<Round>"),
+        ("atomic<Round>", "atomic<Shape>?", "atomic<Round>"),
+    ] {
+        let ready = |ty: &str| if ty.ends_with('?') { " valid(a)" } else { "" };
+        let (exact_ready, parent_ready) = (ready(exact), ready(parent));
+        let checked = module(&format!(
+            "{SHAPES}\
+operator tag<T>(a: T) -> i64
+impl fn tag(a: {parent}) -> i64 {{ when{parent_ready} {{ return 1 }} }}
+impl fn tag(a: {exact}) -> i64 {{ when{exact_ready} {{ return 2 }} }}
+fn chosen(r: {given}) -> i64 => tag(r)
+"
+        ));
+        // Two `?` candidates are warned about where they are declared
+        // (GEN-6); the call itself is not refused.
+        assert!(
+            checked
+                .summary()
+                .iter()
+                .all(|line| line.contains("operator.candidates_tie")),
+            "{exact} {parent} {given}: {}",
+            checked.report
+        );
+        assert_eq!(
+            selected(&checked, "chosen"),
+            [format!("tag({exact})")],
+            "{}",
+            checked.report
+        );
+    }
+    // FN-3: a constant wired into either atomic ranks by what each holds,
+    // past the parameter's mark.
+    let checked = module(&format!(
+        "{SHAPES}\
+operator tag<T>(a: T) -> i64
+impl fn tag(a: atomic<Shape>) -> i64 {{ when {{ return 1 }} }}
+impl fn tag(a: atomic<Round>?) -> i64 {{ when valid(a) {{ return 2 }} }}
+fn chosen() -> i64 => tag(Round(id: 1, volume: 2, r: 1.0))
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        selected(&checked, "chosen"),
+        ["tag(atomic<Round>?)"],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-17b, GEN-2b: a generic candidate passed as a callback is given an
+/// atomic for its `atomic<...>` place, so the two atomics are matched and
+/// say what its parameter is, as they do at a direct call.
+#[test]
+fn an_atomic_callback_input_binds_a_candidates_parameter() {
+    let checked = module(
+        "operator size_of<X>(xs: X) -> i64
+impl fn size_of<T>(xs: atomic<list<T>>) -> i64 { when { return 1 } }
+fn apply(f: fn(atomic<list<i64>>) -> i64, xs: atomic<list<i64>>) -> i64 => f(xs)
+fn direct(xs: atomic<list<i64>>) -> i64 => size_of(xs)
+fn passed(xs: atomic<list<i64>>) -> i64 => apply(size_of, xs)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// GEN-5d, GEN-5l: a value candidate takes an `atomic<S>` as its S, which is
 /// no widening, so it stays selected beside a candidate for an atomic of S's
 /// parent.
