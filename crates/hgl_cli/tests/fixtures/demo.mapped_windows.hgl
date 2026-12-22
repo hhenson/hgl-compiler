@@ -437,9 +437,10 @@ test fresh_arrival_and_sibling_update {
         [{2: 6}, {1: 7, 2: 7}, {2: 8}]
 }
 
-# CTRL-13, END-4. Probe the gap independently of the dictionary's ticks.
+# CTRL-13, END-4. Probe the gap independently of the dictionary's ticks and
+# value. The only entry clears, so the dictionary has none meanwhile (TIME-9).
 fn probe(step: i64, d: dict<i64, rolling_window<i64, 2, 1>>) -> bool {
-    when modified(step) { return valid(d[1]) }
+    when modified(step) && valid([]) { return valid(d[1]) }
 }
 
 fn during_gap(step: i64, m: dict<i64, bool>, x: i64, y: i64) -> bool =>

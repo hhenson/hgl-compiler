@@ -250,3 +250,25 @@ test valued_row_catches_up {
         delta<dict<str, dict<i64, i64>>>(updated: {"b": delta<dict<i64, i64>>(updated: {2: 8})})], b: [{"a": {9: 0}}])
         == [{1, 4}, _, delta<set<i64>>(added: {3,}, removed: {1,})]
 }
+
+# TIME-7, TIME-10: a reader that follows a `ref` to another dictionary. A key
+# that had a value lost it, whether or not the new dictionary has the key.
+fn switched_loss(flag: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> i64 => lost(pick(flag, mapped(a), mapped(b)))
+
+test silent_common_key_loses_its_value {
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}], b: [{2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true, false], a: [{1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 1, 0]
+}
+
+test silent_key_loses_nothing_by_a_switch {
+    assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
+    assert eval switched_loss(flag: [false, true], a: [{1: 0, 2: 8}], b: [{2: 9}]) == [0, 0]
+}
+
+# The reader last saw the old dictionary before the cycle of the switch.
+test old_changes_in_the_cycle_of_a_switch {
+    assert eval switched_loss(flag: [false, true], a: [{2: 8}, {1: 7, 2: 8}], b: [{1: 0, 2: 9}]) == [0, 0]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{1: 0, 2: 9}]) == [0, 1]
+    assert eval switched_loss(flag: [false, true], a: [{1: 7, 2: 8}, {2: 8}], b: [{2: 9}]) == [0, 1]
+}

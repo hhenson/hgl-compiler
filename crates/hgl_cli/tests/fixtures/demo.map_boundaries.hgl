@@ -30,7 +30,8 @@ test positional_removal_without_resize {
 # MAP-7, MAP-10: one split dictionary alone determines its child lifetime.
 fn by_entry(items: dict<i64, i64>) -> dict<i64, i64> => map(echo, items)
 
-# MAP-7, MAP-8, MAP-10, SET-1: the key outlives the split entry.
+# MAP-7, MAP-8, MAP-10, SET-1: the key outlives the split entry. The entry has
+# no value meanwhile, and `keys` is silent (hgl_core#678).
 fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1, 2]}(echo, items)
 fn published(items: dict<i64, i64>) -> set<i64> => keys(selected(items))
 
@@ -44,24 +45,24 @@ test explicit_keys_keep_the_child_alive {
     ]
 }
 
-test explicit_keys_track_published_membership {
+test explicit_keys_keep_the_result_key {
     assert eval published(items: [
         [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
     ]) == [
-        [1, 2], delta<set<i64>>(removed: [2]), delta<set<i64>>(added: [2]),
+        [1, 2], _, _,
     ]
 }
 
-# MAP-5, MAP-8, MAP-10: the other split keeps the outer child alive.
+# MAP-5, MAP-8, MAP-10, SET-1: the other split keeps the outer child and its key.
 fn first(a: i64, b: i64) -> i64 => a
 fn outer_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
     keys(map{join: .outer}(first, a, b))
 
-test an_outer_child_withdraws_and_republishes {
+test an_outer_child_keeps_its_key {
     assert eval outer_keys(a: [
         [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
     ], b: [[2: 9]]) == [
-        [1, 2], delta<set<i64>>(removed: [2]), delta<set<i64>>(added: [2]),
+        [1, 2], _, _,
     ]
 }
 

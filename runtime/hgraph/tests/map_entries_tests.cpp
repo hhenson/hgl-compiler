@@ -95,4 +95,51 @@ TEST_CASE("a map's key is there while its child is, and its value once the child
     CHECK(wakes == std::vector<bool>{true, false, true});
 }
 
+/// Two children that publish, then clear in turn. The first publishes again,
+/// and the second stops with no value to lose.
+struct Clears {
+    static constexpr auto name = "test::clearing_children";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<Slots> out) {
+        switch (tick.value()) {
+        case 0:
+            out[1].set(i64{7});
+            out[2].set(i64{9});
+            break;
+        case 1:
+            hglrt::fn_invalidate(out[1]);
+            break;
+        case 2:
+            hglrt::fn_invalidate(out[2]);
+            break;
+        case 3:
+            out[1].set(i64{8});
+            break;
+        default:
+            static_cast<void>(out.erase(2));
+        }
+    }
+};
+
+TEST_CASE("a child that clears its value keeps its key until it stops (MAP-10, SET-1, TIME-7, TIME-9, END-4)") {
+    seen.clear();
+    wakes.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        auto children = hgraph::wire<Clears>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3, 4}));
+        auto entries = hglrt::published_map_entries(wiring, children.as<Slots>());
+        hgraph::wire<Observe>(wiring, entries, hglrt::wire_keys_dict_K__V_(wiring, entries));
+        hgraph::wire<ObserveWhole>(wiring, entries);
+    });
+    CHECK(seen == std::vector<Seen>{
+                      {true, {1, 2}, {7, 9}},
+                      {true, {1, 2}, {9}},
+                      {false, {1, 2}, {}},
+                      {true, {1, 2}, {8}},
+                      {true, {1}, {8}},
+                  });
+    // A clear beside a value is a tick. The last one wakes without a tick,
+    // and the exit of a child without a value wakes no reader of the whole.
+    CHECK(wakes == std::vector<bool>{true, true, false, true});
+}
+
 } // namespace

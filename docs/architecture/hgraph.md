@@ -549,7 +549,8 @@ optimisation, whose objects hold no names.
 
 After Ninja succeeds, the driver records a stamp with the BLAKE3 digest of
 each built object and executable. The key includes the source contents,
-core, every file under `native/hgraph/` of each tree the sources are in, the
+core, every file under `native/hgraph/` of each tree the sources are in,
+where each source's providers are kept or why it has none, the
 HGL compiler version and executable contents, the prepared
 toolchain and flags, and any application replacements. The inventory
 records whether the tests were built. `hgl run` and `hgl test` reuse the

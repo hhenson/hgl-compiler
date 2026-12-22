@@ -79,6 +79,11 @@ impl SourceTrees {
         self.trees.get(file.index())?.as_deref()
     }
 
+    /// The tree of each input in order, where it has one.
+    pub fn by_file(&self) -> impl Iterator<Item = Option<&Tree>> {
+        self.trees.iter().map(Option::as_deref)
+    }
+
     /// The tree of each file that has one, a tree once for each of its files.
     pub fn all(&self) -> impl Iterator<Item = &Tree> {
         self.trees.iter().filter_map(Option::as_deref)

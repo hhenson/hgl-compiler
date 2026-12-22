@@ -41,13 +41,15 @@ std::vector<list<i64>> snapshots;
 struct Observe {
     static constexpr auto name = "test::observe_republished_window";
 
-    static void eval(hgraph::In<"entries", Slots> entries) {
-        const auto change = hglrt::fn_delta_value(entries);
-        if (!entries.contains(1)) {
-            CHECK(change.removed == hglrt::set<i64>{1});
+    static void eval(hgraph::In<"entries", Slots, hgraph::InputValidity::Unchecked> entries) {
+        // SET-1, TIME-9: the only child is live and has no value.
+        REQUIRE(entries.contains(1));
+        if (!entries[1].valid()) {
+            CHECK_FALSE(entries.valid());
             snapshots.emplace_back();
             return;
         }
+        const auto change = hglrt::fn_delta_value(entries);
         const auto held = hglrt::window_value(entries[1]);
         REQUIRE_FALSE(held.empty());
         CHECK(change.updated == hglrt::dict<i64, i64>{{1, held.back()}});

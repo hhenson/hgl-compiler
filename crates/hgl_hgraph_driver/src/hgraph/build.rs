@@ -314,11 +314,13 @@ fn escaped(text: &str) -> String {
 }
 
 /// `path` as a path of a `ninja` build line, where a space, a `:` and a
-/// `$` are escaped.
+/// `$` are escaped. Ninja has no escape for a `|`, which ends the inputs:
+/// the manifest gives it as a variable, whose value is not split.
 fn ninja_path(path: &str) -> String {
     path.replace('$', "$$")
         .replace(' ', "$ ")
         .replace(':', "$:")
+        .replace('|', "${pipe}")
 }
 
 /// The directory a program is built in, and its lock, held while the
@@ -746,6 +748,7 @@ fn ninja_file(output: &Output, description: &Description, tests: bool) -> String
          # It is written again whenever it changes.\n\
          ninja_required_version = 1.10\n\n",
     );
+    text.push_str("pipe = |\n");
     text.push_str(&format!("cxx = {}\n", escaped(&description.compiler)));
     text.push_str(&format!(
         "cflags = {}\n",
@@ -916,5 +919,6 @@ mod tests {
     #[test]
     fn a_path_is_escaped_for_ninja() {
         assert_eq!(ninja_path("bin/a b:c$"), "bin/a$ b$:c$$");
+        assert_eq!(ninja_path("/a|b/$c"), "/a${pipe}b/$$c");
     }
 }
