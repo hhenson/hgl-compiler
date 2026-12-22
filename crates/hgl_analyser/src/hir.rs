@@ -242,7 +242,10 @@ impl DefaultExpr {
     /// need the defining scope and the arguments of the call that omitted it.
     pub fn needs_type_specialization(&self) -> bool {
         fn depends(value: &Expr) -> bool {
+            // GEN-13b: a value parameter of no stated type is of the type
+            // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
@@ -1867,6 +1870,22 @@ impl TypePackArgument {
                     if *at == source)
             })
         })
+    }
+
+    /// GEN-10, GEN-30: the enclosing pack that `ty`, one of `types`, stands
+    /// for where it is one's marker, and the type of each element it gives.
+    /// The source's bounds say how many there are (GEN-7, GEN-10a): one that
+    /// admits none gives no element, even while its marker is symbolic, and
+    /// a pattern written for it, `...Pair<Us, i64>`, gives one for each of
+    /// its types, the pattern with `Us` one type.
+    pub(crate) fn element_source<'t>(&self, ty: &'t Type) -> (Option<Location>, &'t Type) {
+        let forwarded =
+            |at: &Location| self.tuple_sources.contains(at) || self.forwarded_from == Some(*at);
+        match ty {
+            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
+            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
+            _ => (None, ty),
+        }
     }
 
     /// Types that also matter if this reflection is forwarded to another template.

@@ -6,8 +6,9 @@
 use crate::values::SourceUse;
 
 use crate::FIELD_TYPES;
-use crate::program::Program;
-use crate::types::{Detail, NamedKind, Type};
+use crate::hir;
+use crate::program::{Binding, Program};
+use crate::types::{Argument, Detail, GenericParameter, NamedKind, Type};
 
 /// The view name and the type's name in a `field_types(S)` form, the
 /// iterable of an `each` or an `any`.
@@ -47,4 +48,58 @@ pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Opt
         }
         _ => Some(None),
     }
+}
+
+/// GEN-10a, GEN-10f: whether `quantifier`, written in the `requires` of a
+/// declaration of `parameters`, tests its body at all for a call that gives
+/// it `generics` and `packs`: over no element, and over the fields of a
+/// type that is no struct, it does not. `None` where an instance decides.
+pub(in crate::values) fn tests_its_body(
+    program: &Program,
+    parameters: &[GenericParameter],
+    (generics, packs): (&[Argument], &[hir::TypePackArgument]),
+    quantifier: &SourceUse,
+) -> Option<bool> {
+    let domain = quantifier.iteration_domain()?;
+    let position = |name: &SourceUse| match program.binding_of(name.owner, name.used)? {
+        Binding::Local { at, .. } => parameters.iter().position(|generic| generic.at == *at),
+        _ => None,
+    };
+    if let Some((_, subject)) = field_view(domain.clone()) {
+        let Some(parameter) = position(&subject) else {
+            // `field_types(Row)` names a struct where it is written.
+            let Binding::Declarations {
+                module,
+                declarations,
+            } = program.binding_of(subject.owner, subject.used)?
+            else {
+                return None;
+            };
+            let details = &program.modules[*module].details;
+            return declarations.iter().find_map(|&at| match details.get(at)? {
+                Detail::Struct(read) => Some(!read.members.is_empty()),
+                _ => None,
+            });
+        };
+        let Argument::Type(ty) = generics.get(parameter)? else {
+            return None;
+        };
+        return Some(field_types(program, ty)?.is_some_and(|types| !types.is_empty()));
+    }
+    let parameter = position(&super::pack_view(domain)?.1)?;
+    let pack = packs.iter().find(|pack| pack.parameter == parameter)?;
+    // Whether an instance may still give the pack an element.
+    let mut possible =
+        pack.infer_from_arguments || pack.forwarded_from.is_some() && !pack.holds_its_source();
+    for ty in &pack.types {
+        let Some(source) = pack.element_source(ty).0 else {
+            return Some(true);
+        };
+        match super::type_pack_bounds(program, source) {
+            Some((minimum, _)) if minimum > 0 => return Some(true),
+            Some((_, Some(0))) => {}
+            _ => possible = true,
+        }
+    }
+    (!possible).then_some(false)
 }

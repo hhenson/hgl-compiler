@@ -151,6 +151,9 @@ pub struct Program {
         std::cell::RefCell<Vec<crate::program_tables::StoreInputContext>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
+    /// Bodies that use a fixed run-store key with a payload of a generic
+    /// type: each instance gives the type to compare (TIME-12).
+    pub(crate) generic_payload_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
     pub(crate) instance_sites: Vec<crate::program_tables::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
@@ -249,6 +252,17 @@ impl Program {
         if let Detail::Callable(signature) = &mut self.modules[id.0].details[id.1] {
             signature.generics[place].kind = GenericKind::Value(ty);
         }
+    }
+
+    /// Whether a declaration uses a fixed key with a payload of a generic type
+    /// (TIME-12), and leaves a call of its body or of its `expect` lines
+    /// (FN-20) to each instance, which may be that use.
+    pub(crate) fn leaves_store_payloads(&self, callee: (usize, usize)) -> bool {
+        let module = &self.modules[callee.0];
+        self.generic_payload_bodies.contains(&callee)
+            && [&module.selecting, &module.expect_selecting]
+                .iter()
+                .any(|calls| calls.get(callee.1).is_some_and(|calls| !calls.is_empty()))
     }
 
     /// TYPE-18: a deferred value retains only its location in the public
@@ -1121,6 +1135,9 @@ pub struct StoreStatement {
     pub(crate) span: Span,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
+    /// What starts the application supplied it, and the application does
+    /// not write it (`ParsedFile::supplied_configuration`, RUN-6).
+    pub(crate) supplied: bool,
 }
 
 impl StoreStatement {

@@ -1239,6 +1239,10 @@ pub struct GenericParameter {
     /// Its signature uses this otherwise untyped parameter as a list's
     /// whole size. A read in the body is an `i64` constant (GEN-7, TYPE-10).
     pub inferred_list_size: bool,
+    /// GEN-13b: the plain types the `requires` states for the type of this
+    /// value parameter, by `type(N) == f64` or `type(N) in {i64, f64}`:
+    /// those every such term lists. `None` where none states any.
+    pub stated_types: Option<Vec<Type>>,
     /// GEN-1: every occurrence in the signature is a result position.
     pub result_only: bool,
 }

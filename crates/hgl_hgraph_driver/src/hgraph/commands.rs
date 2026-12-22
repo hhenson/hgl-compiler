@@ -3,11 +3,12 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostics, Location};
+use hgl_driver::tree::SourcePath;
 use hgl_hgraph::Output;
 use hgl_runner::Selection;
 use hgl_source::SourceMap;
@@ -24,7 +25,7 @@ use crate::{
 
 /// Inputs the build, run, test and debugger commands give to the same builder.
 pub(super) struct BuildRequest<'a> {
-    roots: &'a [PathBuf],
+    roots: &'a [SourcePath],
     keep: Option<&'a Path>,
     debug: bool,
     tests: bool,
@@ -99,7 +100,7 @@ impl<'a> BuildRequest<'a> {
 
     pub(super) fn start(
         &self,
-        paths: Option<&[PathBuf]>,
+        paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
     ) -> Result<BuildStart, ExitCode> {
         let session = BuildSession::open(self.roots, self.keep, self.debug, self.clean, interrupt);

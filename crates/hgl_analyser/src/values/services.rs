@@ -540,7 +540,7 @@ impl<'a> Typer<'a> {
         });
         if let Some(report) = services::short_timeout(&value, at) {
             self.results.diagnostics.emit(report);
-        } else if self.names_open_parameter(&value) {
+        } else if self.left_to_instances(&value) {
             // GEN-7l: judged in each instance of this declaration.
             program.defer_body_to_instances(
                 self.env.declaration.typing_owner(),
