@@ -37,6 +37,8 @@ mod part_equality;
 mod private_natives;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/same_state.rs"]
+mod same_state;
 
 /// What the target makes of a program.
 struct Emitted {

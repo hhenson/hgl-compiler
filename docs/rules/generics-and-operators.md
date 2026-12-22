@@ -95,7 +95,7 @@ analyser: partial
 
 hgraph: done
 
-- An HGL candidate has a separate name in its declaring module, using its declared parameter types and declaration identity (`emit::names::placed`). Its generic instances are named below that candidate's own namespace.
+- An HGL candidate has a separate name in its declaring module, using its declared parameter types and declaration identity (`emit::names::placed`). Its generic instances are named below that candidate's own namespace. The state of its node or source is registered with hgraph under that name too (`Placed::state_name`).
 
 ## GEN-5
 

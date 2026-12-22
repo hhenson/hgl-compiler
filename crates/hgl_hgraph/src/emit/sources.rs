@@ -400,7 +400,7 @@ impl Emitter<'_> {
             program,
             self.module,
             &format!("{qualified}::state_type_"),
-            &format!("{}.state", placed.display(program, self.module)),
+            &placed.state_name(program, self.module, index, None),
         ));
         let Some((prototype, wiring)) =
             self.node_wiring(signature, &placed, shown, body, forms.as_ref(), &[])
