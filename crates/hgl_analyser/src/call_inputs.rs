@@ -140,7 +140,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
 
 /// A checked result-bearing map over split dictionaries, or over one split
 /// growing list (MAP-1, MAP-2).
-pub struct KeyedMap {
+pub struct KeyedMap<'e> {
     /// Whether the children are by position over a growing list (MAP-6), not
     /// by key over dictionaries (MAP-5). A positional map has no key set.
     pub positional: bool,
@@ -148,6 +148,9 @@ pub struct KeyedMap {
     pub keys: Option<usize>,
     /// The written join option. An omitted option takes the inner join (MAP-5).
     pub join: Option<usize>,
+    /// The callback as the checked call names it. It lives as long as that
+    /// call; [`Self::callback`] holds a copy.
+    pub target: &'e Callee,
     /// The callback applied to this child's bindings.
     pub callback: Expr,
     /// Each bound argument's source, in the callback call's argument order.
@@ -200,10 +203,10 @@ fn deferred_map_splits_dictionary(
 
 /// Bind the checked dependent pack to the selected callback's own slots.
 /// A missing callback argument stays omitted, so it keeps its own default.
-pub fn keyed_map_call(
+pub fn keyed_map_call<'e>(
     program: &Program,
-    value: &Expr,
-) -> Option<Result<KeyedMap, KeyedMapProblem>> {
+    value: &'e Expr,
+) -> Option<Result<KeyedMap<'e>, KeyedMapProblem>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &value.kind
@@ -418,6 +421,7 @@ pub fn keyed_map_call(
         positional: key.is_none(),
         keys,
         join,
+        target,
         callback,
         inputs,
     }))
