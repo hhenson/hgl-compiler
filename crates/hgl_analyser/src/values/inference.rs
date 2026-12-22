@@ -875,23 +875,28 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
             said[index] = None;
-            let by_place = place.filter(|(result, expected)| {
-                infer_from_place(result, expected, false, generics, &mut said);
-                said[index].is_some()
-            });
-            let source = if let Some((result, expected)) = by_place {
-                Some((result, expected, at))
-            } else {
-                let mut inputs: Vec<_> = inputs.iter().collect();
-                inputs.sort_by_key(|(slot, ..)| *slot);
-                let twice = inputs.iter().chain(&inputs);
-                twice
-                    .into_iter()
-                    .find(|(_, pattern, actual, _)| {
-                        infer(pattern, actual, generics, &mut said);
-                        said[index].is_some()
-                    })
-                    .map(|(_, pattern, actual, at)| (*pattern, actual, *at))
+            let mut inputs: Vec<_> = inputs.iter().collect();
+            inputs.sort_by_key(|(slot, ..)| *slot);
+            // Each pass finds a parameter the next one's split needs, or is
+            // the last ([`revisit_tuple_inputs`]).
+            let source = loop {
+                let before = said.iter().flatten().count();
+                if let Some((result, expected)) = place {
+                    infer_from_place(result, expected, false, generics, &mut said);
+                    if said[index].is_some() {
+                        break Some((result, expected, at));
+                    }
+                }
+                let giving = inputs.iter().find(|(_, pattern, actual, _)| {
+                    infer(pattern, actual, generics, &mut said);
+                    said[index].is_some()
+                });
+                if let Some((_, pattern, actual, at)) = giving {
+                    break Some((*pattern, actual, *at));
+                }
+                if said.iter().flatten().count() == before {
+                    break None;
+                }
             };
             // What the call writes is held to its type as it is read.
             let Some((pattern, actual, source)) = source else {

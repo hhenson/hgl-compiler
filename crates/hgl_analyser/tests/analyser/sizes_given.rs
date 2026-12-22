@@ -498,3 +498,27 @@ fn a_value_inferred_past_a_pack_is_held_to_its_parameters_type() {
         checked.report
     );
 }
+
+/// GEN-2, GEN-10: the argument that gives a value is found however many
+/// arguments decide the split before it, the last first: `c` says what
+/// `Cs` is, `b` then `Bs`, and `a` then gives `k` (#2339).
+#[test]
+fn a_value_inferred_past_a_chain_of_packs_is_held_to_its_parameters_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: i64 }\n",
+        "const fn f<T, const k: str, ...As, ...Bs, ...Cs>(a: tuple<...As, Held<T, k>, ...Bs>, b: tuple<...Bs, ...Cs>, c: tuple<...Cs>) -> i64 => 1\n",
+        "const fn bad(a: tuple<str, Held<i64, 3>, bool>, b: tuple<bool, i64, str>, c: tuple<i64, str>) -> i64 => f(a, b, c)\n",
+        "const fn good(a: tuple<str, Held<str, \"x\">, bool>, b: tuple<bool, i64, str>, c: tuple<i64, str>) -> i64 => f(a, b, c)\n",
+        "const fn g<T, const k: str, ...As, ...Bs, ...Cs, ...Ds>(a: tuple<...As, Held<T, k>, ...Bs>, b: tuple<...Bs, ...Cs>, c: tuple<...Cs, ...Ds>, d: tuple<...Ds>) -> i64 => 1\n",
+        "const fn longer(a: tuple<str, Held<i64, 3>, bool>, b: tuple<bool, i64>, c: tuple<i64, str>, d: tuple<str>) -> i64 => g(a, b, c, d)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:107 type/type.mismatch GEN-2",
+            "m.hgl:7:120 type/type.mismatch GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
