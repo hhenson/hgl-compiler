@@ -17,7 +17,7 @@ use super::requirements::{
     contains_location, default_arguments_settled, dependent_default_call_sites,
     emit_labeled_instance_report, past_the_limit,
 };
-use super::{Tables, Typer, Written, lifting};
+use super::{PackTypes, Tables, Typer, Written, lifting};
 use crate::declared::names_parameter;
 use crate::hir::{self, Body, Callee, ConfigurationRead, Expr, ExprKind, Value};
 use crate::program::{Module, Program};
@@ -372,6 +372,7 @@ fn check_declared_defaults<'a>(
         .map(|generic| generic.at)
         .zip(generics)
         .collect();
+    let packs = PackTypes::new(&signature.generics, callee.type_packs());
     for (slot, (parameter, default)) in signature.parameters.iter().zip(defaults).enumerate() {
         let Some(default) = default else {
             continue;
@@ -385,14 +386,10 @@ fn check_declared_defaults<'a>(
         {
             continue;
         }
-        let ty = program.specialize_type(&parameter.ty, &map);
-        if names_parameter(&ty) || !whole(&ty) {
+        let concrete = applied_parameter(program, parameter, &map, &packs);
+        if names_parameter(&concrete.ty) || !whole(&concrete.ty) {
             continue;
         }
-        let concrete = Parameter {
-            ty,
-            ..parameter.clone()
-        };
         checking.specialize(
             program,
             (owner, generics, callee.type_packs()),
@@ -448,6 +445,8 @@ fn check_inherited_defaults<'a>(
         .map(|generic| generic.at)
         .zip(generics)
         .collect();
+    let own = generic_locations(program, *operator);
+    let supplied_packs = PackTypes::new(&candidate.generics, callee.type_packs());
     let packs = program.operator_default_packs(*operator, operator_generics, operator_type_packs);
     for ((parameter, slot), default) in public
         .parameters
@@ -464,18 +463,31 @@ fn check_inherited_defaults<'a>(
         // GEN-6: the expression belongs to the public binder even when
         // the candidate parameter supplies its concrete expected type.
         let written = default_at(program, &owner.declarations[operator.1], parameter);
-        let parameter = &candidate.parameters[slot];
-        let ty = program.specialize_type(&parameter.ty, &map);
-        let concrete = Parameter {
-            ty,
-            ..parameter.clone()
-        };
+        let carry_path = follows_omitted_default(parameter, default, &own);
+        let concrete =
+            applied_parameter(program, &candidate.parameters[slot], &map, &supplied_packs);
         checking.specialize(
             program,
             (*operator, operator_generics, &packs),
-            (default, written, &concrete, at, false),
+            (default, written, &concrete, at, carry_path),
             diagnostics,
         );
+    }
+}
+
+/// UNIT-8, GEN-10: `parameter` with the type a call gives it: the call's
+/// generic arguments in place, and the types of its packs, whose slots
+/// among those arguments are placeholders.
+fn applied_parameter(
+    program: &Program,
+    parameter: &Parameter,
+    map: &[(Location, &Argument)],
+    packs: &PackTypes<'_>,
+) -> Parameter {
+    let ty = packs.project(&parameter.ty, map).unwrap_or(Type::Unknown);
+    Parameter {
+        ty: program.resolve_instance_type(ty),
+        ..parameter.clone()
     }
 }
 
@@ -820,16 +832,16 @@ fn generic_locations(program: &Program, owner: (usize, usize)) -> Vec<Location> 
     }
 }
 
-/// An ordinary generic parameter's dependent calls are made by the
-/// argument that omits it. Pack guards retain their dedicated traversal.
+/// The calls of a default that depend on the generic arguments are made by
+/// the call that omits it, a configuration parameter's too (FN-18). Pack
+/// guards retain their dedicated traversal.
 /// `own` are the generic parameters of the function that declares it.
 pub(super) fn follows_omitted_default(
     parameter: &Parameter,
     default: &hir::DefaultExpr,
     own: &[Location],
 ) -> bool {
-    !parameter.configuration
-        && !default.needs_pack_specialization()
+    !default.needs_pack_specialization()
         && (names_parameter(&parameter.ty) || default.names_generic_parameter(own))
 }
 
