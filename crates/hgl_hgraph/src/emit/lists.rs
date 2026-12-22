@@ -700,12 +700,7 @@ impl Family for Lists {
                 } => {
                     let endpoint = emitter.child_endpoint(scope, child)?;
                     scope.acted = true;
-                    Some(match emitter.observation_of(child) {
-                        Some(observed) => {
-                            format!("::{namespace}::fn_delta_value_checked({endpoint}, {observed})")
-                        }
-                        None => format!("::{namespace}::fn_delta_value_checked({endpoint})"),
-                    })
+                    Some(emitter.checked_delta(scope, child, &endpoint))
                 }
                 _ => None,
             },

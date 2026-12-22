@@ -633,6 +633,34 @@ test a_helper_reads_a_quiet_row_of_a_stable_list_as_silent {
         (true, false), _, (true, false),
     ]
 }
+
+# ERR-14, END-8: a bound row of a list that is not observed (a growing one) reads plain.
+fn changed(q: list<i64>) -> bool {
+    when modified(q) {
+        let item = q[0]
+        return modified(item)
+    }
+}
+test a_local_selector_of_an_unobserved_list_reads_plain {
+    assert eval changed([[7]]) == [true]
+}
+
+# END-3, END-8, FN-14: a helper reads the delta of a bound row as the reader does, on a quiet bid.
+fn held_report(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let held = q[0]
+        let via: bool = (fn() => if modified(held) { delta_value(held) == 8 } else { false })()
+        return (modified(held), via)
+    }
+}
+fn shared_held(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return held_report(pick(go, left, right))
+}
+test a_helper_reads_the_delta_of_a_quiet_bound_row {
+    assert eval shared_held([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -649,7 +677,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 51 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 53 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

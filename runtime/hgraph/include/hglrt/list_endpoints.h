@@ -210,20 +210,6 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 namespace detail {
 
-/// How a reader of a fixed list stands to the list it is given this cycle
-/// (TIME-10, TYPE-16e.1, END-3, END-10), as the designation it observes says:
-/// `kept`, the same list, whose publications are the reader's own; `bound`,
-/// a list given to a reader that held none, which observes it from nothing;
-/// and `switched`, another list given to a reader that held one, which
-/// samples every valid position, a window's first arrival included.
-enum class taking { kept, bound, switched };
-
-/// The standing where the designation `modified` (it was set or set again) and
-/// the reader `held` a designation before this cycle.
-inline taking taking_of(bool modified, bool held) {
-    return !modified ? taking::kept : (held ? taking::switched : taking::bound);
-}
-
 /// Whether a valid position `child` of the form `C` has a delta to report in a
 /// list the reader was given (`mode` is not `kept`): any other form's value,
 /// and a window's arrival only where the reader held no list before (TYPE-11,
@@ -380,34 +366,47 @@ struct endpoint_read<hgraph::TSL<C, N>> {
 /// list is designated again. `held` says the reader held a designation before
 /// this cycle. The plain form does not know either: the links of a list that
 /// moved and of one that kept its producers look alike (CTRL-2).
-template <class E, class D>
+template <class E>
     requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
-endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation, bool held,
-                                   std::source_location where = std::source_location::current()) {
-    const detail::taking mode = detail::taking_of(designation.modified(), held);
+endpoint_delta_t<E> fn_delta_value_as(const E& endpoint, detail::taking mode,
+                                      std::source_location where = std::source_location::current()) {
     if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
         unset_read("the delta of an endpoint that has none in the cycle is read", where);
     }
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
-/// The same where the place takes `result<delta<T>, error>` (ERR-14).
+/// `fn_delta_value_as` with the standing the designation says.
 template <class E, class D>
     requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
-result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation, bool held) {
-    const detail::taking mode = detail::taking_of(designation.modified(), held);
+endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation, bool held,
+                                   std::source_location where = std::source_location::current()) {
+    return fn_delta_value_as(endpoint, detail::taking_of(designation.modified(), held), where);
+}
+
+/// The same where the place takes `result<delta<T>, error>` (ERR-14).
+template <class E>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+result<endpoint_delta_t<E>> fn_delta_value_checked_as(const E& endpoint, detail::taking mode) {
     if (!detail::has_delta_taking<schema_of<E>>(endpoint, mode)) {
         return detail::unset_result("the delta of an endpoint that has none in the cycle is read");
     }
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
-/// Whether the reader of a list whose designation is `designation` was given
-/// the list this cycle, bound to it or switched onto it (TIME-10, END-8).
-/// A helper the reader calls with a position of the list is told this.
+/// `fn_delta_value_checked_as` with the standing the designation says.
+template <class E, class D>
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation, bool held) {
+    return fn_delta_value_checked_as(endpoint, detail::taking_of(designation.modified(), held));
+}
+
+/// How the reader of a list whose designation is `designation` stands to the
+/// list this cycle (TIME-10, END-8). A helper the reader calls with a position
+/// of the list is told it (`BoundChild`).
 template <class D>
-bool fn_sampled(const D& designation, bool held) {
-    return detail::taking_of(designation.modified(), held) != detail::taking::kept;
+detail::taking fn_taking(const D& designation, bool held) {
+    return detail::taking_of(designation.modified(), held);
 }
 
 /// `modified` of a position of a list whose reader observes the list it is
@@ -419,7 +418,7 @@ bool fn_sampled(const D& designation, bool held) {
 /// a quiet one stays silent.
 template <class E, class D>
 bool fn_modified(const E& endpoint, const D& designation, bool held) {
-    return fn_modified_sampled(endpoint, fn_sampled(designation, held));
+    return fn_modified_sampled(endpoint, fn_taking(designation, held) != detail::taking::kept);
 }
 
 /// The number of designations made of a list, `designation`, including this

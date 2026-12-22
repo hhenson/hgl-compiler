@@ -443,7 +443,7 @@ impl Emitter<'_> {
                 // given with the reader's decision for that list.
                 let value = match argument.value.kind {
                     ExprKind::Local(local) | ExprKind::Narrowed(local) => self
-                        .sampled_by(local)
+                        .taking_by(local)
                         .map_or(value.clone(), |sampled| format!("{ty}({value}, {sampled})")),
                     _ => value,
                 };

@@ -388,6 +388,24 @@ using viewed_t = std::remove_cvref_t<decltype(viewed(std::declval<const E&>()))>
 
 } // namespace detail
 
+namespace detail {
+
+/// How a reader of a fixed list stands to the list it is given this cycle
+/// (TIME-10, TYPE-16e.1, END-3, END-10), as the designation it observes says:
+/// `kept`, the same list, whose publications are the reader's own; `bound`,
+/// a list given to a reader that held none, which observes it from nothing;
+/// and `switched`, another list given to a reader that held one, which
+/// samples every valid position, a window's first arrival included.
+enum class taking { kept, bound, switched };
+
+/// The standing where the designation `modified` (it was set or set again) and
+/// the reader `held` a designation before this cycle.
+inline taking taking_of(bool modified, bool held) {
+    return !modified ? taking::kept : (held ? taking::switched : taking::bound);
+}
+
+} // namespace detail
+
 /// An ERR-14 child binding or its parent input borrowed by a value helper
 /// (FN-14, FN-17). The calling scope retains both for the duration of the call.
 template <class S>
@@ -395,15 +413,16 @@ class BoundChild {
     using View = hgraph::In<"", S>;
 
   public:
-    /// Borrow a generated selector for the duration of the call. `sampled`
-    /// is the capturing reader's decision that the list the child was taken
-    /// from was given to it this cycle (TIME-10, END-8): a valid position
-    /// then reads as modified in the helper, as it does where it is bound.
+    /// Borrow a generated selector for the duration of the call. `mode` is
+    /// the capturing reader's standing to the list the child was taken from
+    /// (TIME-10, END-8): where it was given the list this cycle, a valid
+    /// position reads as modified and has its delta in the helper, as it does
+    /// where it is bound.
     template <class Select>
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
-    BoundChild(Select& select, bool sampled = false)
-        : select_(&select), sampled_(sampled), project_([](const void* binding, std::source_location at) {
+    BoundChild(Select& select, detail::taking mode = detail::taking::kept)
+        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at) {
         const auto child = (*static_cast<const Select*>(binding))(at);
         if (!detail::present(child)) {
             return Child<View>{};
@@ -431,13 +450,17 @@ class BoundChild {
         return project_(select_, at);
     }
 
-    /// Whether the capturing reader was given the child's list this cycle
-    /// (TIME-10, END-8): `modified` reads a valid position as modified.
-    [[nodiscard]] bool sampled() const { return sampled_; }
+    /// The capturing reader's standing to the child's list this cycle
+    /// (TIME-10, END-8).
+    [[nodiscard]] detail::taking taking() const { return taking_; }
+
+    /// Whether the reader was given the child's list this cycle: `modified`
+    /// reads a valid position as modified.
+    [[nodiscard]] bool sampled() const { return taking_ != detail::taking::kept; }
 
   private:
     const void* select_;
-    bool sampled_ = false;
+    detail::taking taking_ = detail::taking::kept;
     Child<View> (*project_)(const void*, std::source_location);
 };
 
