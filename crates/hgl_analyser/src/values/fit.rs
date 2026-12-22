@@ -19,8 +19,19 @@ use crate::hir::{
     Value, ValueCategory,
 };
 use crate::program::{DeclarationKind, Program};
-use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Scalar, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type,
+};
 use crate::{codes, error};
+
+/// FN-17a: true for the operand that stands for an input a function type
+/// writes, `fn(rolling_window<V, N>)`: the connection the function is to be
+/// given (`callback_operand`). An operand of a requirement has no
+/// expression either, but is taken as the type it is (GEN-16c); its
+/// category is not settled.
+fn is_callback_operand(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::Unread) && value.category == ValueCategory::Value
+}
 
 /// The complete fallible form of a child checked at runtime (ERR-14).
 /// Operator admission uses it before the parameter chooses a read form.
@@ -356,7 +367,7 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            && (self.composes(value) || is_callback_operand(value))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))
@@ -424,6 +435,14 @@ impl<'a> Typer<'a> {
             && whole(decided)
             && !agree(later, decided)
             && self.inherits(decided, later)
+    }
+
+    /// GEN-1c: true where a later argument can widen the struct `decided`:
+    /// it inherits from another ([`Self::widens`]).
+    pub(super) fn may_widen(&self, decided: &Type) -> bool {
+        matches!(decided, Type::Named { module, declaration, kind: NamedKind::Struct, .. }
+            if matches!(&self.env.program.modules[*module].details[*declaration],
+                Detail::Struct(structure) if !structure.parents.is_empty()))
     }
 
     /// True when a value of type `ty` is a value of `expected`: the same

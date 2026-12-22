@@ -239,8 +239,8 @@ fn inferred_holder<T>(const value: T) -> i64 {
     return chosen_or_skip(values[0])
 }
 
-# GEN-2 and TYPE-5: a deferred first written field decides the pair's
-# type, including when that field is declared second.
+# GEN-2e and TYPE-5: a deferred field that is declared first decides the
+# pair's type, including when it is written second (#2384).
 struct OrderedPair<U> {
     a: U
     b: U
@@ -249,8 +249,8 @@ struct OrderedPair<U> {
 
 fn ordered_fields<T>(const value: T) -> f64 {
     let chosen = if live_helper(value) > 0 { 2.5 }
-    let pair = OrderedPair(b: chosen, a: 0)
-    return pair.b
+    let pair = OrderedPair(b: 0, a: chosen)
+    return pair.a
 }
 
 fn contextual_fields<T>(const value: T) -> f64 {
