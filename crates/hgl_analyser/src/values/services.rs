@@ -1,0 +1,584 @@
+//! Services inside a body: the members an adaptor reads of what it
+//! serves and the outputs it assigns (SVC-9, SVC-10), the generic
+//! arguments its `serves` gives an interface (SVC-3b), and the options of
+//! a call of a service and of one given as a function (SVC-3, SVC-3a,
+//! SVC-7). Part of the typing pass ([`super`]). What is declared, and
+//! where an output is assigned, is [`crate::services`]'s.
+
+use hgl_diagnostics::{Category, Diagnostics, Location};
+
+use super::operands::SourceUse;
+use super::{Selected, Typer, Written};
+use crate::body::terms::{NameKey, Term};
+use crate::body::{Site, TokenSite};
+use crate::constant::Fault;
+use crate::hir::{Expr, ExprKind, ServiceMember, Stmt, TypePackArgument, ValueCategory};
+use crate::pack_types::PackTypes;
+use crate::program::{
+    Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
+};
+use crate::services::{self, kind_of, not_supported, sent, signature_of, value_type};
+use crate::types::{Argument, GenericKind, NamedKind, Parameter, Signature, Type};
+use crate::{codes, error, local_error};
+
+/// An interface: its module and its declaration there.
+type Id = (usize, usize);
+
+/// The generic arguments a `serves` gives an interface: one for each of
+/// its parameters, with those of its type pack apart, as a call resolves
+/// them.
+struct ServedArguments {
+    /// One for each generic parameter. A pack's own place holds
+    /// [`Type::Unknown`], as it does in a call.
+    generics: Vec<Argument>,
+    /// The types of its type pack.
+    type_packs: Vec<TypePackArgument>,
+}
+
+impl ServedArguments {
+    /// The arguments `served` writes for the interface `signature` is of;
+    /// `None` where they do not match its parameters, which is reported
+    /// where the adaptor is declared (SVC-35).
+    fn of(served: &Served, signature: &Signature) -> Option<Self> {
+        let given = || served.arguments.iter().map(|(_, argument)| argument);
+        let pack = signature
+            .generics
+            .iter()
+            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
+        let fixed = pack.unwrap_or(signature.generics.len());
+        if given().len() < fixed || (pack.is_none() && given().len() > fixed) {
+            return None;
+        }
+        let mut generics: Vec<Argument> = given().take(fixed).cloned().collect();
+        let mut type_packs = Vec::new();
+        if let Some(pack) = pack {
+            let types = given()
+                .skip(fixed)
+                .map(|argument| match argument {
+                    Argument::Type(ty) => Some(ty.clone()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<Type>>>()?;
+            generics.push(Argument::Type(Type::Unknown));
+            type_packs.push(TypePackArgument::positional(pack, types));
+        }
+        (generics.len() == signature.generics.len()).then_some(Self {
+            generics,
+            type_packs,
+        })
+    }
+
+    /// `ty` of the interface's signature, with the arguments in place.
+    fn project(&self, signature: &Signature, ty: &Type) -> Type {
+        let map: Vec<(Location, &Argument)> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(&self.generics)
+            .collect();
+        PackTypes::new(&signature.generics, &self.type_packs)
+            .project(ty, &map)
+            .unwrap_or(Type::Unknown)
+    }
+}
+
+/// The type of core's opaque `name`, `requestor_id` or `request_id`
+/// (SVC-9 item 5, core's CSVC-6).
+fn core_type(program: &Program, name: &str) -> Type {
+    let found = program.core().and_then(|module| {
+        let core = &program.modules[module];
+        let declaration = core.scope.get(name)?.iter().copied().find(|&index| {
+            let declaration = &core.declarations[index];
+            declaration.kind == DeclarationKind::NativeType && declaration.is_public()
+        })?;
+        Some(Type::Named {
+            name: name.to_string(),
+            module,
+            declaration,
+            arguments: Vec::new(),
+            kind: NamedKind::Native,
+        })
+    });
+    found.unwrap_or(Type::Unknown)
+}
+
+/// `dict<tuple<requestor_id, request_id>, value>`: what holds an entry
+/// for each request under its key (SVC-9 item 5).
+fn by_request(program: &Program, value: Type) -> Type {
+    Type::Dict {
+        key: Box::new(Type::Tuple(vec![
+            core_type(program, "requestor_id"),
+            core_type(program, "request_id"),
+        ])),
+        value: Box::new(value),
+    }
+}
+
+/// The type of `member` of an interface of `kind` with `signature`, by
+/// SVC-9's table. `None` where the kind has no such member.
+fn member_type(
+    program: &Program,
+    kind: InterfaceKind,
+    signature: &Signature,
+    member: ServiceMember,
+) -> Option<Type> {
+    let sent = || sent(signature).map_or(Type::Unknown, |parameter| parameter.ty.clone());
+    match (kind, member) {
+        (InterfaceKind::Subscribe, ServiceMember::Keys) => {
+            Some(Type::Set(Box::new(value_type(&sent()).clone())))
+        }
+        (InterfaceKind::Request, ServiceMember::Requests) => Some(by_request(program, sent())),
+        _ => None,
+    }
+}
+
+/// The type of the output of an interface of `kind` with `signature`, by
+/// SVC-9's table. `None` for a channel, which stage 1c checks.
+fn output_type(program: &Program, kind: InterfaceKind, signature: &Signature) -> Option<Type> {
+    let result = signature.result.clone().unwrap_or(Type::Unknown);
+    match kind {
+        InterfaceKind::Feed => Some(result),
+        InterfaceKind::Subscribe => {
+            let key = sent(signature).map_or(Type::Unknown, |sent| value_type(&sent.ty).clone());
+            Some(Type::Dict {
+                key: Box::new(key),
+                value: Box::new(result),
+            })
+        }
+        InterfaceKind::Request => {
+            let reply = services::response(program, &result)
+                .map_or(Type::Unknown, |(_, reply)| reply.clone());
+            let outcome = Type::Result {
+                value: Box::new(reply),
+                error: Box::new(Type::Error),
+            };
+            Some(by_request(program, outcome))
+        }
+        InterfaceKind::Channel => None,
+    }
+}
+
+impl<'a> Typer<'a> {
+    // ---- What an adaptor serves ----
+
+    /// What the adaptor being read serves; `None` in any other body.
+    fn serving(&self) -> Option<&'a [Served]> {
+        if self.env.declaration.kind != DeclarationKind::Adaptor {
+            return None;
+        }
+        let module = self.env.module;
+        let position = module
+            .declarations
+            .iter()
+            .position(|declaration| std::ptr::eq(declaration, self.env.declaration))?;
+        module.served.get(position).map(Vec::as_slice)
+    }
+
+    /// Holds the generic arguments of each `serves` to what a call that
+    /// writes them is held to (SVC-3b item 7): the sizes, the keys and
+    /// the parameter they make (GEN-1a, SVC-42 item 5), and the
+    /// interface's `requires`, which the adaptor's own makes known to
+    /// hold where it gives its own parameters (GEN-7c).
+    pub(super) fn check_served(&mut self) {
+        let program = self.env.program;
+        for served in self.serving().unwrap_or_default() {
+            let Some(interface) = served.interface else {
+                continue;
+            };
+            let Some(signature) = signature_of(program, interface) else {
+                continue;
+            };
+            if signature.generics.is_empty() {
+                continue;
+            }
+            let Some(given) = ServedArguments::of(served, signature) else {
+                continue;
+            };
+            let reported = self.results.diagnostics.len();
+            let own: Vec<Location> = signature
+                .generics
+                .iter()
+                .map(|generic| generic.at)
+                .collect();
+            self.instance_parts(
+                (served.at, &served.name),
+                interface,
+                (&own, &given.generics, &given.type_packs),
+            );
+            // ERR-9: one report for one `serves`.
+            if self.results.diagnostics.len() != reported {
+                continue;
+            }
+            if given.type_packs.is_empty() {
+                self.requires_met(served.at, interface, &given.generics);
+            } else {
+                self.pack_requires_met(served.at, interface, &given.generics, &given.type_packs);
+            }
+        }
+    }
+
+    /// Tests what the generic arguments `given` of the callable `id`,
+    /// used as `name` at `at`, make of its signature: the sizes
+    /// (TYPE-10, TYPE-11), the keys (GEN-1a), and the parameter of an
+    /// interface (SVC-42 item 5). `own` is where each of its generic
+    /// parameters is declared.
+    pub(super) fn instance_parts(
+        &mut self,
+        (at, name): (Location, &str),
+        id: Id,
+        (own, given, type_packs): (&[Location], &[Argument], &[TypePackArgument]),
+    ) {
+        let program = self.env.program;
+        let Some(signature) = signature_of(program, id) else {
+            return;
+        };
+        super::sizes::call_sizes(
+            program,
+            (at, name),
+            signature,
+            (own, given),
+            self.results.diagnostics,
+        );
+        crate::key_types::call_keys(
+            program,
+            (at, name),
+            signature,
+            (own, given, type_packs),
+            self.results.diagnostics,
+        );
+        services::instance_parameter(
+            program,
+            (at, id),
+            (own, given),
+            type_packs,
+            self.results.diagnostics,
+        );
+    }
+
+    /// The interface a name denotes where it is read, if it is one's.
+    fn interface_named(&self, node: Written<'_>) -> Option<Id> {
+        if !matches!(node.term(), Term::Ref(NameKey::Lexical(_))) {
+            return None;
+        }
+        let Some(Binding::Declarations {
+            module,
+            declarations,
+        }) = self.env.program.binding_of(node.owner, node.used)
+        else {
+            return None;
+        };
+        declarations
+            .iter()
+            .map(|&declaration| (*module, declaration))
+            .find(|&id| kind_of(self.env.program, id).is_some())
+    }
+
+    /// `quotes.keys`: a member read through an interface's name (SVC-10
+    /// item 3). `None` where `base` names none.
+    pub(super) fn service_member(
+        &mut self,
+        base: Written<'_>,
+        name: &TokenSite,
+    ) -> Option<(ExprKind, Type)> {
+        let interface = self.interface_named(base)?;
+        let program = self.env.program;
+        let kind = kind_of(program, interface)?;
+        let at = Location::new(self.env.file, name.span);
+        let word = name.text.as_ref();
+        let declared = &program.modules[interface.0].declarations[interface.1].name;
+        let unread = Some((ExprKind::Unread, Type::Unknown));
+        let serving = self.serving();
+        let reader = &self.env.declaration.name;
+        let reject = |diagnostics: &mut Diagnostics, message: String| {
+            diagnostics.emit(local_error(
+                Category::Name,
+                codes::local::ADAPTOR_MEMBER,
+                at,
+                message,
+                "SVC-10",
+            ));
+        };
+        let Some(serving) = serving else {
+            reject(
+                self.results.diagnostics,
+                format!(
+                    "`{declared}` is a `{}`, whose members only an adaptor that serves it reads",
+                    kind.as_str()
+                ),
+            );
+            return unread;
+        };
+        if kind == InterfaceKind::Channel {
+            self.results
+                .diagnostics
+                .emit(not_supported(at, "a member of a channel", "SVC-10"));
+            return unread;
+        }
+        let Some(served) = serving
+            .iter()
+            .find(|served| served.interface == Some(interface))
+        else {
+            reject(
+                self.results.diagnostics,
+                format!("`{reader}` does not serve `{declared}`, and reads no member of it"),
+            );
+            return unread;
+        };
+        let signature = signature_of(program, interface)?;
+        let read = [ServiceMember::Keys, ServiceMember::Requests]
+            .into_iter()
+            .filter(|member| member.as_str() == word)
+            .find_map(|member| Some((member, member_type(program, kind, signature, member)?)));
+        let Some((member, ty)) = read else {
+            let has = match kind {
+                InterfaceKind::Subscribe => "gives an adaptor `keys`",
+                InterfaceKind::Request => "gives an adaptor `requests`",
+                _ => "gives an adaptor nothing to read",
+            };
+            reject(
+                self.results.diagnostics,
+                format!(
+                    "`{declared}` has no member `{word}`: a `{}` {has}",
+                    kind.as_str()
+                ),
+            );
+            return unread;
+        };
+        // What does not match is reported where it is declared (SVC-35).
+        let Some(given) = ServedArguments::of(served, signature) else {
+            return unread;
+        };
+        let ty = given.project(signature, &ty);
+        Some((
+            ExprKind::ServiceMember {
+                interface,
+                arguments: served
+                    .arguments
+                    .iter()
+                    .map(|(_, argument)| argument.clone())
+                    .collect(),
+                member,
+            },
+            ty,
+        ))
+    }
+
+    /// `quotes = prices`: the output of a served interface (SVC-10 items
+    /// 4 and 5), which is no assignment of EXPR-3. `None` where `place`
+    /// names no interface this adaptor serves; where it stands and how
+    /// often is [`services::check`]'s.
+    pub(super) fn output_assignment(
+        &mut self,
+        node: &SourceUse,
+        place: &SourceUse,
+        value: &SourceUse,
+    ) -> Option<Stmt> {
+        let interface = self.interface_named(place.view())?;
+        let program = self.env.program;
+        let served = self
+            .serving()?
+            .iter()
+            .find(|served| served.interface == Some(interface))?;
+        let signature = signature_of(program, interface)?;
+        let ty = output_type(program, kind_of(program, interface)?, signature)?;
+        let ty = ServedArguments::of(served, signature)
+            .map_or(Type::Unknown, |given| given.project(signature, &ty));
+        let value = self.expression(value, Some(&ty));
+        let value = self.fit_result(value, &ty, &format!("the output of `{}`", served.name));
+        Some(Stmt::Output {
+            interface,
+            value,
+            at: node.at(),
+        })
+    }
+
+    // ---- The options of a call and of a reference ----
+
+    /// Holds the options of a call of a service to SVC-3 item 2 and
+    /// SVC-7 item 4.
+    pub(super) fn service_options(&mut self, selected: &Selected, sites: &[Option<Site>]) {
+        let id = (selected.module, selected.declaration);
+        let Some(signature) = selected.signature else {
+            return;
+        };
+        if kind_of(self.env.program, id).is_none() {
+            return;
+        }
+        for (index, argument) in selected.arguments.iter().enumerate() {
+            let Some(parameter) = argument
+                .parameter
+                .and_then(|slot| signature.parameters.get(slot))
+                .filter(|parameter| parameter.configuration)
+            else {
+                continue;
+            };
+            if let Some(node) = self.checked_operand(sites, index) {
+                self.service_option(parameter, &argument.value, &node);
+            }
+        }
+    }
+
+    /// Holds one option of a service, given `value` at `node`, to its
+    /// rule: a `path` is a compile-time constant (SVC-3 item 2), and a
+    /// `timeout` more than zero (SVC-7 item 4). A connection is reported
+    /// by the caller, for either.
+    fn service_option(&mut self, parameter: &Parameter, value: &Expr, node: &SourceUse) {
+        if matches!(value.kind, ExprKind::Unread)
+            || self.category(value) == ValueCategory::Connection
+        {
+            return;
+        }
+        let read = self.source_constant(node, Some(&parameter.ty));
+        if parameter.name == INTERFACE_PATH {
+            if matches!(read, Err(Fault::NotConstant)) {
+                self.results.diagnostics.emit(
+                    local_error(
+                        Category::Phase,
+                        codes::local::SERVICE_PATH,
+                        node.at(),
+                        "a `path` is a compile-time constant, and this is none".to_string(),
+                        "SVC-3",
+                    )
+                    .with_note("write a literal, or a module's constant"),
+                );
+            }
+        } else if parameter.name == REQUEST_TIMEOUT
+            && let Ok(value) = read
+        {
+            if let Some(report) = services::short_timeout(&value, node.at()) {
+                self.results.diagnostics.emit(report);
+            } else {
+                // GEN-7l: a time-out a generic argument decides is judged
+                // in the instance.
+                self.defer_value_check(&value, node.view());
+            }
+        }
+    }
+
+    /// Reads the options of a function given with some in braces,
+    /// `quotes{path: "venue.b"}`, an `interface_reference` (SVC-3a item
+    /// 3). False where they reject, which is reported.
+    pub(super) fn reference_options(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        signature: &Signature,
+    ) -> bool {
+        let reported = self.results.diagnostics.len();
+        let mut given: Vec<(String, Location)> = Vec::new();
+        for (option, value) in node.configuration() {
+            let at = Location::new(self.env.file, option.span);
+            let word = option.text.as_ref();
+            let Some(parameter) = signature
+                .parameters
+                .iter()
+                .find(|parameter| parameter.configuration && parameter.name == word)
+            else {
+                self.results.diagnostics.emit(error(
+                    Category::Name,
+                    codes::ARGUMENT_UNKNOWN,
+                    at,
+                    format!("`{}` has no option `{word}`", name.text),
+                    "EXPR-2",
+                ));
+                continue;
+            };
+            if let Some((_, first)) = given.iter().find(|(earlier, _)| earlier == word) {
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_DUPLICATE,
+                        at,
+                        format!("the option `{word}` is given twice"),
+                        "EXPR-2",
+                    )
+                    .with_related(*first, "first given here"),
+                );
+                continue;
+            }
+            given.push((word.to_string(), at));
+            let read = self.expression(&value, Some(&parameter.ty));
+            let read = self.fit(read, &parameter.ty, &format!("the option `{word}`"));
+            if self.category(&read) == ValueCategory::Connection {
+                self.results.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::CONNECTION_AS_CONSTANT,
+                    value.at(),
+                    format!(
+                        "the option `{word}` of `{}` is fixed when the graph is built, and this \
+                         is a connection",
+                        name.text
+                    ),
+                    if word == INTERFACE_PATH {
+                        "SVC-3"
+                    } else {
+                        "SVC-7"
+                    },
+                ));
+                continue;
+            }
+            self.service_option(parameter, &read, &value);
+        }
+        self.results.diagnostics.len() == reported
+    }
+
+    /// Reports `node`, given to a parameter that takes a function, where
+    /// it names a channel or an adaptor (SVC-3a item 5, SVC-10 item 8),
+    /// or writes options for what is no service (SVC-3a item 3). True
+    /// where it does.
+    pub(super) fn no_service_reference(&mut self, node: &SourceUse, name: &TokenSite) -> bool {
+        let program = self.env.program;
+        let Some((module, declarations)) = self.named_declarations(node) else {
+            return false;
+        };
+        let kind_at = |index: usize| program.modules[module].declarations[index].kind;
+        let mut kinds = declarations.iter().map(|&index| kind_at(index));
+        let (code, message, rule) = if kinds.clone().any(|kind| kind == DeclarationKind::Adaptor) {
+            (
+                codes::local::ADAPTOR_USE,
+                format!(
+                    "`{}` is an adaptor, and is given to no parameter",
+                    name.text
+                ),
+                "SVC-10",
+            )
+        } else {
+            match kinds.find_map(|kind| kind.interface()) {
+                Some(InterfaceKind::Channel) => (
+                    codes::local::SERVICE_REFERENCE,
+                    format!("`{}` is a channel, and is given to no parameter", name.text),
+                    "SVC-3a",
+                ),
+                None if node.configuration().next().is_some() => (
+                    codes::local::SERVICE_REFERENCE,
+                    format!(
+                        "`{}` is no service, and only one is given with options",
+                        name.text
+                    ),
+                    "SVC-3a",
+                ),
+                _ => return false,
+            }
+        };
+        self.results
+            .diagnostics
+            .emit(local_error(Category::Type, code, node.at(), message, rule));
+        true
+    }
+
+    /// SVC-10 item 8: "An adaptor is no function. It is not called and is
+    /// given to no parameter: only a `bind` names it." Reports a use of
+    /// one at `at`; `how` says which.
+    pub(super) fn adaptor_use(&mut self, name: &str, at: Location, declared: Location, how: &str) {
+        self.results.diagnostics.emit(
+            local_error(
+                Category::Type,
+                codes::local::ADAPTOR_USE,
+                at,
+                format!("`{name}` is an adaptor, and {how}: only a `bind` names it"),
+                "SVC-10",
+            )
+            .with_related(declared, "adaptor declared here"),
+        );
+    }
+}

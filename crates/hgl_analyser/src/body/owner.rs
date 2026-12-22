@@ -62,13 +62,13 @@ pub(crate) struct FileHeader {
     /// The documentation comment attached to an origin of the header
     /// (SDOC-1), by origin, in order.
     pub(crate) comments: Vec<(OriginId, TokenSite)>,
-    /// The constructs of the services chapter written in the file, the
-    /// outermost of each nest, in source order (hgl-compiler#1994).
+    /// The native adaptors and `bind`s written in the file, in source
+    /// order, which no pass checks yet (hgl-compiler#1996).
     pub(crate) services: Vec<ServiceConstruct>,
 }
 
 /// One construct of the services chapter's syntax, which the analyser
-/// does not check yet (hgl-compiler#1995, #1996): the parser reads it,
+/// does not check yet (hgl-compiler#1996): the parser reads it,
 /// and the analyser reports it and reads no further into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ServiceConstruct {
@@ -81,20 +81,10 @@ pub(crate) struct ServiceConstruct {
 /// The kinds of [`ServiceConstruct`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServiceKind {
-    /// `feed`, `subscribe`, `request` or `channel` (SVC-2).
-    Interface,
-    /// `adaptor ... serves ...` (SVC-10).
-    Adaptor,
     /// `native adaptor ... serves ...` (SVC-30).
     NativeAdaptor,
     /// `bind ...` (SVC-11).
     Bind,
-    /// `quotes{path: "b"}` given as an argument (SVC-3a).
-    InterfaceReference,
-    /// `market::ticks = x` or `market::wire.status = x`: an assignment
-    /// to a qualified name, which only an adaptor writes (SVC-10 item 4,
-    /// SVC-49 item 1).
-    QualifiedAssignment,
 }
 
 impl FileHeader {
@@ -410,6 +400,10 @@ pub(crate) struct Descriptor {
     pub(crate) recovered_configuration: Vec<RecoveredEntry>,
     /// Its parameters (FN-5).
     pub(crate) parameters: Vec<Binder>,
+    /// True for an interface whose parameters, options or result type the
+    /// parser could not read whole: that is reported, and its shape is
+    /// not judged (SVC-2, ERR-9).
+    pub(crate) unread_shape: bool,
     /// Its fields, enum members, native properties or operator
     /// properties.
     pub(crate) members: Vec<Binder>,
@@ -480,6 +474,11 @@ pub(crate) enum OwnerRole {
     Constant,
     /// `instantiate`.
     Instantiate,
+    /// `feed`, `subscribe`, `request` or `channel` (SVC-2). Which one is
+    /// its word, the last of the descriptor's modifiers.
+    Interface,
+    /// `adaptor name serves a, b { … }` (SVC-10).
+    Adaptor,
     /// `errors { … }` (ERR-16).
     ErrorCodes,
     /// `test name { … }` or `integration_test name { … }`.
@@ -506,6 +505,8 @@ impl OwnerRole {
             OwnerRole::NativeType => "native_type",
             OwnerRole::Constant => "constant",
             OwnerRole::Instantiate => "instantiate",
+            OwnerRole::Interface => "interface",
+            OwnerRole::Adaptor => "adaptor",
             OwnerRole::ErrorCodes => "error_codes",
             OwnerRole::Test => "test",
             OwnerRole::Example => "example",
@@ -533,6 +534,9 @@ pub(crate) enum Slot {
     ParamDefault(u32),
     /// The result type.
     Result,
+    /// Interface `n` of an adaptor's `serves` (SVC-10), lowered as an
+    /// instantiation is: a name and the generic arguments after it.
+    Served(u32),
     /// The `requires` clause.
     Requires,
     /// The condition of `expect` line `n` (FN-20).
@@ -577,6 +581,7 @@ impl Slot {
             Slot::ParamType(n) => format!("param_type[{n}]"),
             Slot::ParamDefault(n) => format!("param_default[{n}]"),
             Slot::Result => "result".to_string(),
+            Slot::Served(n) => format!("served[{n}]"),
             Slot::Requires => "requires".to_string(),
             Slot::Expect(n) => format!("expect[{n}]"),
             Slot::ExpectCode(n) => format!("expect_code[{n}]"),

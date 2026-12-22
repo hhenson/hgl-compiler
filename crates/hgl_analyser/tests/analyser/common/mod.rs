@@ -507,6 +507,39 @@ fn check_configured(
     }
 }
 
+/// Checks `files` against the marks in them: a line that ends in
+/// `#! code rule` has that one finding, `#! code rule; code rule` those
+/// two, and a line with no mark has none. A local code is written
+/// `local:category/code`, as in [`Checked::summary`].
+#[track_caller]
+pub fn marked(files: &[(&str, &str)]) -> Checked {
+    let mut wanted: Vec<String> = Vec::new();
+    for (name, text) in files {
+        for (index, line) in split_lines(text).into_iter().enumerate() {
+            let Some((_, marks)) = line.split_once("#!") else {
+                continue;
+            };
+            for mark in marks.split(';') {
+                wanted.push(format!("{name}:{} {}", index + 1, mark.trim()));
+            }
+        }
+    }
+    let checked = check(files);
+    let mut found: Vec<String> = checked
+        .findings
+        .iter()
+        .map(|finding| {
+            // `file:line:column`: the marks give no column.
+            let (line, _) = finding.at.rsplit_once(':').expect("a position");
+            format!("{line} {} {}", finding.code, finding.rule)
+        })
+        .collect();
+    wanted.sort();
+    found.sort();
+    assert_eq!(found, wanted, "{}", checked.report);
+    checked
+}
+
 /// Checks one file, `m.hgl`, of module `m`, with the core the compiler
 /// is built with. The `module` line is added, so the text given starts
 /// on line 2.

@@ -1,14 +1,17 @@
-//! Services, stage 1a (hgl-compiler#1994): the parser reads the services
-//! chapter's constructs, and the analyser reports each once as not
-//! supported yet, with the local code `services.unsupported`, until
-//! #1995 and #1996 check them. A word of the chapter used as a name is
-//! untouched (SVC-2 item 7, LEX-10).
+//! Services, stage 1b (hgl-compiler#1995): what an interface declares and
+//! what a client of one may write (SVC-2 to SVC-8, SVC-42). What an
+//! adaptor may write is in [`super::adaptors`]'s tests. Channels, native
+//! adaptors and `bind` are reported once each as not supported yet
+//! (#1996). A word of the chapter used as a name is untouched (SVC-2
+//! item 7, LEX-10).
 //!
-//! A finding is written `file:line:column category/code rule`.
+//! A finding is written `file:line:column category/code rule`. A source
+//! with `#!` comments says what is reported of each line, and nothing
+//! else is (`common::marked`).
 
 use crate::common;
 
-use common::{check, module};
+use common::{check, check_broken, marked, module};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -49,86 +52,31 @@ fn service_ids_have_distinct_types_and_limited_operations() {
     );
 }
 
+/// What stage 1c checks (#1996) is reported once each: a channel's
+/// declaration and its call, a native adaptor, an adaptor that serves a
+/// channel, and a `bind`. The rest of the chapter's
+/// `examples.services.wire` is checked, and nothing else is reported.
 #[test]
-fn each_construct_is_reported_once_as_not_supported_yet() {
-    // The chapter's `examples.services.wire`, with an interface
-    // reference and a qualified assignment outside any adaptor. What is
-    // inside an adaptor is reported with it, and not again.
-    let checked = check(&[(
+fn each_construct_of_stage_1c_is_reported_once() {
+    marked(&[(
         "wire.hgl",
-        concat!(
-            "module examples.services.wire\n",
-            "export feed heard() -> i64\n",
-            "channel wire(send: i64) -> i64\n",
-            "export adaptor listener serves heard {\n",
-            "    heard = map(heard{path: \"b\"}, wire(7))\n",
-            "    market::heard = 1\n",
-            "}\n",
-            "export native adaptor socket{host: str, port: i64 = 9000} serves wire\n",
-            "const fn tapped() -> i64 => 1\n",
-            "test stubbed {\n",
-            "    adaptor echo serves wire {\n",
-            "        wire = wire.send\n",
-            "    }\n",
-            "    bind echo\n",
-            "    assert tapped() == 1\n",
-            "}\n",
-        ),
-    )]);
-    let unsupported: Vec<String> = checked
-        .summary()
-        .into_iter()
-        .filter(|finding| finding.contains("services.unsupported"))
-        .collect();
-    assert_eq!(
-        unsupported,
-        [
-            "wire.hgl:2:1 local:module/services.unsupported SVC-2",
-            "wire.hgl:3:1 local:module/services.unsupported SVC-2",
-            "wire.hgl:4:1 local:module/services.unsupported SVC-10",
-            "wire.hgl:8:1 local:module/services.unsupported SVC-30",
-            "wire.hgl:11:5 local:module/services.unsupported SVC-10",
-            "wire.hgl:14:5 local:module/services.unsupported SVC-11",
-        ],
-        "{}",
-        checked.report
-    );
-    // Nothing else: the adaptor's body and the test's `bind` are not
-    // read any further.
-    assert_eq!(
-        checked.summary().len(),
-        unsupported.len(),
-        "{}",
-        checked.report
-    );
+        r#"module examples.services.wire
+export feed heard() -> i64
+channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
+export adaptor listener serves heard {
+    heard = wire(7) #! local:module/services.unsupported SVC-13
 }
-
-#[test]
-fn a_construct_outside_an_adaptor_is_reported_where_it_stands() {
-    // SVC-3a item 3, SVC-10 item 4: an interface reference and an
-    // assignment to a qualified name in a function's body. Other passes
-    // report what they make of them as well.
-    let checked = module(concat!(
-        "use m as market\n",
-        "fn f(x: i64) -> i64 {\n",
-        "    market::ticks = x\n",
-        "    return apply(quotes{path: \"b\"}, x)\n",
-        "}\n",
-    ));
-    let unsupported: Vec<String> = checked
-        .summary()
-        .into_iter()
-        .filter(|finding| finding.contains("services.unsupported"))
-        .collect();
-    assert_eq!(
-        unsupported,
-        [
-            "m.hgl:4:5 local:module/services.unsupported SVC-10",
-            "m.hgl:5:18 local:module/services.unsupported SVC-3a",
-        ],
-        "{}",
-        checked.report
-    );
+export native adaptor socket{host: str, port: i64 = 9000} serves wire #! local:module/services.unsupported SVC-30
+export fn listened() -> i64 => heard()
+test stubbed {
+    adaptor echo serves wire { #! local:module/services.unsupported SVC-28
+        wire = wire.send
+    }
+    bind echo #! local:module/services.unsupported SVC-11
+    assert eval listened() == [_]
+}
+"#,
+    )]);
 }
 
 #[test]
@@ -163,4 +111,436 @@ fn the_chapters_words_stay_names() {
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+// ---- Declarations (SVC-2, SVC-3 item 1, SVC-7 item 4) ----
+
+/// SVC-2 items 1 to 3: a `feed` has no parameter and a result, a
+/// `subscribe` a key and a result, and a `request` a request, a
+/// `timeout` and a `response` of it.
+#[test]
+fn each_kind_of_service_has_its_own_shape() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+export feed ticks() -> i64
+export subscribe quotes(symbol: str) -> f64
+export request place{timeout: duration = 5s}(order: i64) -> response<i64, bool>
+# Item 1.
+feed asks(x: i64) -> i64 #! local:type/interface.form SVC-2
+feed gives_none() #! local:type/interface.form SVC-2
+# Item 2.
+subscribe no_key() -> i64 #! local:type/interface.form SVC-2
+subscribe two_keys(a: str, b: str) -> i64 #! local:type/interface.form SVC-2
+subscribe no_stream(a: str) #! local:type/interface.form SVC-2
+# Item 3: "A result of another type, or with another Req, rejects."
+request other{timeout: duration = 1s}(value: i64) -> i64 #! local:type/interface.form SVC-2
+request swapped{timeout: duration = 1s}(value: i64) -> response<str, i64> #! local:type/interface.form SVC-2
+request no_request{timeout: duration = 1s}() -> response<i64, i64> #! local:type/interface.form SVC-2
+request no_reply{timeout: duration = 1s}(value: i64) #! local:type/interface.form SVC-2
+"#,
+    )]);
+}
+
+/// SVC-2 item 5: "The parameter in parentheses is a plain one: it has no
+/// `const`, `var` or `ref` mark and no default, and is no pack and takes
+/// no function."
+#[test]
+fn the_parameter_of_a_service_is_a_plain_one() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+subscribe marked_const(const a: str) -> i64 #! local:type/interface.form SVC-2
+subscribe marked_ref(ref a: str) -> i64 #! local:type/interface.form SVC-2
+subscribe defaulted(a: str = "x") -> i64 #! local:type/interface.form SVC-2
+subscribe packed(a: ...str) -> i64 #! local:type/interface.form SVC-2
+subscribe called(a: fn(i64) -> i64) -> i64 #! local:type/interface.form SVC-2
+request sent{timeout: duration = 1s}(const a: i64) -> response<i64, i64> #! local:type/interface.form SVC-2
+"#,
+    )]);
+}
+
+/// SVC-2 item 5, SVC-3 item 1: "a `request` no other than `timeout`",
+/// and "an interface that declares a configuration parameter of that
+/// name [`path`] rejects".
+#[test]
+fn a_service_declares_no_option_but_a_timeout() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed sized{n: i64 = 1}() -> i64 #! local:type/interface.form SVC-2
+subscribe deep{depth: i64 = 1}(key: str) -> i64 #! local:type/interface.form SVC-2
+feed timed{timeout: duration = 1s}() -> i64 #! local:type/interface.form SVC-2
+request more{timeout: duration = 1s, depth: i64 = 1}(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-2
+feed placed{path: str = "x"}() -> i64 #! local:type/interface.form SVC-3
+request sent{timeout: duration = 1s, path: str = "x"}(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-3
+"#,
+    )]);
+}
+
+/// SVC-7 item 4: "A `request` that declares no `timeout`, one of another
+/// type, or one with no default rejects. A `timeout` of zero or less
+/// rejects: a declared default where it is declared".
+#[test]
+fn a_request_declares_a_timeout_with_a_default_above_zero() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+const SLOW: duration = 0s
+const FAST: duration = 2s
+request quick(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-7
+request counted{timeout: i64 = 1}(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-7
+request open{timeout: duration}(value: i64) -> response<i64, i64> #! local:type/interface.form SVC-7
+request zero{timeout: duration = 0s}(value: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
+request less{timeout: duration = -1s}(value: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
+request named{timeout: duration = SLOW}(value: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
+request fine{timeout: duration = FAST}(value: i64) -> response<i64, i64>
+request marked{const timeout: duration = 1s}(value: i64) -> response<i64, i64>
+"#,
+    )]);
+}
+
+/// ERR-9: a declaration the parser could not read whole is reported once,
+/// and its shape is not judged.
+#[test]
+fn a_broken_declaration_has_no_shape() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        "module m\nsubscribe q(: str) -> i64\nrequest t{timeout duration = 1s}(v: i64) -> \
+         response<i64, i64>\nfeed u() ->\n",
+    )]);
+    assert_eq!(checked.front_end_errors, 3, "{}", checked.report);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// SVC-2 item 6: an interface "is private unless exported, as a function
+/// is (UNIT-3). Its name is a declaration's (UNIT-5, UNIT-12)."
+#[test]
+fn an_interface_is_named_and_exported_as_a_function_is() {
+    marked(&[
+        (
+            "market.hgl",
+            r#"module lib.market
+export feed ticks() -> i64
+feed hidden() -> i64
+"#,
+        ),
+        (
+            "app.hgl",
+            r#"module app.x
+use lib.market as market
+use lib.market::{ ticks }
+use lib.market::{ hidden } #! module/import.private UNIT-2
+fn read() -> i64 => market::ticks()
+fn named() -> i64 => ticks()
+fn peeked() -> i64 => market::hidden() #! module/import.private UNIT-2
+feed twice() -> i64
+fn twice() -> i64 => 3 #! name/name.duplicate UNIT-12
+"#,
+        ),
+    ]);
+}
+
+// ---- The type of a key and of a request (SVC-42) ----
+
+/// Structs the type rules are read against.
+const PAIRS: &str = "module m\nstruct Pair { a: i64\n b: i64 }\nstruct Priced { p: f64 }\n";
+
+/// SVC-42 items 1 to 3, 6: a type that is its own atomic and `atomic<V>`
+/// are admitted; an `f64` is a request and no key; and a result is not
+/// narrowed.
+#[test]
+fn keys_and_requests_are_one_atomic_argument() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"enum Side { buy = 0, sell = 1 }
+subscribe by_side(key: Side) -> i64
+subscribe held(key: atomic<Pair>) -> i64
+subscribe nested(key: atomic<list<Pair>>) -> Priced
+request summed{timeout: duration = 1s}(pair: atomic<Pair>) -> response<atomic<Pair>, i64>
+request quote{timeout: duration = 1s}(price: f64) -> response<f64, Pair>
+request priced{timeout: duration = 1s}(order: atomic<Priced>) -> response<atomic<Priced>, i64?>
+feed window() -> rolling_window<f64, 5>
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// SVC-42 item 4: "A key whose value type no set is written with has the
+/// code a `set` of that type has", and any other type that is not one
+/// atomic argument rejects, with the chapter's own rejections among
+/// them.
+#[test]
+fn a_key_of_another_type_rejects_where_it_is_declared() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"subscribe priced(key: f64) -> f64 #! type/key.unstable SVC-42
+subscribe inside(key: atomic<Priced>) -> f64 #! type/key.unstable SVC-42
+subscribe maybe(key: str?) -> f64 #! type/nullable.key SVC-42
+subscribe within(key: atomic<Pair?>) -> f64 #! type/nullable.key SVC-42
+subscribe windowed(key: rolling_window<i64, 5>) -> f64 #! type/type.not_ordinary SVC-42
+subscribe signalled(key: signal) -> f64 #! type/type.not_ordinary SVC-42
+subscribe twice(key: atomic<list<atomic<Pair>>>) -> f64 #! type/type.not_ordinary TYPE-9
+subscribe split(key: Pair) -> i64 #! local:type/interface.parameter SVC-42
+subscribe absent(key: atomic<Pair>?) -> i64 #! local:type/interface.parameter SVC-42
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// SVC-42 item 4: "A request whose value type is a `T?`, `i64?` or
+/// `atomic<Pair?>`, rejects", and so does one that is not atomic.
+#[test]
+fn a_request_of_another_type_rejects_where_it_is_declared() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"request parts{timeout: duration = 1s}(pair: Pair) -> response<Pair, i64> #! local:type/interface.parameter SVC-42
+request maybe{timeout: duration = 1s}(value: i64?) -> response<i64?, i64> #! local:type/interface.parameter SVC-42
+request within{timeout: duration = 1s}(value: atomic<Pair?>) -> response<atomic<Pair?>, i64> #! local:type/interface.parameter SVC-42
+request absent{timeout: duration = 1s}(value: atomic<Pair>?) -> response<atomic<Pair>?, i64> #! local:type/interface.parameter SVC-42; type/type.not_ordinary TYPE-14
+request ask{timeout: duration = 1s}(w: rolling_window<f64, 5>) -> response<rolling_window<f64, 5>, i64> #! local:type/interface.parameter SVC-42
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// SVC-42 item 5: "Each instantiation is tested, wherever a call, a
+/// `serves` or a `bind` gives its arguments ... A type that is another
+/// whatever the arguments ... rejects where it is declared."
+#[test]
+fn a_generic_key_is_tested_in_each_instantiation() {
+    let text = format!(
+        "{PAIRS}{}",
+        r#"subscribe table<K, V>(key: K) -> V
+subscribe tupled<T>(key: atomic<tuple<T, i64>>) -> i64
+subscribe always<T>(key: atomic<tuple<T, f64>>) -> f64 #! type/key.unstable SVC-42
+subscribe named<N, V>(name: N) -> V
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+fn plain(k: str) -> i64 => table<str, i64>(k)
+fn written(k: f64) -> i64 => table<f64, i64>(k) #! type/key.unstable SVC-42
+fn inferred(k: f64) -> i64 => table(k) #! type/key.unstable SVC-42
+fn composite(k: Pair) -> i64 => table<Pair, i64>(k) #! local:type/interface.parameter SVC-42
+fn deeper(k: atomic<tuple<f64, i64>>) -> i64 => tupled<f64>(k) #! type/key.unstable SVC-42
+fn given(ks: list<f64>) -> list<i64> => map(named<f64, i64>, ks) #! type/key.unstable SVC-42
+adaptor unstable serves table<f64, i64> { table = quiet(1) } #! type/key.unstable SVC-42
+adaptor whole serves table<Pair, i64> { table = quiet(1) } #! local:type/interface.parameter SVC-42
+"#
+    );
+    marked(&[("m.hgl", &text)]);
+}
+
+/// SVC-42 item 5 with GEN-7: a generic function that passes its own
+/// parameter on is tested in each instance of it, at any depth.
+#[test]
+fn a_generic_key_is_tested_through_a_generic_caller() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+subscribe table<K, V>(key: K) -> V
+fn wrap<K>(k: K) -> i64 => table<K, i64>(k)
+fn outer<K>(k: K) -> i64 => wrap(k)
+fn good(k: str) -> i64 => outer(k)
+fn bad(k: f64) -> i64 => outer(k) #! type/key.unstable SVC-42
+"#,
+    )]);
+}
+
+// ---- Clients (SVC-3 to SVC-7) ----
+
+/// The interfaces the client tests call.
+const SERVICES: &str = r#"module m
+struct Pair { a: i64
+ b: i64 }
+feed limit() -> i64
+subscribe quotes(symbol: str) -> f64
+subscribe latest<T>(key: str) -> T
+request place{timeout: duration = 5s}(order: atomic<Pair>) -> response<atomic<Pair>, i64>
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+feed pick<const n: i64>() -> list<i64, n>
+const VENUE: str = "venue.b"
+const SLOW: duration = 0s
+"#;
+
+/// Checks `text` after [`SERVICES`], as [`marked`] does.
+#[track_caller]
+fn clients(text: &str) {
+    marked(&[("m.hgl", &format!("{SERVICES}{text}"))]);
+}
+
+/// SVC-3 items 1, 3 and 5, SVC-3b item 1, SVC-4, SVC-5 and SVC-7 items
+/// 1, 3 and 4: a call of a service is a temporal function's call, with
+/// its options in braces, and has the type its declaration gives it.
+#[test]
+fn a_service_is_called_as_a_temporal_function() {
+    clients(
+        r#"fn shared() -> i64 => limit()
+fn keyed(s: str) -> f64 => quotes(s)
+fn constant() -> f64 => quotes(symbol: "ABC")
+fn outcome(o: atomic<Pair>) -> i64 => place(o).outcome
+fn request_of(o: atomic<Pair>) -> atomic<Pair> => place(o).request
+fn whole(v: i64) -> response<i64, i64> => doubled(v)
+fn generic(s: str) -> f64 => latest<f64>(s)
+fn resolved(s: str) -> f64 => latest(s)
+fn placed(s: str) -> f64 => latest<f64>{path: "b"}(s)
+fn at_constant(s: str) -> f64 => quotes{path: VENUE}(s)
+fn hurried(v: i64) -> i64 => doubled{timeout: 2s, path: "x"}(v).outcome
+fn sized() -> list<i64, 3> => pick<3>()
+fn fixed(v: i64, const wait: duration) -> i64 => doubled{timeout: wait}(v).outcome
+fn chosen(c: bool, s: str) -> f64 => if c { quotes(s) } else { 0.0 }
+fn nested() -> i64 => doubled(doubled(limit()).outcome).outcome
+"#,
+    );
+}
+
+/// SVC-3 item 5: the argument "is checked as a call's is (EXPR-2)".
+#[test]
+fn the_argument_of_a_service_is_checked_as_a_calls_is() {
+    clients(
+        r#"fn missing() -> f64 => quotes() #! type/argument.missing EXPR-2
+fn wrong(x: i64) -> f64 => quotes(x) #! type/type.mismatch EXPR-5
+fn extra(x: i64) -> i64 => limit(x) #! type/argument.unexpected EXPR-2
+fn misnamed(s: str) -> f64 => quotes(sym: s) #! name/argument.unknown EXPR-2; type/argument.missing EXPR-2
+fn text() -> str => limit() #! type/type.mismatch EXPR-5
+fn option(s: str) -> f64 => quotes{host: "h"}(s) #! name/argument.unknown EXPR-2
+fn untimed() -> i64 => limit{timeout: 1s}() #! name/argument.unknown EXPR-2
+"#,
+    );
+}
+
+/// SVC-3 item 5: "In value code and in a hook it rejects (`call.role`)."
+#[test]
+fn a_service_is_called_in_composition_only() {
+    clients(
+        r#"const fn direct() -> i64 => limit() #! function-kind/call.role FN-3
+fn hook(x: i64) -> i64 {
+    when valid(x) { return x + limit() } #! function-kind/call.role FN-3
+}
+test asserted {
+    assert limit() == 3 #! function-kind/call.role TST-3
+}
+"#,
+    );
+}
+
+/// SVC-3 item 2: "A `path` is a `str` and a compile-time constant ... A
+/// value known only when the graph is built, a `const` parameter among
+/// them, rejects."
+#[test]
+fn a_path_is_a_compile_time_constant() {
+    clients(
+        r#"const fn named(a: str) -> str => a
+fn parameter(s: str, const p: str) -> f64 => quotes{path: p}(s) #! local:phase/service.path SVC-3
+fn connection(s: str, p: str) -> f64 => quotes{path: p}(s) #! phase/connection.as_constant FN-3
+fn called(s: str) -> f64 => quotes{path: named("x")}(s) #! local:phase/service.path SVC-3
+fn other(s: str) -> f64 => quotes{path: 5}(s) #! type/type.mismatch EXPR-5
+fn joined(s: str) -> f64 => quotes{path: VENUE + ".x"}(s)
+"#,
+    );
+}
+
+/// SVC-7 item 4: a call's `timeout` "is never a connection ... and a
+/// connection given to it rejects ... A `timeout` of zero or less
+/// rejects ... a call's where the call is checked".
+#[test]
+fn a_calls_timeout_is_fixed_and_above_zero() {
+    clients(
+        r#"fn connection(v: i64, wait: duration) -> i64 => doubled{timeout: wait}(v).outcome #! phase/connection.as_constant FN-3
+fn zero(v: i64) -> i64 => doubled{timeout: 0s}(v).outcome #! local:type/service.timeout SVC-7
+fn less(v: i64) -> i64 => doubled{timeout: -1s}(v).outcome #! local:type/service.timeout SVC-7
+fn constant(v: i64) -> i64 => doubled{timeout: SLOW}(v).outcome #! local:type/service.timeout SVC-7
+fn generic<const W: duration>(v: i64) -> i64 => doubled{timeout: W}(v).outcome
+fn instances(v: i64) -> i64 => generic<1s>(v) + generic<0s>(v) #! local:type/service.timeout SVC-7
+"#,
+    );
+}
+
+/// SVC-3b item 7: "A call ... whose generic arguments do not meet an
+/// interface's `requires` rejects as a call of such a function does."
+#[test]
+fn a_call_meets_the_requires_of_an_interface() {
+    clients(
+        r#"subscribe number<T>(k: str) -> T requires T in {i64, f64}
+fn met(k: str) -> i64 => number<i64>(k)
+fn unmet(k: str) -> str => number<str>(k) #! constraint/requires.unmet GEN-3
+fn unknown<T>(k: str) -> T => number<T>(k) #! constraint/requires.unmet GEN-7
+fn known<T>(k: str) -> T requires T in {i64, f64} => number<T>(k)
+"#,
+    );
+}
+
+/// `eval` runs a graph that calls a service, and a service itself, as it
+/// does a temporal function. What serves one is `bind`'s (#1996).
+#[test]
+fn a_test_evaluates_a_client() {
+    clients(
+        r#"fn priced(s: str) -> f64 => quotes(s)
+test evaluated {
+    assert eval priced(s: ["x"]) == [_]
+    assert eval limit() == [_]
+}
+"#,
+    );
+}
+
+// ---- A service as a function (SVC-3a) ----
+
+/// SVC-3a items 1 to 3: a service "fits a function type (FN-17) and is
+/// given where a function is taken", by its name or with its options in
+/// braces after it.
+#[test]
+fn a_service_is_given_where_a_function_is_taken() {
+    clients(
+        r#"fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn by_name(f: fn(symbol: str) -> f64, s: str) -> f64 => f(symbol: s)
+fn source(f: fn() -> i64) -> i64 => f()
+fn sending(f: fn(atomic<Pair>) -> response<atomic<Pair>, i64>, o: atomic<Pair>) -> i64 => f(o).outcome
+fn given_a(s: str) -> f64 => once(quotes, s)
+fn given_b(s: str) -> f64 => by_name(quotes, s)
+fn given_c() -> i64 => source(limit)
+fn given_d(o: atomic<Pair>) -> i64 => sending(place, o)
+fn given_e(ss: list<str>) -> list<f64> => map(quotes, ss)
+fn given_f(ss: list<str>) -> list<f64> => map(quotes{path: "venue.b"}, ss)
+fn given_g(s: str) -> f64 => once(latest<f64>{path: VENUE}, s)
+fn given_h(vs: list<i64>) -> list<response<i64, i64>> => map(doubled{timeout: 3s, path: "b"}, vs)
+"#,
+    );
+}
+
+/// SVC-3a items 3 and 4: what a call's options are held to holds for a
+/// reference's, and a service rejects "where `const fn(...)` is expected
+/// ... (`type.mismatch`, FN-17a)", with options written or not.
+#[test]
+fn a_reference_to_a_service_is_held_to_its_rules() {
+    clients(
+        r#"fn valued(f: const fn(str) -> f64, s: str) -> f64 => f(s)
+fn counted(f: fn(i64) -> f64, x: i64) -> f64 => f(x)
+fn plain{n: i64 = 1}(x: i64) -> f64 => 1.0
+fn given_a(s: str) -> f64 => valued(quotes, s) #! type/type.mismatch FN-17
+fn given_b(s: str) -> f64 => valued(quotes{path: "b"}, s) #! type/type.mismatch FN-17
+fn given_c(x: i64) -> f64 => counted(quotes, x) #! type/type.mismatch FN-17
+fn given_d(ss: list<str>, const p: str) -> list<f64> => map(quotes{path: p}, ss) #! local:phase/service.path SVC-3
+fn given_e(ss: list<str>, p: str) -> list<f64> => map(quotes{path: p}, ss) #! phase/connection.as_constant SVC-3
+fn given_f(vs: list<i64>) -> list<response<i64, i64>> => map(doubled{timeout: 0s}, vs) #! local:type/service.timeout SVC-7
+fn given_g(ss: list<str>) -> list<f64> => map(quotes{host: "x"}, ss) #! name/argument.unknown EXPR-2
+fn given_h(ss: list<str>) -> list<f64> => map(quotes{path: "x", path: "y"}, ss) #! name/argument.duplicate EXPR-2
+fn given_i(x: i64) -> f64 => counted(plain{n: 2}, x) #! local:type/service.reference SVC-3a
+"#,
+    );
+}
+
+/// SVC-3a item 3: a reference "is written only as such an argument", and
+/// a service's name is no value. SVC-3a item 5: "A channel is given to no
+/// parameter".
+#[test]
+fn a_service_is_no_value_and_a_channel_no_argument() {
+    clients(
+        r#"channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
+fn once(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn named() -> i64 {
+    let q = quotes #! type/function.value FN-17
+    return 1
+}
+fn given(x: i64) -> i64 => once(wire, x) #! local:type/service.reference SVC-3a
+"#,
+    );
 }

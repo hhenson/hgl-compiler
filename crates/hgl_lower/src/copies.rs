@@ -379,7 +379,7 @@ impl Copies {
                         self.nested(program, locals, value, loops);
                     }
                 }
-                Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+                Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
                     self.nested(program, locals, value, loops);
                 }
                 Stmt::Assert { condition, .. } => self.nested(program, locals, condition, loops),
@@ -734,6 +734,7 @@ fn children<'a>(value: &'a Expr, into: &mut Vec<&'a Expr>) {
         | ExprKind::GenericValue { .. }
         | ExprKind::EnumMember { .. }
         | ExprKind::StaticCallable(_)
+        | ExprKind::ServiceMember { .. }
         | ExprKind::Unread => {}
     }
 }

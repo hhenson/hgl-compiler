@@ -22,8 +22,8 @@ use crate::body::{
 };
 use crate::hir::EndpointOperation;
 use crate::program::{
-    Declaration, DeclarationKind, Import, ImportKind, Module, Program, Role, RunStatement,
-    StoreStatement, Test,
+    Declaration, DeclarationKind, Import, ImportKind, InterfaceKind, Module, Program, Role,
+    RunStatement, StoreStatement, Test,
 };
 use crate::{codes, error};
 
@@ -275,6 +275,8 @@ fn owner_name(owner: &OwnerBody, origin: crate::body::OriginId) -> String {
                 | OwnerRole::NativeType
                 | OwnerRole::Constant
                 | OwnerRole::NativeFunction
+                | OwnerRole::Interface
+                | OwnerRole::Adaptor
                 | OwnerRole::Test
         );
     let name = if named {
@@ -752,6 +754,11 @@ fn declaration(body: &OwnerBody) -> Option<(&TokenSite, DeclarationKind, Option<
         // UNIT-13: a constant is a declaration of its module, private
         // unless exported (UNIT-3).
         OwnerRole::Constant => DeclarationKind::Constant,
+        // SVC-2: the word before the name says which kind it is.
+        OwnerRole::Interface => {
+            DeclarationKind::Interface(InterfaceKind::of(&descriptor.modifiers.last()?.text)?)
+        }
+        OwnerRole::Adaptor => DeclarationKind::Adaptor,
         _ => return None,
     };
     Some((descriptor.name.as_ref()?, kind, descriptor.export.as_ref()))
@@ -878,8 +885,12 @@ pub(crate) fn bind_test_declarations(
 }
 
 /// True when two declarations of one name cannot both stand: always,
-/// unless they are a temporal function and a value function (FN-4).
+/// unless they are a temporal function and a value function (FN-4). An
+/// interface is neither, and takes a name alone (SVC-2 item 6).
 fn clashes(first: DeclarationKind, later: DeclarationKind) -> bool {
+    if first.interface().is_some() || later.interface().is_some() {
+        return true;
+    }
     match (first.binding_role(), later.binding_role()) {
         (Some(first), Some(later)) => first == later,
         _ => true,
@@ -894,7 +905,8 @@ fn duplicate(
 ) -> hgl_diagnostics::Diagnostic {
     let name = &later.name;
     let same_role = first.kind.binding_role().is_some()
-        && first.kind.binding_role() == later.kind.binding_role();
+        && first.kind.binding_role() == later.kind.binding_role()
+        && first.kind.interface() == later.kind.interface();
     let both_native_declarations = matches!(first.kind, DeclarationKind::NativeFunction(_))
         && matches!(later.kind, DeclarationKind::NativeFunction(_));
     let (message, rule) = if later.test_only {

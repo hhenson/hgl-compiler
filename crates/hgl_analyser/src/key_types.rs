@@ -573,7 +573,8 @@ pub(crate) fn call_keys(
 }
 
 /// Generic declarations whose body (or forwarded signature) forms a `set` or
-/// `dict` key depending on generic parameters or packs.
+/// `dict` key depending on generic parameters or packs, and the services
+/// whose key or request each instance tests (SVC-42).
 pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
     let mut declarations = Vec::new();
     for (module, unit) in program.modules.iter().enumerate() {
@@ -588,7 +589,8 @@ pub(crate) fn instance_declarations(program: &Program) -> Vec<(usize, usize)> {
             if !generic {
                 continue;
             }
-            if program.has_inferred_key_exprs((module, declaration))
+            if crate::services::tests_instances(program, (module, declaration))
+                || program.has_inferred_key_exprs((module, declaration))
                 || declaration_key_inputs(program, (module, declaration))
                     .any(|input| names_a_parameter(&input.ty))
                 || declaration_struct_applications(program, (module, declaration))
@@ -612,6 +614,13 @@ pub(crate) fn instance_key_types(
 ) {
     let unit = &program.modules[declaration.0];
     let declared = &unit.declarations[declaration.1];
+    // SVC-42 item 5: an instance of a service a generic body calls.
+    if let Some(report) =
+        crate::services::projected_fault(program, declaration, declared.at, &project)
+    {
+        diagnostics.emit(report);
+        return;
+    }
     let store = &program.body_tree;
     let body = store.owner(declared.typing_owner());
     let in_body = |key: TermKey| body.parents.root(key.term()) == Some(Slot::Body);

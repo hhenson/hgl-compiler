@@ -145,7 +145,7 @@ fn analyse_store(
     reports: Option<&values::Reports>,
 ) -> Program {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
-    // Services, stage 1a: what the parser reads and no pass checks yet.
+    // Services: what the parser reads and no pass checks yet.
     services::unsupported(store, omitted, diagnostics);
     for module in &mut program.modules {
         declare::declare(module, store, omitted, diagnostics);
@@ -160,6 +160,8 @@ fn analyse_store(
     forms::check(&program, store, diagnostics);
     phases::classify(&mut program, store);
     read::read(&mut program, diagnostics);
+    // SVC-35: an adaptor's value parameters, typed by what it serves.
+    services::settle(&mut program);
     phases::check(&program, store, diagnostics);
     let structs = declared::prepare_members(&mut program, diagnostics);
     // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
@@ -175,6 +177,7 @@ fn analyse_store(
     signatures::check_shapes(&program, diagnostics, tests);
     values::check_candidate_contracts(&program, diagnostics, tests);
     signatures::check_parameters(&program, store, diagnostics);
+    services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let store_key_uses = values::check(&mut program, diagnostics, reports);

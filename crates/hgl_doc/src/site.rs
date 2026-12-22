@@ -622,12 +622,15 @@ fn error_code_label(code: &str) -> String {
 
 fn group(kind: &str) -> &'static str {
     match kind {
+        "adaptor" => "Adaptors",
+        "channel" => "Channels",
         "constant" => "Constants",
         "enum" => "Enums",
         "function" => "Functions",
         "nativeFunction" | "nativeImplementation" => "Native functions",
         "nativeType" => "Native types",
         "operator" => "Operators",
+        "feed" | "subscribe" | "request" => "Services",
         "struct" => "Structs",
         "test" => "Tests",
         _ => "Other declarations",

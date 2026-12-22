@@ -146,6 +146,11 @@ pub(crate) const CONVERTED: &[&str] = &[
     "cycles/callbacks.rs",
     "error_codes.rs",
     "layout_queries.rs",
+    // Services (#1995): declarations, and what a body does with one.
+    "services.rs",
+    "values/services.rs",
+    // A place inside a value, moved out of values/statements.rs (#1995).
+    "values/places.rs",
 ];
 
 /// The `WrittenForm::` reads of each converted file's code, counted by
@@ -288,6 +293,10 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("cycles/callbacks.rs", 0),
     ("error_codes.rs", 0),
     ("layout_queries.rs", 0),
+    // Services (#1995).
+    ("services.rs", 0),
+    ("values/services.rs", 0),
+    ("values/places.rs", 0),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -309,6 +318,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/read/packs.rs", 2),
     ("src/read/scan.rs", 2),
     ("src/resolve.rs", 6),
+    ("src/services.rs", 1),
     ("src/signatures.rs", 4),
     ("src/values/calls.rs", 1),
     ("src/values/endpoints.rs", 1),

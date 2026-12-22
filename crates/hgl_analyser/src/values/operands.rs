@@ -210,6 +210,20 @@ impl SourceUse {
             )
     }
 
+    /// FN-17, SVC-3a: a function given with no generic arguments, by its
+    /// name alone or a service with its options in braces,
+    /// `quotes{path: "venue.b"}`. What it is given to says what its
+    /// generic parameters are.
+    pub(super) fn bare_function(&self) -> bool {
+        self.is_name()
+            || (self.reference()
+                && !self
+                    .view()
+                    .inputs()
+                    .iter()
+                    .any(|input| input.role == Role::Generic))
+    }
+
     /// FN-14: a static anonymous function.
     pub(super) fn lambda(&self) -> bool {
         matches!(self.term(), Term::Lambda { .. })

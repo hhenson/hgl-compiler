@@ -128,6 +128,10 @@ mod lifting;
 // `base.member`, `.member` and `base[index]` (TYPE-7, EXPR-7, ERR-6).
 mod members;
 mod operands;
+// A place inside a value, and what takes no assignment (EXPR-3, GEN-20, NATIVE-6).
+mod places;
+// What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
+mod services;
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
@@ -368,9 +372,11 @@ pub(crate) fn check(
                     }
                 }
                 // FN-2: a graph, whose body describes composition.
+                // SVC-10: an adaptor's body is one too.
                 (
                     DeclarationKind::Function(Role::Temporal)
-                    | DeclarationKind::Implementation(Role::Temporal, _),
+                    | DeclarationKind::Implementation(Role::Temporal, _)
+                    | DeclarationKind::Adaptor,
                     Some(Detail::Callable(signature)),
                 ) if module.phases.get(position) == Some(&Some(Phase::Graph)) => {
                     let mut typer =
@@ -385,6 +391,7 @@ pub(crate) fn check(
                         typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     let reported = typer.results.diagnostics.len();
+                    typer.check_served();
                     let (body, pending) = typer.graph();
                     if typer.selection.unsettled_callback_pair() {
                         callback_phase_bodies.push((index, position));
