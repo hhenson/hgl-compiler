@@ -24,6 +24,7 @@ crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	37	compiler	Hgraph map slo
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
+crates/hgl_cli/tests/fixtures/demo.restored_entries.hgl	11	compiler	Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
 crates/hgl_cli/tests/fixtures/demo.wake_sources.hgl	15	compiler	Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
 crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325
 crates/hgl_cli/tests/fixtures/demo.window_invalidation.hgl	7	compiler	Hgraph output and list position invalidation, window history and expiry across map republication #2140

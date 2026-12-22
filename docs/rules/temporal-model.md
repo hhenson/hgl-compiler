@@ -181,11 +181,14 @@ hgraph: partial
   path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
   ends its path, so two handlers that each only return count one. A read in `stop` changes
   neither.
+- A key removed and set again in one evaluation starts a new entry on either path: a
+  direct write clears what hgraph kept of the old one, at every depth, before the
+  delta applies.
 - Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
   leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
-  can tick on set cancellation (hgraph#2188), retain withdrawn inner keys on
-  nested restore or tick on restoring an empty child (#1070, #1812).
+  can tick on set cancellation (hgraph#2188) or on restoring an empty child (#1070,
+  #1812).
   For an atomic struct dictionary, a direct whole write followed by removal
   can tick an empty delta. Clearing then restoring the same keys can wake a
   key-set subscriber (hgraph#2199, END-5, SET-1). Staging also keeps an unset

@@ -1490,9 +1490,8 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     };
     // Restoring a held empty child directly wakes and records an empty delta.
     compare({{D{{}, {2}}, D{{{2, {}}}, {}}}, seed, std::nullopt}, seed, D{});
-    // Direct restore retains the old key 10 and omits its removal.
-    compare({{D{{}, {1}}, update}, changed, replace},
-            V{{1, {{10, 100}, {12, 200}}}, {2, {}}}, update);
+    // Direct restore drops the old key 10 and names its removal (#2227).
+    Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
     // Direct invalidation and republication updates the unchanged empty
     // sibling and wakes the key-set subscriber (SET-1, hgraph#2198).
     const Replay::Step restore{{Replay::Invalidate{}, changed}, changed, replace};
