@@ -221,8 +221,14 @@ impl Family for Endpoints {
                 if *operation == EndpointOperation::DeltaValue {
                     let at = emitter.source_location(value.at);
                     if bound_child(child) {
+                        // A bound child reads with the designation of the
+                        // list it was taken from (TIME-10, END-8).
+                        let observed = emitter
+                            .observation_of(child)
+                            .map(|observed| format!(", {observed}"))
+                            .unwrap_or_default();
                         Some(format!(
-                            "::{lib}::read_bound_child(::{lib}::fn_delta_value_checked({view}), {at})"
+                            "::{lib}::read_bound_child(::{lib}::fn_delta_value_checked({view}{observed}), {at})"
                         ))
                     } else if let Some(observed) = emitter.observation_of(child) {
                         // TIME-10: a position of an observed list is read
@@ -539,7 +545,11 @@ impl Emitter<'_> {
     /// [`Self::observation`] of the list a child path `child` (`q[0]`) is
     /// rooted at.
     pub(super) fn observation_of(&self, child: &Expr) -> Option<String> {
-        self.observation(hgl_lower::nodes::child_root(child)?)
+        let bound = self
+            .temporal
+            .as_ref()
+            .map_or(&[][..], |context| context.bound_roots.as_slice());
+        self.observation(hgl_lower::nodes::child_root(child, bound)?)
     }
 
     /// `delta_value` of `local`, of `locals` (END-3), in the form its

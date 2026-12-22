@@ -392,6 +392,26 @@ result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& d
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
+/// The number of designations made of a list, `designation`, including this
+/// cycle's (TIME-10, TYPE-16e.1): a `REF` input holds no history, so a node that
+/// reads a fixed list's delta takes this count beside its observer, to know a
+/// designation made after an earlier one from the first, whichever cycle the
+/// node first evaluates in.
+template <class S>
+struct DesignationCount {
+    static constexpr auto name = "hgl.designation_count";
+
+    static void eval(hgraph::In<"designation", hgraph::REF<S>, hgraph::InputValidity::Unchecked>,
+                     hgraph::Out<hgraph::TS<hgraph::Int>> out) {
+        out.set(out.valid() ? out.value().template checked_as<hgraph::Int>() + 1 : hgraph::Int{1});
+    }
+
+    /// The count of the designations of `list`, as a port.
+    static hgraph::Port<hgraph::TS<hgraph::Int>> wire(hgraph::Wiring& wiring, const hgraph::Port<S>& list) {
+        return hgraph::wire<DesignationCount<S>>(wiring, list);
+    }
+};
+
 // ---- Publishing (TIME-7, TYPE-16) ------------------------------------------
 
 namespace detail {

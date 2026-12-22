@@ -7,7 +7,8 @@
 //! (TIME-3, TIME-4, TIME-9, FN-16, FN-20).
 
 use hgl_analyser::hir::{
-    Body, Callee, EndpointOperation, Expr, ExprKind, Header, Local, Stmt, Value, walk_statements,
+    Body, Callee, EndpointOperation, Expr, ExprKind, Header, Local, Node, Stmt, Value,
+    walk_statement_nodes, walk_statements,
 };
 use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
@@ -229,6 +230,7 @@ pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usiz
 /// routed (`references`). Parameter positions, in order.
 pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
     let mut read: Vec<usize> = Vec::new();
+    let bound = bound_roots(body);
     walk_statements(&body.statements, &mut |expression| {
         if let ExprKind::Endpoint {
             operation: EndpointOperation::DeltaValue,
@@ -247,7 +249,7 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
             operation: EndpointOperation::DeltaValue,
             child,
         } = &expression.kind
-            && let Some(local) = child_root(child)
+            && let Some(local) = child_root(child, &bound)
             && !read.contains(&local)
         {
             read.push(local);
@@ -273,13 +275,38 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
 }
 
 /// The temporal input that `child`, an element or field path (`q[0]`,
-/// `q[0][1]`), is rooted at, or `None` for any other expression (TIME-1).
-pub fn child_root(child: &Expr) -> Option<usize> {
+/// `q[0][1]`) or a local bound to one (`let row = q[0]`, in `bound`, as
+/// [`bound_roots`] gives it), is rooted at, or `None` for any other
+/// expression (TIME-1, END-8).
+pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
     match &child.kind {
         ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local),
-        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base),
+        ExprKind::BoundChild(local) => bound
+            .iter()
+            .find(|(held, _)| held == local)
+            .map(|&(_, root)| root),
+        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base, bound),
         _ => None,
     }
+}
+
+/// Each local of `body` that holds the endpoint of a child of a temporal input
+/// (`let row = q[0]`), with the input it is rooted at (END-8, ERR-14), in the
+/// order bound.
+pub fn bound_roots(body: &Body) -> Vec<(usize, usize)> {
+    let mut bound: Vec<(usize, usize)> = Vec::new();
+    walk_statement_nodes(&body.statements, &mut |node| {
+        if let Node::Statement(Stmt::Declare {
+            local,
+            value: Some(value),
+        }) = node
+            && let ExprKind::ChildEndpointOf(child) = &value.kind
+            && let Some(root) = child_root(child, &bound)
+        {
+            bound.push((*local, root));
+        }
+    });
+    bound
 }
 
 /// True when `local`, among a node's `locals`, is its `inject out`

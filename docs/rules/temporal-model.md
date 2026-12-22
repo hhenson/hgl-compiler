@@ -308,9 +308,9 @@ hgraph: partial
   is invalid and silent (TIME-9), and a zero-length one has no position to remove. A window position of a list
   given to a reader that held another reports no arrival of the cycle, its first included, held rather than
   received (TIME-10, TYPE-11); a reader that held none (a first bind), and one the list stays with, receive
-  each. A position read on its own (`delta_value(q[0])`) takes the list's designation. The node keeps whether
-  its observer held a designation in an earlier evaluation. Left: a switch in the first evaluation that sees
-  the list reads as a first bind; a struct, tuple or dictionary position of a fixed list taken whole reports
+  each. A position read on its own (`delta_value(q[0])`, or through `let row = q[0]`) takes the list's
+  designation. A runtime node counts the designations (`DesignationCount`), which the reader takes passively, so
+  a reader first evaluated at the switch still knows it held a list. A `stop` reads the plain delta. Left: a struct, tuple or dictionary position of a fixed list taken whole reports
   its plain delta; a growing list is decided by hgraph's own report at the list; and a read through a reader
   variant (`result` or `T?` inputs) keeps the plain delta.
 - A keyed map samples each switched split independently. A `ref` reader observes the

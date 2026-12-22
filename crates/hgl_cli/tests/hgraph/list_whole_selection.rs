@@ -21,8 +21,9 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// recorded and read by `delta_value`), a list captured into a branch by a
 /// temporal `if` (stable, and whole-switched under a node whose `ref` result
 /// follows a child), a whole switch onto a shared row of a list of lists, and onto a shared row of
-/// windows (its arrival of the cycle is held, a first one too; a continuing one is received), whole
-/// and read at a position (`delta_value(q[0])`).
+/// windows (its arrival of the cycle is held, a first one too; a continuing one is received), whole,
+/// read at a position (`delta_value(q[0])`), read through a bound row (`let row = q[0]`), and read
+/// by a reader that first evaluates at the switch; a `stop` that reads the delta compiles.
 const SOURCE: &str = r#"module probe.list_whole_selection
 
 fn pick(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2> {
@@ -38,6 +39,12 @@ fn report(q: list<i64, 2>) -> tuple<bool, bool> {
         let held: dict<i64, i64> = {0: 8}
         let gone: set<i64> = {1,}
         return (change.updated == held, change.removed == gone)
+    }
+    # TIME-5, END-3: a stop reads the delta of the list as the evaluation does.
+    stop {
+        if modified(q) {
+            let last = delta_value(q)
+        }
     }
 }
 
@@ -422,6 +429,51 @@ test a_projected_row_is_sampled_by_a_whole_switch {
         (true, false, false), (true, false, true), (false, true, true),
     ]
 }
+
+fn win_bound(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(q) {
+        let row = q[0]
+        if modified(row) {
+            let inner = delta_value(row).updated
+            let none: dict<i64, i64> = {:}
+            let nine: dict<i64, i64> = {0: 9}
+            return (inner == none, inner == nine, go)
+        }
+    }
+}
+fn shared_wins_bound(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_bound(go, pick_wins(go, left, right))
+}
+test a_bound_row_is_sampled_by_a_whole_switch {
+    assert eval shared_wins_bound([false, true, _], [7, 8, 9], [1], [2]) == [
+        (true, false, false), (true, false, true), (false, true, true),
+    ]
+}
+
+fn win_stepped(step: bool, go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(step) {
+        if modified(q) {
+            let inner = delta_value(q).updated[0].updated
+            let none: dict<i64, i64> = {:}
+            let nine: dict<i64, i64> = {0: 9}
+            return (inner == none, inner == nine, go)
+        }
+    }
+}
+fn shared_wins_stepped(step: bool, go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_stepped(step, go, pick_wins(go, left, right))
+}
+test a_passive_reader_first_evaluated_at_the_switch {
+    assert eval shared_wins_stepped([_, true, true], [false, true, _], [7, 8, 9], [1], [2]) == [
+        _, (true, false, true), (false, true, true),
+    ]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -438,7 +490,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 38 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 40 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

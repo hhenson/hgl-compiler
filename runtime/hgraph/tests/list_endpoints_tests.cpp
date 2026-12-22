@@ -954,8 +954,6 @@ struct SampledFixedSource {
 };
 
 std::vector<std::optional<list_delta<std::array<i64, 2>>>> fixed_seen;
-/// Whether `RecordObservedFixed` held a designation in an earlier evaluation.
-bool fixed_held = false;
 
 struct RecordFixed {
     static constexpr auto name = "test::record_fixed";
@@ -979,9 +977,11 @@ struct RecordObservedFixed {
                      hgraph::Out<hgraph::TS<i64>> out,
                      hgraph::In<"hgl.designation.input.0", hgraph::REF<Pair>, hgraph::InputActivity::Passive,
                                 hgraph::InputValidity::Unchecked>
-                         observer) {
-        const bool held = fixed_held;
-        fixed_held = fixed_held || observer.valid();
+                         observer,
+                     hgraph::In<"hgl.designation.count.0", hgraph::TS<hgraph::Int>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>
+                         count) {
+        const bool held = (count.valid() ? static_cast<hgraph::Int>(count.value()) : 0) - (observer.modified() ? 1 : 0) > 0;
         const std::optional<list_delta<std::array<i64, 2>>> delta =
             hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values, observer, held)}
                                        : std::nullopt;
@@ -1094,13 +1094,14 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
     // `go` selects between two sources; each source's steps are SampledFixedSource's.
     const auto run_case = [](const Dense<i64>& go, const Dense<i64>& a_steps, const Dense<i64>& b_steps) {
         fixed_seen.clear();
-        fixed_held = false;
         (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
             const auto a = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, a_steps));
             const auto b = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, b_steps));
             const auto chosen = hgraph::wire<SelectPair>(wiring, replayed(wiring, go), a, b);
             hgraph::wire<Sink<hgraph::TS<i64>>>(
-                wiring, hgraph::wire<RecordObservedFixed>(wiring, chosen.as<Pair>(), chosen.as<Pair>()));
+                wiring, hgraph::wire<RecordObservedFixed>(
+                           wiring, chosen.as<Pair>(), chosen.as<Pair>(),
+                           hglrt::DesignationCount<Pair>::wire(wiring, chosen.as<Pair>())));
         });
         return fixed_seen;
     };

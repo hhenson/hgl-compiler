@@ -117,7 +117,7 @@ impl LocalNames {
     /// selection children keep them separate even across nested captures.
     ///
     /// No disambiguated name collides with [`identifier`] (which ends with
-    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`), [`input_observer`] (`input_observer_{n}_`), [`observer_seen`], [`input_held`],
+    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`), [`input_observer`] (`input_observer_{n}_`), [`input_count`], [`input_held`],
     /// [`template_parameter`] (`_p_`), `candidate_identifier` (`_d{n}_`), or
     /// fixed target-owned names.
     pub(crate) fn local(&self, locals: &[Local], id: LocalId) -> String {
@@ -364,14 +364,14 @@ pub(super) fn input_observer(local: usize) -> String {
     format!("input_observer_{local}_")
 }
 
-/// The flag, in the node's state, that its observer of `local` held a
-/// designation in an earlier evaluation (TIME-10).
-pub(super) fn observer_seen(local: usize) -> String {
-    format!("observer_seen_{local}_")
+/// The passive input of a node that counts the designations made of `local`
+/// (TIME-10), including the cycle's own.
+pub(super) fn input_count(local: usize) -> String {
+    format!("input_count_{local}_")
 }
 
-/// The local of an evaluation that holds [`observer_seen`] as it was when the
-/// evaluation began.
+/// The local of an evaluation that is true where the node's observer of `local`
+/// held a designation before this cycle's.
 pub(super) fn input_held(local: usize) -> String {
     format!("input_held_{local}_")
 }
@@ -627,7 +627,7 @@ mod tests {
             super::temporary("answer", 1),
             super::input_watch(1),
             super::input_observer(1),
-            super::observer_seen(1),
+            super::input_count(1),
             super::input_held(1),
             super::template_parameter("answer"),
         ]);
