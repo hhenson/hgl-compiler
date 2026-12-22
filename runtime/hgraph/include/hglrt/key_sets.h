@@ -42,6 +42,15 @@ void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputVie
 /// MAP-10, TYPE-11: keep an owned map result in step with its source
 /// across withdrawals, republications and changes of binding.
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// TIME-10, CTRL-2: take what the valid `source` holds, as a reader that comes
+/// to follow it does, with the keys of its entries without a value (SET-1).
+void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
+
+/// SET-1, CTRL-2: drop the keys that `target` holds without a value, as a
+/// writer before this one or a source before this one left them. hgraph empties
+/// a dictionary only where it is valid.
+void drop_left_keys(const hgraph::TSOutputView& target);
 } // namespace keyed_detail
 
 namespace key_sets_detail {
@@ -85,10 +94,6 @@ struct is_dictionary_form<hgraph::TSD<K, V>> : std::true_type {};
 /// The names of the nodes that give a map's result and a copy of a dictionary.
 inline constexpr auto published_map_entries_name = "hgl.map_published_entries";
 inline constexpr auto dictionary_result_name = "hgl.dictionary_result";
-
-/// SET-1, CTRL-2: drop the keys without a value that the last writer of `target`
-/// left. hgraph empties the result of a replaced branch only if it is valid.
-void drop_left_keys(const hgraph::TSOutputView& target);
 
 /// Where `target` is a row of an enclosing map and has not ticked, its keys may
 /// have changed. Wake that map, which holds a copy of the row (SET-1).

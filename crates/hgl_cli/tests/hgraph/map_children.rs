@@ -4,6 +4,7 @@ use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const START: &str = include_str!("../fixtures/demo.map_child_start.hgl");
 const ROUTES: &str = include_str!("../fixtures/demo.map_child_routes.hgl");
+const CHANGES: &str = include_str!("../fixtures/demo.map_child_changes.hgl");
 
 /// MAP-10, SET-1, CTRL-2: a child's dictionary has a writer that passes its
 /// keys on, and so has a branch that can follow a map's silent result.
@@ -65,6 +66,26 @@ fn entries_without_a_value_run_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.contains("executable cases: 62 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}
+
+/// MAP-8, MAP-10, SET-1, TIME-7, TIME-9, TIME-10, END-5, END-7, CTRL-2: an
+/// entry that loses its value is in the delta as removed and one that had none
+/// is not, and a dictionary that takes the place of another leaves nothing of it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn entries_that_lose_a_value_or_their_source_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("map-child-changes");
+    let changes = write(&root, "demo.map_child_changes.hgl", CHANGES);
+    let output = hgl_in(&["test", &changes, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.contains("executable cases: 17 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

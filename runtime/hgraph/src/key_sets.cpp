@@ -58,7 +58,11 @@ struct MapSplit {
         const bool rebound = source.base().delta_is_sampled_rebind();
         if (!source.valid() && !entries.empty()) {
             keyed_detail::forward_silent(out.base(), source.base(), keys);
-        } else if (!source.valid() || rebound || (!out.valid() && result.empty())) {
+        } else if (source.valid() && (rebound || (!out.valid() && result.empty()))) {
+            keyed_detail::sample_map_entry(out.base(), source.base());
+        } else if (!source.valid()) {
+            // SET-1: neither a value nor a key. hgraph clears only a value.
+            keyed_detail::drop_left_keys(out.base());
             hgraph::reconcile_current_state(out.base(), source.base(), {
                 .scope = hgraph::TSCurrentReconcileScope::Sample,
                 .sample_all = true,

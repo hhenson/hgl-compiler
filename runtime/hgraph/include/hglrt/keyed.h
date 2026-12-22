@@ -396,6 +396,32 @@ struct endpoint_read<hgraph::TSS<K>> {
     }
 };
 
+namespace keyed_detail {
+/// Give `take` each key of the dictionary `view` that lost its value in the
+/// cycle (TIME-7, END-5). A key without a value can leave, which loses none,
+/// and an entry can lose its value while its key stays (SET-1, MAP-10), so
+/// hgraph's changes of the key set, its `removed_keys`, do not tell.
+template <class D, class F>
+void each_lost_key(const D& view, F&& take) {
+    if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+        if (view.base().delta_is_sampled_rebind()) {
+            // Against the dictionary followed before (TIME-10). hgraph gives
+            // only the entries that had a value there.
+            for (const auto& [key, child] : view.removed_items()) {
+                take(key);
+            }
+            return;
+        }
+    }
+    const auto data = view.data_view();
+    if (data.structural_delta_current(view.evaluation_time())) {
+        for (const auto& key : data.removed_keys()) {
+            take(key);
+        }
+    }
+}
+} // namespace keyed_detail
+
 /// A dictionary's endpoint (END-3, END-7, TYPE-16): its delta is "`updated`,
 /// a `dict<K, delta<V>>` of each key added or changed with its delta, and
 /// `removed`, a `set<K>`".
@@ -416,9 +442,9 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                     change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
                 }
             }
-            for (const auto& [key, child] : detail::viewed(endpoint).removed_items()) {
+            keyed_detail::each_lost_key(detail::viewed(endpoint), [&](const hgraph::ValueView& key) {
                 change.removed.insert(keyed_detail::key_of<K>(key));
-            }
+            });
             return change;
         }
     }
@@ -436,7 +462,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                 return false;
             }
             for (const auto& child : detail::viewed(endpoint).values()) {
-                if (!fn_valid(child)) {
+                if (!detail::asked_valid(child)) {
                     return false;
                 }
             }
