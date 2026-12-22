@@ -74,11 +74,25 @@ struct ReflectedNoEqual {
     i64 value;
 };
 
+struct RecursiveNoEqual {
+    hglrt::recursive<RecursiveNoEqual> next;
+};
+
 template <class T>
 struct Checked {
     T value;
 
     friend bool operator==(const Checked& a, const Checked& b) noexcept(noexcept(a.value == b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct IndirectChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndirectChecked& a, const IndirectChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
         return a.value == b.value;
     }
 };
@@ -344,9 +358,19 @@ struct hglrt::fields<ReflectedNoEqual> {
     static constexpr auto members = std::tuple{&ReflectedNoEqual::value};
 };
 
+template <>
+struct hglrt::fields<RecursiveNoEqual> {
+    static constexpr auto members = std::tuple{&RecursiveNoEqual::next};
+};
+
 template <class T>
 struct hglrt::fields<Checked<T>> {
     static constexpr auto members = std::tuple{&Checked<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<IndirectChecked<T>> {
+    static constexpr auto members = std::tuple{&IndirectChecked<T>::value};
 };
 
 template <>
@@ -699,6 +723,14 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(Wrap<Checked<ReflectedNoEqual>>{{{1}}});
     CHECK(any{Wrap<Checked<i64>>{{1}}} == any{Wrap<Checked<i64>>{{1}}});
 
+    // TYPE-6, TYPE-8: indirection alone does not imply a cycle.
+    check_missing_equality(IndirectChecked<ReflectedNoEqual>{ReflectedNoEqual{1}});
+    // Both structs have the same field type, but only the inner edge closes a cycle.
+    check_missing_equality(IndirectChecked<RecursiveNoEqual>{RecursiveNoEqual{}});
+    CHECK(any{IndirectChecked<i64>{1}} == any{IndirectChecked<i64>{1}});
+    const any cycle = IndirectChecked<StableCyclicA>{StableCyclicA{}};
+    CHECK(cycle == any{cycle});
+
     using Comparable = Wrap<hglrt::list<i64>>;
     static_assert(hglrt::detail::can_equal<Comparable>::value);
     const any box = Comparable{{1}};
@@ -820,7 +852,7 @@ TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graph
         CHECK(failure.error().code == hglrt::codes::key_unstable);
     }
 
-    // 25 levels x 2 branches = 2^24 paths; one trait_node_holder per distinct type.
+    // 25 levels x 2 branches = 2^24 paths; one operator check per distinct type.
     using HotDiamond = Diamond<24, 0, true>;
     using ColdDiamond = Diamond<24, 0, false>;
     static_assert(hglrt::detail::type_holds_f64<HotDiamond>::value);

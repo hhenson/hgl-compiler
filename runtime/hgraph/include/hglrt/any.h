@@ -22,6 +22,7 @@
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -83,7 +84,7 @@ consteval std::string_view trait_type_id() {
     return std::source_location::current().function_name();
 }
 
-/// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). Each distinct
+/// Graph-shared, cycle-safe trait reachability (TYPE-1, TYPE-8). For each tag,
 /// type `T` instantiates one `trait_node_holder` regardless of how many paths
 /// reach it, avoiding exponential specialization on diamond struct graphs.
 /// Visited nodes are keyed by `source_location::function_name()` rather than
@@ -126,7 +127,6 @@ consteval bool trait_reach(const trait_node* start) {
 }
 
 struct eq_tag {};
-struct eq_operator_tag {};
 struct hash_tag {};
 struct f64_tag {};
 struct name_tag {};
@@ -165,11 +165,10 @@ struct member_edges {
     static constexpr std::span<const trait_node* const> value{};
 };
 
+// TYPE-6: form the span only when reading the children. Two structs in
+// the same traversal may share a still-initializing array of field types.
 template <class Tag, class S, class... Member>
-struct member_edges<Tag, std::tuple<Member S::*...>> {
-    static constexpr std::span<const trait_node* const> value{
-        trait_edge_holder<Tag, Member...>::value};
-};
+struct member_edges<Tag, std::tuple<Member S::*...>> : trait_edge_holder<Tag, Member...> {};
 
 template <class T>
 struct is_trait_compound : std::false_type {};
@@ -386,33 +385,64 @@ constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
 
-// TYPE-3, TYPE-6, TYPE-8: a defaulted comparison or its noexcept can need
-// a member's operator just to form the expression. Check inline children
-// first. Indirect storage (recursive, list, set, dict) can close a cycle,
-// so leave its payload to the cycle-safe walk below.
-template <class T>
-consteval bool inline_equality_ready() {
-    if constexpr (is_fixed_list<T>::value) {
-        if constexpr (std::tuple_size_v<T> == 0) {
-            return true;
+// TYPE-6, TYPE-8: mark only edges back to active ancestors. A recursive<T>
+// can also point to an unrelated T whose operator must be checked first.
+using equality_edge = std::pair<std::string_view, std::string_view>;
+
+constexpr auto find_equality_back_edges(const trait_node* root) {
+    struct visit {
+        std::string_view id;
+        bool active;
+    };
+    std::vector<visit> seen;
+    std::vector<equality_edge> edges;
+    const auto walk = [&](auto& self, const trait_node* node) -> void {
+        const auto index = seen.size();
+        seen.push_back({node->id, true});
+        for (const auto* child : node->children()) {
+            const auto prior = std::ranges::find(seen, child->id, &visit::id);
+            if (prior == seen.end()) {
+                self(self, child);
+            } else if (prior->active) {
+                edges.emplace_back(node->id, child->id);
+            }
         }
+        seen[index].active = false;
+    };
+    walk(walk, root);
+    return edges;
+}
+
+// A constexpr vector cannot keep its allocation. Share the resulting
+// array across all operator checks for this root.
+template <class Root>
+inline constexpr auto equality_back_edges = [] {
+    constexpr auto root = &trait_node_holder<eq_tag, Root>::value;
+    std::array<equality_edge, find_equality_back_edges(root).size()> edges{};
+    if constexpr (!edges.empty()) {
+        std::ranges::copy(find_equality_back_edges(root), edges.begin());
     }
-    if constexpr ((!is_trait_compound<T>::value && requires { fields<T>::members; }) ||
-                  is_tuple<T>::value || is_optional<T>::value || is_fixed_list<T>::value ||
-                  is_nullable_delta<T>::value || is_expected<T>::value) {
-        for (const trait_node* child : trait_children<eq_operator_tag, T>()) {
+    return edges;
+}();
+
+template <class Root, class Parent>
+struct eq_operator_tag {};
+
+// TYPE-3, TYPE-8: a defaulted comparison or its noexcept can require
+// even an indirect child's operator just to form the expression.
+template <class Root, class T = Root>
+struct equality_operators {
+    static consteval bool children_ready() {
+        for (const auto* child : trait_children<eq_operator_tag<Root, T>, T>()) {
             if (!child->base) {
                 return false;
             }
         }
+        return true;
     }
-    return true;
-}
 
-template <class T>
-struct trait_base<eq_operator_tag, T> {
     static constexpr bool value = [] {
-        if constexpr (inline_equality_ready<T>()) {
+        if constexpr (children_ready()) {
             return std::equality_comparable<T>;
         } else {
             return false;
@@ -420,18 +450,27 @@ struct trait_base<eq_operator_tag, T> {
     }();
 };
 
-// Keep each walk in a class template so std::conjunction can skip the
-// operator checks entirely if a leaf lacks equality or a key lacks a hash.
-template <class Tag, class T>
-struct equality_walk
-    : std::bool_constant<trait_reach<false>(&trait_node_holder<Tag, std::remove_cvref_t<T>>::value)> {};
+// Cut the edge before instantiating an ancestor's unfinished comparison.
+template <class Root, class Parent, class T>
+struct trait_node_holder<eq_operator_tag<Root, Parent>, T> {
+    static constexpr bool ready = [] {
+        constexpr equality_edge edge{trait_type_id<Parent>(), trait_type_id<T>()};
+        if constexpr (std::ranges::contains(equality_back_edges<Root>, edge)) {
+            return true;
+        } else {
+            return equality_operators<Root, T>::value;
+        }
+    }();
+    // This node reports the whole subtree to its parent. It has no further walk.
+    static constexpr trait_node value{ready, trait_type_id<T>(), nullptr};
+};
 
-/// TYPE-1, TYPE-3, TYPE-6, TYPE-8: once the parts are safe to compare,
-/// check operators throughout the graph. A list can declare equality
-/// even when a reflected element has comparable fields but no operator.
-template <class T>
+/// TYPE-1, TYPE-8: skip the operator checks entirely if a leaf lacks
+/// equality or a key lacks a hash. Then check operators child first.
+template <class T, class Root = std::remove_cvref_t<T>>
 struct can_equal
-    : std::conjunction<equality_walk<eq_tag, T>, equality_walk<eq_operator_tag, T>> {};
+    : std::conjunction<std::bool_constant<trait_reach<false>(&trait_node_holder<eq_tag, Root>::value)>,
+                       equality_operators<Root>> {};
 
 /// True when `T` and its parts can be hashed by `hglrt::hash_of` without
 /// triggering a hard compile error on containers or generated structs whose
