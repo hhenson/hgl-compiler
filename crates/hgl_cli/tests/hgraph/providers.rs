@@ -23,11 +23,19 @@ export native const fn shout(value: str) -> str
 export native const fn root(value: f64) -> f64
 export native const fn first(value: str) -> str?
 export native const fn split(value: str, separator: str = ",") -> list<str>
+export native const fn even(value: i64) -> bool
+
+errors { "words.odd" }
 
 fn shouted(value: str) -> str { return shout(value) }
 fn rooted(value: f64) -> f64 { return root(value) }
 fn parts(value: str) -> list<str> { return split(value) }
 fn roots(values: dict<str, f64>) -> dict<str, f64> { return map(root, values) }
+fn firsts(value: str) -> str? { return first(value) }
+const fn half(value: i64) -> i64 expect even(value) raises "words.odd" { return value // 2 }
+fn halves(value: i64) -> i64 expect even(value) raises "words.odd" {
+    when modified(value) { return value // 2 }
+}
 const fn twice<T>(value: T, by: const fn(T) -> T) -> T { return by(by(value)) }
 fn starts(value: str) -> str {
     when {
@@ -51,6 +59,13 @@ test lifted {
     assert eval roots(values: [{"a": 4.0, "b": 9.0}]) == [{"a": 2.0, "b": 3.0}]
     assert eval parts(value: ["a,b", "c"]) == [["a", "b"], ["c"]]
     assert eval starts(value: ["ab", "", "c"]) == ["a", _, "c"]
+    assert eval firsts(value: ["ab", "", "c"]) == ["a", null, "c"]
+}
+test expected {
+    assert half(4) == 2
+    assert raises("words.odd") { let x = half(3) }
+    assert eval halves(value: [4, 6]) == [2, 3]
+    assert raises("words.odd") { eval halves(value: [4, 3]) }
 }
 test fails { assert raises("numeric.out_of_range") { let x = root(-1.0) } }
 "#;
@@ -80,6 +95,7 @@ namespace hgl_native::demo_hgl::words_hgl::n_
     if (value_hgl.empty()) { return std::nullopt; }
     return value_hgl.substr(0, 1);
 }
+::hgraph::Bool even_hgl(::hgraph::Int value_hgl) { return value_hgl % 2 == 0; }
 ::hglrt::list<::hgraph::Str> split_hgl(const ::hgraph::Str& value_hgl, const ::hgraph::Str& separator_hgl)
 {
     ::hglrt::list<::hgraph::Str> parts;
@@ -197,7 +213,7 @@ impl Drop for ReadOnly<'_> {
     }
 }
 
-/// NATIVE-4, NATIVE-7, FN-6: each type in scope is called as a value and on
+/// NATIVE-4, NATIVE-7, FN-6, FN-20: each type in scope is called as a value and on
 /// a connection, in tests and in an application, and a failure is HGL's. The
 /// tree is read-only for every build and keeps every byte. An unchanged one
 /// is reused, and an edit to the source, or to a header it includes, is
@@ -232,7 +248,7 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
         let _held = ReadOnly::new(&project);
         let (passed, said) = tested(&project);
         assert!(passed, "{said}");
-        assert!(said.contains("3 passed, 0 failed, 0 not run"), "{said}");
+        assert!(said.contains("4 passed, 0 failed, 0 not run"), "{said}");
         let (status, output, errors) = hgl(&project, &["run", "--application", "demo.app"]);
         assert_eq!(status, Some(0), "{output}{errors}");
         assert!(output.contains("\"HELLO YOU\""), "{output}");
@@ -297,8 +313,40 @@ fn a_librarys_provider_is_built_from_its_own_tree() {
     write(
         &root,
         "src/app.hgl",
-        "module app\nuse local::{give_local}\nuse far::{give_far}\n\
-         test both { assert give_far(1) + give_local(1) == 30 }\n",
+        r#"module app
+use local::{give_local, name_local, half_local, pair_local}
+use far::{give_far, name_far, half_far, pair_far}
+
+fn names(value: str) -> str { return name_far(name_local(value)) }
+fn halves(value: f64) -> f64? { return half_far(value) }
+fn near_halves(value: f64) -> f64? { return half_local(value) }
+fn pairs(value: i64) -> list<i64> { return pair_far(give_local(value)) }
+fn near_pairs(value: i64) -> list<i64> { return pair_local(value) }
+
+test both { assert give_far(1) + give_local(1) == 30 }
+test values {
+    assert name_far(name_local("a")) == "a local far"
+    assert half_far(3.0) == 1.5
+    assert half_local(-3.0) == null
+    assert pair_far(1) == [1, 20]
+    assert pair_local(1) == [1, 10]
+}
+test lifted {
+    assert eval names(value: ["a", _, "b"]) == ["a local far", _, "b local far"]
+    assert eval halves(value: [3.0, -1.0]) == [1.5, null]
+    assert eval near_halves(value: [-1.0, 3.0]) == [null, 1.5]
+    assert eval pairs(value: [1, 2]) == [[10, 200], [20, 400]]
+    assert eval near_pairs(value: [1, 2]) == [[1, 10], [2, 20]]
+}
+"#,
+    );
+    write(
+        &root,
+        "src/run.hgl",
+        "application demo.libraries\nuse local::{name_local}\nuse far::{name_far}\n\
+         fn speak(const value: str) -> str { yield 1s: name_far(value) }\n\
+         fn named(const value: str) -> str { return name_local(speak(value)) }\n\
+         eval named(value: \"hello\")\n",
     );
     let far = root.join("libraries/far").join(COMMIT);
     for (tree, name, gives) in [(root.join("local"), "local", 10), (far.clone(), "far", 20)] {
@@ -310,7 +358,12 @@ fn a_librarys_provider_is_built_from_its_own_tree() {
         write(
             &tree,
             "lib/m.hgl",
-            &format!("module {name}\nexport native const fn give_{name}(value: i64) -> i64\n"),
+            &format!(
+                "module {name}\nexport native const fn give_{name}(value: i64) -> i64\n\
+                 export native const fn name_{name}(value: str) -> str\n\
+                 export native const fn half_{name}(value: f64) -> f64?\n\
+                 export native const fn pair_{name}(value: i64) -> list<i64>\n"
+            ),
         );
         // The author prepares it in a checkout, which is no cache.
         let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
@@ -325,7 +378,12 @@ fn a_librarys_provider_is_built_from_its_own_tree() {
             &format!("native/hgraph/{name}.cpp"),
             &format!(
                 "#include \"{name}.hpp\"\nnamespace hgl_native::{name}_hgl::n_\n{{\n\
-                 ::hgraph::Int give_{name}_hgl(::hgraph::Int value) {{ return {gives} * value; }}\n}}\n"
+                 ::hgraph::Int give_{name}_hgl(::hgraph::Int value) {{ return {gives} * value; }}\n\
+                 ::hgraph::Str name_{name}_hgl(const ::hgraph::Str& value) {{ return value + \" {name}\"; }}\n\
+                 ::std::optional<::hgraph::Float> half_{name}_hgl(::hgraph::Float value)\n\
+                 {{ if (value < 0) {{ return ::std::nullopt; }} return value / 2; }}\n\
+                 ::hglrt::list<::hgraph::Int> pair_{name}_hgl(::hgraph::Int value)\n\
+                 {{ return {{value, {gives} * value}}; }}\n}}\n"
             ),
         );
     }
@@ -335,6 +393,9 @@ fn a_librarys_provider_is_built_from_its_own_tree() {
         let (_near, _far) = (ReadOnly::new(&near), ReadOnly::new(&far));
         let (passed, said) = tested(&root);
         assert!(passed, "{said}");
+        let (status, output, errors) = hgl(&root, &["run", "--application", "demo.libraries"]);
+        assert_eq!(status, Some(0), "{output}{errors}");
+        assert!(output.contains("\"hello far local\""), "{output}");
     }
     assert_eq!((files(&near), files(&far)), before);
 
@@ -462,6 +523,64 @@ fn a_function_the_source_does_not_define_stops_the_build() {
     write(&root, source, &twice(TWICE_BODY));
     let (passed, said) = tested(&root);
     assert!(passed, "{said}");
+}
+
+/// NATIVE-7, #2512: a build is not reused where its manifest has since left the native
+/// with no provider, nor where a file it is compiled from cannot be seen. A
+/// pipe beside the providers is no input, and is not waited for. The
+/// project's directory has a name Ninja would split.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_build_that_no_longer_holds_is_not_reused() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/a|b $c");
+    let (both, moved) = (
+        "source = ['src', 'cases']\n",
+        "source = ['src']\ntests = ['cases']\n",
+    );
+    write(&root, "hgl.toml", both);
+    write(&root, "src/other.hgl", "module demo.other\n");
+    write(&root, "cases/twice.hgl", TWICE);
+    prepared(&root);
+    write(&root, "native/hgraph/demo/twice.cpp", &twice(TWICE_BODY));
+    let passes = || {
+        let (passed, said) = tested(&root);
+        assert!(passed, "{said}");
+    };
+    passes();
+
+    write(&root, "hgl.toml", moved);
+    let (passed, said) = tested(&root);
+    assert!(
+        !passed && said.contains("`twice` (declared under the manifest's `tests`"),
+        "{said}"
+    );
+    write(&root, "hgl.toml", both);
+    passes();
+
+    let made = Command::new("mkfifo")
+        .arg(root.join("native/hgraph/pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    passes();
+
+    let hidden = root.join("native/hgraph/demo");
+    let set = |mode| fs::set_permissions(&hidden, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o311);
+    // Root lists it all the same.
+    let listed = fs::read_dir(&hidden).is_ok();
+    let (passed, said) = tested(&root);
+    set(0o755);
+    assert!(
+        listed || (!passed && said.contains("demo may hold a provider's files")),
+        "{said}"
+    );
+    passes();
 }
 
 /// LIB-12, #519: roots given on the command line have no tree, and a native

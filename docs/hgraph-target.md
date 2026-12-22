@@ -256,7 +256,7 @@ project's, a path library's or a fetched one's. Nothing is written there.
 | --- | --- |
 | No header, or no source | The file, and the first native function it is for |
 | The header is not what the declarations give | The file, and the first declaration it lacks, or else its first line that differs and the first native function it is for |
-| The header has a later format | Both numbers |
+| The header has a later format | Both numbers, and a fetched library's name and release |
 | The source does not compile | The compiler's words, and each declaration they name |
 | A function has no definition, or one with other parameters | The HGL declaration, the source and the prototype |
 
@@ -270,7 +270,9 @@ prepare` does not read.
 
 An edit to any file under a tree's `native/hgraph/` is built by the next
 command, whatever time the file has. A file kept elsewhere is seen only when
-something else changes.
+something else changes. A directory there that cannot be listed stops the
+build, as the compiler could read a file in it by name. What is not a regular
+file, such as a pipe, is not read.
 
 A provider raises an HGL failure with `::hglrt::fail(code, message)` of
 `<hglrt/failure.h>`, with a code of the catalogue (ERR-1). Any other C++

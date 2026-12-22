@@ -8,8 +8,8 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 
 /// The cases. `rounded`, `clipped`, `floored` and `stepped` are FN-20's
 /// own. `sized`'s `allowed` is a value function of HGL here, not a
-/// native one: the target has no provider of a program's own native
-/// yet (NATIVE-7), and the guard is the same. `same` is a generic
+/// native one, which `providers.rs` tests: the guard is the same. `same`
+/// is a generic
 /// callee of a condition, whose instance the condition asks for.
 /// `ordered` has two lines of two codes, the second of which would
 /// divide by zero were it evaluated. `checked` and `divided` give a
