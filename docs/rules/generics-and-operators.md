@@ -431,6 +431,7 @@ analyser: partial
 analyser: partial
 
 - In composition and value code, bracket reads and assignments reject a constant index outside a fixed list or its atomic wrapper with `list.index` (EXPR-7, GEN-33). Growing lists and runtime indices keep their existing behaviour.
+- In composition, a connection of `atomic<K>` is a key of a `dict<K, V>`, read or written, as one of `K` is (GEN-21a, GEN-21e, #2393).
 - Left: structural composition binding of `getitem_`, `getattr_`, `setitem_`, and `setattr_`.
 
 lowering: partial
