@@ -356,7 +356,7 @@ impl Typer<'_> {
             let (arguments, packs) = self.public_bindings(
                 trial.operator,
                 trial.public,
-                trial.taken,
+                (trial.taken, (trial.type_packs, trial.bound)),
                 (trial.place, said),
                 trial.given,
             );

@@ -45,6 +45,255 @@ fn a_typed_call_keeps_the_same_type_control() {
     );
 }
 
+/// Asserts that `text` has one finding, `code`.
+fn refused(text: &str, code: &str) {
+    let checked = module(text);
+    let found: Vec<&str> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(found, [code], "{text}: {}", checked.report);
+}
+
+/// Asserts that `text` has no finding.
+fn admitted(text: &str) {
+    let checked = module(text);
+    assert!(checked.findings.is_empty(), "{text}: {}", checked.report);
+}
+
+const NO_CANDIDATE: &str = "operator/operator.no_candidate";
+
+/// An operator of one variadic pack under `requires`, with a candidate
+/// that states none, and `rest`.
+fn over_pack(requires: &str, rest: &str) -> String {
+    format!(
+        "operator eachp<...Ts>(items: ...Ts) -> i64 requires {requires}\n\
+         impl const fn eachp<...Ts>(items: ...Ts) -> i64 => 1\n{rest}\n"
+    )
+}
+
+/// GEN-3, GEN-5 (A6), GEN-10: an operator's own `requires` is told of
+/// the pack its variadic parameter takes, so a candidate that states no
+/// `requires` is refused where the operator's does not hold (#2469).
+#[test]
+fn an_operators_requires_over_its_pack_is_judged() {
+    let call = |arguments: &str| format!("const fn u() -> i64 => eachp({arguments})");
+    for (requires, refusing, admitting) in [
+        (
+            "each T in types(Ts) { T in {i64, f64} }",
+            "1, \"a\"",
+            "1, 2.0",
+        ),
+        ("each T in types(Ts) { T == i64 }", "1, \"a\"", "1, 2"),
+        ("!(any T in types(Ts) { T == str })", "1, \"a\"", "1, true"),
+        (
+            "any T in types(Ts) { T in {i64, f64} }",
+            "\"b\", \"a\"",
+            "\"b\", 1",
+        ),
+        // An empty pack has no member.
+        ("any T in types(Ts) { T == i64 }", "", "1"),
+        ("each T in types(Ts) { T == i64 }", "1, 2.0", ""),
+    ] {
+        refused(&over_pack(requires, &call(refusing)), NO_CANDIDATE);
+        admitted(&over_pack(requires, &call(admitting)));
+    }
+    // The pack beside a generic that a parameter before it decides, and a
+    // candidate that names its own pack otherwise.
+    for requires in [
+        "each T in types(Ts) { T == K }",
+        "K == i64 && each T in types(Ts) { T in {i64, f64} }",
+    ] {
+        let text = |call: &str| {
+            format!(
+                "operator eachp<K, ...Ts>(first: K, items: ...Ts) -> i64 requires {requires}\n\
+                 impl const fn eachp<X, ...Us>(first: X, items: ...Us) -> i64 => 1\n\
+                 const fn u() -> i64 => eachp({call})\n"
+            )
+        };
+        refused(&text("1, \"a\""), NO_CANDIDATE);
+        admitted(&text("1, 2"));
+    }
+}
+
+/// GEN-10, GEN-17: a named pack is told with its names.
+#[test]
+fn an_operators_requires_over_its_named_pack_is_judged() {
+    let text = |requires: &str, call: &str| {
+        format!(
+            "operator n<...Ps>(named: ...{{Ps}}) -> i64 requires {requires}\n\
+             impl const fn n<...Ps>(named: ...{{Ps}}) -> i64 => 1\n\
+             const fn u() -> i64 => n({call})\n"
+        )
+    };
+    for (requires, refusing, admitting) in [
+        (
+            "each k in arg_keys(Ps) { Ps[k] == i64 }",
+            "a: 1, c: \"s\"",
+            "a: 1, c: 2",
+        ),
+        ("any k in arg_keys(Ps) { k == \"a\" }", "c: 2", "c: 2, a: 1"),
+    ] {
+        refused(&text(requires, refusing), NO_CANDIDATE);
+        admitted(&text(requires, admitting));
+    }
+}
+
+/// GEN-10, GEN-16: a named requirement that spells the variadic pack
+/// takes its types in place (#1888).
+#[test]
+fn an_operators_requires_spells_its_variadic_pack() {
+    let text = |marked: &str| {
+        format!(
+            "operator marked<X>(x: X) -> bool\n\
+             impl const fn marked(x: tuple<{marked}>) -> bool => true\n\
+             operator describe<A, ...Ts>(a: A, items: ...Ts) -> i64 requires marked(tuple<A, ...Ts>)\n\
+             impl const fn describe<A, ...Ts>(a: A, items: ...Ts) -> i64 => 1\n\
+             const fn u() -> i64 => describe(\"s\", 1, true)\n"
+        )
+    };
+    refused(&text("str, str, str"), NO_CANDIDATE);
+    admitted(&text("str, i64, bool"));
+}
+
+/// GEN-3: each pack entry is of the type the candidate takes it as, as a
+/// fixed parameter's generic is.
+#[test]
+fn an_operators_pack_is_of_the_types_the_candidate_takes() {
+    let text = |requires: &str, candidate: &str, parameters: &str, call: &str| {
+        format!(
+            "operator eachp<...Ts>(items: ...Ts) -> i64 requires {requires}\n\
+             impl const fn eachp{candidate} -> i64 => 1\n\
+             const fn u({parameters}) -> i64 => eachp({call})\n"
+        )
+    };
+    // An `i64` literal that a candidate for `f64` takes (EXPR-5).
+    let f64s = "each T in types(Ts) { T == f64 }";
+    admitted(&text(f64s, "(items: ...f64)", "", "1, 2.0"));
+    refused(
+        &text(f64s, "<...Us>(items: ...Us)", "", "1, 2.0"),
+        NO_CANDIDATE,
+    );
+    let pack = "<...Us>(items: ...Us)";
+    let nullable = "each T in types(Ts) { T == i64? }";
+    admitted(&text(nullable, pack, "a: i64?", "a, a"));
+    let value = "each T in types(Ts) { T == i64 }";
+    refused(&text(value, pack, "a: i64?", "a, a"), NO_CANDIDATE);
+}
+
+/// GEN-7, GEN-16, FN-19: the same holds for a call that forwards a pack,
+/// a call a graph makes, and a requirement that names the operator; a
+/// candidate so refused ties with none (GEN-5).
+#[test]
+fn an_operators_requires_over_its_pack_holds_by_every_way_in() {
+    let requires = "each T in types(Ts) { T in {i64, f64} }";
+    let forwarded = |stated: &str, call: &str| {
+        over_pack(
+            requires,
+            &format!(
+                "const fn wrap<...Us>(items: ...Us) -> i64 {stated} => eachp(...items)\n\
+                 const fn u() -> i64 => wrap({call})"
+            ),
+        )
+    };
+    let stated = "requires each U in types(Us) { U in {i64, f64} }";
+    admitted(&forwarded(stated, "1, 2.0"));
+    admitted(&forwarded("", "1, 2.0"));
+    refused(&forwarded("", "1, \"a\""), NO_CANDIDATE);
+
+    let graph = |ty: &str| over_pack(requires, &format!("fn u(a: {ty}) -> i64 => eachp(a, a)"));
+    admitted(&graph("i64"));
+    refused(&graph("str"), NO_CANDIDATE);
+
+    let named = |call: &str| {
+        over_pack(
+            requires,
+            &format!(
+                "const fn f<A, B>(a: A, b: B) -> i64 requires eachp(A, B) -> i64 => eachp(a, b)\n\
+                 const fn u() -> i64 => f({call})"
+            ),
+        )
+    };
+    admitted(&named("1, 2.0"));
+    refused(&named("1, \"a\""), "constraint/requires.unmet");
+
+    let tied = over_pack(
+        requires,
+        "impl const fn eachp<...Ts>(items: ...Ts) -> i64 => 2\n\
+         const fn u() -> i64 => eachp(\"a\")",
+    );
+    refused(&tied, NO_CANDIDATE);
+}
+
+/// GEN-5i, GEN-5j: a quantified condition of the operator that fails
+/// does not count with the types, so the candidate still takes an
+/// integer literal as an `i64` and no candidate widens it. A condition
+/// on a type that fails beside it does, and the literal is widened.
+#[test]
+fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
+    let f64s = "each T in types(Ts) { T == f64 }";
+    for stated in [format!("requires {f64s}"), String::new()] {
+        let text = format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires {f64s}\n\
+             impl const fn p<...Ts>(xs: ...Ts) -> i64 {stated} => 1\n\
+             impl const fn p(xs: ...f64) -> i64 => 2\n\
+             const fn u() -> i64 => p(1)\n"
+        );
+        refused(&text, NO_CANDIDATE);
+    }
+    // The same of a quantifier over a struct's fields.
+    refused(
+        "struct Row {\n    a: f64\n}\n\
+         operator q<T>(x: T) -> i64 requires each F in field_types(Row) { F == T }\n\
+         impl const fn q<T>(x: T) -> i64 => 1\n\
+         impl const fn q(x: f64) -> i64 => 2\n\
+         const fn u() -> i64 => q(1)\n",
+        NO_CANDIDATE,
+    );
+    let beside = |requires: &str| {
+        format!(
+            "operator marked<X>(x: X) -> bool\n\
+             impl const fn marked(x: tuple<f64, f64>) -> bool => true\n\
+             operator p<K, ...Ts>(k: K, xs: ...Ts) -> i64 requires {requires}\n\
+             impl const fn p<K, ...Ts>(k: K, xs: ...Ts) -> i64 => 1\n\
+             impl const fn p(k: f64, xs: ...f64) -> i64 => 2\n\
+             const fn u() -> i64 => p(1, 1)\n"
+        )
+    };
+    for requires in [
+        format!("K == f64 && {f64s}"),
+        format!("{f64s} && K == f64"),
+        "marked(tuple<K, ...Ts>)".to_string(),
+    ] {
+        admitted(&beside(&requires));
+    }
+    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+        refused(&beside(&requires), NO_CANDIDATE);
+    }
+}
+
+/// GEN-2b, GEN-8b: a pack the call writes is the operator's as written,
+/// where the candidate takes its entries as one wider type.
+#[test]
+fn an_operators_requires_reads_the_pack_the_call_writes() {
+    let text = |written: &str| {
+        format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T == i64 }}\n\
+             impl const fn p<U>(xs: ...U) -> i64 => 1\n\
+             const fn u() -> i64 => p<{written}>(1, 2)\n"
+        )
+    };
+    admitted(&text("i64?, i64"));
+    refused(&text("i64?, i64?"), NO_CANDIDATE);
+    // A forwarded argument is of the type the call writes for it too.
+    let forwarded = |written: &str| {
+        format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T == i64 }}\n\
+             impl const fn p<U>(xs: ...U) -> i64 => 1\n\
+             const fn w<...Us>(items: ...Us) -> i64 => p<{written}, ...Us>(1, ...items)\n\
+             const fn u() -> i64 => w<i64>(2)\n"
+        )
+    };
+    admitted(&forwarded("i64?"));
+}
+
 /// The omitted Boolean takes its default, `false`, so the public
 /// requirement fails and the call is excluded, not ambiguous. Changing
 /// only the default to `true` makes the ambiguity genuine.

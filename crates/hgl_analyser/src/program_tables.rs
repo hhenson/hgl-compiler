@@ -561,6 +561,10 @@ pub(crate) struct Given {
     /// An explicitly typed packed input or a known public collection
     /// pattern that constrains the reading of a contextual operand.
     pub(crate) explicit: Option<Type>,
+    /// GEN-2b, GEN-8b: the type the call writes for this entry of the
+    /// operator's type pack. The operator's `requires` reads it,
+    /// whatever a candidate takes the argument as.
+    pub(crate) spelled: Option<Type>,
     /// True when that reading has been taken back, the argument being
     /// read again as the selected candidate's parameter: `value` is
     /// then not what stands.

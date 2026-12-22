@@ -73,6 +73,7 @@ use super::requirements::holds;
 use super::requirements::{Condition, passes_value_on};
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
+use crate::body::terms::Predicate;
 use crate::body::{
     Site, Term,
     terms::{
@@ -1049,7 +1050,14 @@ impl<'a> Typer<'a> {
                     TieFrame::default()
                 };
                 let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
-                    typer.public_requirement_holds(operator, public, &taken, wanted, given)
+                    let places = (&type_packs[..], &bound[..]);
+                    typer.public_requirement_holds(
+                        operator,
+                        public,
+                        (&taken, places),
+                        wanted,
+                        given,
+                    )
                 });
                 if public_holds == Some(false) {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
@@ -1057,7 +1065,17 @@ impl<'a> Typer<'a> {
                         trials.clear();
                         initial = Some((0, Vec::new(), false));
                     }
-                    continue;
+                    // GEN-5i, GEN-5j: where only a quantifier failed, the
+                    // candidate is still judged on A1 to A5, to settle
+                    // what an integer literal is taken as. It is never
+                    // selected.
+                    let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
+                        let places = (&type_packs[..], &bound[..]);
+                        typer.public_types_refuse(operator, public, (&taken, places), wanted, given)
+                    });
+                    if refuses {
+                        continue;
+                    }
                 }
                 if let Some(result) = success
                     && !candidate.kind.candidate().is_some_and(|(role, _)| {
@@ -1113,7 +1131,8 @@ impl<'a> Typer<'a> {
                 });
                 match unfit {
                     Some(true) => {
-                        admitted.untold = true;
+                        // What the operator refuses is not left untold.
+                        admitted.untold |= public_holds != Some(false);
                         continue;
                     }
                     Some(false) => continue,
@@ -1129,6 +1148,9 @@ impl<'a> Typer<'a> {
                     )
                 });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                if public_holds == Some(false) {
+                    continue;
+                }
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
                     let trial = CandidateTrial {
                         operator,
@@ -1297,7 +1319,7 @@ impl<'a> Typer<'a> {
         &mut self,
         operator: OperatorRef,
         public: &Signature,
-        taken: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
         wanted: &Wanted,
         given: &[Given],
     ) -> Option<bool> {
@@ -1323,20 +1345,87 @@ impl<'a> Typer<'a> {
         told
     }
 
-    /// [`Typer::public_arguments`], with each type pack a tuple captures
-    /// moved into its own sequence. GEN-10: a pack is a sequence, so in
+    /// GEN-5j: true when the public requirement, which does not hold,
+    /// fails by a condition that counts with the types, so the candidate
+    /// takes no integer literal as this reading has it. False when only a
+    /// quantifier over a pack or a struct's fields failed.
+    fn public_types_refuse(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        wanted: &Wanted,
+        given: &[Given],
+    ) -> bool {
+        let program = self.env.program;
+        let declaration = &program.modules[operator.module].declarations[operator.declaration];
+        let Some(condition) = declaration.requirement(program) else {
+            return false;
+        };
+        let asked = (wanted.place, wanted.said);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
+        let mark = self.mark();
+        let refuses = self.condition_refuses(
+            (operator.module, operator.declaration),
+            (&arguments, &packs),
+            &condition,
+        );
+        self.take_back(mark, false);
+        refuses
+    }
+
+    /// True when `part` of the `requires` of `callee` is false whatever
+    /// its quantifiers come to, each being left untold (GEN-15).
+    fn condition_refuses(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        part: &SourceUse,
+    ) -> bool {
+        let part = part.condition_term();
+        // A part with no quantifier is judged as it is written.
+        if part.operations().all(|node| node.quantifier().is_none()) {
+            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
+        }
+        let both = match part.predicate() {
+            Some(Predicate::And) => true,
+            Some(Predicate::Or) => false,
+            // A quantifier, or the negation of a part that has one.
+            _ => return false,
+        };
+        let mut sides = [Operand::Left, Operand::Right]
+            .into_iter()
+            .filter_map(|slot| part.operand(slot));
+        // A conjunction is refused by either side, a disjunction by both.
+        if both {
+            sides.any(|side| self.condition_refuses(callee, generics, &side))
+        } else {
+            sides.all(|side| self.condition_refuses(callee, generics, &side))
+        }
+    }
+
+    /// [`Typer::public_arguments`], with the operator's type packs: each
+    /// one a tuple captures, moved into its own sequence, and each one a
+    /// variadic parameter takes. GEN-10: a pack is a sequence, so in
     /// `requires marked(Grade, tuple<A, Ts>)` the inferred `Ts` expands
     /// into the enclosing tuple; it is never one tuple-valued type.
     pub(super) fn public_bindings(
         &self,
         operator: OperatorRef,
         public: &Signature,
-        taken: &Signature,
+        (taken, places): (&Signature, PackPlaces<'_>),
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
         let arguments = self.public_arguments(operator, public, taken, asked, given);
-        self.public_packs(public, arguments)
+        let (arguments, mut packs) = self.public_packs(public, arguments);
+        // A call of an operator that reflects a pack is judged with its
+        // packs, and what they bind, before its candidates are read
+        // ([`Typer::reflected_operator_call`]).
+        if !reflects(&self.env.program.modules[operator.module], public) {
+            add_value_packs(public, (taken, places), given, &mut packs);
+        }
+        (arguments, packs)
     }
 
     /// `arguments` for the operator's generic parameters, with each type
@@ -3846,6 +3935,7 @@ impl<'a> Typer<'a> {
             .cloned()
             .map(|mut given| {
                 given.explicit = given.explicit.as_ref().map(in_place);
+                given.spelled = given.spelled.as_ref().map(in_place);
                 given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
@@ -4739,6 +4829,7 @@ impl Given {
             value,
             explicit: None,
             retried: false,
+            spelled: None,
         }
     }
 }
@@ -5132,6 +5223,62 @@ fn same_parameter_types(public: &Signature, left: &Chosen, right: &Chosen) -> bo
             (Some(l), Some(r)) => taken(left, l) == taken(right, r),
             _ => true,
         })
+}
+
+/// A candidate's type packs, and the parameter of it that each argument of a
+/// call is given to, in the order they are written.
+pub(super) type PackPlaces<'a> = (&'a [hir::TypePackArgument], &'a [Place]);
+
+/// GEN-3, GEN-10: adds to `packs` the type pack that each variadic
+/// parameter of the operator, `items: ...Ts` or `named: ...{Ps}`, takes
+/// from a call, so that the operator's `requires` is told of it. A
+/// candidate has a pack where its operator has one (GEN-6a), so each
+/// argument is of the type the candidate takes it as, with its name or
+/// position (GEN-17). A pack that a tuple captures is left as it is, and
+/// one with a type not known is left out, so that a requirement that reads
+/// it is not told.
+fn add_value_packs(
+    public: &Signature,
+    (taken, (type_packs, bound)): (&Signature, PackPlaces<'_>),
+    given: &[Given],
+    packs: &mut Vec<hir::TypePackArgument>,
+) {
+    let parameters = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(taken));
+    for (parameter, slot) in parameters {
+        let Some(generic) = type_pack(parameter, &public.generics) else {
+            continue;
+        };
+        if slot.is_none() || packs.iter().any(|pack| pack.parameter == generic) {
+            continue;
+        }
+        let entries: Option<Vec<_>> = given
+            .iter()
+            .zip(bound)
+            .filter(|(_, place)| place.parameter() == slot)
+            .enumerate()
+            .map(|(position, (argument, &place))| {
+                // GEN-2b, GEN-8b: what the call writes of the pack fixes
+                // the entry, however wide the candidate takes it.
+                let ty = (argument.spelled.as_ref())
+                    .or_else(|| parameter_type(taken, type_packs, place))
+                    .filter(|ty| whole(ty))?;
+                let key = argument
+                    .key
+                    .name()
+                    .map_or(hir::PackKey::Position(position), |name| {
+                        hir::PackKey::Name(name.to_string())
+                    });
+                Some((key, ty.clone()))
+            })
+            .collect();
+        if let Some(entries) = entries {
+            packs.push(hir::TypePackArgument::keyed(generic, entries));
+        }
+    }
+    packs.sort_by_key(|pack| pack.parameter);
 }
 
 /// The type of one argument of the instantiated signature, including
