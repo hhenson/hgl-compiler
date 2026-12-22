@@ -286,11 +286,15 @@ impl<'a> Typer<'a> {
 
     /// True where composition wires the ordinary `value` into a place of
     /// an `atomic<...>` type (FN-3), so that the atomic's payload is what
-    /// the value is held to and says the generics of.
+    /// the value is held to and says the generics of. An atomic is no
+    /// ordinary value, whatever it is categorized as: the input a
+    /// callback's function type supplies (FN-17b) is matched to the
+    /// place atomic to atomic (GEN-2b).
     pub(super) fn wires_constant(&self, expected: &Type, value: &Expr) -> bool {
         self.in_composition()
             && is_atomic_field(expected)
             && self.category(value) == ValueCategory::Value
+            && !matches!(value.ty.omission_removed(), Type::Atomic(_))
     }
 
     /// What `value` says the generics of where it is not the whole of
