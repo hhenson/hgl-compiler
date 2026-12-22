@@ -216,13 +216,13 @@ struct KeyOf {
 struct Selected {
     static constexpr auto name = "test::selected";
 
-    static void start(hgraph::State<i64> state) { state.set(i64{0}); }
+    static void start(hgraph::State<hglrt::EntryWatch> state) { state.set(hglrt::EntryWatch{}); }
 
     static void eval(hgraph::In<"dictionary", BookSchema, hgraph::InputActivity::Structural,
                                 hgraph::InputValidity::Unchecked>
                          dictionary,
                      hgraph::In<"key", hgraph::TS<hglrt::str>, hgraph::InputValidity::Unchecked> key,
-                     hgraph::State<i64> state,
+                     hgraph::State<hglrt::EntryWatch> state,
                      hgraph::Out<hgraph::REF<hgraph::TS<i64>>> out) {
         hglrt::select_entry(dictionary, key, state.modify(), out);
     }
@@ -251,8 +251,8 @@ TEST_CASE("an entry selected by key is what its reader observes (EXPR-7, TIME-10
 // Output ticks alone cannot tell whether either subscription leaked.
 TEST_CASE("losing a dictionary key retires both watches until recovery") {
     using Price = hgraph::TS<i64>;
-    const auto* price = hgraph::ts_type<Price>();
-    const auto* book = hgraph::ts_type<hgraph::TSD<i64, Price>>();
+    const auto* price = hgraph::schema_descriptor<Price>::ts_meta();
+    const auto* book = hgraph::schema_descriptor<hgraph::TSD<i64, Price>>::ts_meta();
     struct Notifications : hgraph::Notifiable {
         int count{};
         void notify(datetime) override { ++count; }
@@ -260,7 +260,7 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
     hgraph::TSOutput seller{price};
     hgraph::TSOutput entries{hgraph::TSEndpointSchema::non_peered_dict(
         book, hgraph::TSEndpointSchema::peered(price))};
-    hgraph::TSOutput result{hgraph::ts_type<hgraph::REF<Price>>()};
+    hgraph::TSOutput result{hgraph::schema_descriptor<hgraph::REF<Price>>::ts_meta()};
     hgraph::TSInput input{hgraph::TSInputBuilderFactory::checked_builder_for(
         *book, hgraph::TSEndpointSchema::peered(book))};
     const hgraph::Value first{i64{1}}, other{i64{2}};
@@ -282,7 +282,7 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
         auto view = entries.view(now);
         view.as_dict().at(key.view()).bind_forwarding_target(seller.view(now));
     };
-    i64 pending = 0;
+    hglrt::EntryWatch pending;
     const auto select = [&](datetime now, const hgraph::ValueView& key) {
         hgraph::TSDInputView dictionary{input.view(&wakes, now)};
         hgraph::Out<hgraph::REF<Price>> out{result.view(now), now};
@@ -294,16 +294,29 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
     const auto slot = add(start, first);
     input.view(&wakes, start).bind_output(entries.view(start));
     REQUIRE(select(start, first.view()));
-    REQUIRE(pending == static_cast<i64>(slot) + 1);
-    REQUIRE(select(start + 1us, {}));
-    CHECK(pending == 0);
-    wakes.count = 0;
+    REQUIRE(pending.slot == slot);
+    const auto disconnect = [&] {
+        REQUIRE(select(start + 1us, {}));
+        CHECK_FALSE(pending.child);
+        wakes.count = 0;
+    };
     SUBCASE("the former child binds while disconnected") {
+        disconnect();
         bind(start + 2us, first);
         CHECK(wakes.count == 0);
         CHECK_FALSE(select(start + 3us, first.view()));
     }
+    SUBCASE("rebinding hides the pending slot when the key is lost") {
+        hgraph::TSOutput empty{book};
+        input.view(&wakes, start + 1us).bind_output(empty.view(start + 1us));
+        disconnect();
+        input.view(&wakes, start + 2us).bind_output(entries.view(start + 2us));
+        bind(start + 3us, first);
+        CHECK(wakes.count == 0);
+        CHECK_FALSE(select(start + 4us, first.view()));
+    }
     SUBCASE("a different key reuses the slot while disconnected") {
+        disconnect();
         remove(start + 2us, first);
         REQUIRE(add(start + 3us, other) == slot);
         bind(start + 4us, other);
@@ -314,13 +327,14 @@ TEST_CASE("losing a dictionary key retires both watches until recovery") {
         CHECK(wakes.count == 1);
     }
     SUBCASE("recovering before the child binds restores the watch") {
+        disconnect();
         CHECK(select(start + 2us, first.view()));
-        CHECK(pending == static_cast<i64>(slot) + 1);
+        CHECK(pending.slot == slot);
         wakes.count = 0;
         bind(start + 3us, first);
         CHECK(wakes.count == 1);
         CHECK_FALSE(select(start + 4us, first.view()));
-        CHECK(pending == 0);
+        CHECK_FALSE(pending.child);
     }
 }
 

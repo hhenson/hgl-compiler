@@ -21,6 +21,7 @@
 #include <concepts>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <source_location>
 #include <utility>
 
@@ -64,6 +65,23 @@ inline i64 designated_position(i64 index, std::size_t size,
     return static_cast<i64>(detail::list_position(index, size, where));
 }
 
+/// A forwarding child watched by a dictionary selector (TIME-10, IDX-6).
+/// The input path survives rebinding even when the new dictionary has no
+/// such slot. Keep its view for passivation only, never to read old data.
+/// The node state is copyable while the SDK's input view is move-only.
+struct EntryWatch {
+    std::size_t slot{hgraph::TS_DATA_NO_CHILD_ID};
+    std::shared_ptr<hgraph::TSInputView> child;
+
+    void clear() {
+        if (child) {
+            child->make_passive();
+            child.reset();
+            slot = hgraph::TS_DATA_NO_CHILD_ID;
+        }
+    }
+};
+
 namespace detail {
 
 /// Select a logical dictionary entry through a structural input. A
@@ -71,7 +89,7 @@ namespace detail {
 /// A node's held key also follows later changes to a forwarding binding.
 template <class Out>
 void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted,
-                  i64& followed_slot, const Out& out, bool follow_rebinding = false) {
+                  EntryWatch& watch, const Out& out, bool follow_rebinding = false) {
     // TIME-10, IDX-6: only a valid key watches for an entry to appear.
     // Both an invalid key and an absent entry release any pending child.
     std::size_t slot = hgraph::TS_DATA_NO_CHILD_ID;
@@ -79,12 +97,8 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
         entries.base().make_key_active(wanted);
         slot = entries.find_slot(wanted);
     }
-    if (followed_slot > 0 && static_cast<std::size_t>(followed_slot - 1) != slot) {
-        const auto previous = static_cast<std::size_t>(followed_slot - 1);
-        if (previous < entries.slot_capacity() && entries.slot_occupied(previous)) {
-            entries.at_slot(previous).make_passive();
-        }
-        followed_slot = 0;
+    if (watch.slot != slot) {
+        watch.clear();
     }
     if (!wanted.valid()) {
         entries.make_passive();
@@ -102,20 +116,16 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
         }();
         if (watch_binding) {
             entry.make_active();
-            followed_slot = static_cast<i64>(slot) + 1;
-        } else if (followed_slot > 0) {
-            entry.make_passive();
-            followed_slot = 0;
+            if (!watch.child) {
+                watch.child = std::make_shared<hgraph::TSInputView>(std::move(entry));
+                watch.slot = slot;
+            }
+        } else {
+            watch.clear();
         }
     }
-    if (out.valid()) {
-        // The output adds its target schema to an empty reference. It
-        // still denotes the same empty selection (TIME-10).
-        const auto& current = out.value().template checked_as<hgraph::TimeSeriesReference>();
-        if (reference.is_empty() ? current.is_empty() : current == reference) {
-            return;
-        }
-    }
+    // TIME-10: hgraph suppresses repeats, but the first write over an
+    // expired peer is a change even though that peer already reads empty.
     out.set(reference);
 }
 
@@ -135,10 +145,9 @@ void select_entry(hgraph::TSDInputView& entries, const hgraph::ValueView& wanted
 /// It is hgraph's own form of a dictionary's entry by key: the dictionary
 /// observed for its membership (`InputActivity::Structural`) and for the
 /// key's, the entry's reference read from the input, and an entry whose
-/// output forwards to one not bound yet observed until it is, its slot
-/// plus one kept in `pending` (0 for none).
+/// output forwards to one not bound yet observed through `pending` until it is.
 template <class Dictionary, class Key, class Out>
-void select_entry(Dictionary& dictionary, const Key& key, i64& pending, const Out& out) {
+void select_entry(Dictionary& dictionary, const Key& key, EntryWatch& pending, const Out& out) {
     detail::select_entry(dictionary, key.valid() ? key.base().value() : hgraph::ValueView{}, pending, out);
 }
 
@@ -146,14 +155,14 @@ void select_entry(Dictionary& dictionary, const Key& key, i64& pending, const Ou
 /// it observes, if any (FN-16).
 struct KeyDesignation {
     hgraph::Value key;
-    i64 followed_slot{};
+    EntryWatch watch;
 };
 
 /// Refresh the selected key after a dictionary membership or binding
 /// change. A missing key can receive a binding without running user code.
 template <class Dictionary, class Out>
 void refresh_key_designation(Dictionary& dictionary, KeyDesignation& held, const Out& out) {
-    detail::select_entry(dictionary, held.key.view(), held.followed_slot, out, true);
+    detail::select_entry(dictionary, held.key.view(), held.watch, out, true);
 }
 
 /// A `return` or `out =` chooses a key once, then follows that logical
@@ -277,3 +286,12 @@ template <class... In>
 }
 
 } // namespace hglrt
+
+/// The state of a generated dictionary selector, registered with hgraph.
+template <>
+struct hgraph::scalar_descriptor<hglrt::EntryWatch> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt::EntryWatch>("hglrt.EntryWatch");
+    }
+};

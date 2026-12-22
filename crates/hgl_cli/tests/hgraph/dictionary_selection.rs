@@ -50,6 +50,26 @@ test invalidated_key {
     assert eval observe([{0: 7}, _, {0: 8}, _], [true, false, _, true]) ==
         [(true, true), (false, false), _, (true, true)]
 }
+
+# TIME-10, FN-16, END-10: sample a live child, let it expire, then
+# designate a missing entry twice. Only the first write wakes the follower.
+fn choose(step: i64, ref sampled: i64, book: dict<i64, i64>) -> ref i64 {
+    when modified(step) && valid(step) {
+        if step == 1 { return sampled }
+        return book[2]
+    }
+}
+
+fn changed(ref x: i64) -> bool {
+    when valid([]) { return modified(x) }
+}
+
+fn after_expiry(step: i64, book: dict<i64, i64>) -> bool =>
+    changed(choose(step, book[1], book))
+
+test withdraw_once_after_expiry {
+    assert eval after_expiry([1, _, 2, 3], [{1: 7}, {:}, _, _]) == [true, _, true, _]
+}
 "#;
 
 #[test]
@@ -64,7 +84,7 @@ fn dictionary_selection_recovers_after_key_loss() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 3 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 4 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
