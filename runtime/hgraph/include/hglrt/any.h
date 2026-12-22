@@ -22,7 +22,6 @@
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
-#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -385,123 +384,40 @@ constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
 
-// TYPE-6, TYPE-8: mark only edges back to active ancestors. A recursive<T>
-// can also point to an unrelated T whose operator must be checked first.
-using equality_edge = std::pair<std::string_view, std::string_view>;
-
-constexpr auto find_equality_back_edges(const trait_node* root) {
-    struct visit {
-        std::string_view id;
-        bool active;
-    };
-    std::vector<visit> seen;
-    std::vector<equality_edge> edges;
-    const auto walk = [&](auto& self, const trait_node* node) -> void {
-        const auto index = seen.size();
-        seen.push_back({node->id, true});
-        for (const auto* child : node->children()) {
-            const auto prior = std::ranges::find(seen, child->id, &visit::id);
-            if (prior == seen.end()) {
-                self(self, child);
-            } else if (prior->active) {
-                edges.emplace_back(node->id, child->id);
-            }
-        }
-        seen[index].active = false;
-    };
-    walk(walk, root);
-    return edges;
-}
-
-// A constexpr vector cannot keep its allocation. Share the resulting
-// array across all operator checks for this root.
-template <class Root>
-inline constexpr auto equality_back_edges = [] {
-    constexpr auto root = &trait_node_holder<eq_tag, Root>::value;
-    std::array<equality_edge, find_equality_back_edges(root).size()> edges{};
-    if constexpr (!edges.empty()) {
-        std::ranges::copy(find_equality_back_edges(root), edges.begin());
-    }
-    return edges;
-}();
-
-template <class Root, class Parent>
-struct eq_operator_tag {};
-
-// TYPE-3, TYPE-8: a defaulted comparison or its noexcept can require
-// even an indirect child's operator just to form the expression.
-template <class Root, class T = Root>
-struct equality_operators {
-    static consteval bool children_ready() {
-        for (const auto* child : trait_children<eq_operator_tag<Root, T>, T>()) {
-            if (!child->base) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    static constexpr bool value = [] {
-        if constexpr (children_ready()) {
-            return std::equality_comparable<T>;
-        } else {
-            return false;
-        }
-    }();
-};
-
-// TYPE-6, TYPE-8: a child can need the active ancestor's operator in
-// its noexcept. Check for a declaration without selecting that operator.
-// For `lhs == probe` the fallback converts lhs, while T's own operator
-// converts probe. Neither wins, so a declaration makes the call ambiguous
-// and leaves its exception specification uninstantiated.
+// TYPE-3, TYPE-6, TYPE-8: a defaulted comparison is deleted if its
+// member has no usable equality, including an explicitly deleted one.
+// Give the probe its own exception specification so checking it does
+// not need the noexcept of T, which can depend on another field in a cycle.
 template <class T>
 struct equality_probe {
-    struct fallback {
-        fallback(const T&);
-    };
-    operator const T&() const;
-    friend bool operator==(fallback, equality_probe) { return false; }
+    T member;
+
+    friend bool operator==(const equality_probe&, const equality_probe&) noexcept(false) = default;
 };
 
-struct eq_declaration_tag {};
+struct eq_member_tag {};
+struct eq_operator_tag {};
 
 template <class T>
-struct trait_base<eq_declaration_tag, T> {
-    static constexpr bool value = [] {
-        if constexpr (is_trait_compound<T>::value || !requires { fields<T>::members; }) {
-            return true;
-        } else if constexpr (requires(const T& lhs, equality_probe<T> probe) { lhs == probe; }) {
-            // A free operator template can require two T operands for deduction.
-            return std::equality_comparable<T>;
-        } else {
-            return true;
-        }
-    }();
-};
+struct trait_base<eq_member_tag, T> : std::true_type {};
 
-// A back edge can end at a wrapper, so check declarations through the
-// cycle. The child-first walk still checks the actual comparisons.
-template <class Root, class Parent, class T>
-struct trait_node_holder<eq_operator_tag<Root, Parent>, T> {
-    static constexpr bool ready = [] {
-        constexpr equality_edge edge{trait_type_id<Parent>(), trait_type_id<T>()};
-        if constexpr (std::ranges::contains(equality_back_edges<Root>, edge)) {
-            return trait_reach<false>(&trait_node_holder<eq_declaration_tag, T>::value);
-        } else {
-            return equality_operators<Root, T>::value;
-        }
-    }();
-    // This node reports the whole subtree to its parent. It has no further walk.
-    static constexpr trait_node value{ready, trait_type_id<T>(), nullptr};
-};
+template <class T>
+    requires(!is_trait_compound<T>::value && requires { fields<T>::members; })
+struct trait_base<eq_member_tag, T> : std::bool_constant<std::equality_comparable<equality_probe<T>>> {};
 
-/// TYPE-1, TYPE-8: skip the operator checks entirely if a leaf lacks
-/// equality or a key lacks a hash. Then check operators child first.
-template <class T, class Root = std::remove_cvref_t<T>>
-struct can_equal
-    : std::conjunction<std::bool_constant<trait_reach<false>(&trait_node_holder<eq_tag, Root>::value)>,
-                       equality_operators<Root>> {};
+template <class T>
+struct trait_base<eq_operator_tag, T> : std::bool_constant<std::equality_comparable<T>> {};
+
+// Keep each walk lazy so std::conjunction can skip later probes entirely.
+template <class Tag, class T>
+struct equality_walk
+    : std::bool_constant<trait_reach<false>(&trait_node_holder<Tag, std::remove_cvref_t<T>>::value)> {};
+
+/// TYPE-1, TYPE-8: check leaves and key hashes, then all reflected
+/// members, before forming any enclosing equality expression.
+template <class T>
+struct can_equal : std::conjunction<equality_walk<eq_tag, T>, equality_walk<eq_member_tag, T>,
+                                    equality_walk<eq_operator_tag, T>> {};
 
 /// True when `T` and its parts can be hashed by `hglrt::hash_of` without
 /// triggering a hard compile error on containers or generated structs whose

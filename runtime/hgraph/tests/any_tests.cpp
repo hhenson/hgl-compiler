@@ -101,6 +101,12 @@ struct MissingAncestor {
     hglrt::recursive<IndirectChecked<MissingAncestor>> next;
 };
 
+struct DeletedAncestor {
+    hglrt::recursive<IndirectChecked<DeletedAncestor>> next;
+
+    friend bool operator==(const DeletedAncestor&, const DeletedAncestor&) = delete;
+};
+
 struct ComparableAncestor {
     hglrt::recursive<IndirectChecked<ComparableAncestor>> next;
 
@@ -386,6 +392,11 @@ struct hglrt::fields<IndirectChecked<T>> {
 template <>
 struct hglrt::fields<MissingAncestor> {
     static constexpr auto members = std::tuple{&MissingAncestor::next};
+};
+
+template <>
+struct hglrt::fields<DeletedAncestor> {
+    static constexpr auto members = std::tuple{&DeletedAncestor::next};
 };
 
 template <>
@@ -756,6 +767,12 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
     check_missing_equality(MissingAncestor{});
     check_missing_equality(Wrap<hglrt::recursive<MissingAncestor>>{MissingAncestor{}});
     check_missing_equality(IndirectChecked<MissingAncestor>{MissingAncestor{}});
+
+    // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
+    check_missing_equality(DeletedAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<DeletedAncestor>>{DeletedAncestor{}});
+    check_missing_equality(IndirectChecked<DeletedAncestor>{DeletedAncestor{}});
+
     const any ancestor = ComparableAncestor{IndirectChecked<ComparableAncestor>{ComparableAncestor{}}};
     CHECK(ancestor == any{ancestor});
     CHECK(ancestor != any{ComparableAncestor{}});
