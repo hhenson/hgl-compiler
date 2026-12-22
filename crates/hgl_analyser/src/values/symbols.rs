@@ -816,8 +816,11 @@ impl<'a> Typer<'a> {
         let equality = matches!(operator, Op::Equal | Op::NotEqual);
         // EXPR-19, TYPE-14: `null` is written as it stands only in a
         // presence check. Beside any other symbol, or a configured one, it
-        // is an argument of the call, typed by the candidate's parameter.
+        // is an argument of the call, typed by the candidate's parameter,
+        // and a `T?` beside it in a configured one is an argument too.
         let presence = equality && !configured;
+        let beside_null =
+            configured && (written_null(left.source()) || written_null(right.source()));
         let stands_alone = |operand: &Given| {
             let source = operand.source();
             source.needs_place()
@@ -828,6 +831,7 @@ impl<'a> Typer<'a> {
             stands_alone(operand)
                 || !operand.by_place
                     && match &operand.value.ty {
+                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
                         Type::Nullable(_) => equality,
                         ty => unjudged_operand(ty) || !whole(ty),
                     }
@@ -935,6 +939,7 @@ impl<'a> Typer<'a> {
             if presence
                 && !faulty
                 && self.null_beside_plain(
+                    symbol.at,
                     (&left_node, &left, &left_type),
                     (&right_node, &right, &right_type),
                 )
@@ -1284,9 +1289,12 @@ impl<'a> Typer<'a> {
     /// written: a result, and a checked temporal read, take their `T?`
     /// (ERR-14, ERR-15). A binding a test has refined is still declared a
     /// `T?` (ERR-12). A generic parameter is no nullable, whatever a call
-    /// gives it, and is judged where its declaration is read (GEN-7).
+    /// gives it, and is judged where its declaration is read (GEN-7). What
+    /// an operator gives there is left to each instance, which compares the
+    /// type its selected candidate gives (GEN-7 I3).
     fn null_beside_plain(
         &self,
+        at: Location,
         left: (&SourceUse, &Expr, &Type),
         right: (&SourceUse, &Expr, &Type),
     ) -> bool {
@@ -1299,17 +1307,22 @@ impl<'a> Typer<'a> {
             operand.kind,
             ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)
         );
-        if refined
-            || !self.env.instance().is_empty()
-            || self.takes_nullable_form(operand)
-            || !never_null(written)
-        {
+        if refined || self.takes_nullable_form(operand) || !never_null(written) {
             return false;
+        }
+        if !self.env.instance().is_empty() {
+            return never_null(&operand.ty);
         }
         // GEN-7: what an operator gives is each instance's to select, and
         // one may select a candidate that gives a `T?` or a result.
-        let settled = self.provisional_type(operand, 0);
-        never_null(settled.as_ref().unwrap_or(&operand.ty))
+        match self.provisional_type(operand, 0) {
+            Some(settled) if !never_null(&settled) => {
+                let node = if is_null(left.0) { right.0 } else { left.0 };
+                self.leave_result_use(node, at);
+                false
+            }
+            settled => never_null(settled.as_ref().unwrap_or(&operand.ty)),
+        }
     }
 
     /// An operand `value` of `==` or another symbol recorded as it is

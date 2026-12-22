@@ -3222,6 +3222,70 @@ fn a_presence_check_of_a_value_that_is_never_null_is_rejected() {
     assert_eq!(admitted.summary(), NONE, "{}", admitted.report);
 }
 
+/// GEN-7 (I3), TYPE-14: where what is compared with `null` is what an
+/// operator gives in a generic body, each instance compares the type its
+/// selected candidate gives: `picked(1)` selects the `i64?` and `picked("s")`
+/// the `i64`, which is never null.
+#[test]
+fn an_instance_judges_the_null_beside_what_its_candidate_gives() {
+    let checked = module(concat!(
+        "operator pick<T>(x: T) -> i64?\n",
+        "impl const fn pick<T>(x: T) -> i64 => 5\n",
+        "impl const fn pick(x: i64) -> i64? => null\n",
+        "const fn picked<T>(x: T) -> bool => pick(x) == null\n",
+        "const fn left<T>(x: T) -> bool => null != pick(x)\n",
+        "fn wired<T>(x: T) -> bool => pick(x) == null\n",
+        "const fn admits(i: i64) -> bool => picked(i) || left(i)\n",
+        "fn graph_admits(i: i64) -> bool => wired(i)\n",
+        "const fn rejects(s: str) -> bool => picked(s) || left(s)\n",
+        "fn graph_rejects(s: str) -> bool => wired(s)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["10:37", "10:50", "11:37"]
+            .map(|at| format!("m.hgl:{at} operator/operator.no_candidate OPS-2")),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-19, EXPR-10: a configured `==` is no presence check, so the `T?`
+/// beside its `null` is an argument as the `null` is: core's candidate with
+/// `abs` takes neither, and one a program declares for the pair is selected
+/// as by its name.
+#[test]
+fn a_configured_comparison_of_a_nullable_with_null_is_a_call() {
+    let checked = module(concat!(
+        "const fn symbol(n: f64?) -> bool => n =={abs: 1.0} null\n",
+        "const fn flipped(n: f64?) -> bool => null !={abs: 1.0} n\n",
+        "const fn named(n: f64?) -> bool => eq_{abs: 1.0}(n, null)\n",
+        "fn wired(n: f64?) -> bool => n =={abs: 1.0} null\n",
+    ));
+    assert_eq!(
+        checked
+            .summary()
+            .iter()
+            .filter(|line| line.contains("operator/operator.no_candidate"))
+            .count(),
+        4,
+        "{}",
+        checked.report
+    );
+
+    let declared = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<const flavor: i64>(a: Grade?, b: Grade?) -> bool => flavor == 1\n",
+        "const fn symbol(a: Grade?) -> bool => a =={flavor: 1} null\n",
+        "const fn named(a: Grade?) -> bool => eq_{flavor: 1}(a, null)\n",
+    ));
+    assert_eq!(declared.summary(), NONE, "{}", declared.report);
+    let selected = common::selected(&declared, "named");
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert_eq!(common::selected(&declared, "symbol"), selected);
+}
+
 /// GEN-5, EXPR-19: a candidate a program declares for the pair takes the
 /// `null` beside a value that is never null, as the named call's does.
 #[test]
