@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 
+use super::fit::{nullable, window_value};
 use crate::program::Program;
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, StructType, Type};
 
@@ -43,20 +44,6 @@ pub(super) fn ordinary_place<'t>(program: &Program, ty: &'t Type) -> Cow<'t, Typ
     }
 }
 
-/// The type of a window's value, `window` being a `rolling_window<V, ...>`;
-/// any other type as it is. TYPE-11: "That value, read in a hook or given
-/// to a lifted helper (FN-12), is a `list<V>` of the values held, oldest
-/// first".
-pub(super) fn window_value(window: &Type) -> Type {
-    match window {
-        Type::RollingWindow { value, .. } => Type::List {
-            element: value.clone(),
-            size: None,
-        },
-        other => other.clone(),
-    }
-}
-
 /// What the atomics and windows inside a type are taken as.
 struct Reading<'a> {
     program: &'a Program,
@@ -71,7 +58,7 @@ impl Reading<'_> {
         match ty {
             Type::Atomic(payload) => payload.as_ref().clone(),
             Type::RollingWindow { .. } if self.windows => window_value(ty),
-            Type::Nullable(inner) => Type::nullable(self.value(inner)),
+            Type::Nullable(inner) => nullable(self.value(inner)),
             Type::Tuple(elements) => {
                 Type::Tuple(elements.iter().map(|part| self.value(part)).collect())
             }

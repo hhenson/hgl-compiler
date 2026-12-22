@@ -31,8 +31,6 @@ mod any_values;
 mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
-#[path = "emit/atomic_fields.rs"]
-mod atomic_fields;
 #[path = "emit/expectations.rs"]
 mod expectations;
 #[path = "emit/part_equality.rs"]
@@ -45,6 +43,10 @@ mod providers;
 mod ref_start;
 #[path = "emit/same_state.rs"]
 mod same_state;
+
+// Whole atomics as a struct's fields (#2433).
+#[path = "emit/atomic_fields.rs"]
+mod atomic_fields;
 
 /// What the target makes of a program.
 struct Emitted {

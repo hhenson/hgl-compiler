@@ -530,16 +530,6 @@ impl Type {
         }
     }
 
-    /// `T?` for a `T`; a type that is nullable already, or not known, as
-    /// it is. `any` holds no null of its own, so its nullable is `any?`
-    /// (TYPE-8, TYPE-14).
-    pub(crate) fn nullable(ty: Type) -> Type {
-        match ty {
-            Type::Unknown | Type::Nullable(_) => ty,
-            other => Type::Nullable(Box::new(other)),
-        }
-    }
-
     /// `delta<of>`: "the ordinary value type of what a temporal value of
     /// T publishes in one cycle" (TYPE-16).
     ///

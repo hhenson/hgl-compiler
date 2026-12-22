@@ -13,7 +13,7 @@ use super::Typer;
 use super::arguments::Takes;
 use super::calls::removes;
 use super::forms::received_type;
-use super::held::{ordinary_place, window_value};
+use super::held::ordinary_place;
 use crate::declared::{agree, agree_with_input_pattern, names_one_of, substitute_within};
 use crate::hir::{
     BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr, ExprKind, UnaryOperator,
@@ -647,6 +647,20 @@ pub(super) fn is_atomic_field(ty: &Type) -> bool {
         || matches!(ty, Type::Nullable(inner) if matches!(inner.as_ref(), Type::Atomic(_)))
 }
 
+/// The type of a window's value, `window` being a `rolling_window<V, ...>`;
+/// any other type as it is. TYPE-11: "That value, read in a hook or given
+/// to a lifted helper (FN-12), is a `list<V>` of the values held, oldest
+/// first".
+pub(super) fn window_value(window: &Type) -> Type {
+    match window {
+        Type::RollingWindow { value, .. } => Type::List {
+            element: value.clone(),
+            size: None,
+        },
+        other => other.clone(),
+    }
+}
+
 /// True where `value` reads what an endpoint published in the cycle,
 /// `delta_value` of an input, of `out` or of a child, or what a window
 /// lost in it, core's `removed_value`: each takes its form from its place
@@ -700,7 +714,10 @@ pub(super) fn null_context(at: Location) -> Diagnostic {
 /// is. `any` holds no null of its own, so its nullable is `any?` (TYPE-8,
 /// TYPE-14).
 pub(super) fn nullable(ty: Type) -> Type {
-    Type::nullable(ty)
+    match ty {
+        Type::Unknown | Type::Nullable(_) => ty,
+        other => Type::Nullable(Box::new(other)),
+    }
 }
 
 /// TYPE-16: a contextual literal in a nullable delta is read as the
