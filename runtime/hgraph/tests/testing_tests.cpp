@@ -35,6 +35,25 @@ struct Lifecycle {
     static void stop(hgraph::DateTime now) { phases.emplace_back("stop", now); }
 };
 
+/// `fn per_unit(units: i64) -> i64 { when { return 100 // units } stop { ... } }`:
+/// its `stop` fails where `Fails`, with the code of its evaluation's failure.
+template <bool Fails>
+struct PerUnit {
+    static constexpr auto name = "test::per_unit";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        if (value.value() == 0) {
+            hglrt::fail("numeric.division_by_zero", "a division by zero");
+        }
+        out.set(100 / value.value());
+    }
+    static void stop() {
+        if constexpr (Fails) {
+            hglrt::fail("numeric.division_by_zero", "a division by zero in stop");
+        }
+    }
+};
+
 } // namespace
 
 /// Fails as generated graph-building code on an HGL source line does.
@@ -201,6 +220,28 @@ TEST_CASE("a failure of a run escapes the eval, with its code (CEVAL-6, ERR-8)")
         (void)hglrt::constant(wiring, i64{1});
     };
     CHECK(code_raised([&] { (void)hglrt::testing::evaluate<i64>(unrecorded); }) == "(no code)");
+}
+
+TEST_CASE("assert raises refuses its failure where a stop then fails (TST-10)") {
+    using hglrt::testing::evaluate;
+    using hglrt::testing::raises;
+    using hglrt_test::entry_of;
+    const auto failing = [] { (void)evaluate<i64>(entry_of<PerUnit<true>>(Dense<i64>{0})); };
+    try {
+        raises("numeric.division_by_zero", failing);
+        FAIL("the assertion passed");
+    } catch (const hglrt::testing::AssertionFailed& failure) {
+        const std::string said = failure.what();
+        CHECK(said.starts_with("the block raised numeric.division_by_zero: a division by zero (in "));
+        CHECK(said.contains(", and the `stop` of test::per_unit"));
+        CHECK(said.ends_with(" then failed"));
+    }
+    // An enclosing `raises` does not take the refusal for its failure (TST-11).
+    CHECK_THROWS_AS(raises("numeric.division_by_zero", [&] { raises("numeric.division_by_zero", failing); }),
+                    hglrt::testing::AssertionFailed);
+    // A cleanup that succeeds leaves the failure as it is, after one that failed too.
+    raises("numeric.division_by_zero",
+           [] { (void)evaluate<i64>(entry_of<PerUnit<false>>(Dense<i64>{0})); });
 }
 
 TEST_CASE("a construction failure keeps its code, phase and HGL raise site (RUN-4, CRUN-6)") {

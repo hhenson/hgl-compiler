@@ -11,11 +11,13 @@
 
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <format>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace hglrt::testing {
 
@@ -68,6 +70,32 @@ std::string detail::described(const std::exception_ptr& failure) {
 
 std::string detail::refused(std::string_view code, const std::exception_ptr& failure) {
     return std::format("the block raised {}, and `{}` was expected", described(failure), code);
+}
+
+namespace {
+/// The innermost `assert raises` under way on this thread.
+thread_local detail::Cleanup* current_cleanup = nullptr;
+} // namespace
+
+detail::Cleanup::Cleanup() noexcept : before_(current_cleanup) {
+    current_cleanup = this;
+}
+
+detail::Cleanup::~Cleanup() {
+    current_cleanup = before_;
+}
+
+void detail::Cleanup::failed(std::string node) {
+    if (!node_.has_value()) {
+        node_ = std::move(node);
+    }
+}
+
+void detail::Cleanup::check(const std::exception_ptr& failure) const {
+    if (node_.has_value()) {
+        throw AssertionFailed(std::format("the block raised {}, and the `stop` of {} then failed",
+                                          described(failure), *node_));
+    }
 }
 
 // ---- Traces --------------------------------------------------------------------
@@ -221,6 +249,28 @@ class ConstructionClock final : public hgraph::LifecycleObserver {
     }
 
     RunClock& clock_;
+};
+
+/// Tells `cleanup` of a node whose `stop` fails while another failure is on
+/// its way out of the run (TST-10). A `stop` that fails by itself is the
+/// run's own failure, and is let out.
+class StopFailures final : public hgraph::LifecycleObserver {
+  public:
+    explicit StopFailures(detail::Cleanup& cleanup)
+        : cleanup_(cleanup), in_flight_(std::uncaught_exceptions()) {}
+
+    void on_stop_node_failed(const hgraph::NodeView& node) override {
+        // Called as the failure of the `stop` itself leaves the node.
+        if (std::uncaught_exceptions() > in_flight_ + 1) {
+            const auto* schema = node.schema();
+            cleanup_.failed(schema != nullptr && schema->display_name != nullptr ? schema->display_name
+                                                                                 : "a node");
+        }
+    }
+
+  private:
+    detail::Cleanup& cleanup_;
+    int in_flight_;
 };
 
 /// Registers `observer` on the executor's shared list for the guarded scope so
@@ -379,6 +429,12 @@ Run run(const Entry& entry, const Bounds& bounds, Mode mode) {
         ConstructionClock construction_clock(clock);
         const ObserverGuard observing(executor.view(),
                                       clock.needed ? &construction_clock : nullptr);
+        std::optional<StopFailures> stop_failures;
+        if (current_cleanup != nullptr) {
+            stop_failures.emplace(*current_cleanup);
+        }
+        const ObserverGuard noting(executor.view(),
+                                   stop_failures.has_value() ? &*stop_failures : nullptr);
         const UnderWay registered(executor.view());
         const auto view = executor.view();
         if (end <= start) {

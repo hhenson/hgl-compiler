@@ -174,7 +174,7 @@ analyser: done
 hgraph: done
 
 - Emits an assertion and its `raises` block. A matching escaping failure passes after
-  successful teardown. Assertion statements outside the harness have defensive reports.
+  successful teardown; a node whose `stop` fails after it fails the test, and is named. Assertion statements outside the harness have defensive reports.
 
 runner: planned
 
