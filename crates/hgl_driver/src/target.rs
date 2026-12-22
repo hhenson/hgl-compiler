@@ -12,6 +12,7 @@ use hgl_runner::Selection;
 use hgl_source::SourceMap;
 
 use crate::replace::Replacement;
+use crate::tree::{SourcePath, SourceTrees};
 
 /// The compiler's source limits supplied to a command.
 #[derive(Clone, Copy)]
@@ -34,8 +35,8 @@ impl LimitArgs {
 
 /// The inputs of a build, including a rebuild that first cleans its workspace.
 pub struct BuildArgs {
-    /// Source roots of the program.
-    pub roots: Vec<PathBuf>,
+    /// Source roots of the program, each with its tree (LIB-12).
+    pub roots: Vec<SourcePath>,
     /// Build the test executables as well.
     pub tests: bool,
     /// Export the generated sources' compilation database.
@@ -66,8 +67,8 @@ pub enum BuildFormat {
 
 /// The inputs of an application run or debug launch.
 pub struct RunArgs {
-    /// Source roots of the program.
-    pub roots: Vec<PathBuf>,
+    /// Source roots of the program, each with its tree (LIB-12).
+    pub roots: Vec<SourcePath>,
     /// Application to run, or the program's sole application by default.
     pub application: Option<String>,
     /// Entry argument replacements (RUN-2).
@@ -84,8 +85,8 @@ pub struct RunArgs {
 
 /// The build inputs for a run of the selected test cases.
 pub struct TestArgs {
-    /// Source roots of the program.
-    pub roots: Vec<PathBuf>,
+    /// Source roots of the program, each with its tree (LIB-12).
+    pub roots: Vec<SourcePath>,
     /// Persistent workspace for a test debug launch plan.
     pub debug_build: Option<PathBuf>,
     /// Persistent workspace to use in place of the default cache location.
@@ -101,10 +102,12 @@ pub trait TargetDriver {
     fn callable_limits(&self) -> hgl_analyser::CallableLimits;
 
     /// Transpiles the checked program and writes the emitted files.
+    /// `trees` gives the tree of each file of `sources`.
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
+        trees: &SourceTrees,
         diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode;
@@ -124,7 +127,7 @@ pub trait TargetDriver {
         &self,
         arguments: &TestArgs,
         selection: &Selection,
-        paths: Option<&[PathBuf]>,
+        paths: Option<&[SourcePath]>,
     ) -> ExitCode;
 
     /// Handles the private child process entry that passes on the build lock.

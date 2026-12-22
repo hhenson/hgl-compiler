@@ -304,10 +304,40 @@ struct nullable_delta {
 
     constexpr nullable_delta() = default;
     constexpr nullable_delta(D published) : value(std::move(published)) {}
-    constexpr explicit nullable_delta(std::optional<D> published) : value(std::move(published)) {}
+    constexpr explicit nullable_delta(std::nullopt_t) {}
+
+    /// `delta<T?>(value: published)`, which publishes a null where
+    /// `published` holds nothing. No constructor takes the optional: a
+    /// `delta<T?>?` given a `D?` that holds nothing is itself null, and
+    /// nothing is published there (TYPE-14, TYPE-16g).
+    static constexpr nullable_delta of(std::optional<D> published) {
+        nullable_delta made;
+        made.value = std::move(published);
+        return made;
+    }
 
     friend bool operator==(const nullable_delta&, const nullable_delta&) = default;
 };
+
+/// The structs `S` inherits from, at any depth (TYPE-3): `type` is a
+/// `std::tuple` of them, each with the arguments `S` gives it. The compiler
+/// specializes it for each struct with a parent.
+template <class S>
+struct parents {
+    using type = std::tuple<>;
+};
+
+namespace detail {
+template <class A, class Tuple>
+struct listed : std::false_type {};
+template <class A, class... P>
+struct listed<A, std::tuple<P...>> : std::bool_constant<(std::is_same_v<A, P> || ...)> {};
+} // namespace detail
+
+/// True where the struct `S` is a value where the abstract struct `A` is
+/// expected: it inherits from it (TYPE-3, "through any number of parents").
+template <class S, class A>
+concept inherits = detail::listed<A, typename parents<std::remove_cvref_t<S>>::type>::value;
 
 /// A value of `T` held where C++ cannot hold it directly: the field of a
 /// struct that holds itself through a nullable (TYPE-6: "A recursive
@@ -317,6 +347,9 @@ struct nullable_delta {
 /// that one works wherever an `std::optional` of the payload would. Only
 /// `T` needs to be complete where one is made, copied or compared: a
 /// field of one names an incomplete `T`.
+/// One is given where a nullable of an abstract struct that `T` inherits
+/// from is expected (TYPE-3, TYPE-14), or of the delta of an atomic that
+/// holds either (TYPE-16), which is null where this one is.
 template <class T>
 class recursive {
   public:
@@ -338,6 +371,18 @@ class recursive {
         return *this;
     }
     recursive& operator=(recursive&&) noexcept = default;
+
+    template <class A>
+        requires inherits<T, A>
+    operator std::optional<A>() const {
+        return value_ ? std::optional<A>(A(*value_)) : std::nullopt;
+    }
+
+    template <class P, class D>
+        requires std::is_convertible_v<const T&, D>
+    operator std::optional<nullable_delta<P, D>>() const {
+        return value_ ? std::optional<nullable_delta<P, D>>(D(*value_)) : std::nullopt;
+    }
 
     [[nodiscard]] bool has_value() const { return static_cast<bool>(value_); }
 
@@ -449,6 +494,23 @@ template <class T>
 struct is_nullable_delta : std::false_type {};
 template <class T, class D>
 struct is_nullable_delta<nullable_delta<T, D>> : std::true_type {};
+
+/// True where the delta `D` that publishes a `T` whole is made of it: a
+/// nullable's of the nullable, its null included, and any other of a value.
+template <class D, class T>
+concept publishes_value = std::is_constructible_v<D, const T&> ||
+                          (is_nullable_delta<D>::value && requires(const T& value) { D::of(value); });
+
+/// The delta `D` that publishes `value` whole, a null among them (TYPE-16g).
+template <class D, class T>
+    requires publishes_value<D, T>
+D published_value(const T& value) {
+    if constexpr (std::is_constructible_v<D, const T&>) {
+        return D(value);
+    } else {
+        return D::of(value);
+    }
+}
 
 } // namespace detail
 

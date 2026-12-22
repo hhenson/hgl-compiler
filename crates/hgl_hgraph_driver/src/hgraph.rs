@@ -35,6 +35,7 @@ use super::target::TargetDriver;
 use super::{BuildArgs, LimitArgs, ProgramSources, RunArgs, TestArgs, count, report};
 use build::{Interrupt, Workspace, write_if_changed};
 use hgl_driver::progress::{self, Phase};
+use hgl_driver::tree::{SourcePath, SourceTrees};
 use plan::{Action, NativeTest, TestCase};
 use results::{Said, read_results};
 
@@ -53,6 +54,7 @@ impl TargetDriver for Hgraph {
         &self,
         program: &Program,
         sources: &SourceMap,
+        _trees: &SourceTrees,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
@@ -95,7 +97,7 @@ impl TargetDriver for Hgraph {
         &self,
         arguments: &TestArgs,
         selection: &Selection,
-        paths: Option<&[PathBuf]>,
+        paths: Option<&[SourcePath]>,
     ) -> ExitCode {
         test(arguments, selection, paths)
     }
@@ -142,7 +144,7 @@ pub(super) struct BuiltProgram {
 
 impl BuildSession {
     fn open(
-        roots: &[PathBuf],
+        roots: &[SourcePath],
         keep: Option<&Path>,
         debug: bool,
         clean: bool,
@@ -327,7 +329,7 @@ impl BuildSession {
 }
 
 /// Builds the executable cases on a miss and runs the selected cases.
-fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[PathBuf]>) -> ExitCode {
+fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]>) -> ExitCode {
     if let Some(directory) = arguments.debug_build.as_deref() {
         return debug_tests::run(arguments, directory, selection, paths);
     }

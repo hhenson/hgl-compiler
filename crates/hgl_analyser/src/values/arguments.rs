@@ -301,6 +301,18 @@ impl<'a> Typer<'a> {
                     (&[], &defaulted),
                     &mut found,
                 );
+                if self.results.diagnostics.len() == before {
+                    let inputs: Vec<_> = arguments
+                        .iter()
+                        .filter_map(|argument| {
+                            let slot = argument.parameter?;
+                            let pattern = &read.members[slot].ty;
+                            Some((slot, pattern, argument.value.ty.clone(), argument.value.at))
+                        })
+                        .collect();
+                    let at = Location::new(self.env.file, name.span);
+                    self.check_inferred_values(at, &read.generics, None, &inputs, &found);
+                }
                 // GEN-31 (proposed), GEN-2: a pack a field binds gives
                 // the struct its types, in the pack's place among its
                 // arguments: `Columns(cells: ([1], ["a"]))` is

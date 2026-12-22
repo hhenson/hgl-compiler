@@ -17,7 +17,7 @@ use hgl_analyser::hir::{
     Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, Local, LocalId, Stmt, Value,
     ValueCategory,
 };
-use hgl_analyser::{Detail, LocalKind, Type};
+use hgl_analyser::{Detail, LocalKind, Parameter, Type};
 use std::collections::HashSet;
 
 /// FN-11: how a lifted connection supplies its argument.
@@ -149,6 +149,13 @@ impl Builder<'_, '_> {
             || concrete.map_or(declared, |item| &item.signature),
             |pack| &pack.signature,
         );
+        // GEN-2: what this call gives each generic parameter.
+        let generics: Vec<_> = declared
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(callee.generics())
+            .collect();
         let mut inputs = vec![None; signature.parameters.len()];
         let mut order = Order::default();
         let mut locals: Vec<Local> = Vec::new();
@@ -207,13 +214,20 @@ impl Builder<'_, '_> {
                     Type::Atomic(payload) => (**payload).clone(),
                     _ => ty.clone(),
                 };
+                // FN-11: "whose value contract admits null" is asked of the
+                // type this call gives the parameter: `T` is an `i64?` in
+                // `gen<i64?>`, though nothing may leave it out (UNIT-8).
+                let taken = Parameter {
+                    ty: program.checked_layout_type(&parameter.ty, &generics),
+                    ..parameter.clone()
+                };
                 let fallback =
-                    left_out(program, callee, original(index), parameter).map(|omitted| {
-                        match omitted {
+                    left_out(program, callee, original(index), &taken).map(
+                        |omitted| match omitted {
                             LeftOut::Default(default) => default_operand(original(index), default),
                             LeftOut::Null => Operand::Null {},
-                        }
-                    });
+                        },
+                    );
                 let mut entries = None;
                 let local = if fallback.is_some() {
                     if !input.reads.is_empty() {
@@ -225,7 +239,7 @@ impl Builder<'_, '_> {
                             element,
                             size: Some(size),
                         },
-                    ) = (parameter.ty.omission_removed(), &read)
+                    ) = (taken.ty.omission_removed(), &read)
                         && fixed_list_size(Some(size)).is_some()
                     {
                         read = Type::List {
@@ -234,7 +248,7 @@ impl Builder<'_, '_> {
                         };
                         entries = Some(read.clone());
                     }
-                    if matches!(parameter.ty.omission_removed(), Type::Nullable(_))
+                    if matches!(taken.ty.omission_removed(), Type::Nullable(_))
                         && !matches!(read, Type::Nullable(_))
                     {
                         read = Type::Nullable(Box::new(read));
