@@ -158,27 +158,52 @@ impl Emitter<'_> {
                 "{INDENT}[[maybe_unused]] const auto& {entry} = {store};\n"
             ));
         }
-        // Each held after what it needs run before it, each of those lines
-        // given the HGL file and line of what it holds
+        // Each held after what it needs run before it, at `indent`, each of
+        // those lines given the HGL file and line of what it holds
         // (`Emitter::line_directive`, `stamped`).
-        let hold =
-            |text: &mut String, scope: &mut Scope, directive: Option<String>, line: String| {
-                let mut held = String::new();
-                for before in std::mem::take(&mut scope.before) {
-                    for line in before.lines() {
-                        held.push_str(&format!("{INDENT}{line}\n"));
-                    }
+        let hold = |text: &mut String,
+                    scope: &mut Scope,
+                    indent: &str,
+                    directive: Option<String>,
+                    line: String| {
+            let mut held = String::new();
+            for before in std::mem::take(&mut scope.before) {
+                for line in before.lines() {
+                    held.push_str(&format!("{indent}{line}\n"));
                 }
-                held.push_str(&format!("{INDENT}{line}\n"));
-                match directive {
-                    Some(directive) => text.push_str(&super::stamped(&directive, &held)),
-                    None => text.push_str(&held),
-                }
-            };
+            }
+            held.push_str(&format!("{indent}{line}\n"));
+            match directive {
+                Some(directive) => text.push_str(&super::stamped(&directive, &held)),
+                None => text.push_str(&held),
+            }
+        };
+        // RUN-6, CRUN-2: the bounds of the configuration supplied, every
+        // field of the application's `run_config` (`lifecycle`), read
+        // before the entry's arguments (EXPR-13) and checked by the run
+        // before its graph is built (CRUN-2: `run.end_and_length`, CRUN-3:
+        // `run.bounds`).
+        let bounds = if plan.bounds.configured() {
+            self.run_bounds(&mut scope, &plan.bounds, configured.or(inherited), plan.at)
+        } else {
+            format!("{testing}::Bounds{{}}")
+        };
+        let directive = self.line_directive(run.at);
+        hold(
+            &mut text,
+            &mut scope,
+            INDENT,
+            directive,
+            format!("const {testing}::Bounds bounds_ = {bounds};"),
+        );
         // EXPR-2: "the arguments written, then the defaults of those left
         // out": where the plan is sequenced, each is held first, in that
         // order, as its HGL type, so that a later part does not change it
-        // through a proxy (`graphs::temporal_call`).
+        // through a proxy (`graphs::temporal_call`). Each is held in the
+        // entry, as the graph is built: a failing argument fails the run's
+        // construction (RUN-4, CRUN-6) after its bounds are checked, as one
+        // written in the call does (#2078).
+        let mut inputs = String::new();
         let mut given: Vec<(usize, String)> = Vec::new();
         for (index, input) in plan.given.iter().enumerate() {
             let Given::Held { value, ty, .. } = input else {
@@ -209,27 +234,14 @@ impl Emitter<'_> {
             let name = names::temporary("argument", self.temporary());
             let directive = self.line_directive(at);
             hold(
-                &mut text,
+                &mut inputs,
                 &mut scope,
+                &inner,
                 directive,
                 format!("const {ty} {name} = {written};"),
             );
             given.push((index, name));
         }
-        // RUN-6, CRUN-2: the bounds of the configuration supplied, every
-        // field of the application's `run_config` (`lifecycle`).
-        let bounds = if plan.bounds.configured() {
-            self.run_bounds(&mut scope, &plan.bounds, configured.or(inherited), plan.at)
-        } else {
-            format!("{testing}::Bounds{{}}")
-        };
-        let directive = self.line_directive(run.at);
-        hold(
-            &mut text,
-            &mut scope,
-            directive,
-            format!("const {testing}::Bounds bounds_ = {bounds};"),
-        );
 
         // The entry: the call wired, and core's `record` of its result
         // under the run's key (CRUN-8), each of its lines given the HGL
@@ -293,6 +305,9 @@ impl Emitter<'_> {
             Some(directive) => super::stamped(&directive, &entry),
             None => entry,
         };
+        // The inputs held, each stamped with its own line, ahead of the
+        // call's lines.
+        let entry = inputs + &entry;
         let run_at = declared
             .run
             .as_ref()

@@ -200,16 +200,14 @@ void generic_sources_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_05_ = [&]() {
+        const auto left_05_ = ::hglrt::testing::evaluate<::hglrt::atomic_trace<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl argument_00_ = ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl{1.0, 2.0};
         const ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl argument_01_ = ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl{2.0, 3.0};
-        return ::hglrt::testing::evaluate<::hglrt::atomic_trace<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl argument_02_ = argument_00_;
         const ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl argument_03_ = argument_01_;
         const auto port_04_ = ::hgl::demo_hgl::generic_sources_hgl::m_::w_::i_::win_hgl::of_1demo_1generic_1sources_1_1Quote_1hgl(wiring_, argument_02_, argument_03_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_1rolling_1window_1demo_1generic_1sources_1_1Quote_1_13_1_1hgl(wiring_, port_04_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_06_ = ::hglrt::testing::Dense<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>{::hglrt::testing::Cell<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>{::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl{1.0, 2.0}}}, ::hglrt::testing::Cell<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>{::hglrt::testing::Whole<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl>{::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl{2.0, 3.0}}}};
         ::hglrt::testing::expect_same(left_05_, right_06_);
     }();

@@ -179,7 +179,10 @@ pub struct RunPlan {
     /// What the run evaluates before its entry is wired, in evaluation
     /// order (EXPR-2): the arguments written, then the defaults held,
     /// in parameter order. `given[i]` is `Operand::Input { index: i }`
-    /// of `call`.
+    /// of `call`. Held or not, each is evaluated as the run's graph is
+    /// built, after its bounds are checked (CRUN-2, CRUN-3): an
+    /// argument's failure is the run's in construction (RUN-4, CRUN-6),
+    /// whether or not the run is `sequenced` (#2078).
     pub given: Vec<Given>,
     /// EXPR-2: `bounds` and each of `given` is held, one at a time, in
     /// that order.

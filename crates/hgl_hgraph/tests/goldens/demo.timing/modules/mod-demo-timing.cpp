@@ -1700,46 +1700,40 @@ void absolute_targets_before_at_and_after_the_start_hgl()
 {
     ::hglrt::testing::statement();
     [&] {
-        const auto left_05_ = [&]() {
+        const auto left_05_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_00_ = ::hgl::core_hgl::m_::never_hgl();
         const ::hgraph::DateTime argument_01_ = ::hgl::core_hgl::m_::earliest_start_hgl();
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_02_ = argument_00_;
         const ::hgraph::DateTime argument_03_ = argument_01_;
         const auto port_04_ = ::hgl::demo_hgl::timing_hgl::m_::w_::absolute_yields_hgl(wiring_, argument_02_, argument_03_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_04_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_06_ = ::hglrt::testing::Dense<::hgraph::Int>{20};
         ::hglrt::testing::expect_same(left_05_, right_06_);
     }();
     ::hglrt::testing::statement();
     [&] {
-        const auto left_012_ = [&]() {
+        const auto left_012_ = ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_07_ = ::hgl::core_hgl::m_::earliest_start_hgl();
         const ::hgraph::DateTime argument_08_ = ::hglrt::add__datetime_duration(::hgl::core_hgl::m_::earliest_start_hgl(), ::hgraph::TimeDelta{2});
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_09_ = argument_07_;
         const ::hgraph::DateTime argument_010_ = argument_08_;
         const auto port_011_ = ::hgl::demo_hgl::timing_hgl::m_::w_::absolute_yields_hgl(wiring_, argument_09_, argument_010_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_011_, ::hgraph::Str{::hglrt::testing::run_output});
     });
-    }();
         const auto right_013_ = ::hglrt::testing::Dense<::hgraph::Int>{10, ::std::nullopt, 20};
         ::hglrt::testing::expect_same(left_012_, right_013_);
     }();
     ::hglrt::testing::statement();
     ::hglrt::testing::raises("yield.non_increasing_time", [&] {
-        static_cast<void>([&]() {
+        static_cast<void>(::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_014_ = ::hgl::core_hgl::m_::never_hgl();
         const ::hgraph::DateTime argument_015_ = ::hgl::core_hgl::m_::never_hgl();
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_016_ = argument_014_;
         const ::hgraph::DateTime argument_017_ = argument_015_;
         const auto port_018_ = ::hgl::demo_hgl::timing_hgl::m_::w_::absolute_yields_hgl(wiring_, argument_016_, argument_017_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_018_, ::hgraph::Str{::hglrt::testing::run_output});
-    });
-    }());
+    }));
     });
 }
 
@@ -1813,9 +1807,9 @@ void a_run_configuration_is_given_in_braces_hgl()
     [&] {
         const auto left_07_ = [&]() {
         const auto bounds_03_ = ::hglrt::testing::Bounds{.start = ::hgl::demo_hgl::timing_hgl::m_::opening_at_hgl(opening_hgl)};
+        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const ::hgraph::DateTime argument_04_ = opening_hgl;
         const ::hgraph::DateTime argument_05_ = ::hglrt::add__datetime_duration(opening_hgl, ::hgraph::TimeDelta{2});
-        return ::hglrt::testing::evaluate<::hgraph::Int>([&](::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::DateTime start_) {
         const auto port_06_ = ::hgl::demo_hgl::timing_hgl::m_::w_::absolute_yields_hgl(wiring_, argument_04_, argument_05_);
         ::hgl::core_hgl::m_::w_::i_::record_hgl::of_i64_hgl(wiring_, port_06_, ::hgraph::Str{::hglrt::testing::run_output});
     }, bounds_03_);
