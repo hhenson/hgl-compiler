@@ -17,10 +17,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <pthread.h>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <system_error>
-#include <thread>
 #include <vector>
 
 namespace hglrt::testing {
@@ -121,6 +122,48 @@ bool waited(std::condition_variable& ended, std::unique_lock<std::mutex>& lock,
     return ended.wait_until(lock, now + std::chrono::duration_cast<clock::duration>(limit), done);
 }
 
+/// The thread of a test that is held to a time limit. Its stack is as large
+/// as the main thread's, so that what a test wires nests as deep with a limit
+/// as with none (composing.h): a second thread's own is far smaller on some
+/// platforms.
+class TestThread {
+  public:
+    explicit TestThread(std::function<void()> body) {
+        auto held = std::make_unique<std::function<void()>>(std::move(body));
+        pthread_attr_t attributes;
+        int failed = pthread_attr_init(&attributes);
+        if (failed == 0) {
+            rlimit limit{};
+            if (getrlimit(RLIMIT_STACK, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
+                // A size the platform refuses leaves its own.
+                pthread_attr_setstacksize(&attributes, limit.rlim_cur);
+            }
+            failed = pthread_create(&thread_, &attributes, run, held.get());
+            pthread_attr_destroy(&attributes);
+        }
+        if (failed != 0) {
+            throw std::system_error(failed, std::generic_category(), "a test's thread");
+        }
+        // The thread owns it now.
+        static_cast<void>(held.release());
+    }
+    TestThread(const TestThread&) = delete;
+    TestThread& operator=(const TestThread&) = delete;
+
+    void join() { pthread_join(thread_, nullptr); }
+    void detach() { pthread_detach(thread_); }
+
+  private:
+    static void* run(void* held) {
+        const std::unique_ptr<std::function<void()>> body(
+            static_cast<std::function<void()>*>(held));
+        (*body)();
+        return nullptr;
+    }
+
+    pthread_t thread_{};
+};
+
 /// Runs `body` on a thread of its own, and waits for it no longer than
 /// `limit` (TST-17): then the runs of the test are asked to stop, and the
 /// test is given `grace` more to end. It has failed whatever it then does.
@@ -136,7 +179,7 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
     const auto shared = std::make_shared<Shared>();
     detail::running_line = 0;
     detail::runs_watched(true);
-    std::thread test([shared, body] {
+    TestThread test([shared, body] {
         std::exception_ptr failure;
         try {
             body();

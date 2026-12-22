@@ -2080,8 +2080,8 @@ mod dependent_indices {
         }
     }
 
-    /// FN-7, GEN-7: a direct call in value code whose result has no type,
-    /// a statement's `(fn(v: T) => pick(v))(x)`, is not closed into its
+    /// FN-7, GEN-7: a direct call in value code whose result has no known
+    /// type, one whose body gives a bare `null`, is not closed into its
     /// callee, so the selection its body deferred to the instance is
     /// taken back with it; one with a result keeps its own, as the plain
     /// call does (#1923).
@@ -2093,7 +2093,7 @@ mod dependent_indices {
             "impl const fn pick(x: i64) -> i64 => x\n",
             "impl const fn pick(x: str) -> str => x\n",
             "const fn rejected<T>(x: T) -> i64 requires T in {i64, str} {\n",
-            "    (fn(v: T) => pick(v))(x)\n",
+            "    (fn(v: T) { pick(v)\nnull })(x)\n",
             "    return 0\n",
             "}\n",
             "const fn kept<T>(x: T) -> T requires T in {i64, str} => (fn(v: T) -> T => pick(v))(x)\n",

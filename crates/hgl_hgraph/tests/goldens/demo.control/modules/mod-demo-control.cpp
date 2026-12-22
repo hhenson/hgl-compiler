@@ -182,6 +182,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::count_inside_branch"};
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, value_hgl);
         return port_01_;
     }
@@ -237,6 +238,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> enabled_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::count_outside_branch"};
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> count_hgl = ::hgl::demo_hgl::control_hgl::m_::w_::count_publications_hgl(wiring_, value_hgl);
         const auto port_01_ = switch_00_::wire_(wiring_, enabled_hgl, count_hgl);
         return port_01_;
@@ -293,6 +295,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> bypass_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> divisor_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::bypass_ratio"};
         return switch_00_::wire_(wiring_, bypass_hgl, divisor_hgl);
     }
 };
@@ -360,6 +363,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> route_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> left_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> right_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> fallback_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::switch_input"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl = fallback_hgl;
         selected_hgl = switch_00_::wire_(wiring_, route_hgl, left_hgl, right_hgl, fallback_hgl, selected_hgl);
         return selected_hgl;
@@ -416,6 +420,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> use_left_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> left_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> right_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::sample_selection"};
         const auto port_01_ = switch_00_::wire_(wiring_, use_left_hgl, left_hgl, right_hgl);
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> selected_hgl = port_01_;
         return ::hgl::demo_hgl::control_hgl::m_::w_::sample_on_probe_hgl(wiring_, selected_hgl, probe_hgl);
@@ -471,6 +476,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::guarded"};
         switch_00_::wire_(wiring_, open_hgl, value_hgl);
         return value_hgl;
     }
@@ -561,6 +567,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> b_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> z_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::three_way"};
         const auto port_03_ = switch_00_::wire_(wiring_, a_hgl, b_hgl, x_hgl, y_hgl, z_hgl);
         return port_03_;
     }
@@ -639,6 +646,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl, [[maybe_unused]] ::hgraph::Int factor_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::scaled"};
         [[maybe_unused]] const ::hgraph::Int offset_hgl = ::hglrt::add__i64_i64(factor_hgl, 1);
         const auto port_04_ = switch_00_::wire_(wiring_, open_hgl, value_hgl, factor_hgl, offset_hgl);
         return port_04_;
@@ -696,6 +704,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> rising_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::adjusted"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> chosen_hgl = price_hgl;
         chosen_hgl = switch_00_::wire_(wiring_, rising_hgl, price_hgl, chosen_hgl);
         return chosen_hgl;
@@ -778,6 +787,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> rising_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::either"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> chosen_hgl{};
         chosen_hgl = switch_00_::wire_(wiring_, rising_hgl, price_hgl);
         return chosen_hgl;
@@ -857,6 +867,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> route_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::routed"};
         return switch_00_::wire_(wiring_, route_hgl, value_hgl);
     }
 };
@@ -922,6 +933,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::large"};
         const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, value_hgl, static_cast<::hgraph::Int>(10));
         const auto port_03_ = switch_00_::wire_(wiring_, port_02_, value_hgl);
         return port_03_;
@@ -1000,6 +1012,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Bool wide_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::chosen_by_config"};
         if (wide_hgl)
         {
             return switch_00_::wire_(wiring_, open_hgl, value_hgl);
@@ -1084,6 +1097,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::early"};
         return switch_00_::wire_(wiring_, open_hgl, value_hgl);
     }
 };
@@ -1151,6 +1165,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::early_reused"};
         return switch_00_::wire_(wiring_, open_hgl, a_hgl, b_hgl);
     }
 };
@@ -1254,6 +1269,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> c_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::early_nested_reused"};
         return switch_00_::wire_(wiring_, open_hgl, inner_hgl, a_hgl, b_hgl, c_hgl);
     }
 };
@@ -1374,6 +1390,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> a_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> b_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::early_ordinary_var_reused"};
         return switch_00_::wire_(wiring_, open_hgl, inner_hgl, a_hgl, b_hgl);
     }
 };
@@ -1462,6 +1479,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> route_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::unmatched"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> out_hgl = value_hgl;
         out_hgl = switch_00_::wire_(wiring_, route_hgl, value_hgl, out_hgl);
         return out_hgl;
@@ -1530,6 +1548,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& factors_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::gated_product"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> running_hgl = price_hgl;
         for (const ::hgraph::Int& factor_hgl : factors_hgl)
         {
@@ -1589,6 +1608,7 @@ struct impl_refs_
 
     static ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& factors_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_01_)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::gated_product"};
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> running_hgl = price_hgl;
         [[maybe_unused]] auto ref_alias_02_ = ref_01_;
         for (const ::hgraph::Int& factor_hgl : factors_hgl)
@@ -1623,6 +1643,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::sized"};
         return [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
     if (wide_hgl)
     {
@@ -1640,6 +1661,7 @@ struct impl_refs_
 {
     static ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::sized"};
         const auto choice_02_ = [&]() -> ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> {
             if (wide_hgl)
             {
@@ -1680,6 +1702,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool open_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::gated_by_config"};
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> chosen_hgl = [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
     if (open_hgl)
     {
@@ -1698,6 +1721,7 @@ struct impl_refs_
 {
     static ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool open_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ref_00_)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::gated_by_config"};
         const auto choice_01_ = [&]() -> ::std::pair<::hgraph::Port<::hgraph::TS<::hgraph::Int>>, ::hgraph::Port<::hgraph::TS<::hgraph::Int>>> {
             if (open_hgl)
             {
@@ -1739,6 +1763,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> price_hgl, [[maybe_unused]] ::hgraph::Bool wide_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::mixed"};
         return [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
     if (wide_hgl)
     {
@@ -1780,6 +1805,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::double"};
         return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(2));
     }
 };
@@ -1834,6 +1860,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::nested_graph_return"};
         {
             return switch_00_::wire_(wiring_, flag_hgl, value_hgl);
         }
@@ -1902,6 +1929,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.control::shifted_graph_return"};
         {
             return switch_00_::wire_(wiring_, flag_hgl, value_hgl);
         }

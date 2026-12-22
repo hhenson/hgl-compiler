@@ -1041,8 +1041,8 @@ mod tests {
     /// field loop keep one reading for each field at each level. Each
     /// reading is walked once for each pass of the callback summary and
     /// once for the cycle graph, not once for each path to it, which
-    /// would be `FIELDS ^ (DEPTH - 1)`. A call with no written result is
-    /// not closed into a callee (FN-7), so the kept body is what the
+    /// would be `FIELDS ^ (DEPTH - 1)`. A call whose body gives a bare
+    /// `null` is not closed into a callee (FN-7), so the kept body is what the
     /// checks read; the counts are above zero so that a closed call, which
     /// they never visit, cannot pass them (#1923).
     #[test]
@@ -1052,7 +1052,7 @@ mod tests {
         let fields: String = (0..FIELDS)
             .map(|field| format!("    f{field}: i64 = {field}\n"))
             .collect();
-        let mut condition = "f(seed())".to_owned();
+        let mut condition = "{ f(seed())\nnull }".to_owned();
         for level in 0..DEPTH {
             condition = format!("(fn(v{level}: i64) => {condition})(field)");
         }
@@ -1062,7 +1062,7 @@ mod tests {
              const fn apply(row: Row, f: const fn(i64) -> bool) -> bool\n\
              \x20   expect {{\n\
              \x20       for name, field in row {{\n\
-             \x20           let held = {condition}\n\
+             \x20           {condition}\n\
              \x20       }}\n\
              \x20       true\n\
              \x20   }} raises \"order.lot\"\n\
@@ -1076,7 +1076,14 @@ mod tests {
             .collect();
         files.push(sources.add("m.hgl", &text).unwrap());
         let program = analyse_files(&sources, &files, &mut diagnostics);
-        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        // The untyped `null` alone is reported (TYPE-14).
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .all(|found| found.code.as_str() == "null.context_type"),
+            "{diagnostics:?}"
+        );
         let module = program
             .modules
             .iter()

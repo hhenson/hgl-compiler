@@ -571,11 +571,10 @@ impl<'a> Typer<'a> {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
-            if self.modes.hook.is_some()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
-                && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                && let Some(operation) = self.hook_operation(name.text.as_ref())
             {
                 return self.endpoint(operation, &name, &list);
             }
@@ -583,8 +582,7 @@ impl<'a> Typer<'a> {
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
-            if self.modes.hook.is_none()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
                 && EndpointOperation::language_form(name.text.as_ref())

@@ -59,6 +59,8 @@ mod generic_equalities;
 mod generic_window_fields;
 #[path = "hgraph/graph_control.rs"]
 mod graph_control;
+#[path = "hgraph/graph_depth.rs"]
+mod graph_depth;
 #[cfg(unix)]
 #[path = "hgraph/hglrt_package.rs"]
 mod hglrt_package;

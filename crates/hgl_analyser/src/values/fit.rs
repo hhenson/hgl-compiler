@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::arguments::Takes;
@@ -744,6 +744,18 @@ fn reads_delta(value: &Expr) -> bool {
             operation: EndpointOperation::DeltaValue,
             ..
         }
+    )
+}
+
+/// TYPE-14: a `null`, at `at`, "rejects where nothing gives it" a type.
+pub(super) fn null_context(at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::NULL_CONTEXT,
+        at,
+        "`null` has the type its place expects, and nothing here gives one: write the type"
+            .to_string(),
+        "TYPE-14",
     )
 }
 
