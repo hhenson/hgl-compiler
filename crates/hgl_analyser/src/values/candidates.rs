@@ -1875,10 +1875,13 @@ impl<'a> Typer<'a> {
 
     /// True where `exact` takes an `atomic<S>` as its S, lifted, and
     /// `parent` takes it as an atomic of a struct S inherits from. The
-    /// first is no widening and the second is one (GEN-5d, GEN-5l).
+    /// first is no widening and the second is one (GEN-5d, GEN-5l). A `?`
+    /// on the argument or a parameter is a mark of omission and not part
+    /// of the comparison (TYPE-14).
     fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
-        matches!((argument.ty(), parent), (Type::Atomic(held), Type::Atomic(parent))
-            if agree(held, exact) && self.widens(held, parent))
+        let unmarked = |ty| not_null(Some(ty)).unwrap_or(ty);
+        matches!((unmarked(argument.ty()), unmarked(parent)), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, unmarked(exact)) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -5014,10 +5017,12 @@ impl Place {
 /// parameter the operator declares, supplied or omitted, takes the same
 /// type and each pack takes the same element types, an empty pack
 /// included. An option only a candidate declares, even one two candidates
-/// share by name, is its own (GEN-6) and is not compared. A temporal
-/// candidate's parameter is compared as the value lifting passes for it
-/// (FN-12), so that the connection selects it before the value candidate
-/// it could only lift (FN-4).
+/// share by name, is its own (GEN-6) and is not compared. Types that
+/// differ as written are the same where a temporal candidate's is the
+/// other's as the value lifting passes for it (FN-12), so that the
+/// connection selects it before the value candidate it could only lift
+/// (FN-4). Two that are equal as written stay the same: a bare `T` binds
+/// an atomic connection's own type on both sides.
 fn same_parameter_types(
     public: &Signature,
     (left, left_role): (&Chosen, Option<Role>),
@@ -5030,7 +5035,7 @@ fn same_parameter_types(
     /// take the same types. A pack the call leaves empty keeps its
     /// declared element type, which another candidate's variable never
     /// equals.
-    fn taken(chosen: &Chosen, role: Option<Role>, slot: usize) -> (Option<Pack>, Vec<Type>) {
+    fn taken(chosen: &Chosen, slot: usize) -> (Option<Pack>, Vec<Type>) {
         let parameter = &chosen.taken.parameters[slot];
         let instantiated = type_pack(parameter, &chosen.taken.generics).and_then(|generic| {
             chosen
@@ -5050,12 +5055,15 @@ fn same_parameter_types(
             }
             (None, None) => vec![parameter.ty.clone()],
         };
-        let types = if role == Some(Role::Temporal) {
-            types.iter().map(lifted_value).collect()
-        } else {
-            types
-        };
         (parameter.pack, types)
+    }
+    /// The value a candidate of `role` is passed for a parameter of `ty`.
+    fn passed(ty: &Type, role: Option<Role>) -> Type {
+        if role == Some(Role::Temporal) {
+            lifted_value(ty)
+        } else {
+            ty.clone()
+        }
     }
     // Each operator parameter, with the candidate parameter that takes it
     // (GEN-6): `zip` pairs the two candidates' slots for the same one.
@@ -5063,7 +5071,16 @@ fn same_parameter_types(
         .candidate_parameters(&left.taken)
         .zip(public.candidate_parameters(&right.taken))
         .all(|slots| match slots {
-            (Some(l), Some(r)) => taken(left, left_role, l) == taken(right, right_role, r),
+            (Some(l), Some(r)) => {
+                let (left_pack, left_types) = taken(left, l);
+                let (right_pack, right_types) = taken(right, r);
+                left_pack == right_pack
+                    && left_types.len() == right_types.len()
+                    && left_types
+                        .iter()
+                        .zip(&right_types)
+                        .all(|(l, r)| l == r || passed(l, left_role) == passed(r, right_role))
+            }
             _ => true,
         })
 }

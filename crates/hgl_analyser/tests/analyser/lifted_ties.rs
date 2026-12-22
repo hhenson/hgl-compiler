@@ -78,6 +78,39 @@ fn connected(x: rolling_window<f64, 2>) -> i64 => g(x)
     );
 }
 
+/// A bare `T`, or pack, binds an atomic connection's own type in both
+/// candidates: they take the same types as written, and the temporal one
+/// is still selected.
+#[test]
+fn candidates_bound_to_the_same_atomic_keep_the_temporal_one() {
+    for (operator, value, temporal, arguments) in [
+        ("g<T>(v: T)", "g<T>(v: T)", "g<T>(v: T)", "x"),
+        (
+            "g<...Ts>(vs: ...Ts)",
+            "g<...As>(vs: ...As)",
+            "g<...As>(vs: ...As)",
+            "x, 1",
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Order {{ id: i64 }}
+operator {operator} -> i64
+impl const fn {value} -> i64 => 1
+impl fn {temporal} -> i64 {{ when {{ return 2 }} }}
+fn connected(x: atomic<Order>) -> i64 => g({arguments})
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        let chosen = selected(&checked, "connected");
+        assert_eq!(chosen.len(), 1, "{value}: {}", checked.report);
+        assert!(
+            !chosen[0].starts_with("lifted "),
+            "{value}: {chosen:?}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-4, FN-6: in value code the value candidate is the direct one.
 #[test]
 fn value_code_keeps_the_value_candidate() {

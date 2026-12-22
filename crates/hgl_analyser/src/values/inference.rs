@@ -1990,7 +1990,9 @@ impl<'a> Typer<'a> {
             let as_given = |value: hir::Expr| {
                 if listed { publications(value) } else { value }
             };
-            if ordered {
+            if ordered
+                || widenable.is_some_and(|at| read_only_to_widen(pattern, generics, &found[at]))
+            {
                 if self.may_reread() {
                     let mark = self.mark();
                     let value = as_given(read_input(self, node, read_as));
@@ -3321,6 +3323,20 @@ pub(super) fn widening_input<'t>(
         }
         _ => bare_parameter(pattern, generics).map(|generic| (generic, actual)),
     }
+}
+
+/// GEN-2b, GEN-2e: true where the argument at `pattern` is read early only
+/// to widen what `decided` says, as something is written around the
+/// parameter or an atomic connection decided it. That reading has no place,
+/// so it is taken back and the argument is read with the type decided,
+/// which says what a constructor written there is of.
+fn read_only_to_widen(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    decided: &Option<Argument>,
+) -> bool {
+    bare_parameter(pattern, generics).is_none()
+        || matches!(decided, Some(Argument::Type(Type::Atomic(_))))
 }
 
 /// True where a later argument can widen what `found` says: a struct,

@@ -86,6 +86,61 @@ fn chosen(r: atomic<Round>) -> i64 => tag(r)
     );
 }
 
+/// GEN-5l, TYPE-14: a `?` on either parameter, or on the argument, marks
+/// omission and does not change which candidate takes the value itself.
+#[test]
+fn a_lifted_candidate_outranks_an_atomic_parent_past_omission_marks() {
+    for (value, temporal, ready, given) in [
+        ("Round", "atomic<Shape>?", " valid(a)", "atomic<Round>"),
+        ("Round?", "atomic<Shape>", "", "atomic<Round>"),
+        ("Round?", "atomic<Shape>?", " valid(a)", "atomic<Round>"),
+        ("Round?", "atomic<Shape>?", " valid(a)", "atomic<Round>?"),
+    ] {
+        let checked = module(&format!(
+            "{SHAPES}\
+operator tag<T>(a: T) -> i64
+impl const fn tag(a: {value}) -> i64 => 1
+impl fn tag(a: {temporal}) -> i64 {{ when{ready} {{ return 2 }} }}
+fn chosen(r: {given}) -> i64 => tag(r)
+"
+        ));
+        // Two `?` candidates are warned about where they are declared
+        // (GEN-6); the call itself is not refused.
+        assert!(
+            checked
+                .summary()
+                .iter()
+                .all(|line| line.contains("operator.candidates_tie")),
+            "{value} {temporal}: {}",
+            checked.report
+        );
+        assert_eq!(
+            selected(&checked, "chosen"),
+            [format!("lifted tag({value})")],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2b, GEN-2e: an argument at a `T?`, or beside an atomic connection,
+/// that does not widen T is read with the type T was decided as, which
+/// says what a constructor written there is of.
+#[test]
+fn a_constructor_that_widens_nothing_is_read_with_the_decided_type() {
+    let checked = module(
+        "struct Box<T> { value: T }
+const fn f<T>(a: T, b: T?) -> i64 => 1
+fn node<T>(a: atomic<T>, b: atomic<T>) -> i64 { when { return 1 } }
+fn bare<T>(a: T, b: T) -> i64 { when { return 1 } }
+const fn optional(p: Box<f64>) -> i64 => f(p, Box(value: 1))
+fn wrapped(p: atomic<Box<f64>>) -> i64 => node(p, Box(value: 1))
+fn connected(p: atomic<Box<f64>>) -> i64 => bare(p, Box(value: 1))
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// TYPE-3: "a `list<Child>` is no `list<Base>`", inside an atomic too, and
 /// a parent is no child.
 #[test]
