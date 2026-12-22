@@ -1500,26 +1500,36 @@ fn pack_parts(
             let own =
                 |ty: &Type| expanded_pack(ty, generics).is_some_and(|pack| generics[pack].at == at);
             if let Some(places) = entry_places(types, offers.len(), (generics, &[at])) {
-                let (captured, written): (Vec<_>, Vec<_>) = places
-                    .into_iter()
-                    .zip(offers)
-                    .partition(|(place, _)| own(place));
-                for (pattern, offer) in written {
-                    pack_parts(pattern, offer, given, parts);
-                }
-                if types.iter().any(own) {
-                    // GEN-10d: one capture of a pack spread more than once;
-                    // the others are held to it.
-                    let mut spreads =
-                        captured.chunk_by(|(one, _), (other, _)| std::ptr::eq(*one, *other));
-                    let types = |spread: &[(&Type, &Type)]| -> Vec<Type> {
-                        spread.iter().map(|(_, offer)| (*offer).clone()).collect()
-                    };
-                    let first = spreads.next().map(types).unwrap_or_default();
-                    if spreads.any(|spread| types(spread) != first) {
-                        parts.push((Type::Unknown, false));
+                let entries: Vec<_> = places.into_iter().zip(offers).collect();
+                // GEN-10d: one capture of a pack spread more than once, where
+                // it is spread first; the others are held to it.
+                let mut spreads = types.iter().filter(|ty| own(ty)).map(|spread| {
+                    let captured = entries.iter().filter(|(ty, _)| std::ptr::eq(*ty, spread));
+                    let captured = captured.map(|(_, offer)| (*offer).clone());
+                    (spread, captured.collect::<Vec<_>>())
+                });
+                let first = spreads.next();
+                let differs =
+                    |(_, first): &(&Type, Vec<Type>)| spreads.any(|(_, own)| own != *first);
+                let conflict = first.as_ref().is_some_and(differs);
+                // In the order written, the first part comes first (GEN-2b).
+                for ty in types {
+                    match &first {
+                        Some((spread, captured)) if std::ptr::eq(*spread, ty) => {
+                            if conflict {
+                                parts.push((Type::Unknown, false));
+                            }
+                            parts.push((Type::Tuple(captured.clone()), true));
+                        }
+                        _ if own(ty) => {}
+                        _ => {
+                            for (place, offer) in &entries {
+                                if std::ptr::eq(*place, ty) {
+                                    pack_parts(place, offer, given, parts);
+                                }
+                            }
+                        }
                     }
-                    parts.push((Type::Tuple(first), true));
                 }
                 return;
             }
@@ -1763,26 +1773,20 @@ fn lacks_type(node: &SourceUse) -> bool {
     }
 }
 
-/// EXPR-9, TYPE-14: true where `node` says nothing of a pack its place names,
-/// not even how many types it has: `null`, `[]`, or a sequence of those.
-fn says_nothing(node: &SourceUse) -> bool {
-    let node = node.ungrouped();
-    let entries = written_entries(&node);
-    match node.view().aggregate() {
-        Some(Aggregate::Sequence | Aggregate::Braces) => entries.iter().all(says_nothing),
-        _ => lacks_type(&node) && entries.is_empty(),
-    }
-}
-
 /// CTRL-10, CTRL-13: true where `holds` is true of each branch that gives the
 /// `if` its value, one at least. A branch that returns gives none.
 fn every_branch_value(node: &SourceUse, holds: impl Fn(&SourceUse) -> bool) -> bool {
-    let branches: Vec<_> = [true, false]
+    let branches = value_branches(node);
+    !branches.is_empty() && branches.iter().all(holds)
+}
+
+/// CTRL-10: the branches of an `if` that give it a value.
+fn value_branches(node: &SourceUse) -> Vec<SourceUse> {
+    [true, false]
         .into_iter()
         .filter_map(|yes| node.branch(yes))
         .filter(gives_a_value)
-        .collect();
-    !branches.is_empty() && branches.iter().all(holds)
+        .collect()
 }
 
 fn gives_a_value(node: &SourceUse) -> bool {
@@ -1803,57 +1807,91 @@ fn written_entries(node: &SourceUse) -> Vec<SourceUse> {
 
 /// GEN-2b, item 4: true where `node`, given to a place of type `pattern`,
 /// leaves a type of the pack at `at` unknown whatever the graph settles, so
-/// that it can never decide that pack. Where two parts of the pattern name
-/// it, the first that says anything of it decides, and takes nothing from a
-/// later one.
+/// that it can never decide that pack.
 fn never_supplies(
     node: &SourceUse,
     pattern: &Type,
     generics: &[GenericParameter],
     at: Location,
 ) -> bool {
-    let supplies_nothing =
-        |node: &SourceUse, pattern: &Type| never_supplies(node, pattern, generics, at);
+    written_evidence(node, pattern, generics, at) != Some(Evidence::Whole)
+}
+
+/// What a value as written says of a pack, before a graph value settles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Evidence {
+    /// It lacks a type of the pack, whatever the graph settles.
+    Partial,
+    /// It can give the pack each of its types.
+    Whole,
+}
+
+/// GEN-2b, item 4: what `node`, given to a place of type `pattern`, says of the
+/// pack at `at`. `None` where it says nothing, not even how many types the pack
+/// has, as a `null` or a `[]` there does (TYPE-14, EXPR-9). Where two parts of
+/// a tuple name the pack, the first that says anything of it decides, and
+/// takes nothing from a later one.
+fn written_evidence(
+    node: &SourceUse,
+    pattern: &Type,
+    generics: &[GenericParameter],
+    at: Location,
+) -> Option<Evidence> {
+    let evidence = |node: &SourceUse, pattern: &Type| written_evidence(node, pattern, generics, at);
+    // Any of several values of one place can supply the pack.
+    let any_of = |parts: &mut dyn Iterator<Item = Option<Evidence>>| {
+        parts.fold(None, |known, part| match part {
+            Some(Evidence::Whole) => part,
+            _ => known.or(part),
+        })
+    };
     let node = node.ungrouped();
     if node.block() {
-        return node
-            .tail()
-            .is_some_and(|tail| supplies_nothing(&tail, pattern));
+        return match node.tail() {
+            Some(tail) => evidence(&tail, pattern),
+            None => Some(Evidence::Whole),
+        };
     }
     if node.conditional() {
-        return every_branch_value(&node, |branch| supplies_nothing(branch, pattern));
+        let branches = value_branches(&node);
+        if branches.is_empty() {
+            return Some(Evidence::Whole);
+        }
+        return any_of(&mut branches.iter().map(|branch| evidence(branch, pattern)));
+    }
+    if node.view().null() || node.empty_collection() {
+        return None;
     }
     let entries = written_entries(&node);
     match (pattern, node.view().aggregate()) {
-        (Type::Nullable(inner), _) => node.view().null() || supplies_nothing(&node, inner),
+        (Type::Nullable(inner), _) => evidence(&node, inner),
         (
             Type::List { element, .. } | Type::Set(element),
             Some(Aggregate::Sequence | Aggregate::Braces),
-        ) => !entries.is_empty() && entries.iter().all(|entry| supplies_nothing(entry, element)),
+        ) => any_of(&mut entries.iter().map(|entry| evidence(entry, element))),
         // EXPR-9: the entries of a dictionary are pairs, and each side that
         // names the pack stands alone.
         (Type::Dict { key, value }, Some(_)) => {
             let sides = [&**key, &**value];
-            let mut naming = (0..2).filter(|side| mentions(sides[*side], &[at]));
-            !entries.is_empty()
-                && mentions(pattern, &[at])
-                && naming.all(|side| {
-                    entries.iter().all(|entry| {
-                        written_entries(entry)
-                            .get(side)
-                            .is_some_and(|part| supplies_nothing(part, sides[side]))
-                    })
+            let naming = (0..2).filter(|side| mentions(sides[*side], &[at]));
+            any_of(&mut naming.flat_map(|side| {
+                entries.iter().map(move |entry| {
+                    written_entries(entry)
+                        .get(side)
+                        .map_or(Some(Evidence::Whole), |part| evidence(part, sides[side]))
                 })
+            }))
         }
         // ERR-2: the form written gives the types of one side alone.
-        (Type::Result { value, error }, _) => {
-            node.view()
-                .tagged_payload()
-                .is_some_and(|(success, payload)| {
-                    let side = if success { value } else { error };
-                    mentions(side, &[at]) && supplies_nothing(&payload.retain(), side)
-                })
-        }
+        (Type::Result { value, error }, _) => match node.view().tagged_payload() {
+            Some((success, payload)) => {
+                let side = if success { value } else { error };
+                mentions(side, &[at])
+                    .then(|| evidence(&payload.retain(), side))
+                    .flatten()
+            }
+            None => Some(Evidence::Whole),
+        },
         (Type::Tuple(types), Some(Aggregate::Product)) => {
             let spread = types
                 .iter()
@@ -1863,28 +1901,29 @@ fn never_supplies(
                 None => (types.len() == entries.len()).then_some(0..0),
             };
             let Some(given) = given else {
-                return false;
+                return Some(Evidence::Whole);
             };
-            let part = |entry: &SourceUse, ty| (says_nothing(entry), supplies_nothing(entry, ty));
-            let mut parts = types
+            types
                 .iter()
                 .enumerate()
                 .filter(|(_, ty)| mentions(ty, &[at]))
-                .map(|(index, ty)| match spread {
+                .find_map(|(index, ty)| match spread {
                     Some(spread) if index == spread => {
-                        (false, entries[given.clone()].iter().any(lacks_type))
+                        let lacks = entries[given.clone()].iter().any(lacks_type);
+                        Some(if lacks {
+                            Evidence::Partial
+                        } else {
+                            Evidence::Whole
+                        })
                     }
                     Some(spread) if index > spread => {
-                        part(&entries[given.end + index - spread - 1], ty)
+                        evidence(&entries[given.end + index - spread - 1], ty)
                     }
-                    _ => part(&entries[index], ty),
-                });
-            mentions(pattern, &[at])
-                && parts
-                    .find_map(|(silent, lacks)| (!silent).then_some(lacks))
-                    .unwrap_or(true)
+                    _ => evidence(&entries[index], ty),
+                })
         }
-        _ => false,
+        _ if takes_its_type(&node) => None,
+        _ => Some(Evidence::Whole),
     }
 }
 

@@ -1897,6 +1897,43 @@ fn a_later_part_gives_an_earlier_one_nothing() {
     }
 }
 
+/// GEN-2b (item 4), TYPE-14, EXPR-9: a part that says nothing of a pack, however
+/// it is nested, leaves the next one to decide it. Parts count in the order
+/// written, a spread among them (GEN-10d).
+#[test]
+fn the_first_part_that_names_a_pack_decides_it() {
+    let nested = "tuple<tuple<tuple<...Ps>?, i64>, tuple<...Ps>>";
+    let flat = "tuple<tuple<...Ps>?, i64, tuple<...Ps>>";
+    let list = "tuple<tuple<list<tuple<...Ps>>, i64>, tuple<...Ps>>";
+    let dict = "tuple<dict<i64, tuple<...Ps>?>, tuple<...Ps>>";
+    let leading = "tuple<...Ps, tuple<...Ps>>";
+    let trailing = "tuple<tuple<...Ps>, ...Ps>";
+    for (pattern, part, codes) in [
+        (nested, "((null, chosen), (1, [2]))", &[][..]),
+        (nested, "((null, 1), (chosen, [2]))", &[]),
+        (nested, "((if true { null }, chosen), (1, [2]))", &[]),
+        (nested, "(((chosen, []), chosen), (1, [2]))", &[EMPTY]),
+        (flat, "(null, chosen, (1, [2]))", &[]),
+        (list, "(([], chosen), (1, [2]))", &[]),
+        (list, "(([(chosen, [])], 1), (1, [2]))", &[EMPTY]),
+        (dict, "({1: null}, (chosen, [2]))", &[]),
+        (leading, "(chosen, [2], (chosen, []))", &[]),
+        (leading, "(chosen, [2], (chosen, [2]))", &[]),
+        (leading, "(chosen, [], (chosen, [2]))", &[EMPTY]),
+        (trailing, "((chosen, [2]), chosen, [])", &[]),
+        (trailing, "((chosen, []), chosen, [2])", &[EMPTY]),
+    ] {
+        let function = format!("const fn f<...Ps>(a: {pattern}, b: tuple<...Ps>) -> bool => true");
+        let structure = format!("struct S<...Ps> {{ a: {pattern}\n b: tuple<...Ps> }}");
+        let built = constructed(&format!("a: {part}, b: (1, [])"));
+        // The `[]` of `b` takes the type `a` gives the pack, or reports too.
+        let other = if codes.is_empty() { &[][..] } else { &[EMPTY] };
+        let codes = [codes, other].concat();
+        check_both_codes(&function, &[("1", &format!("f({part}, (1, []))"), &codes)]);
+        check_both_codes(&structure, &[("1", &built, &codes)]);
+    }
+}
+
 /// GEN-3: so a collection that settles late is held to the `requires`.
 #[test]
 fn a_settled_collection_is_held_to_the_requirement() {
