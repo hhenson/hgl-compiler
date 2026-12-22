@@ -252,6 +252,92 @@ TEST_CASE("a capture of a dictionary's key set starts and publishes as the key s
                        });
 }
 
+using Pair = hgraph::TSL<hgraph::TS<i64>, 2>;
+using PairDesignation = hgraph::REF<Pair>;
+
+/// `[bid, ask]` as the compiler writes it: a source for each position, and
+/// for one of null, no source.
+hgraph::Port<Pair> assembled(hgraph::Wiring& wiring, std::vector<hgraph::WiringPortRef> children) {
+    return hgraph::Port<Pair>{
+        wiring, hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Pair>::ts_meta(),
+                                                         std::move(children))};
+}
+
+/// Publishes each valid position by its weight, 1 and 100.
+struct Weigh {
+    static constexpr auto name = "test::weigh";
+
+    static void eval(hgraph::In<"pair", Pair> pair, hgraph::Out<hgraph::TS<i64>> out) {
+        i64 total = 0;
+        if (pair[0].valid()) {
+            total += pair[0].value();
+        }
+        if (pair[1].valid()) {
+            total += 100 * pair[1].value();
+        }
+        out.set(total);
+    }
+};
+
+struct CapturedPair {
+    static constexpr auto name = "test::capture(weigh)";
+
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<Pair> pair) {
+        return hgraph::wire<Weigh>(wiring, pair);
+    }
+};
+
+/// A child that takes a configuration first, then the pair's designation.
+struct CapturedDesignation {
+    static constexpr auto name = "test::capture(weigh designated)";
+
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring,
+                                                 [[maybe_unused]] hgraph::Scalar<"by", i64> by,
+                                                 hgraph::Port<PairDesignation> pair) {
+        return hgraph::wire<Weigh>(wiring, pair.as<Pair>());
+    }
+};
+
+std::vector<i64> weights;
+
+struct KeepWeights {
+    static constexpr auto name = "test::keep_weights";
+
+    static void eval(hgraph::In<"weight", hgraph::TS<i64>> weight) { weights.push_back(weight.value()); }
+};
+
+TEST_CASE("a capture reads each position of a list assembled in the graph (ERR-7, EXPR-9)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                                             replayed(wiring, Dense<i64>{3, std::nullopt, 4}).erased()});
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<CapturedPair>(wiring, pair)));
+    });
+    CHECK(weights == std::vector<i64>{301, 302, 402});
+}
+
+TEST_CASE("a position with no source is never valid inside a capture (ERR-7, TIME-9)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(
+            wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                     hgraph::WiringPortRef::null_source(hgraph::schema_descriptor<hgraph::TS<i64>>::ts_meta())});
+        hgraph::wire<KeepWeights>(wiring, hglrt::captured_value(hglrt::capture<CapturedPair>(wiring, pair)));
+    });
+    CHECK(weights == std::vector<i64>{1, 2});
+}
+
+TEST_CASE("a list assembled in the graph crosses a capture as one designation (ERR-7, FN-16)") {
+    weights.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto pair = assembled(wiring, {replayed(wiring, Dense<i64>{1, 2}).erased(),
+                                             replayed(wiring, Dense<i64>{3, 4}).erased()});
+        hgraph::wire<KeepWeights>(
+            wiring, hglrt::captured_value(hglrt::capture<CapturedDesignation>(wiring, i64{7}, pair)));
+    });
+    CHECK(weights == std::vector<i64>{301, 402});
+}
+
 std::vector<hglrt::result<i64>> outcomes;
 
 /// `fn outcome(value: i64) -> result<i64, error> { when { ... } }`: an error
