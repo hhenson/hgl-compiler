@@ -292,27 +292,28 @@ TEST_CASE("a window dictionary records arrivals independently of held samples (T
     CHECK(hglrt::testing::same(recorded, Timed<Windows, Change>{{{0us, arrival}, {3us, Change{}}}}));
 }
 
-TEST_CASE("a mismatch names what the result held only where it held a whole value (TST-4, TYPE-11)") {
+TEST_CASE("a mismatch names a window position as a window, and what was held only where it was "
+          "(TST-4, TYPE-11, TYPE-16)") {
     // hgl-compiler#2143: `delta<list<rolling_window<i64, 3, 2>>>(updated:
     // [0: 7], size_modified: 1)` against an empty trace. The window has not
-    // reached its minimum, so the result holds no whole value.
+    // reached its minimum, so the result holds no whole value; the
+    // window's bounds are not held, so the mismatch leaves them out.
     using Grown = list<Values>;
     using GrownChange = hglrt::list_delta<Grown, i64>;
     const GrownChange arrival{.updated = {{0, 7}}, .size_modified = 1};
     const Recording<Grown, GrownChange> short_of_minimum{
         start, {{start, arrival}}, hglrt::testing::Held<Grown>{{start, std::nullopt}}};
     CHECK(said(short_of_minimum, Dense<Grown, GrownChange>{}) ==
-          "the traces differ at 0s from the start: the eval has delta<list<list<i64>>>(updated: [0: 7], "
-          "removed: [], size_modified: 1), and the trace written out has nothing");
-    // Once it holds one, the mismatch names it.
+          "the traces differ at 0s from the start: the eval has delta<list<rolling_window<i64, "
+          "...>>>(updated: [0: 7], removed: [], size_modified: 1), and the trace written out has nothing");
+    // Once it holds one, the mismatch names it, as a list of lists.
     const Recording<Grown, GrownChange> held{
         start, {{start, arrival}}, hglrt::testing::Held<Grown>{{start, Grown{Values{7}}}}};
     CHECK(said(held, Dense<Grown, GrownChange>{}) ==
-          "the traces differ at 0s from the start: the eval has delta<list<list<i64>>>(updated: [0: 7], "
-          "removed: [], size_modified: 1), holding [[7]], and the trace written out has nothing");
-    // A list of lists shares the window's held name, `list<list<i64>>`
-    // (TYPE-16), and its updated position is a delta of the inner list,
-    // where the window's is the value that arrived.
+          "the traces differ at 0s from the start: the eval has delta<list<rolling_window<i64, "
+          "...>>>(updated: [0: 7], removed: [], size_modified: 1), holding [[7]], and the trace written "
+          "out has nothing");
+    // A list of lists: its updated position is a delta of the inner list.
     using Nested = hglrt::delta_t<Grown>;
     static_assert(!std::is_same_v<Nested, GrownChange>);
     const Nested inner{.updated = {{0, ValuesDelta{.updated = {{0, 7}}, .size_modified = 1}}},
@@ -323,6 +324,45 @@ TEST_CASE("a mismatch names what the result held only where it held a whole valu
           "the traces differ at 0s from the start: the eval has delta<list<list<i64>>>(updated: [0: "
           "delta<list<i64>>(updated: [0: 7], removed: [], size_modified: 1)], removed: [], "
           "size_modified: 1), holding [[7]], and the trace written out has nothing");
+    // With only a removal, the name alone tells the two apart.
+    const Recording<Grown, GrownChange> window_shrunk{
+        start, {{start, GrownChange{.removed = {1}, .size_modified = 1}}}};
+    CHECK(said(window_shrunk, Dense<Grown, GrownChange>{}) ==
+          "the traces differ at 0s from the start: the eval has delta<list<rolling_window<i64, "
+          "...>>>(updated: [], removed: [1], size_modified: 1), and the trace written out has nothing");
+    const Recording<Grown> list_shrunk{start, {{start, Nested{.removed = {1}, .size_modified = 1}}}};
+    CHECK(said(list_shrunk, Dense<Grown>{}) ==
+          "the traces differ at 0s from the start: the eval has delta<list<list<i64>>>(updated: [], removed: "
+          "[1], size_modified: 1), and the trace written out has nothing");
+    // A delta written out is named the same way.
+    CHECK(said(Dense<Grown, GrownChange>{arrival}, Dense<Grown, GrownChange>{GrownChange{.removed = {0}}}) ==
+          "the traces differ at 0s from the start: the left one has delta<list<rolling_window<i64, "
+          "...>>>(updated: [0: 7], removed: [], size_modified: 1), and the right one has "
+          "delta<list<rolling_window<i64, ...>>>(updated: [], removed: [0])");
+    // A dictionary's window value, a list of them within one, and a window
+    // of nullables, whose arrival is the nullable's own delta.
+    using Windows = hglrt::dict<i64, Values>;
+    using WindowsChange = hglrt::dict_delta<i64, Values, i64>;
+    CHECK(said(Recording<Windows, WindowsChange>{start, {{start, WindowsChange{{{1, 7}}, {2}}}}},
+               Timed<Windows, WindowsChange>{}) ==
+          "the traces differ at 0s from the start: the eval has delta<dict<i64, rolling_window<i64, "
+          "...>>>(updated: [1: 7], removed: [2]), and the trace written out has nothing");
+    using Rows = hglrt::dict<i64, Grown>;
+    using RowsChange = hglrt::dict_delta<i64, Grown, GrownChange>;
+    CHECK(said(Recording<Rows, RowsChange>{start, {{start, RowsChange{{{1, arrival}}, {}}}}},
+               Timed<Rows, RowsChange>{}) ==
+          "the traces differ at 0s from the start: the eval has delta<dict<i64, list<rolling_window<i64, "
+          "...>>>>(updated: [1: delta<list<rolling_window<i64, ...>>>(updated: [0: 7], removed: [], "
+          "size_modified: 1)], removed: []), and the trace written out has nothing");
+    using MaybeGrown = list<list<Maybe>>;
+    using MaybeGrownChange = hglrt::list_delta<MaybeGrown, hglrt::nullable_delta<i64, i64>>;
+    const MaybeGrownChange nulled{.updated = {{0, hglrt::nullable_delta<i64, i64>{}}}};
+    CHECK(said(Recording<MaybeGrown, MaybeGrownChange>{start, {{start, nulled}}},
+               Dense<MaybeGrown, MaybeGrownChange>{}) ==
+          "the traces differ at 0s from the start: the eval has delta<list<rolling_window<i64?, "
+          "...>>>(updated: [0: delta<i64?>()], removed: []), and the trace written out has nothing");
+    // The value's own name keeps the held list (values.h, `member_name`).
+    CHECK(hglrt::type_name<GrownChange>() == "delta<list<list<i64>>>");
 }
 
 TEST_CASE("a mismatch of a nullable composite names a null it held (TST-4, TYPE-16)") {
