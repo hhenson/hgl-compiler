@@ -361,6 +361,11 @@ impl<'a> Typer<'a> {
         {
             return self.enum_member(name, *module, declaration);
         }
+        // `quotes.keys`: the base names a service (SVC-10). GEN-19c: no
+        // candidate of `getattr_` is asked.
+        if let Some(read) = self.service_member(base, name) {
+            return read;
+        }
         // ERR-7: a capture is "read through two connections".
         let base = self.with_position(
             |modes| &mut modes.holding_capture,

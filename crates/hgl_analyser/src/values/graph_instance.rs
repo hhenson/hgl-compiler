@@ -23,13 +23,12 @@ use super::lifting::{
 };
 use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
 use super::operands::ungrouped;
+use super::places::child_loop_write;
 use super::results::{error_fields, tagged_side};
 use super::shared_packs::{
     bind_packs, is_pack, settled_packs, spreads_two_packs, waiting_for_input,
 };
-use super::statements::{
-    child_loop_return, child_loop_write, missing_return, place_assignment_category,
-};
+use super::statements::{child_loop_return, missing_return, place_assignment_category};
 use super::{BOOL, Selected, Tables, Typer};
 use crate::hir::{
     self, BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LocalId, Node, NodeMut, Stmt,

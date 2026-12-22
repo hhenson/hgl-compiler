@@ -672,6 +672,7 @@ fn category_with_functions(
                     program.modules[*module].declarations[*declaration].kind,
                     DeclarationKind::Function(Role::Temporal)
                         | DeclarationKind::NativeFunction(Role::Temporal)
+                        | DeclarationKind::Interface(_)
                 ) =>
                 {
                     Connection
@@ -757,7 +758,10 @@ fn category_with_functions(
         | ExprKind::PresentChild(inner) => category(inner),
         // ERR-7: a capture is a temporal boundary, and what is read
         // of it a connection.
-        ExprKind::Capture(_) | ExprKind::Captured { .. } => Connection,
+        ExprKind::Capture(_)
+        | ExprKind::Captured { .. }
+        // SVC-10: an adaptor reads the collected keys and requests.
+        | ExprKind::ServiceMember { .. } => Connection,
         ExprKind::Error { message, code } => code
             .iter()
             .fold(category(message), |given, code| join(given, category(code))),

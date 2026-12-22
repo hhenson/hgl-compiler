@@ -1679,7 +1679,7 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.bindings.writes.remove(local);
                 }
             }
-            Stmt::Expr(value) => {
+            Stmt::Expr(value) | Stmt::Output { value, .. } => {
                 self.collect_hir_expr(value, None, None, locals, result_type, track_return, demand);
             }
             Stmt::Return {
@@ -2215,6 +2215,7 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::EndpointOf(_)
             | ExprKind::GenericValue { .. }
             | ExprKind::EnumMember { .. }
+            | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
