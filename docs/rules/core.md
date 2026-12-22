@@ -411,7 +411,12 @@ hgraph: unscheduled
 
 analyser: unscheduled
 
-hgraph: unscheduled
+hgraph: partial
+
+- A structural dictionary read follows its key connection through loss and
+  recovery, including a key selected from another dictionary (TIME-10, #2170).
+- Left: invalid index handling for growing lists and the remaining candidate
+  and projection cases.
 
 ## IDX-7
 
