@@ -19,6 +19,7 @@ configurations_run_on_the_sdk
 generic_equalities::positive_generic_equalities_run_on_the_sdk
 control_flow_runs_on_the_sdk
 graph_control::branch_local_routes_run_on_the_sdk
+graph_control::boxed_equality_runs_on_selection
 graph_control::capture_routes_run_on_the_sdk
 temporal_code_runs_on_the_sdk
 windows_run_on_the_sdk
