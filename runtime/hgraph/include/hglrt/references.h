@@ -204,27 +204,25 @@ void select_element(const hgraph::TSLInputView& list, i64 index, const Out& out)
 
 } // namespace detail
 
-/// Refresh the designation of the position `held` of the growing list `list`
-/// after the list grew, shrank or was bound again (FN-16: "Readers follow a
-/// later rebinding of that endpoint").
+/// Refresh the designation of the child that the index `held` names of the
+/// growing list `list`, after the list grew, shrank or was bound again
+/// (FN-16: "Readers follow a later rebinding of that endpoint"). An index
+/// below zero is counted from the end the list has now, so that `xs[-1]`
+/// moves to the new last position when `xs` grows (TIME-10).
 template <class List, class Out>
 void refresh_element_designation(const List& list, const i64& held, const Out& out) {
     const hgraph::TSLInputView& view = list;
-    detail::publish_element(view, held, out);
+    detail::select_element(view, held, out);
 }
 
 /// `return items[idx]` of a growing list: `index` is read once, as a key is,
-/// and the result designates that position of the list, `items`, from then
-/// on, where the list has one or comes to. This designation takes an
-/// absolute position. A negative position fails with `value.index_out_of_range`;
-/// one past its end designates a child that is not valid (TIME-1: "A child
-/// of a collection ... is an endpoint whether or not it is valid").
+/// and the result designates the child it names of the list, `items`, from
+/// then on, where the list has one or comes to. The index is kept as it is
+/// written: one below zero counts from the list's current end (EXPR-7). One
+/// outside the list gives the empty designation until the list reaches it
+/// (TIME-10).
 template <class List, class Out>
-void designate_element(const List& list, i64 index, i64& held, const Out& out,
-                       std::source_location where = std::source_location::current()) {
-    if (index < 0) {
-        detail::check_absolute_index(index, 0, where);
-    }
+void designate_element(const List& list, i64 index, i64& held, const Out& out) {
     held = index;
     refresh_element_designation(list, held, out);
 }
