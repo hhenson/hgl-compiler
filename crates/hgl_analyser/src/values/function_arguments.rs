@@ -1168,6 +1168,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| parameter.at)
                 .zip(&explicit.generics)
                 .collect();
+            let slots = public.written_generics();
             for (index, (parameter, argument)) in
                 public.generics.iter().zip(&explicit.generics).enumerate()
             {
@@ -1176,7 +1177,9 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let source = if let Some(node) = explicit.sources.get(index).copied().flatten() {
+                let written = slots.iter().position(|&slot| slot == index);
+                let written = written.and_then(|at| explicit.sources.get(at).copied().flatten());
+                let source = if let Some(node) = written {
                     CallbackOptionSource::Written(node.retain())
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
@@ -1197,7 +1200,17 @@ impl<'a> Typer<'a> {
                 });
             }
         }
+        // What the reference settles, for the operator's own requirement
+        // (GEN-3).
+        let said_public: Option<Vec<_>> = explicit.map(|operator| {
+            let known = |argument: &Argument| !matches!(argument, Argument::Type(ty) if !whole(ty));
+            let generics = operator.generics.iter();
+            generics
+                .map(|argument| known(argument).then(|| argument.clone()))
+                .collect()
+        });
         let wanted = Wanted {
+            said: said_public.as_deref(),
             place: inputs.requested_result(node, request, result_shapes),
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
@@ -1289,15 +1302,26 @@ impl<'a> Typer<'a> {
             return None;
         }
         let ReferenceArguments {
-            generics,
+            mut generics,
             defaulted,
-            ..
+            type_packs,
         } = self.reference_arguments(
             (node, name),
             (&module.declarations[operator.declaration], public),
             bindings,
             (template, Some(given)),
         )?;
+        // GEN-8b: nothing else in the signature shows the types of a pack
+        // that only the reference writes, so its slot keeps them.
+        for pack in type_packs {
+            let own = [public.generics[pack.parameter].at];
+            let mut types = public.parameters.iter().map(|taken| &taken.ty);
+            if !types.any(|ty| mentions(ty, &own))
+                && !public.result.as_ref().is_some_and(|ty| mentions(ty, &own))
+            {
+                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types));
+            }
+        }
         if generics
             .iter()
             .zip(&public.generics)
@@ -1405,6 +1429,13 @@ impl<'a> Typer<'a> {
             &mut found,
         );
         if self.results.diagnostics.len() != reported {
+            return None;
+        }
+        // GEN-10c: the bounds hold of the types written, whether or not a
+        // value pack takes them.
+        if let Some(pack) = &bindings.explicit.pack
+            && !self.check_tuple_pack(node.at(), &signature.generics[pack.parameter], pack)
+        {
             return None;
         }
         let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
@@ -2566,6 +2597,7 @@ fn reflected_arguments<'a>(
                 return typer.take_back(mark, false) && possible;
             }
             let wanted = Wanted {
+                said: None,
                 place: inputs.requested_result(node, template, &shapes),
                 among: None,
                 explicit_result: false,

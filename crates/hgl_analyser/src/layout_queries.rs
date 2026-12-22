@@ -298,7 +298,7 @@ impl LayoutApplications<'_> {
                 };
                 let mut path = ancestors.clone();
                 path.push(id);
-                let map: Vec<_> = read.generics.iter().map(|p| p.at).zip(arguments).collect();
+                let map = read.single_arguments(arguments);
                 for field in read
                     .members
                     .iter()

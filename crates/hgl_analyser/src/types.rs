@@ -17,6 +17,7 @@
 //! These are plain records. The pass in `read` fills them in; nothing
 //! here checks a rule.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -1310,18 +1311,59 @@ impl StructType {
         }
     }
 
+    /// The parameter that takes the argument at `index` of the `count` of
+    /// an application ([`Self::taken`]).
+    pub(crate) fn taker(&self, index: usize, count: usize) -> Option<&GenericParameter> {
+        (0..self.generics.len())
+            .find(|&slot| self.taken(slot, count).contains(&index))
+            .map(|slot| &self.generics[slot])
+    }
+
     /// Each parameter that is no pack, with the argument it takes.
     pub(crate) fn single_arguments<'a>(
         &self,
         arguments: &'a [Argument],
+    ) -> Vec<(Location, &'a Argument)> {
+        self.first_arguments(arguments, arguments.len())
+    }
+
+    /// [`Self::single_arguments`], of the first of the `count` arguments of
+    /// an application, those read so far.
+    pub(crate) fn first_arguments<'a>(
+        &self,
+        first: &'a [Argument],
+        count: usize,
     ) -> Vec<(Location, &'a Argument)> {
         self.generics
             .iter()
             .enumerate()
             .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
             .filter_map(|(slot, generic)| {
-                let argument = arguments[self.taken(slot, arguments.len())].first()?;
+                let argument = first.get(self.taken(slot, count).next()?)?;
                 Some((generic.at, argument))
+            })
+            .collect()
+    }
+
+    /// The arguments of an application with one for each parameter, as a
+    /// call holds them. What a pack takes is no one argument, and unknown.
+    pub(crate) fn slotted<'a>(&self, arguments: &'a [Argument]) -> Cow<'a, [Argument]> {
+        if !self
+            .generics
+            .iter()
+            .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        {
+            return Cow::Borrowed(arguments);
+        }
+        self.generics
+            .iter()
+            .enumerate()
+            .map(|(slot, generic)| match generic.kind {
+                GenericKind::Pack { .. } => Argument::Type(Type::Unknown),
+                _ => arguments[self.taken(slot, arguments.len())]
+                    .first()
+                    .cloned()
+                    .unwrap_or(Argument::Type(Type::Unknown)),
             })
             .collect()
     }

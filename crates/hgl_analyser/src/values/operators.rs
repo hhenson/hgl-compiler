@@ -596,8 +596,15 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|parameter| parameter.type_pack(&public.generics) == Some(pack.parameter))
         }) {
+            // GEN-10c: no value pack is there to hold them to its bounds.
+            let at = Location::new(self.env.file, name.span);
+            if !self.check_tuple_pack(at, &public.generics[pack.parameter], pack) {
+                return self.unread_call(list);
+            }
             found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
         }
+        // What the call writes, for the operator's own requirement (GEN-3).
+        let said_public = found.clone();
         from_place(public, expected, &mut found);
         let mut context = None;
         if public
@@ -947,6 +954,7 @@ impl<'a> Typer<'a> {
                 .or(expected.filter(|expected| !open(expected))),
             among,
             explicit_result: result_written,
+            said: Some(&said_public),
             callback: None,
         };
         // GEN-8: a directly supplied result takes precedence over the
@@ -960,6 +968,7 @@ impl<'a> Typer<'a> {
             )
         });
         let report = Wanted {
+            said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
             among: None,
@@ -1359,6 +1368,7 @@ impl<'a> Typer<'a> {
                 return Err(Vec::new());
             }
             let wanted = super::candidates::Wanted {
+                said: None,
                 place: None,
                 among: None,
                 explicit_result: false,
@@ -1711,9 +1721,12 @@ impl<'a> Typer<'a> {
             "GEN-8",
         );
         self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
-        let prefix: Option<Vec<_>> = found[..index]
+        // GEN-8b: a named pack takes no written argument.
+        let mut before = public.written_generics();
+        before.retain(|&slot| slot < index);
+        let prefix: Option<Vec<_>> = before
             .iter()
-            .map(|argument| match argument.as_ref()? {
+            .map(|&slot| match found[slot].as_ref()? {
                 Argument::Type(ty) if !whole(ty) => None,
                 Argument::Constant(value) if matches!(value.value, ConstantValue::Unknown) => None,
                 argument => Some(argument.to_string()),
@@ -1722,12 +1735,12 @@ impl<'a> Typer<'a> {
         let Some(mut arguments) = prefix else {
             return diagnostic.with_note(format!(
                 "write `{parameter}` as generic argument {} of `{name}`",
-                index + 1
+                before.len() + 1
             ));
         };
         arguments.push(payload.to_string());
         let plain = arguments.join(", ");
-        arguments[index] = Type::Nullable(Box::new(payload.clone())).to_string();
+        arguments[before.len()] = Type::Nullable(Box::new(payload.clone())).to_string();
         let optional = arguments.join(", ");
         diagnostic.with_note(format!(
             "write the type argument, `{name}<{optional}>(...)` or `{name}<{plain}>(...)`"

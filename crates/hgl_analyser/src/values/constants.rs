@@ -633,12 +633,12 @@ impl<'a> Typer<'a> {
                 arguments,
                 kind,
             } => {
-                let generics = match self.env.program.modules[*module].details.get(*declaration) {
-                    Some(Detail::Struct(read)) => read.generics.as_slice(),
-                    _ => &[],
+                let read = match self.env.program.modules[*module].details.get(*declaration) {
+                    Some(Detail::Struct(read)) => Some(read),
+                    _ => None,
                 };
                 let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-                for (slot, argument) in arguments.iter().enumerate() {
+                for (index, argument) in arguments.iter().enumerate() {
                     let next = match argument {
                         Argument::Type(inner) => {
                             Argument::Type(self.resolve_deferred_in_type_inner(at, inner))
@@ -647,31 +647,31 @@ impl<'a> Typer<'a> {
                         Argument::Constant(constant)
                             if crate::constant::has_deferred_type_query(&constant.value) =>
                         {
-                            let (expected, place) = match generics.get(slot) {
-                                Some(generic) => {
-                                    let expected = match &generic.kind {
-                                        GenericKind::Value(pattern) => {
-                                            let map: Vec<_> = generics
-                                                .iter()
-                                                .map(|g| g.at)
-                                                .zip(&resolved_args)
-                                                .collect();
-                                            let substituted = substitute_within(pattern, &map);
-                                            whole(&substituted).then_some(substituted)
-                                        }
-                                        _ => None,
-                                    };
-                                    (expected, Some(format!("`{}` of `{name}`", generic.name)))
-                                }
-                                None => (None, None),
-                            };
+                            let count = arguments.len();
+                            let map = read.map_or(Vec::new(), |read| {
+                                read.first_arguments(&resolved_args, count)
+                            });
+                            let (expected, place) =
+                                match read.and_then(|read| read.taker(index, count)) {
+                                    Some(generic) => {
+                                        let expected = match &generic.kind {
+                                            GenericKind::Value(pattern) => {
+                                                let substituted = substitute_within(pattern, &map);
+                                                whole(&substituted).then_some(substituted)
+                                            }
+                                            _ => None,
+                                        };
+                                        (expected, Some(format!("`{}` of `{name}`", generic.name)))
+                                    }
+                                    None => (None, None),
+                                };
                             let value = if let ConstantValue::DeferredDefaultQuery(default) =
                                 constant.value
                             {
                                 super::type_queries::applied_default(
                                     self.env.program,
                                     default,
-                                    (generics, &resolved_args),
+                                    &map,
                                     expected.as_ref(),
                                     place.as_deref(),
                                     self.results.diagnostics,
@@ -985,12 +985,7 @@ impl Program {
         };
         let member = read.fields.get(field.field)?;
         let initialized = field_initializer(self, declared, member)?;
-        let map: Vec<_> = read
-            .generics
-            .iter()
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
+        let map = read.single_arguments(arguments);
         let signature = super::candidates::in_instance(&Signature::of_struct(read), &map);
         tables::field_default(owner, initialized, &map, |defaults| {
             let mut diagnostics = Diagnostics::new();

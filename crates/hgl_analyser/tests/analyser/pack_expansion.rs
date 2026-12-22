@@ -1111,3 +1111,271 @@ fn a_field_of_a_second_pack_has_its_argument() {
         assert_eq!(faults(&format!("{two}{text}")), [found], "{text}");
     }
 }
+
+/// Each text of `clean` reports nothing, and each of `faulty` just what is
+/// beside it, both after `declared`.
+#[track_caller]
+fn each(declared: &str, clean: &[&str], faulty: &[(&str, &str)]) {
+    for text in clean {
+        assert_eq!(faults(&format!("{declared}{text}")), NONE, "{text}");
+    }
+    for (text, found) in faulty {
+        assert_eq!(faults(&format!("{declared}{text}")), [*found], "{text}");
+    }
+}
+
+/// GEN-10c, ERR-9: an expansion of a pack whose bounds are out of order is
+/// read on, after that one report.
+#[test]
+fn an_expansion_with_faulty_bounds_is_read_on() {
+    let checked = common::module(
+        "struct Tagged<...Ts, const n: i64> { x: i64 }\n\
+         const fn f<...Us{1:0}>(t: Tagged<...Us, 3>) -> i64 => t.x\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:20 type/pack.cardinality GEN-10"]
+    );
+}
+
+/// GEN-10d, GEN-14: a struct's arguments reject where no number of types that
+/// an expansion may hold gives each parameter one of its kind.
+#[test]
+fn an_expansion_needs_one_length_that_fits() {
+    let declared = "struct Tagged<...Ts, const n: i64> { x: i64 }\n\
+                    struct Two<const a: i64, ...Ts, const b: i64> { x: i64 }\n\
+                    struct Pair<T, const a: i64> { x: T }\n";
+    each(
+        declared,
+        &[
+            "const fn f<...Us{0:1}>(t: Tagged<str, ...Us, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: Tagged<3, ...Us>) -> i64 => 1\n",
+            "const fn f<...Us{0:2}, ...Vs{0:*}>(t: Tagged<...Us, str, ...Vs, 3>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: Two<1, ...Us, 2>) -> i64 => 1\n",
+            "const fn f<...Us{0:2}>(t: Two<...Us, 1, 2>) -> i64 => 1\n",
+            "const fn f<...Us{0:1}>(t: Pair<...Us, 2>) -> i64 => 1\n",
+        ],
+        &[
+            (
+                "const fn f<...Us{0:1}>(t: Tagged<str, ...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:*}>(t: Tagged<...Us>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+            (
+                "const fn f<...Us{0:2}>(t: Two<...Us, str, 2>) -> i64 => 1\n",
+                "type/generic.argument_kind Us",
+            ),
+        ],
+    );
+}
+
+/// GEN-10d, EXPR-5: an expansion of no types leaves the pack's others known,
+/// and one that begins before the pack, or ends after it, does not.
+#[test]
+fn an_expansion_gives_the_pack_what_falls_in_it() {
+    let declared = "struct M<...Ts, const v: tuple<...Ts>> { x: i64 }\n\
+                    struct Front<A, ...Ts, const v: tuple<...Ts>> { x: A }\n\
+                    struct Back<...Ts, A, const v: tuple<...Ts>> { x: A }\n";
+    each(
+        declared,
+        &[
+            "const fn f<...Us{0}>(t: M<...Us, i64, (1,)>) -> i64 => 1\n",
+            "const fn f<...Us{2}>(t: Front<...Us, (1,)>) -> i64 => 1\n",
+            "const fn f<...Us{1}>(t: Front<...Us, i64, (1,)>) -> i64 => 1\n",
+            "const fn f<...Us{2}>(t: Back<...Us, (1,)>) -> i64 => 1\n",
+            "const fn f<...Us{1}>(t: Back<i64, ...Us, (1,)>) -> i64 => 1\n",
+        ],
+        &[
+            (
+                "const fn f<...Us{0}>(t: M<...Us, i64, (1, 2)>) -> i64 => 1\n",
+                "type/type.mismatch (1, 2)",
+            ),
+            (
+                "const fn f<...Us{1}>(t: Front<...Us, i64, (1, 2)>) -> i64 => 1\n",
+                "type/type.mismatch (1, 2)",
+            ),
+            (
+                "const fn f<...Us{1}>(t: Back<i64, ...Us, (1, 2)>) -> i64 => 1\n",
+                "type/type.mismatch (1, 2)",
+            ),
+        ],
+    );
+}
+
+/// GEN-10c, GEN-14a: what reads a struct's arguments again, its field
+/// defaults, its `requires` and a `type(...)` argument, gives those after the
+/// pack to the last parameters.
+#[test]
+fn the_arguments_after_a_pack_are_the_last_wherever_they_are_read() {
+    each(
+        "struct Share<...Ts, const K: i64, const B: i64> { part: i64 = 100 // K }\n\
+         abstract struct Parent<...Ts, const K: i64, const B: i64> { part: i64 = 100 // K }\n\
+         struct Child<...Us>: Parent<...Us, 2, 0> { own: i64 = 1 }\n",
+        &[
+            "const fn f() -> i64 => Share<2, 0>().part\n",
+            "const fn f() -> i64 => Share<str, bool, 2, 0>().part\n",
+            "const fn f() -> i64 => Child<str>().part\n",
+        ],
+        &[(
+            "const fn f() -> i64 => Share<str, 0, 2>().part\n",
+            "type/constant.failure 100 // K",
+        )],
+    );
+    each(
+        "struct M<...Ts, const A: i64, const B: i64> requires A == 1 { x: i64 }\n",
+        &[
+            "const fn f() -> i64 => M<1, 2>(x: 1).x\n",
+            "const fn f(m: M<str, 1, 2>) -> i64 => m.x\n",
+            "const fn f(m: M<1, 2>) -> bool => m == m\n",
+        ],
+        &[
+            (
+                "const fn f() -> i64 => M<2, 1>(x: 1).x\n",
+                "constraint/requires.unmet M<2, 1>",
+            ),
+            (
+                "const fn f(m: M<str, 2, 1>) -> i64 => 1\n",
+                "constraint/requires.unmet M<str, 2, 1>",
+            ),
+        ],
+    );
+    each(
+        "struct M<...Ts, const n: i64, const k: Type> { x: i64 = 1 }\n",
+        &[
+            "const fn f(m: M<1, type(2)>) -> i64 => m.x\n",
+            "const fn f() -> i64 => M<1, type(2)>().x\n",
+            "const fn f() -> i64 => M<str, bool, 1, type(2)>().x\n",
+            "struct Holds { m: M<str, 1, type(2)> }\n",
+        ],
+        &[(
+            "const fn f(m: M<type(2), type(3)>) -> i64 => m.x\n",
+            "type/type.mismatch type(2)",
+        )],
+    );
+}
+
+/// GEN-8b, GEN-13: a written constant whose type is another parameter's is
+/// held to its own parameter past a named pack.
+#[test]
+fn a_dependent_constant_is_held_to_its_parameter_past_a_named_pack() {
+    each(
+        "const fn later<...Fields, const Key: T, T>(x: T, named: ...{Fields}) -> T => x\n",
+        &["const fn f() -> i64 => later<3, i64>(4, k: 2)\n"],
+        &[(
+            "const fn f() -> i64 => later<\"bid\", i64>(4, k: 2)\n",
+            "type/type.mismatch \"bid\"",
+        )],
+    );
+}
+
+/// GEN-10c: the bounds of a pack hold of the types written for it where no
+/// value pack takes them: in an operator's call, and where a function is given.
+#[test]
+fn a_written_pack_is_held_to_its_bounds() {
+    each(
+        "operator e<...Ts{2}>() -> i64\n\
+         impl const fn e() -> i64 => 1\n\
+         const fn g<...Ts{2}>() -> i64 => 1\n\
+         const fn call(made: const fn() -> i64) -> i64 => made()\n",
+        &[
+            "const fn f() -> i64 => e<str, i64>()\n",
+            "const fn f() -> i64 => call(g<str, i64>)\n",
+        ],
+        &[
+            (
+                "const fn f() -> i64 => e<str>()\n",
+                "type/pack.cardinality e",
+            ),
+            (
+                "const fn f() -> i64 => call(g<str>)\n",
+                "type/pack.cardinality g<str>",
+            ),
+        ],
+    );
+}
+
+/// GEN-3, GEN-8b: an operator's `requires` is tested with what the call
+/// writes, a pack or a type, that neither its result nor an input names.
+#[test]
+fn an_operators_requirement_reads_what_the_call_writes() {
+    each(
+        "operator e<...Ts>() -> i64 requires each T in types(Ts) { T == i64 }\n\
+         impl const fn e() -> i64 => 1\n\
+         operator g<T, U>(x: U) -> i64 requires T in {i64, bool} && U in {i64, str}\n\
+         impl const fn g<U>(x: U) -> i64 => 1\n",
+        &[
+            "const fn f() -> i64 => e<i64, i64>()\n",
+            "const fn f() -> i64 => g<i64, str>(\"a\")\n",
+            "const fn f() -> i64 => g<bool>(1)\n",
+        ],
+        &[
+            (
+                "const fn f() -> i64 => e<i64, str>()\n",
+                "operator/operator.no_candidate e",
+            ),
+            (
+                "const fn f() -> i64 => g<str, str>(\"a\")\n",
+                "operator/operator.no_candidate g",
+            ),
+        ],
+    );
+}
+
+/// GEN-8b, FN-17: an operator given as a function is settled and tested with
+/// what the reference writes, as a call of it is.
+#[test]
+fn an_operator_given_with_written_arguments_is_tested_with_them() {
+    each(
+        "operator e<...Ts>() -> i64 requires each T in types(Ts) { T == i64 }\n\
+         impl const fn e() -> i64 => 1\n\
+         operator g<T>() -> i64 requires T == i64\n\
+         impl const fn g() -> i64 => 1\n\
+         operator h<...Ts{2}>() -> i64\n\
+         impl const fn h() -> i64 => 1\n\
+         const fn call(made: const fn() -> i64) -> i64 => made()\n",
+        &[
+            "const fn f() -> i64 => call(e<i64>)\n",
+            "const fn f() -> i64 => call(g<i64>)\n",
+            "const fn f() -> i64 => call(h<str, str>)\n",
+        ],
+        &[
+            (
+                "const fn f() -> i64 => call(e<str>)\n",
+                "type/type.mismatch e<str>",
+            ),
+            (
+                "const fn f() -> i64 => call(g<str>)\n",
+                "type/type.mismatch g<str>",
+            ),
+            (
+                "const fn f() -> i64 => call(h<str>)\n",
+                "type/pack.cardinality h<str>",
+            ),
+        ],
+    );
+}
+
+/// GEN-8b: the help for an unresolved result counts the arguments a call can
+/// write, and a named pack takes none.
+#[test]
+fn the_help_for_a_result_counts_no_named_pack() {
+    let checked = common::module(
+        "operator pick<...Fields, O>(named: ...{Fields}) -> O\n\
+         impl const fn pick<...Fields, T>(named: ...{Fields}) -> result<T, error> =>\n\
+             err(error(message: \"none\", code: \"sample.none\"))\n\
+         const fn f() -> i64? => pick(k: 1)\n\
+         errors { \"sample.none\" }\n",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:25 type/generic.unresolved GEN-8"]
+    );
+    assert!(
+        checked.report.contains("`pick<i64?>(...)`"),
+        "{}",
+        checked.report
+    );
+}

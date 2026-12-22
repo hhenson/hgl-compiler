@@ -21,6 +21,7 @@ pub(super) use fields::{field_types, field_view, over_fields};
 use finite::FiniteDomains;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -6123,6 +6124,13 @@ fn requires_holds(
     let (parameters, _) = required(program, (module, declaration))?;
     let declared_in = &program.modules[module];
     let declared = &declared_in.declarations[declaration];
+    // GEN-10d: a struct's application writes its pack's types among the
+    // other arguments.
+    let slotted = match declared_in.details.get(declaration) {
+        Some(Detail::Struct(read)) => read.slotted(generics),
+        _ => Cow::Borrowed(generics),
+    };
+    let generics = slotted.as_ref();
     // The generic value parameter of the declaration named `name`, by
     // its position.
     let option = |name: &str| {

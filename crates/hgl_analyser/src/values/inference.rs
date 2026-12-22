@@ -508,20 +508,24 @@ impl<'a> Typer<'a> {
         let Some(written) = written else {
             return Vec::new();
         };
+        // GEN-8b: a named pack takes no written argument, and another pack
+        // takes every one from its place on.
         signature
-            .generics
-            .iter()
+            .written_generics()
+            .into_iter()
+            .take_while(|&slot| !matches!(signature.generics[slot].kind, GenericKind::Pack { .. }))
             .zip(&written.arguments)
             .enumerate()
-            .filter_map(|(index, (generic, (_, argument)))| {
-                let (GenericKind::Value(ty), Argument::Constant(value)) = (&generic.kind, argument)
+            .filter_map(|(index, (slot, (_, argument)))| {
+                let (GenericKind::Value(ty), Argument::Constant(value)) =
+                    (&signature.generics[slot].kind, argument)
                 else {
                     return None;
                 };
                 if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
-                sources[index].map(|node| (index, node.retain()))
+                sources[index].map(|node| (slot, node.retain()))
             })
             .collect()
     }

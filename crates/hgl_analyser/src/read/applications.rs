@@ -73,6 +73,58 @@ impl Slots {
         found
     }
 
+    /// True where some number of types for each expansion in `written`
+    /// gives every parameter an argument, one of its kind where `kinds`.
+    /// Each entry has its own kind, unknown where nothing tells it, and how
+    /// many arguments it stands for.
+    fn placed(&self, written: &[(Kind, Beside)], kinds: bool) -> bool {
+        let count = self.parameters.len();
+        // The parameters the next argument may be given to. A pack may
+        // take no more.
+        let open = |mut next: Vec<bool>| {
+            if let Some(pack) = self.pack
+                && next[pack]
+            {
+                next[pack + 1] = true;
+            }
+            next
+        };
+        let step = |next: &[bool], kind: Kind| {
+            let mut after = vec![false; count + 1];
+            for at in (0..count).filter(|&at| next[at]) {
+                let value = |kind| match kind {
+                    Kind::Unknown => None,
+                    kind => Some(kind == Kind::Value),
+                };
+                let takes = value(self.parameters[at].1).zip(value(kind));
+                if !kinds || takes.is_none_or(|(takes, given)| takes == given) {
+                    after[if self.pack == Some(at) { at } else { at + 1 }] = true;
+                }
+            }
+            open(after)
+        };
+        let mut next = vec![false; count + 1];
+        next[0] = true;
+        let mut next = open(next);
+        // More types than there are parameters are the pack's.
+        let most = count as u64 + 1;
+        for &(kind, (least, greatest)) in written {
+            for _ in 0..least.min(most) {
+                next = step(&next, kind);
+            }
+            let more = greatest.map_or(most, |greatest| greatest.saturating_sub(least).min(most));
+            let mut reached = next.clone();
+            for _ in 0..more {
+                next = step(&next, kind);
+                for (reached, next) in reached.iter_mut().zip(&next) {
+                    *reached |= next;
+                }
+            }
+            next = reached;
+        }
+        next[count]
+    }
+
     /// The first of `places`, where each is of a kind `is` admits.
     fn all(&self, places: &[usize], is: impl Fn(Kind) -> bool) -> Option<&(String, Kind)> {
         let all = places.iter().all(|&at| is(self.parameters[at].1));
@@ -676,7 +728,10 @@ impl Reader<'_> {
             .iter()
             .find(|generic| generic.at == at)
             .and_then(|generic| match generic.kind {
-                GenericKind::Pack { minimum, maximum } => Some((at, (minimum, maximum))),
+                // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
+                GenericKind::Pack { minimum, maximum } => {
+                    Some((at, (minimum, maximum.map(|most| most.max(minimum)))))
+                }
                 _ => None,
             })
     }
@@ -752,6 +807,10 @@ impl Reader<'_> {
             ),
             None => (Vec::new(), Vec::new(), String::new()),
         };
+        let reported = self.diagnostics.len();
+        let mut written: Vec<(Kind, Beside)> = Vec::new();
+        // The first expansion whose length is a range.
+        let mut ranged = None;
         let mut arguments = Vec::new();
         // Bound generic arguments indexed by target parameter position, so
         // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
@@ -913,6 +972,7 @@ impl Reader<'_> {
                 );
                 self.argument_kind(argument, Some(message));
             }
+            let start = before;
             before = add(before, (at_least, at_most));
 
             let argument_index = arguments.len();
@@ -1071,9 +1131,38 @@ impl Reader<'_> {
                 }
                 arguments.push(Argument::Type(ty));
             }
+            let own_kind = match arguments.get(argument_index) {
+                Some(Argument::Constant(_)) => Kind::Value,
+                _ if self.pack_bounds(argument).is_some() => Kind::Type,
+                Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
+                    Kind::Type
+                }
+                Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+                _ => Kind::Unknown,
+            };
+            written.push((own_kind, (at_least, at_most)));
+            if at_most != Some(at_least) {
+                ranged.get_or_insert(argument);
+            }
+            // GEN-10d: an expansion of no types gives none to the pack.
+            if at_most == Some(0) {
+                continue;
+            }
             // An argument that may be the pack's leaves its types unknown
-            // unless it is one type of it.
-            if given.pack.is_some_and(|pack| places_here.contains(&pack)) || at_least == 0 {
+            // unless it is one type of it. An expansion of several may
+            // begin before the pack, or end after it.
+            let more = at_most.map(|most| most - 1);
+            let reached = given.places(
+                (
+                    start.0,
+                    start
+                        .1
+                        .zip(more)
+                        .and_then(|(at, more)| at.checked_add(more)),
+                ),
+                add(behind, (0, more)),
+            );
+            if given.pack.is_some_and(|pack| reached.contains(&pack)) {
                 if let Some((_, types)) = &mut held {
                     let one = known_at.is_some() && at_most == Some(1);
                     match (types.as_mut(), arguments.get(argument_index)) {
@@ -1084,10 +1173,26 @@ impl Reader<'_> {
                     }
                 }
             } else if let Some(slot) = at
+                && at_most == Some(1)
                 && slot < bound.len()
             {
                 bound[slot] = arguments.get(argument_index).cloned();
             }
+        }
+        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
+        // arguments may fit for no number of types that an expansion holds.
+        if given.after > 0
+            && self.diagnostics.len() == reported
+            && let Some(argument) = ranged
+            && given.placed(&written, false)
+            && !given.placed(&written, true)
+        {
+            let message = format!(
+                "no number of types that `{}` may hold gives each parameter of `{target_name}` \
+                 an argument of its kind",
+                self.text(argument)
+            );
+            self.argument_kind(argument, Some(message));
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.

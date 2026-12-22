@@ -353,6 +353,7 @@ impl<'a> Typer<'a> {
                     let mut admitted = Admissions::default();
                     for trial in &trials.prepared {
                         let reflected = trial.request.as_ref().map(|request| Wanted {
+                            said: wanted.said,
                             place: request.place.as_ref().or(wanted.place),
                             among: request.among.clone(),
                             explicit_result: wanted.explicit_result,
@@ -503,6 +504,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let plain = Wanted {
+            said: wanted.said,
             place: Some(payload),
             among: wanted.among.clone(),
             explicit_result: false,
@@ -622,6 +624,7 @@ impl<'a> Typer<'a> {
                 place: Some(value),
                 among: wanted.among.clone(),
                 explicit_result: false,
+                said: wanted.said,
                 callback: None,
             };
             admitted.include(self.admitted_result_form(
@@ -1020,7 +1023,7 @@ impl<'a> Typer<'a> {
                     TieFrame::default()
                 };
                 let (holds, ties) = self.with_tie_frame(ties, |typer| {
-                    typer.public_requirement_holds(operator, public, &taken, wanted.place, given)
+                    typer.public_requirement_holds(operator, public, &taken, wanted, given)
                 });
                 if !holds {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
@@ -1228,7 +1231,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
-        expected: Option<&Type>,
+        wanted: &Wanted,
         given: &[Given],
     ) -> bool {
         let declaration =
@@ -1236,7 +1239,8 @@ impl<'a> Typer<'a> {
         if declaration.requirement(self.env.program).is_none() {
             return true;
         }
-        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
+        let asked = (wanted.place, wanted.said);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
         let mark = self.mark();
         // A trial's own reports are not the call's (GEN-6 witnesses try
         // the same way): only a requirement told false excludes.
@@ -1262,10 +1266,10 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
-        expected: Option<&Type>,
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let arguments = self.public_arguments(operator, public, taken, expected, given);
+        let arguments = self.public_arguments(operator, public, taken, asked, given);
         self.public_packs(public, arguments)
     }
 
@@ -1293,7 +1297,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         public: &Signature,
         taken: &Signature,
-        expected: Option<&Type>,
+        (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> Vec<Argument> {
         let declaration =
@@ -1305,7 +1309,8 @@ impl<'a> Typer<'a> {
             .candidate_parameters(taken)
             .map(|slot| slot.map(|slot| &taken.parameters[slot].ty))
             .collect();
-        let mut found = vec![None; public.generics.len()];
+        // GEN-2: what the call writes, then its place, then its arguments.
+        let mut found = written.map_or(vec![None; public.generics.len()], <[_]>::to_vec);
         from_place(public, expected, &mut found);
         self.infer_operator_inputs(public, &mut found, &supplied);
         // GEN-2, GEN-8: what the call writes of a public generic value
@@ -3811,6 +3816,7 @@ impl<'a> Typer<'a> {
             })
             .map(in_place);
         let wanted = Wanted {
+            said: None,
             place: place.as_ref(),
             among: selecting
                 .among
@@ -4759,6 +4765,10 @@ pub(super) struct Wanted<'w> {
     /// result that is its type parameter and nothing more, which a
     /// candidate is given whole (GEN-8; see `infer_from_place`).
     pub(super) explicit_result: bool,
+    /// What the call writes for each of the operator's generic parameters,
+    /// a pack's types as a tuple (GEN-8b): its requirement may name one that
+    /// neither its result nor an input does (GEN-3).
+    pub(super) said: Option<&'w [Option<Argument>]>,
     /// The exact signature and options of an explicit operator callback (FN-17).
     pub(super) callback: Option<CallbackRequest<'w>>,
 }
