@@ -58,7 +58,7 @@ pub(super) fn apply(
                 let from = locate(
                     project.directory(),
                     options.source_address(name, requirement, address),
-                );
+                )?;
                 let (_, release, commit) = newest(&from, Some(name), address, old)?;
                 selected.insert(name.clone(), (release, commit));
             }
@@ -86,7 +86,7 @@ pub(super) fn apply(
             let from = locate(
                 project.directory(),
                 options.std_address.as_deref().unwrap_or(STD_ADDRESS),
-            );
+            )?;
             let (_, release, commit) = newest(&from, Some(STD), STD_ADDRESS, old)?;
             selected.insert(name.clone(), (release, commit));
             Edit::Add {
@@ -101,7 +101,7 @@ pub(super) fn apply(
                     "a git address cannot be empty or begin with `-`".to_owned(),
                 ));
             }
-            let from = locate(project.directory(), &address);
+            let from = locate(project.directory(), &address)?;
             let (name, release, commit) = newest(&from, None, &address, old)?;
             selected.insert(name.clone(), (release, commit));
             Edit::Add {
