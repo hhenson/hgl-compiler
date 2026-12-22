@@ -726,3 +726,297 @@ fn an_omitted_default_keeps_the_position_an_argument_decides() {
     });
     assert_eq!(positions, [3, 4, 1]);
 }
+
+/// GEN-2d, GEN-8c: a generic value parameter's default is of what the
+/// parameters before it take. One that divides by zero or overflows for
+/// what a call gives is no constant, in a function, a graph, a struct
+/// constructed and a struct named bare.
+#[test]
+fn a_generic_default_that_fails_for_the_call_is_rejected() {
+    let checked = module(concat!(
+        "const fn share<const parts: i64, const each_part: i64 = 100 // parts>() -> i64 => each_part\n",
+        "const fn twice<const a: i64, const b: i64 = a * 2>() -> i64 => b\n",
+        "struct Box<const a: i64 = 0, const b: i64 = 10 // a> { v: i64 = b }\n",
+        "fn wired<const a: i64, const b: i64 = 10 % a>(x: i64) -> i64 => x + b\n",
+        "const fn written() -> i64 => share<0>()\n",
+        "const fn named() -> i64 => share(parts: 0)\n",
+        "const fn over() -> i64 => twice<9223372036854775807>()\n",
+        "const fn made() -> i64 => Box().v\n",
+        "const fn bare(box: Box) -> i64 => 1\n",
+        "fn composed(x: i64) -> i64 => wired<0>(x)\n",
+        "const fn whole() -> i64 => share<5>()\n",
+        "const fn given() -> i64 => share<0, 3>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:30 type/generic.argument_constant GEN-8",
+            "m.hgl:7:28 type/generic.argument_constant GEN-8",
+            "m.hgl:8:27 type/generic.argument_constant GEN-8",
+            "m.hgl:9:27 type/generic.argument_constant GEN-8",
+            "m.hgl:10:20 type/generic.argument_constant GEN-8",
+            "m.hgl:11:31 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// UNIT-8, ERR-9: a generic value parameter's default that fails whatever
+/// a call gives is reported where it is declared, and not again at a call.
+#[test]
+fn a_generic_default_that_always_fails_is_rejected_where_it_is_declared() {
+    let checked = module(concat!(
+        "const fn alone<const b: i64 = 10 // 0>() -> i64 => b\n",
+        "const fn used() -> i64 => alone()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:31 type/constant.failure UNIT-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-6: an operand that `||` skips for what the call gives does not
+/// fail its default.
+#[test]
+fn a_generic_default_may_skip_an_operand_that_fails() {
+    let checked = module(concat!(
+        "const fn guarded<const a: i64, const safe: bool = a == 0 || (10 // a) == 5>() -> i64 => a\n",
+        "const fn used() -> i64 => guarded<0>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d, GEN-8c: a default that fails for the call rejects the call of
+/// an operator where the candidate that takes it is selected, or its
+/// `requires` reads it, and no candidate is passed over for it: one the
+/// candidate writes, or one it takes from the operator (GEN-6g), and once
+/// for a call (ERR-9).
+#[test]
+fn a_candidates_default_that_fails_for_the_call_is_rejected() {
+    let checked = module(concat!(
+        "operator own<const a: i64>(x: i64) -> i64\n",
+        "impl const fn own<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 => x + b\n",
+        "operator theirs<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64\n",
+        "impl const fn theirs<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+        "operator both<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn both<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 => b\n",
+        "impl const fn both<const a: i64, const b: i64 = 20 // a>(x: i64) -> i64 => b\n",
+        "operator wide<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 requires b != 1 => b\n",
+        "impl const fn wide<const a: i64>(x: i64) -> i64 => x + a\n",
+        "operator reads<const a: i64>(x: i64) -> i64\n",
+        "impl const fn reads<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires b != 1 => x\n",
+        "const fn u1() -> i64 => own(1, a: 0)\n",
+        "const fn u2() -> i64 => theirs(1, a: 0)\n",
+        "const fn u3() -> i64 => both(1, a: 0)\n",
+        "const fn u4() -> i64 => wide(1, a: 0)\n",
+        "const fn u5() -> i64 => reads(1, a: 0)\n",
+        "fn u6(x: i64) -> i64 => own(x, a: 0)\n",
+        "const fn whole() -> i64 => own(1, a: 5) + theirs(1, a: 5) + wide(1, a: 5)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:25 type/generic.argument_constant GEN-8",
+            "m.hgl:15:25 type/generic.argument_constant GEN-8",
+            "m.hgl:16:25 type/generic.argument_constant GEN-8",
+            "m.hgl:17:25 type/generic.argument_constant GEN-8",
+            "m.hgl:18:25 type/generic.argument_constant GEN-8",
+            "m.hgl:19:25 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d, ERR-9: a default that fails is required only of the candidate
+/// selected. One that loses does not reject the call, and a tie is one as
+/// where no default fails (GEN-5).
+#[test]
+fn a_failing_default_of_a_losing_candidate_does_not_reject() {
+    let wide = concat!(
+        "operator wide<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 => b\n",
+        "impl const fn wide<const a: i64>(x: i64) -> i64 => x + a\n",
+        "operator tie<T, U, const a: i64>(x: T, y: U) -> i64\n",
+        "impl const fn tie<T, const a: i64, const b: i64 = 10 // a>(x: T, y: i64) -> i64 => b\n",
+        "impl const fn tie<U, const a: i64, const b: i64 = 20 // a>(x: i64, y: U) -> i64 => b\n",
+    );
+    for (uses, expected) in [
+        ("const fn u() -> i64 => wide(1, a: 0)\n", None),
+        ("fn u(x: i64) -> i64 => wide(x, a: 0)\n", None),
+        (
+            "const fn u() -> i64 => wide(\"s\", a: 0)\n",
+            Some("m.hgl:8:24 type/generic.argument_constant GEN-8"),
+        ),
+        (
+            "const fn u() -> i64 => tie(1, 2, a: 0)\n",
+            Some("m.hgl:8:24 operator/operator.ambiguous GEN-5"),
+        ),
+    ] {
+        let checked = module(&format!("{wide}{uses}"));
+        assert_eq!(
+            checked.summary(),
+            Vec::from_iter(expected),
+            "{uses}{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-2d, GEN-5: a type the call is fitted against reads the default it
+/// names, so one that fails there rejects the call, whichever candidate
+/// would be selected: of an argument, of the output requested, and of the
+/// output the operator's own default requests (GEN-8d).
+#[test]
+fn a_failing_default_a_fitted_type_names_rejects() {
+    let checked = module(concat!(
+        "operator made<T, R, const a: i64>(x: T) -> R\n",
+        "impl const fn made<T, const a: i64, const b: i64 = 10 // a>(x: T) -> list<i64, b * 2> => [for i in 0..<(b * 2): i]\n",
+        "impl const fn made<const a: i64>(x: i64) -> list<i64, 4> => [for i in 0..<4: x]\n",
+        "operator takes<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn takes<T, const a: i64, const b: i64 = 10 // a>(x: list<T, b * 2>) -> i64 => b\n",
+        "impl const fn takes<const a: i64>(x: list<i64, 4>) -> i64 => a\n",
+        "operator asks<T, const a: i64, const b: i64 = 10 // a>(x: T) -> list<T, b>\n",
+        "impl const fn asks<T, const a: i64, const b: i64>(x: T) -> list<T, b> => [for i in 0..<b: x]\n",
+        "const fn u1() -> list<i64, 4> => made(1, a: 0)\n",
+        "const fn u2(x: list<i64, 4>) -> i64 => takes(x, a: 0)\n",
+        "const fn u3() -> list<i64> => asks(1, a: 0)\n",
+        "const fn good(x: list<i64, 4>) -> i64 => takes(x, a: 5) + takes(x, a: 1)\n",
+        "const fn sized() -> list<i64, 4> => made(\"s\", a: 5)\n",
+        "const fn given() -> list<i64, 3> => asks(1, a: 0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:34 type/generic.argument_constant GEN-8",
+            "m.hgl:11:40 type/generic.argument_constant GEN-8",
+            "m.hgl:12:31 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d: the rejection names the candidate whose default fails, which
+/// may not be the one that would be selected.
+#[test]
+fn a_failing_default_names_its_candidate() {
+    let checked = module(concat!(
+        "operator wide<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn wide<const a: i64>(x: i64) -> i64 => x + a\n",
+        "impl const fn wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 requires b != 1 => b\n",
+        "const fn used() -> i64 => wide(1, a: 0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
+    let named = checked
+        .report
+        .lines()
+        .skip_while(|line| !line.contains("impl const fn wide<T,"))
+        .nth(1);
+    assert!(
+        named.is_some_and(|line| line.contains("this candidate of `wide` takes the default")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7 (I8), GEN-2d: where the enclosing function hands a generic value
+/// on, each instance judges the default of the candidate it selects, and
+/// one a `requires` reads, as a call that writes the value does. That of a
+/// candidate that loses there rejects nothing.
+#[test]
+fn a_candidates_default_is_judged_in_each_instance() {
+    let checked = module(concat!(
+        "operator wide<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 => b\n",
+        "impl const fn wide<const a: i64>(x: i64) -> i64 => x + a\n",
+        "operator piece<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64\n",
+        "impl const fn piece<const a: i64>(x: i64) -> i64 => x + a\n",
+        "operator reads<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn reads<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 requires b != 1 => b\n",
+        "impl const fn reads<const a: i64>(x: i64) -> i64 => x + a\n",
+        "const fn on<const c: i64>() -> i64 => wide(\"s\", a: c)\n",
+        "fn wired<const c: i64>(x: str) -> i64 => wide(x, a: c)\n",
+        "const fn less<const c: i64>() -> i64 => piece(1, a: c - 1)\n",
+        "const fn read<const c: i64>() -> i64 => reads(1, a: c)\n",
+        "const fn loses<const c: i64>() -> i64 => wide(1, a: c)\n",
+        "const fn u1() -> i64 => on<0>()\n",
+        "fn u2(x: str) -> i64 => wired<0>(x)\n",
+        "const fn u3() -> i64 => less<1>()\n",
+        "const fn u4() -> i64 => read<0>()\n",
+        "const fn good() -> i64 => on<5>() + less<0>() + read<5>() + loses<0>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:25 type/generic.argument_constant GEN-8",
+            "m.hgl:16:25 type/generic.argument_constant GEN-8",
+            "m.hgl:17:25 type/generic.argument_constant GEN-8",
+            "m.hgl:18:25 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d, GEN-6g: a candidate that writes no default for a generic value
+/// parameter takes the operator's, worked out from what the call gives.
+#[test]
+fn a_candidate_takes_the_operators_generic_default() {
+    let checked = module(concat!(
+        "operator os<const a: i64, const b: i64 = 10>(x: i64) -> i64\n",
+        "impl const fn os<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+        "operator oq<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64\n",
+        "impl const fn oq<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+        "const fn plain() -> i64 => os(1, a: 5)\n",
+        "const fn worked() -> i64 => oq(1, a: 5)\n",
+        "const fn given() -> i64 => oq(1, a: 0, b: 2)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5, GEN-2d: a candidate that the arguments or its `requires` drop
+/// takes no default, and one that writes its own default, or is given the
+/// parameter, does not take the operator's (GEN-6g).
+#[test]
+fn a_failing_default_no_admitted_candidate_takes_is_not_judged() {
+    let checked = module(concat!(
+        "operator typed<T, const a: i64>(x: T) -> i64\n",
+        "impl const fn typed<const a: i64, const b: i64 = 10 // a>(x: str) -> i64 => b\n",
+        "impl const fn typed<const a: i64>(x: i64) -> i64 => x + a\n",
+        "operator guarded<const a: i64>(x: i64) -> i64\n",
+        "impl const fn guarded<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires a != 0 => x + b\n",
+        "impl const fn guarded<const a: i64>(x: i64) -> i64 requires a == 0 => x\n",
+        "operator own<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64\n",
+        "impl const fn own<const a: i64, const b: i64 = 3>(x: i64) -> i64 => x + b\n",
+        "const fn u1() -> i64 => typed(1, a: 0)\n",
+        "const fn u2() -> i64 => guarded(1, a: 0)\n",
+        "const fn u3() -> i64 => own(1, a: 0)\n",
+        "const fn u4() -> i64 => own(1, a: 0, b: 2)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}

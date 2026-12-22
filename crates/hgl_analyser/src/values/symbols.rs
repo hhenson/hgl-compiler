@@ -1726,7 +1726,7 @@ impl<'a> Typer<'a> {
         if selected.len() == 1
             && let Some(chosen) = selected.pop()
         {
-            if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, symbol.at) {
+            if let Some(diagnostic) = self.selection_fault(&chosen, symbol.at) {
                 self.results.diagnostics.emit(diagnostic);
                 return (self.unselected(given, symbol.form), Type::Unknown);
             }

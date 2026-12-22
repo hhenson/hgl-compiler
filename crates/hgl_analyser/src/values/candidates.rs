@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
+mod defaults;
 mod report;
 mod sequence_readings;
 use super::nullable_ties::{CandidateTrial, TieFrame};
@@ -54,8 +55,8 @@ use super::fit::{
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
-    bare_parameter, defaulted_argument, infer, infer_from_place, mentions, pack_bounds, placed,
-    type_pack, unsaid,
+    bare_parameter, default_fails, defaulted_argument, infer, infer_from_place, mentions,
+    pack_bounds, placed, type_pack, unsaid,
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
@@ -850,6 +851,7 @@ impl<'a> Typer<'a> {
                 // The candidate as this call takes it: its generic
                 // parameters resolved (GEN-2).
                 let widens = |decided: &Type, later: &Type| self.widens(decided, later);
+                let implementation = ((candidate, signature), (operator_declaration, public));
                 let defaults = |generic: &GenericParameter| {
                     if let Some(default) = generic_default(self.env.program, candidate, generic)
                         && let Some(value) = self.law_call(
@@ -870,7 +872,7 @@ impl<'a> Typer<'a> {
                             value,
                         });
                     }
-                    self.default_constant(candidate, generic)
+                    self.candidate_default_constant(implementation, generic)
                 };
                 let Some((
                     mut taken,
@@ -1019,10 +1021,10 @@ impl<'a> Typer<'a> {
                 } else {
                     TieFrame::default()
                 };
-                let (holds, ties) = self.with_tie_frame(ties, |typer| {
+                let (public_holds, ties) = self.with_tie_frame(ties, |typer| {
                     typer.public_requirement_holds(operator, public, &taken, wanted.place, given)
                 });
-                if !holds {
+                if public_holds == Some(false) {
                     self.weigh_nested_ties(&trial, &ties, ties_before);
                     if ties.keep_refused_whole(&mut kept_whole) {
                         trials.clear();
@@ -1061,7 +1063,7 @@ impl<'a> Typer<'a> {
                 // (ERR-9).
                 let unfit = defaulted.iter().find_map(|&index| {
                     let default =
-                        generic_default(self.env.program, candidate, &signature.generics[index])?;
+                        self.candidate_default(implementation, &signature.generics[index])?;
                     if crate::laws::default_parameter(signature, default.body(), default.used)
                         .is_some()
                     {
@@ -1122,6 +1124,25 @@ impl<'a> Typer<'a> {
                     }
                     continue;
                 }
+                let default = self.taken_default(
+                    implementation,
+                    (&generics, &defaulted),
+                    || self.public_arguments(operator, public, &taken, wanted.place, given),
+                    &|name| {
+                        let guarded = admits == Admits::Unknown
+                            && self.requirement_reads(implementation.0, name)
+                            || public_holds.is_none()
+                                && self.requirement_reads(implementation.1, name);
+                        guarded
+                            || admits == Admits::Yes
+                                && defaults::fitted_type_reads(
+                                    signature,
+                                    &bound,
+                                    wanted.place,
+                                    name,
+                                )
+                    },
+                );
                 let reads: Vec<usize> = given
                     .iter()
                     .zip(&bound)
@@ -1179,6 +1200,7 @@ impl<'a> Typer<'a> {
                     valued_anonymous_parameters,
                     ambiguous_reads: false,
                     ambiguous_literal,
+                    default,
                     nullable_result_fallback,
                     selecting: None,
                 };
@@ -1230,27 +1252,26 @@ impl<'a> Typer<'a> {
         taken: &Signature,
         expected: Option<&Type>,
         given: &[Given],
-    ) -> bool {
+    ) -> Option<bool> {
         let declaration =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
         if declaration.requirement(self.env.program).is_none() {
-            return true;
+            return Some(true);
         }
         let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
         let mark = self.mark();
         // A trial's own reports are not the call's (GEN-6 witnesses try
         // the same way): only a requirement told false excludes.
-        let fails = matches!(
-            self.requires_told_with_options(
+        let told = self
+            .requires_told_with_options(
                 (operator.module, operator.declaration),
                 (&arguments, &packs),
                 &[],
                 &[],
-            ),
-            Some((_, Some(false), _))
-        );
+            )
+            .and_then(|(_, holds, _)| holds);
         self.take_back(mark, false);
-        !fails
+        told
     }
 
     /// [`Typer::public_arguments`], with each type pack a tuple captures
@@ -1748,7 +1769,7 @@ impl<'a> Typer<'a> {
         operator: OperatorRef,
         given: &[Given],
         widening: bool,
-        admitted: Admissions<'a>,
+        mut admitted: Admissions<'a>,
         template_role: Option<Role>,
     ) -> (Vec<Chosen<'a>>, bool) {
         let program = self.env.program;
@@ -1766,6 +1787,13 @@ impl<'a> Typer<'a> {
                     .iter()
                     .any(|generic| mentions(given.ty(), &[generic.at]))
             });
+        let known = admitted.known.iter().map(|(_, chosen)| chosen);
+        for chosen in known.chain(admitted.possible.iter().map(|(_, chosen)| chosen)) {
+            self.leave_default(chosen, false);
+        }
+        if let Some(rejects) = admitted.required_failure(generic_operand) {
+            return (vec![rejects], false);
+        }
         let exact =
             |left: &Chosen<'_>, right: &Chosen<'_>| self.exact_match(left, right, given, widening);
         let structurally_outranks = |left: &Chosen<'_>, right: &Chosen<'_>| {
@@ -1817,6 +1845,9 @@ impl<'a> Typer<'a> {
                 position += 1;
                 !outranked[position - 1]
             });
+        }
+        if let [chosen] = &selected[..] {
+            self.leave_default(chosen, true);
         }
         (selected, untold)
     }
@@ -3866,7 +3897,7 @@ impl<'a> Typer<'a> {
         if selected.len() == 1
             && let Some(chosen) = selected.pop()
         {
-            if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, selecting.name) {
+            if let Some(diagnostic) = self.selection_fault(&chosen, selecting.name) {
                 return AtInstance::Rejected(diagnostic);
             }
             // Keep an already typed expression where it still fits its
@@ -5192,6 +5223,8 @@ pub(super) struct Chosen<'s> {
     /// A literal the candidate's `requires` admits as more than one
     /// type, and those types (EXPR-9, GEN-3).
     pub(super) ambiguous_literal: Option<AmbiguousLiteral>,
+    /// What is known of the defaults this call takes with the candidate.
+    default: defaults::TakenDefault,
     /// A nullable place supplied an unresolved bare success type for
     /// ranking. A named call cannot use that type to settle the result.
     pub(super) nullable_result_fallback: bool,
@@ -5277,13 +5310,13 @@ fn instance<'s>(
             continue;
         }
         if let Some(default) = defaults(generic) {
-            found[index] = Some(defaulted_argument(
-                typer.env.program,
-                default,
-                index,
-                &own,
-                &found,
-            )?);
+            // GEN-2d: a type fitted against one that fails has no size to
+            // miss, so the candidate is not passed over for it.
+            found[index] = Some(if default_fails(&default, &own, &found) {
+                Argument::Constant(unsaid())
+            } else {
+                defaulted_argument(typer.env.program, default, index, &own, &found)?
+            });
             defaulted.push(index);
         }
     }

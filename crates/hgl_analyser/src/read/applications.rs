@@ -324,9 +324,12 @@ impl Reader<'_> {
                 // its default". A type position infers nothing, so a
                 // type named bare is the type with every default, where
                 // every parameter has one.
-                let arguments = match (&list, self.defaults_of((*module, index))) {
-                    (None, Some(defaults)) if !position.bare => defaults,
-                    _ => {
+                let defaults = (list.is_none() && !position.bare)
+                    .then(|| self.defaults_of((*module, index), node))
+                    .flatten();
+                let arguments = match defaults {
+                    Some(defaults) => defaults,
+                    None => {
                         self.argument_count(name, (*module, index), list.as_ref(), position);
                         arguments
                     }
@@ -1449,8 +1452,10 @@ impl Reader<'_> {
     /// `module`, as the arguments of an application that supplies none:
     /// `Some` only where it has generic parameters and each is a value
     /// with a default (GEN-2). Each is read as a value of its
-    /// parameter's type, in the file the declaration is written in.
-    fn defaults_of(&mut self, (module, index): Id) -> Option<Vec<Argument>> {
+    /// parameter's type, in the file the declaration is written in. One
+    /// that fails for what an earlier one takes is reported at the
+    /// application, `node` (GEN-2d, GEN-8c).
+    fn defaults_of(&mut self, (module, index): Id, node: Use) -> Option<Vec<Argument>> {
         let declaration = &self.program.modules[module].declarations[index];
         let (owner, body) = self.body_of((module, index))?;
         let forms = generic_forms(body);
@@ -1505,13 +1510,31 @@ impl Reader<'_> {
             // or one after it, gives it no value (GEN-8: "A call rejects
             // when it leaves a generic parameter unresolved"), and the
             // struct is written with too few arguments.
-            let value = value.substituted(&|at| {
+            let given = |at| {
                 let before = own.iter().position(|own| *own == at)?;
                 match arguments.get(before)? {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 }
-            });
+            };
+            let value = if crate::constant::fails_when_given(&value, &given) {
+                self.diagnostics.emit(error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_CONSTANT,
+                    self.location(node),
+                    format!(
+                        "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
+                         for this type: an operation in it is out of its type's range, or \
+                         divides by zero",
+                        forms[position].1.text,
+                        walk::text(body, default)
+                    ),
+                    "GEN-8",
+                ));
+                ConstantValue::Unknown
+            } else {
+                value.substituted(&given)
+            };
             if value.names_one_of(&own) {
                 return None;
             }

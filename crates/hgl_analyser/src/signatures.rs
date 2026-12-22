@@ -565,6 +565,22 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 if misplaced {
                     continue;
                 }
+                // UNIT-8, ERR-9: a default is a required constant. One that
+                // fails whatever a call gives, `10 // 0`, is reported here,
+                // and one that fails for what a call gives, at the call.
+                let expected = (!names_parameter(ty)).then_some(ty);
+                if crate::constant::typed((owner, default), expected, &scope)
+                    .is_ok_and(|read| read.evaluation_failed())
+                {
+                    diagnostics.emit(error(
+                        Category::Type,
+                        codes::CONSTANT_FAILURE,
+                        Location::new(file, span(default)),
+                        format!("evaluating the default of `{}` fails", generic.name),
+                        "UNIT-8",
+                    ));
+                    continue;
+                }
                 if names_parameter(ty) {
                     continue;
                 }

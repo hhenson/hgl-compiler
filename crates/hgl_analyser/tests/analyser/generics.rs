@@ -855,6 +855,25 @@ fn a_parameter_nothing_types_is_judged_where_it_is_declared() {
     );
 }
 
+/// GEN-13a, GEN-7: a declaration that hands the parameter on to a `v: T`
+/// is accepted, and reads it as a value: a type given for it rejects at
+/// the call.
+#[test]
+fn a_type_given_where_an_accepted_body_reads_a_value_is_rejected_at_the_call() {
+    let checked = module(concat!(
+        "const fn pass<T>(v: T) -> i64 => 1\n",
+        "const fn passed<X>() -> i64 => pass(X)\n",
+        "const fn value() -> i64 => passed<3>() + passed<\"a\">()\n",
+        "const fn kind() -> i64 => passed<i64>()\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:27 type/type.mismatch GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13a, GEN-7: a default is no body. One that reads a parameter
 /// nothing types is judged at the call that takes it, with the type of
 /// the constant the call gives.

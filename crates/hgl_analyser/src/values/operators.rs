@@ -24,8 +24,8 @@ use super::dependent_packs::{
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
 use super::function_arguments::CallbackInputs;
 use super::inference::{
-    ExplicitGenerics, bare_parameter, defaulted_argument, infer, infer_from_place, mentions,
-    placed, type_pack, unsaid,
+    ExplicitGenerics, bare_parameter, default_fails, defaulted_argument, failing_default, infer,
+    infer_from_place, mentions, placed, type_pack, unsaid,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -251,6 +251,15 @@ impl<'a> Typer<'a> {
                 && let Some(default) = generic_default(program, operator_declaration, generic)
             {
                 if let Some(constant) = self.default_constant(operator_declaration, generic) {
+                    // GEN-2d: the output requested is of its value.
+                    if (public.result.as_ref()).is_some_and(|ty| mentions(ty, &[generic.at]))
+                        && default_fails(&constant, &own_generics, &found)
+                    {
+                        return Requested::rejected(Unfit::Fails {
+                            generic: index,
+                            text: constant.text,
+                        });
+                    }
                     let Some(argument) =
                         defaulted_argument(program, constant, index, &own_generics, &found)
                     else {
@@ -1077,7 +1086,7 @@ impl<'a> Typer<'a> {
         let Some(chosen) = selected.pop() else {
             return (self.unselected(given, Form::Named), Type::Unknown);
         };
-        if let Some(diagnostic) = self.ambiguous_result_reads(&chosen, at) {
+        if let Some(diagnostic) = self.selection_fault(&chosen, at) {
             self.results.diagnostics.emit(diagnostic);
             return (self.unselected(given, Form::Named), Type::Unknown);
         }
@@ -2277,14 +2286,14 @@ impl<'a> Typer<'a> {
             })
     }
 
-    /// ERR-15: equally few result reads in different operands leave no
+    /// Why the call at `at`, which selects `chosen`, rejects. A default it
+    /// takes fails (GEN-2d). ERR-15: equally few result reads in different operands leave no
     /// way to choose which values the candidate takes. Nor does a literal
     /// the candidate admits as more than one type (EXPR-9).
-    pub(super) fn ambiguous_result_reads(
-        &self,
-        chosen: &Chosen,
-        at: Location,
-    ) -> Option<Diagnostic> {
+    pub(super) fn selection_fault(&self, chosen: &Chosen, at: Location) -> Option<Diagnostic> {
+        if let Some(fails) = chosen.default_fault(at) {
+            return Some(fails);
+        }
         let candidate = &self.env.program.modules[chosen.module].declarations[chosen.declaration];
         // EXPR-9, GEN-3: a literal its candidate admits as two types has
         // no one reading; nothing ranks the alternatives of one candidate.
@@ -3439,6 +3448,8 @@ impl Requested {
 pub(super) enum Unfit {
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
+    /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
+    Fails { generic: usize, text: String },
     /// GEN-13: the default does not fit the parameter's concrete type.
     Mismatch {
         generic: usize,
@@ -3462,6 +3473,9 @@ impl Unfit {
                     ),
                     "GEN-8",
                 )
+            }
+            Self::Fails { generic, text } => {
+                failing_default(&public.generics[*generic].name, text, at)
             }
             Self::Mismatch {
                 generic,

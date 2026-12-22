@@ -3114,7 +3114,21 @@ pub(crate) fn fails_when_given(
 ) -> bool {
     match value {
         ConstantValue::Binary(operator, left, right) => {
-            if fails_when_given(left, given) || fails_when_given(right, given) {
+            if fails_when_given(left, given) {
+                return true;
+            }
+            // EXPR-6: an operand `&&` or `||` skips is not evaluated.
+            let skips = match operator {
+                BinaryOperator::And => Some(false),
+                BinaryOperator::Or => Some(true),
+                _ => None,
+            };
+            if skips.is_some_and(
+                |by| matches!(left.substituted(given), ConstantValue::Bool(value) if value == by),
+            ) {
+                return false;
+            }
+            if fails_when_given(right, given) {
                 return true;
             }
             let (left, right) = (left.substituted(given), right.substituted(given));
