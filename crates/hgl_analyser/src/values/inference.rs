@@ -98,7 +98,7 @@ impl<'a> Typer<'a> {
                     .enumerate()
                     .any(|(i, (generic, value))| {
                         widenable_by_later.get(i).copied().unwrap_or(false)
-                            && matches!(value, Some(Argument::Type(Type::Named { .. })))
+                            && may_widen(value)
                             && mentions(pattern, &[generic.at])
                     })
                 && self.anonymous_parameters(&fn_node).iter().enumerate().all(
@@ -1828,16 +1828,12 @@ impl<'a> Typer<'a> {
             // GEN-2: "One later argument changes what an earlier
             // argument decided: an abstract struct that the type
             // decided inherits from widens the parameter to that
-            // struct". So a parameter that is `T` and nothing more is
-            // read here though an earlier argument has said what `T`
-            // is, where that is a struct.
-            let widenable = match bare_parameter(pattern, generics) {
-                Some(generic) if takes == Takes::Parameters && by_argument[generic] => {
-                    matches!(&found[generic], Some(Argument::Type(Type::Named { .. })))
-                        .then_some(generic)
-                }
-                _ => None,
-            };
+            // struct". So a parameter written with `T`, a `T?` or an
+            // `atomic<T>` is read here though an earlier argument has
+            // said what `T` is, where that is a struct.
+            let widenable = widenable_parameter(pattern, generics).filter(|&generic| {
+                takes == Takes::Parameters && by_argument[generic] && may_widen(&found[generic])
+            });
             // TYPE-5: field names cannot decide a generic schema. A later
             // argument may supply it; an earlier inferred struct is already
             // the literal's expected type and cannot be widened by labels.
@@ -1894,8 +1890,9 @@ impl<'a> Typer<'a> {
                     tuple_evidence.push((pattern.clone(), actual.clone()));
                     tuple_slots.push(index);
                 }
-                if let Some(generic) = widenable {
-                    if let Some(Argument::Type(decided)) = &found[generic]
+                if widenable.is_some() {
+                    if let Some((generic, actual)) = widening_input(pattern, actual, generics)
+                        && let Some(Argument::Type(decided)) = &found[generic]
                         && this.widens(decided, actual)
                     {
                         found[generic] = Some(Argument::Type(actual.clone()));
@@ -3282,6 +3279,59 @@ pub(super) fn bare_parameter(ty: &Type, generics: &[GenericParameter]) -> Option
     match ty {
         Type::Parameter { at, .. } => generics.iter().position(|generic| generic.at == *at),
         _ => None,
+    }
+}
+
+/// GEN-2b, condition 6: the generic parameter an argument at `pattern`
+/// can widen. The condition holds whatever is written around the
+/// parameter: a `T?`, an `atomic<T>` or a `delta<atomic<T>>` place widens
+/// as a bare `T` does.
+pub(super) fn widenable_parameter(ty: &Type, generics: &[GenericParameter]) -> Option<usize> {
+    match ty {
+        Type::Nullable(inner) | Type::Atomic(inner) => widenable_parameter(inner, generics),
+        // TYPE-16: the atomic's twin, which is W itself.
+        Type::Delta(inner) if matches!(**inner, Type::Atomic(_)) => {
+            widenable_parameter(inner, generics)
+        }
+        _ => bare_parameter(ty, generics),
+    }
+}
+
+/// The parameter [`widenable_parameter`] finds in `pattern`, and what
+/// `actual` would widen it to: the part of `actual` that stands where
+/// the parameter does. A value given at a `T?` or an `atomic<T>` place
+/// is that part itself (TYPE-14, FN-3).
+pub(super) fn widening_input<'t>(
+    pattern: &Type,
+    actual: &'t Type,
+    generics: &[GenericParameter],
+) -> Option<(usize, &'t Type)> {
+    match (pattern, actual) {
+        (Type::Delta(pattern), actual) if matches!(**pattern, Type::Atomic(_)) => {
+            let actual = match actual {
+                Type::Delta(actual) => actual,
+                actual => actual,
+            };
+            widening_input(pattern, actual, generics)
+        }
+        (Type::Nullable(pattern), Type::Nullable(actual))
+        | (Type::Atomic(pattern), Type::Atomic(actual)) => {
+            widening_input(pattern, actual, generics)
+        }
+        (Type::Nullable(pattern) | Type::Atomic(pattern), actual) => {
+            widening_input(pattern, actual, generics)
+        }
+        _ => bare_parameter(pattern, generics).map(|generic| (generic, actual)),
+    }
+}
+
+/// True where a later argument can widen what `found` says: a struct,
+/// or an atomic connection of one (TYPE-3).
+pub(super) fn may_widen(found: &Option<Argument>) -> bool {
+    match found {
+        Some(Argument::Type(Type::Atomic(held))) => matches!(**held, Type::Named { .. }),
+        Some(Argument::Type(ty)) => matches!(ty, Type::Named { .. }),
+        _ => false,
     }
 }
 

@@ -25,7 +25,7 @@ use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole}
 use super::function_arguments::CallbackInputs;
 use super::inference::{
     ExplicitGenerics, bare_parameter, defaulted_argument, infer, infer_from_place, mentions,
-    placed, type_pack, unsaid,
+    placed, type_pack, unsaid, widening_input,
 };
 use super::lifting::contextual_type_is_pending;
 use super::operands::generic_default;
@@ -383,7 +383,7 @@ impl<'a> Typer<'a> {
             let Some(actual) = *actual else {
                 continue;
             };
-            if let Some(generic) = bare_parameter(&parameter.ty, &public.generics)
+            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
                 && by_argument[generic]
                 && let Some(Argument::Type(decided)) = &found[generic]
                 && self.widens(decided, actual)

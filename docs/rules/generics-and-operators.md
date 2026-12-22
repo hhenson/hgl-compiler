@@ -31,6 +31,7 @@ analyser: partial
 - Defaults of generic value parameters are taken together and last of all: each parameter that what is written, the place, the arguments and the `requires` equalities leave unresolved takes its default, and declared order never changes whether a call is admitted or what it resolves (GEN-2; hgl_spec#309)
 - Discarding a call leaves a generic result unresolved if nothing else supplies it (GEN-1).
 - A value parameter's value that the arguments or the place give is held to the parameter's type, as a written one is: a window's `3s`, or its `d * 2` of a `const d: duration`, is no `const n: i64` (`type.mismatch`), and an operator's candidate that declares one is not admitted (GEN-5, #2339). Tests: `sizes_given`.
+- A later argument widens a parameter to an abstract struct the type decided inherits from whatever is written around it, in either order: a `T`, a `T?`, an `atomic<T>` or a `delta<atomic<T>>`, and a bare `T` given two atomic connections. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - Left: packs; temporal bodies
 
 lowering: partial

@@ -370,6 +370,10 @@ impl<'a> Typer<'a> {
     /// widens the parameter to that struct, so the order of two such
     /// arguments does not matter."
     pub(super) fn widens(&self, decided: &Type, later: &Type) -> bool {
+        // An atomic connection widens as the struct it holds does.
+        if let (Type::Atomic(decided), Type::Atomic(later)) = (decided, later) {
+            return self.widens(decided, later);
+        }
         let Type::Named {
             module,
             declaration,
@@ -426,6 +430,13 @@ impl<'a> Typer<'a> {
                 _ => self.admits(inner, ty),
             },
             Type::Named { .. } => self.inherits(ty, expected),
+            // TYPE-3, TYPE-9: an atomic connection carries one whole struct,
+            // which is a value of each abstract struct it inherits from.
+            // Nothing inside a payload widens: "a `list<Child>` is no
+            // `list<Base>`".
+            Type::Atomic(parent) => {
+                matches!(ty, Type::Atomic(child) if self.inherits(child, parent))
+            }
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is
             // a `delta<atomic<W>>`, which is W, where a `delta<atomic<W?>>`

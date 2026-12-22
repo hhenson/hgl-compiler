@@ -55,7 +55,7 @@ use super::fit::{
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
     bare_parameter, defaulted_argument, infer, infer_from_place, mentions, pack_bounds, placed,
-    type_pack, unsaid,
+    type_pack, unsaid, widening_input,
 };
 use super::law_calls::CallbackLawInput;
 use super::lifting::preferred_call_role;
@@ -1846,9 +1846,12 @@ impl<'a> Typer<'a> {
                     callback_match(left, right, given)
                 } else if let (Some(left), Some(right)) = (left_type, right_type) {
                     let widens = |expected| self.argument_widening(argument, expected, widening);
+                    let lifted = |exact, parent| self.lifted_over_parent(argument, exact, parent);
                     match (widens(left), widens(right)) {
                         (Some(false), Some(true)) => Specific::More,
                         (Some(true), Some(false)) => Specific::Less,
+                        _ if lifted(left, right) => Specific::More,
+                        _ if lifted(right, left) => Specific::Less,
                         _ => Specific::Same,
                     }
                 } else {
@@ -1857,6 +1860,14 @@ impl<'a> Typer<'a> {
                 order.and(preference)
             },
         )
+    }
+
+    /// True where `exact` takes an `atomic<S>` as its S, lifted, and
+    /// `parent` takes it as an atomic of a struct S inherits from. The
+    /// first is no widening and the second is one (GEN-5d, GEN-5l).
+    fn lifted_over_parent(&self, argument: &Given, exact: &Type, parent: &Type) -> bool {
+        matches!((argument.ty(), parent), (Type::Atomic(held), Type::Atomic(parent))
+            if agree(held, exact) && self.widens(held, parent))
     }
 
     /// GEN-5 distinguishes exact types from nullable, parent, and `any`
@@ -5590,7 +5601,7 @@ fn candidate_bindings(
             };
             // GEN-2: "an abstract struct that the type decided inherits
             // from widens the parameter to that struct".
-            if let Some(generic) = bare_parameter(&parameter.ty, generics)
+            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, generics)
                 && by_argument[generic]
                 && let Some(Argument::Type(decided)) = &found[generic]
                 && widens(decided, actual)
