@@ -280,6 +280,15 @@ pub enum Type {
     Unknown,
 }
 
+/// FN-16: "The mark is a mode ... and no part of the type (TYPE-12): a
+/// caller and the type checker see the T after it." So a function whose
+/// result is marked `ref` fits a template that writes a plain result.
+/// Whether a plain result fits one written `-> ref T` is an open question
+/// (#2233), and is declined.
+pub(crate) fn result_mode_fits(expected: bool, actual: bool) -> bool {
+    actual || !expected
+}
+
 /// The signature a parameter taking a function expects (FN-17).
 /// It is part of source checking and has no runtime value representation.
 #[derive(Debug, Clone, PartialEq, Eq)]

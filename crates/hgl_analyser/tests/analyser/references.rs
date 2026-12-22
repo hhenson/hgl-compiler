@@ -160,6 +160,48 @@ fn a_graph_gives_a_connection_to_a_ref_parameter_and_takes_a_ref_result() {
     );
 }
 
+/// FN-16, FN-17b: a caller sees the T after the mark, so a node with a
+/// `ref` result fits a function type that writes a plain result: by name,
+/// where the result is inferred, as an operator's selected candidate, and
+/// in a `map` (#2323). The marks of parameters are FN-21's, and a plain
+/// result is still declined where the type writes `-> ref T`.
+#[test]
+fn a_ref_result_fits_a_function_type_with_a_plain_result() {
+    let functions = concat!(
+        "fn id_ref(x: i64) -> ref i64 {\n",
+        "    when { return x }\n",
+        "}\n",
+        "operator chosen(x: i64) -> i64\n",
+        "impl fn chosen(x: i64) -> ref i64 {\n",
+        "    when { return x }\n",
+        "}\n",
+        "fn ap(f: fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "fn apr<R>(f: fn(i64) -> R, x: i64) -> R => f(x)\n",
+        "fn designating(f: fn(i64) -> ref i64, x: i64) -> i64 => f(x)\n",
+    );
+    let checked = module(&format!(
+        "{NODES}{functions}{}",
+        concat!(
+            "fn named(x: i64) -> i64 => ap(id_ref, x)\n",
+            "fn inferred(x: i64) -> i64 => apr(id_ref, x)\n",
+            "fn selected(x: i64) -> i64 => ap(chosen, x)\n",
+            "fn mapped(xs: dict<str, i64>) -> dict<str, i64> => map(id_ref, xs)\n",
+            "fn mapped_operator(xs: dict<str, i64>) -> dict<str, i64> => map(chosen, xs)\n",
+            "fn marked(x: i64) -> i64 => designating(id_ref, x)\n",
+        )
+    ));
+    assert_eq!(checked.summary(), NONE);
+    let refused = module(&format!(
+        "{NODES}{functions}fn declined(x: i64) -> i64 => designating(plain, x)\n"
+    ));
+    assert_eq!(refused.summary().len(), 1, "{}", refused.report);
+    assert!(
+        refused.summary()[0].contains("type.mismatch"),
+        "{}",
+        refused.report
+    );
+}
+
 /// FN-16: a caller sees the T after the mark, so what a graph gives a
 /// `ref` parameter, and what a `ref` result is given to, is held to that
 /// type as any connection is (EXPR-5): a `ref` mark is no `signal`, and

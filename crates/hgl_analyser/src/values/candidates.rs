@@ -4879,7 +4879,7 @@ impl CallbackRequest<'_> {
             .iter()
             .filter(|parameter| !parameter.configuration)
             .count();
-        self.reference == signature.reference
+        crate::types::result_mode_fits(self.reference, signature.reference)
             && (self.reflected.is_some()
                 || ordinary == given.len()
                     && given.iter().zip(bound).all(|(given, place)| {

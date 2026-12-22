@@ -2843,7 +2843,7 @@ fn reference_result_decides(
 /// FN-17's fixed input types, required names and phase.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
     (!expected.value || actual.value)
-        && expected.reference == actual.reference
+        && crate::types::result_mode_fits(expected.reference, actual.reference)
         && takes_input_count(expected, actual.ordinary_parameters().count())
         && (actual.named_pack.is_none() || expected.named_pack.is_some())
         && expected
