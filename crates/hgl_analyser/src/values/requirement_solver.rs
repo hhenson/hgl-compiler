@@ -77,6 +77,9 @@ struct SolverProgress {
     /// and its call or requirement reports `requires.cycle`; the count
     /// lets one reading hold several independent checks apart.
     cycles: u32,
+    /// How many of `cycles` a replay found (`flip_check`, GEN-10,
+    /// GEN-16), which no answer of a condition takes back.
+    flips: u32,
     /// The requirement the whole test of requirements underway began
     /// at, with the nodes each operand is written as, kept to run the
     /// test again both ways where it meets a repeat (GEN-10, GEN-16).
@@ -138,6 +141,13 @@ impl SolverProgress {
     fn left_out_changed(&mut self) {
         self.stamps.left_out = next_stamp();
     }
+}
+
+/// The cycles found before a `requires` is read ([`Solver::cycle_mark`]).
+#[derive(Clone, Copy)]
+pub(in crate::values) struct CycleMark {
+    cycles: u32,
+    flips: u32,
 }
 
 /// The saved progress and append positions of a speculative solver read.
@@ -800,6 +810,26 @@ impl Solver {
     /// Records a recursive requirement whose verdict changes under replay (GEN-16).
     pub(super) fn count_cycle(&mut self) {
         self.progress.cycles += 1;
+        self.progress.flips += 1;
+    }
+
+    /// The cycles found before a `requires` is read.
+    pub(in crate::values) fn cycle_mark(&self) -> CycleMark {
+        CycleMark {
+            cycles: self.progress.cycles,
+            flips: self.progress.flips,
+        }
+    }
+
+    /// Takes back the repeats under a negation found since `mark`, by a
+    /// `requires` that has an answer without them (GEN-16e). False where
+    /// none was found, or where a replay rejected a requirement too.
+    pub(super) fn take_back_cycles(&mut self, mark: CycleMark) -> bool {
+        let found = self.progress.cycles > mark.cycles && self.progress.flips == mark.flips;
+        if found {
+            self.progress.cycles = mark.cycles;
+        }
+        found
     }
 
     /// Whether the solver is collecting answers for recorded calls.
@@ -1252,6 +1282,7 @@ mod tests {
             progress: SolverProgress {
                 past_requiring: 1,
                 cycles: 2,
+                flips: 1,
                 spec_root: Some(root.clone()),
                 flip_records: Rc::new(vec![flip.clone()]),
                 left_out: Rc::new(vec![rejected.clone()]),

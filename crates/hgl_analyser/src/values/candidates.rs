@@ -2635,6 +2635,7 @@ impl<'a> Typer<'a> {
             let ty = placed(packs.project(&read.ty, &map).ok()?, &own);
             whole(&ty).then_some(ty)
         };
+        let before = self.before_condition();
         let typer = RefCell::new(self);
         let callable = |node: &SourceUse| -> Option<bool> {
             if let Some((_, answer)) = laws.iter().find(|(site, _)| *site == node.site()) {
@@ -2757,7 +2758,9 @@ impl<'a> Typer<'a> {
             },
             unvalued: &unvalued,
         };
-        match holds(&condition, &condition_of) {
+        let held = holds(&condition, &condition_of);
+        typer.borrow_mut().condition_read(before, held);
+        match held {
             Some(true) => Admits::Yes,
             Some(false) if option_guard || quantified => Admits::Guarded,
             Some(false) => Admits::No,
