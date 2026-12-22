@@ -582,6 +582,11 @@ impl Emitter<'_> {
                             }))
                 }) {
                     format!("::hglrt::selected_child_result({WIRING}, {port})")
+                } else if self.temporal.as_ref().is_some_and(|context| {
+                    context.selection_branch && matches!(context.result, Some(Type::Dict { .. }))
+                }) {
+                    // SET-1, CTRL-2: the branch before it may have left keys.
+                    format!("::hglrt::selected_dictionary({WIRING}, {port})")
                 } else {
                     port
                 };
