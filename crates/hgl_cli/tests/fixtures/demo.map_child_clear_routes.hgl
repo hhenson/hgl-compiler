@@ -1,0 +1,242 @@
+module demo.map_child_clear_routes
+
+# A cleared entry through windows, joins, explicit keys, references, switches
+# and nested results (MAP-5, MAP-8, MAP-10, SET-1, TIME-7, TIME-9, TIME-10,
+# TYPE-11, END-4, END-9, FN-16, hgl_core#678).
+
+fn bid(price: i64) -> i64 {
+    inject out
+    when {
+        if price == 0 { invalidate(out) } else { return price }
+    }
+}
+
+fn prices(tape: dict<i64, i64>) -> dict<i64, i64> => map(bid, tape)
+
+fn count(price: i64, pulse: i64) -> i64 {
+    state n: i64 = 0
+    when modified(pulse) && valid([]) {
+        n += 1
+        if valid(price) { return n }
+        return -n
+    }
+}
+
+# A held reader of a window sees the first arrival after the clear.
+fn step(price: i64) -> rolling_window<i64, 2, 1> {
+    inject out
+    when {
+        if price == 0 { invalidate(out) } else { return price }
+    }
+}
+
+fn arrival(w: rolling_window<i64, 2, 1>) -> i64? {
+    when modified(w) { return delta_value(w) }
+}
+
+fn at_key(tape: dict<i64, i64>) -> i64? => arrival(map(step, tape)[1])
+
+fn mapped_arrival(tape: dict<i64, i64>) -> i64? => map(arrival, map(step, tape))[1]
+
+test a_held_window_reader {
+    assert eval at_key(tape: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}, {1: 10, 2: 9}]) == [null, _, 8, 10]
+    assert eval at_key(tape: [{1: 7, 2: 9}, {2: 9}, {1: 8, 2: 9}, {1: 10, 2: 9}]) == [null, _, null, 10]
+    assert eval mapped_arrival(tape: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}, {1: 10, 2: 9}]) == [null, _, 8, 10]
+}
+
+# MAP-5: a join goes by the keys. An invalid entry is still one of them.
+fn pair(x: i64, y: i64, pulse: i64) -> i64 {
+    state n: i64 = 0
+    when modified(pulse) && valid([]) {
+        n += 1
+        return n * 100 + (if valid(x) { 10 } else { 0 }) + (if valid(y) { 1 } else { 0 })
+    }
+}
+
+fn inner_join(a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 => map(pair, prices(a), prices(b), pulse)[1]
+
+fn outer_join(a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 =>
+    map{join: .outer}(pair, prices(a), prices(b), pulse)[1]
+
+test joins_go_by_the_keys {
+    assert eval inner_join(a: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}, {2: 9}], b: [{1: 5}], pulse: [1, 2, 3, 4])
+        == [111, 201, 311, _]
+    assert eval outer_join(a: [{1: 7, 2: 9}, {1: 0, 2: 9}, {2: 9}], b: [{1: 5}], pulse: [1, 2, 3])
+        == [111, 201, 301]
+}
+
+# MAP-8: under explicit keys a child that gives its input back loses its value
+# as the split entry leaves, and keeps its key.
+fn echo(x: i64) -> i64 => x
+
+fn chosen(d: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1, 2}}(echo, d)
+
+fn chosen_keys(d: dict<i64, i64>) -> set<i64> => keys(chosen(d))
+
+fn chosen_visits(d: dict<i64, i64>, pulse: i64) -> i64 => map(count, chosen(d), pulse)[1]
+
+test an_identity_child_loses_its_split {
+    assert eval chosen_keys(d: [{1: 7, 2: 9}, {2: 9}, {1: 8, 2: 9}]) == [{1, 2}, _, _]
+    assert eval chosen(d: [{1: 7, 2: 9}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {1: 8})])
+        == [{1: 7, 2: 9}, delta<dict<i64, i64>>(removed: {1,}), delta<dict<i64, i64>>(updated: {1: 8})]
+    assert eval chosen_visits(d: [{1: 7, 2: 9}, {2: 9}, {1: 8, 2: 9}], pulse: [1, 2, 3]) == [1, -2, 3]
+}
+
+# FN-16: a `ref` reader of the entry keeps its child.
+fn followed(ref x: i64, pulse: i64) -> i64 {
+    state n: i64 = 0
+    when modified(pulse) && valid([]) {
+        n += 1
+        return n
+    }
+}
+
+fn references(tape: dict<i64, i64>, pulse: i64) -> i64 => map(followed, prices(tape), pulse)[1]
+
+test a_reference_reader {
+    assert eval references(tape: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}], pulse: [1, 2, 3]) == [1, 2, 3]
+    assert eval references(tape: [{1: 7}, {1: 0}, {1: 8}], pulse: [1, 2, 3]) == [1, 2, 3]
+    assert eval references(tape: [{1: 7, 2: 9}, {1: 0, 2: 9}, {2: 9}, {1: 8, 2: 9}], pulse: [1, 2, 3, 4])
+        == [1, 2, _, 1]
+}
+
+# Through a switch, whose split keeps a copy.
+fn pick(first: bool, a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> {
+    let x = prices(a)
+    let y = prices(b)
+    return if first { x } else { y }
+}
+
+fn picked(first: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 => map(count, pick(first, a, b), pulse)[1]
+
+fn branched(first: bool, a: dict<i64, i64>, b: dict<i64, i64>, pulse: i64) -> i64 =>
+    map(count, if first { prices(a) } else { prices(b) }, pulse)[1]
+
+test through_a_switch {
+    assert eval picked(first: [true, _, _, false], a: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}], b: [{1: 5}, {1: 0}],
+        pulse: [1, 2, 3, 4]) == [1, -2, 3, -4]
+    assert eval branched(first: [true, _, _], a: [{1: 7}, {1: 0}, {1: 8}], b: [{1: 5}], pulse: [1, 2, 3]) == [1, -2, 3]
+}
+
+# A child whose value is the empty dictionary, which it then clears.
+fn table(x: i64) -> dict<str, i64> {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else if x == 1 { return {:} } else { return {"n": x} }
+    }
+}
+
+fn tables(d: dict<i64, i64>) -> dict<i64, dict<str, i64>> => map(table, d)
+
+fn table_keys(d: dict<i64, i64>) -> set<i64> => keys(tables(d))
+
+test a_child_clears_a_dictionary {
+    assert eval tables(d: [{5: 1}, {5: 0}, {5: 1}])
+        == [{5: {:}}, _, delta<dict<i64, dict<str, i64>>>(updated: {5: delta<dict<str, i64>>(updated: {:})})]
+    assert eval table_keys(d: [{5: 1}, {5: 0}, {5: 1}]) == [{5,}, _, _]
+    assert eval tables(d: [{5: 3, 6: 4}, delta<dict<i64, i64>>(updated: {5: 0}), delta<dict<i64, i64>>(updated: {5: 2})])
+        == [{5: {"n": 3}, 6: {"n": 4}}, delta<dict<i64, dict<str, i64>>>(removed: {5,}),
+            delta<dict<i64, dict<str, i64>>>(updated: {5: delta<dict<str, i64>>(updated: {"n": 2})})]
+    assert eval table_keys(d: [{5: 3, 6: 4}, delta<dict<i64, i64>>(updated: {5: 0}), delta<dict<i64, i64>>(updated: {5: 2})])
+        == [{5, 6}, _, _]
+}
+
+# A set, whose members go with its value.
+fn members(x: i64) -> set<i64> {
+    inject out
+    when {
+        if x == 0 { invalidate(out) } else { return {x,} }
+    }
+}
+
+fn member_sets(d: dict<i64, i64>) -> dict<i64, set<i64>> => map(members, d)
+
+fn member_keys(d: dict<i64, i64>) -> set<i64> => keys(member_sets(d))
+
+test a_child_clears_a_set {
+    assert eval member_keys(d: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: 8, 2: 9}]) == [{1, 2}, _, _]
+    assert eval member_sets(d: [{1: 7, 2: 9}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {1: 8})])
+        == [{1: {7,}, 2: {9,}}, delta<dict<i64, set<i64>>>(removed: {1,}),
+            delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {8,})})]
+}
+
+# A map in a map: the row keeps its key, and so does the outer map.
+fn row(r: dict<i64, i64>) -> dict<i64, i64> => map(bid, r)
+
+fn nested(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(row, d)
+
+fn inner_keys(d: dict<str, dict<i64, i64>>) -> set<i64> => keys(nested(d)["a"])
+
+fn outer_keys(d: dict<str, dict<i64, i64>>) -> set<str> => keys(nested(d))
+
+fn row_visits(d: dict<str, dict<i64, i64>>, pulse: i64) -> i64 => map(count, nested(d)["a"], pulse)[1]
+
+test a_nested_clear {
+    assert eval inner_keys(d: [{"a": {1: 7, 2: 9}, "b": {3: 4}}, {"a": {1: 0, 2: 9}, "b": {3: 4}}]) == [{1, 2}, _]
+    assert eval inner_keys(d: [{"a": {1: 7}, "b": {3: 4}}, {"a": {1: 0}, "b": {3: 4}}, {"a": {1: 8}, "b": {3: 4}}])
+        == [{1,}, _, _]
+    assert eval outer_keys(d: [{"a": {1: 7}, "b": {3: 4}}, {"a": {1: 0}, "b": {3: 4}}, {"a": {1: 8}, "b": {3: 4}}])
+        == [{"a", "b"}, _, _]
+    assert eval nested(d: [{"a": {1: 7}, "b": {3: 4}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 0})}),
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 8})})])
+        == [{"a": {1: 7}, "b": {3: 4}}, delta<dict<str, dict<i64, i64>>>(removed: {"a",}),
+            delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 8})})]
+    assert eval row_visits(d: [{"a": {1: 7}, "b": {3: 4}}, {"a": {1: 0}, "b": {3: 4}}, {"a": {1: 8}, "b": {3: 4}}],
+        pulse: [1, 2, 3]) == [1, -2, 3]
+}
+
+fn copy(r: dict<i64, i64>) -> dict<i64, i64> => r
+
+fn copied_visits(d: dict<str, dict<i64, i64>>, pulse: i64) -> i64 => map(count, map(copy, nested(d))["a"], pulse)[1]
+
+fn plane(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(row, d)
+
+fn deep_visits(d: dict<bool, dict<str, dict<i64, i64>>>, pulse: i64) -> i64 =>
+    map(count, map(plane, d)[true]["a"], pulse)[1]
+
+test a_clear_through_copies_and_depth {
+    assert eval copied_visits(d: [{"a": {1: 7}, "b": {3: 4}}, {"a": {1: 0}, "b": {3: 4}}, {"a": {1: 8}, "b": {3: 4}}],
+        pulse: [1, 2, 3]) == [1, -2, 3]
+    assert eval copied_visits(d: [{"a": {1: 7, 2: 9}}, {"a": {1: 0, 2: 9}}, {"a": {1: 8, 2: 9}}], pulse: [1, 2, 3])
+        == [1, -2, 3]
+    assert eval deep_visits(d: [{true: {"a": {1: 7}}}, {true: {"a": {1: 0}}}, {true: {"a": {1: 8}}}], pulse: [1, 2, 3])
+        == [1, -2, 3]
+    assert eval deep_visits(d: [{true: {"a": {1: 7, 2: 9}}}, {true: {"a": {1: 0, 2: 9}}}, {true: {"a": {2: 9}}}],
+        pulse: [1, 2, 3]) == [1, -2, _]
+}
+
+# A row that holds a cleared dictionary behind a switch.
+fn rows(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> {
+    let x = nested(a)
+    let y = nested(b)
+    return if first { x } else { y }
+}
+
+fn split_visits(first: bool, a: dict<str, dict<i64, i64>>, b: dict<str, dict<i64, i64>>, pulse: i64) -> i64 =>
+    map(count, map(copy, rows(first, a, b))["a"], pulse)[1]
+
+test a_clear_in_a_split_row {
+    assert eval split_visits(first: [true, _, _], a: [{"a": {1: 7}, "b": {3: 4}}, {"a": {1: 0}, "b": {3: 4}}, {"a": {1: 8}, "b": {3: 4}}],
+        b: [{"a": {9: 1}}], pulse: [1, 2, 3]) == [1, -2, 3]
+    assert eval split_visits(first: [true, _, _], a: [{"a": {1: 7, 2: 9}}, {"a": {1: 0, 2: 9}}, {"a": {1: 8, 2: 9}}],
+        b: [{"a": {9: 1}}], pulse: [1, 2, 3]) == [1, -2, 3]
+}
+
+# An optional value, whose clear is not a null.
+fn quote(price: i64) -> i64? {
+    inject out
+    when {
+        if price == 0 { invalidate(out) } else if price < 0 { return null } else { return price }
+    }
+}
+
+fn quotes(d: dict<i64, i64>) -> dict<i64, i64?> => map(quote, d)
+
+fn quote_keys(d: dict<i64, i64>) -> set<i64> => keys(quotes(d))
+
+test an_optional_value_clears {
+    assert eval quote_keys(d: [{1: 7, 2: 9}, {1: 0, 2: 9}, {1: -1, 2: 9}]) == [{1, 2}, _, _]
+    assert eval quotes(d: [{1: 7, 2: 9}, delta<dict<i64, i64>>(updated: {1: 0}), delta<dict<i64, i64>>(updated: {1: -1})])
+        == [{1: 7, 2: 9}, delta<dict<i64, i64?>>(removed: {1,}), delta<dict<i64, i64?>>(updated: {1: delta<i64?>()})]
+}

@@ -1,10 +1,12 @@
-//! A map's entries before their children have a value (hgl_core#640).
+//! A map's entries while their children have no value (hgl_core#640, #678).
 
 use crate::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const START: &str = include_str!("../fixtures/demo.map_child_start.hgl");
 const ROUTES: &str = include_str!("../fixtures/demo.map_child_routes.hgl");
 const CHANGES: &str = include_str!("../fixtures/demo.map_child_changes.hgl");
+const CLEAR: &str = include_str!("../fixtures/demo.map_child_clear.hgl");
+const CLEAR_ROUTES: &str = include_str!("../fixtures/demo.map_child_clear_routes.hgl");
 
 /// MAP-10, SET-1, CTRL-2: a child's dictionary has a writer that passes its
 /// keys on, and so has a branch that can follow a map's silent result.
@@ -86,6 +88,27 @@ fn entries_that_lose_a_value_or_their_source_run_on_the_sdk() {
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
         stdout.contains("executable cases: 17 passed, 0 failed, 0 not run"),
+        "{stdout}"
+    );
+}
+
+/// MAP-5, MAP-7, MAP-8, MAP-10, SET-1, FN-16, TIME-1, TIME-3, TIME-7, TIME-9,
+/// TIME-10, TYPE-11, END-4, END-5, END-7: a live child that clears its value
+/// keeps its key, and the readers and maps that follow it keep their state.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_cleared_entry_keeps_its_key_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("map-child-clear");
+    let clear = write(&root, "demo.map_child_clear.hgl", CLEAR);
+    let routes = write(&root, "demo.map_child_clear_routes.hgl", CLEAR_ROUTES);
+    let output = hgl_in(&["test", &clear, &routes, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.contains("executable cases: 20 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

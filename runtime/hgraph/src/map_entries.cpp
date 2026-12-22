@@ -462,17 +462,13 @@ bool publish_map_entries(const hgraph::TSOutputView& target, const hgraph::TSInp
     // Only from empty, or by losing a value, can it come to have none.
     bool lost = result.empty();
     const auto withdraw = [&](const hgraph::ValueView& key, const hgraph::TSInputView& child) {
-        // MAP-10: an invalidated child keeps its lifecycle key but withdraws
-        // its entry from the result. One yet to publish has none to withdraw.
+        // MAP-10, SET-1: a child that clears its value is still there, and so
+        // is its key. One yet to publish has no value to withdraw.
         if (!result.contains(key) || !result.at(key).valid()) {
             return;
         }
         lost = true;
-        if (is_dictionary(child.schema()) && !child.as_dict().empty()) {
-            forward_map_entry(result.at(key), child);
-        } else {
-            drop_key(target, key);
-        }
+        forward_map_entry(result.at(key), child);
     };
     if (data.structural_delta_current(now)) {
         lost = lost || data.next_membership_removed_slot() != hgraph::TS_DATA_NO_CHILD_ID;
