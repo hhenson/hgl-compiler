@@ -54,7 +54,7 @@ use hgl_lower::calls::{DefaultValue, LeftOut, left_out, runtime_arguments};
 pub(super) use hgl_lower::calls::{changes, may_fail};
 use hgl_lower::copies::place_of;
 use hgl_lower::instances::CallableLimit;
-use hgl_lower::types::{fixed_list_size, inherited};
+use hgl_lower::types::{fixed_list_size, inherited, unwidened};
 
 use super::Emitter;
 use super::anonymous::{anonymous_arguments, anonymous_signature};
@@ -1044,11 +1044,11 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// TYPE-10: where `parameter` is an unsized list and `argument` a
-    /// fixed-size one, the parameter takes the argument's entries: the
-    /// C++ type of the unsized list of the argument's element, or that
-    /// list's type where the target does not name it. `None` for any
-    /// other pair. A generic native declaration can still name its type
+    /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
+    /// (GEN-5d, TYPE-14), and `argument` a fixed-size one, the parameter
+    /// takes the argument's entries: the C++ type of the unsized list of
+    /// the argument's element, or that list's type where the target does
+    /// not name it. `None` for any other pair. A generic native declaration can still name its type
     /// parameter in `parameter`; the argument has its concrete element.
     pub(super) fn entries_list(
         &mut self,
@@ -1061,7 +1061,7 @@ impl Emitter<'_> {
                 element,
                 size: Some(_),
             },
-        ) = (parameter, argument)
+        ) = (unwidened(parameter), argument)
         else {
             return None;
         };

@@ -2,7 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
-use crate::values::fit::fixed_list_for_unsized;
+use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
@@ -1289,7 +1289,7 @@ impl<'a> Typer<'a> {
         // fixed-list argument fit as an ordinary value candidate.
         let fits = packs
             .project(&supplied.ty, &given)
-            .is_ok_and(|taken| self.admits(&taken, ty) || fixed_list_for_unsized(&taken, ty));
+            .is_ok_and(|taken| self.admits(&taken, ty) || fixed_list_for_parameter(&taken, ty));
         let gives = signature
             .result
             .as_ref()

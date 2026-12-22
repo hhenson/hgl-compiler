@@ -51,8 +51,8 @@ use super::dependent_packs::{
     specialize_named_pack,
 };
 use super::fit::{
-    accepts_float, arithmetic, checked_child_result, fixed_list_for_unsized, is_integer_literal,
-    negated, not_null, whole,
+    accepts_float, arithmetic, checked_child_result, fixed_list_for_parameter,
+    fixed_list_for_unsized, is_integer_literal, negated, not_null, whole,
 };
 use super::function_arguments::{CallbackInputs, matches_template, operator_callback_type};
 use super::inference::{
@@ -1983,6 +1983,7 @@ impl<'a> Typer<'a> {
         (matches!(expected, Type::Scalar(Scalar::Any))
             || (matches!(expected, Type::Nullable(_)) || nullable_delta)
                 && self.admits(expected, actual)
+            || fixed_list_for_parameter(expected, actual)
             || self.widens(actual, expected))
         .then_some(true)
     }
@@ -2273,7 +2274,7 @@ impl<'a> Typer<'a> {
                     input
                 } else if (value_candidate
                     || parameter.constant && self.category(&input) == hir::ValueCategory::Value)
-                    && fixed_list_for_unsized(ty, &input.ty)
+                    && fixed_list_for_parameter(ty, &input.ty)
                 {
                     // TYPE-10: a value candidate, or a temporal candidate's
                     // `const` parameter given a construction-time value, keeps
@@ -3011,7 +3012,7 @@ impl<'a> Typer<'a> {
             || (value_candidate
                 || constant && self.category(&given.value) == hir::ValueCategory::Value)
                 && place.parameter().is_some()
-                && fixed_list_for_unsized(ty, given.ty())
+                && fixed_list_for_parameter(ty, given.ty())
             // TYPE-11, FN-12: an unsized `list<T>` parameter of a
             // value candidate accepts a window's connection in
             // composition as the list it holds; the candidate is

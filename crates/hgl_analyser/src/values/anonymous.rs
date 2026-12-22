@@ -451,6 +451,7 @@ impl Typer<'_> {
             .iter()
             .map(|(name, ty)| Slot {
                 configuration: false,
+                constant: false,
                 name: name.text.as_ref(),
                 ty: ty.clone().unwrap_or(Type::Unknown),
                 // UNIT-8: an omitted argument of a written nullable type is null.

@@ -15,7 +15,7 @@ use crate::body::{
 };
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
-use super::fit::{not_null, whole};
+use super::fit::{fixed_list_for_parameter, not_null, whole};
 use super::inference::placed;
 use super::{PackInputs, PackTypes, Tables, Typer, tables};
 use crate::constant::{Fault, Scope, Typed};
@@ -216,7 +216,14 @@ impl<'a> Typer<'a> {
                     ));
                     return Some(self.take_default(value));
                 }
-                let value = self.fit_default(value, &parameter.ty, expected, &place);
+                // TYPE-10, GEN-5d: a parameter takes a list of any size from
+                // its default as from a call. What the call gives it is then
+                // its entries (`left_out`).
+                let value = if fixed_list_for_parameter(expected, &value.ty) {
+                    value
+                } else {
+                    self.fit_default(value, &parameter.ty, expected, &place)
+                };
                 // ERR-9: reject a failure this reader can establish.
                 // Calls the constant reader cannot evaluate are still
                 // checked by the ordinary expression reader.

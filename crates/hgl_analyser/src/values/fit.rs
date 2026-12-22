@@ -78,6 +78,15 @@ pub(super) fn fixed_list_for_unsized(expected: &Type, actual: &Type) -> bool {
     )
 }
 
+/// GEN-5d, TYPE-14: [`fixed_list_for_unsized`], or the same list widened to
+/// the `list<T>?` a parameter is declared with.
+pub(super) fn fixed_list_for_parameter(expected: &Type, actual: &Type) -> bool {
+    match expected.omission_removed() {
+        Type::Nullable(payload) => fixed_list_for_unsized(payload, actual),
+        _ => fixed_list_for_unsized(expected, actual),
+    }
+}
+
 /// TYPE-14: "a `T` is a value where a `T?` is expected". The analyser
 /// records it on the value (`Expr::widened`), so that a later stage
 /// compares no types. The `?` that only marks an input that may be left
