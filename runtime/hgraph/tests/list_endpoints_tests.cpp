@@ -954,6 +954,8 @@ struct SampledFixedSource {
 };
 
 std::vector<std::optional<list_delta<std::array<i64, 2>>>> fixed_seen;
+/// Whether `RecordObservedFixed` held a designation in an earlier evaluation.
+bool fixed_held = false;
 
 struct RecordFixed {
     static constexpr auto name = "test::record_fixed";
@@ -978,8 +980,11 @@ struct RecordObservedFixed {
                      hgraph::In<"hgl.designation.input.0", hgraph::REF<Pair>, hgraph::InputActivity::Passive,
                                 hgraph::InputValidity::Unchecked>
                          observer) {
+        const bool held = fixed_held;
+        fixed_held = fixed_held || observer.valid();
         const std::optional<list_delta<std::array<i64, 2>>> delta =
-            hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values, observer)} : std::nullopt;
+            hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values, observer, held)}
+                                       : std::nullopt;
         fixed_seen.push_back(delta);
         out.set(delta.has_value() ? static_cast<i64>(delta->removed.size()) : i64{-1});
     }
@@ -1089,6 +1094,7 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
     // `go` selects between two sources; each source's steps are SampledFixedSource's.
     const auto run_case = [](const Dense<i64>& go, const Dense<i64>& a_steps, const Dense<i64>& b_steps) {
         fixed_seen.clear();
+        fixed_held = false;
         (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
             const auto a = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, a_steps));
             const auto b = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, b_steps));

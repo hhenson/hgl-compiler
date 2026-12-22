@@ -224,6 +224,10 @@ impl Family for Endpoints {
                         Some(format!(
                             "::{lib}::read_bound_child(::{lib}::fn_delta_value_checked({view}), {at})"
                         ))
+                    } else if let Some(observed) = emitter.observation_of(child) {
+                        // TIME-10: a position of an observed list is read
+                        // with the designation of the list.
+                        Some(format!("::{lib}::fn_delta_value({view}, {observed}, {at})"))
                     } else {
                         Some(format!("::{lib}::fn_delta_value({view}, {at})"))
                     }
@@ -322,7 +326,12 @@ impl Family for Endpoints {
                 ExprKind::ChildEndpoint { child, .. } => {
                     let view = emitter.read_endpoint_view(scope, child)?;
                     scope.acted = true;
-                    Some(format!("::{lib}::fn_delta_value_checked({view})"))
+                    match emitter.observation_of(child) {
+                        Some(observed) => Some(format!(
+                            "::{lib}::fn_delta_value_checked({view}, {observed})"
+                        )),
+                        None => Some(format!("::{lib}::fn_delta_value_checked({view})")),
+                    }
                 }
                 ExprKind::Endpoint {
                     operation: EndpointOperation::DeltaValue,
@@ -511,6 +520,28 @@ fn endpoint(
 }
 
 impl Emitter<'_> {
+    /// The arguments that give a read the designation of the observed list
+    /// `local` (TIME-10, TYPE-16e.1): its observer, and whether the node held a
+    /// designation before this evaluation. `None` where the list is not observed.
+    fn observation(&self, local: usize) -> Option<String> {
+        self.temporal
+            .as_ref()
+            .is_some_and(|context| context.observed.contains(&local))
+            .then(|| {
+                format!(
+                    "{}, {}",
+                    super::names::input_observer(local),
+                    super::names::input_held(local)
+                )
+            })
+    }
+
+    /// [`Self::observation`] of the list a child path `child` (`q[0]`) is
+    /// rooted at.
+    pub(super) fn observation_of(&self, child: &Expr) -> Option<String> {
+        self.observation(hgl_lower::nodes::child_root(child)?)
+    }
+
     /// `delta_value` of `local`, of `locals` (END-3), in the form its
     /// place takes: the plain read, or, where `checked`, the read whose
     /// place takes `result<delta<T>, error>` (ERR-14), as the analyser
@@ -560,12 +591,8 @@ impl Emitter<'_> {
         }
         // TIME-10, TYPE-16e.1: a fixed list's delta is read with the
         // observer of the list it designates.
-        let view = if self
-            .temporal
-            .as_ref()
-            .is_some_and(|context| context.observed.contains(&local))
-        {
-            format!("{view}, {}", super::names::input_observer(local))
+        let view = if let Some(observed) = self.observation(local) {
+            format!("{view}, {observed}")
         } else {
             view
         };

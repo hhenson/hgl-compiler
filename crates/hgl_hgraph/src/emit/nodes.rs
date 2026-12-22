@@ -759,6 +759,14 @@ impl Emitter<'_> {
             ));
         }
         members.push_str(&designated.members());
+        for &local in &observed {
+            members.push_str(&format!(
+                "{indent}// TIME-10: the observer of `{}` held a designation in an earlier evaluation.\n\
+                 {indent}bool {}{{false}};\n",
+                body.locals[local].name,
+                names::observer_seen(local)
+            ));
+        }
         if filters_ref_start {
             members.push_str(&format!(
                 "{indent}// TIME-3, TIME-10: true until the first evaluation in the start cycle.\n\
@@ -772,7 +780,8 @@ impl Emitter<'_> {
                 "{indent}::{library}::DroppedWakes {DROPPED_WAKES}{{}};\n"
             ));
         }
-        let user_state = !states.is_empty() || designated.holds() || filters_ref_start;
+        let user_state =
+            !states.is_empty() || designated.holds() || filters_ref_start || !observed.is_empty();
         let held = user_state || tracks_drops;
         let mut placed = Placed::of(program, self.module, index, instance);
         if let Some((number, _)) = readers {
@@ -958,6 +967,17 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
+        for &local in &observed {
+            // TIME-10: an observer set again after it held a designation is a
+            // switch; set while it held none, a first bind.
+            let seen = names::observer_seen(local);
+            written.push_str(&format!(
+                "{indent}[[maybe_unused]] const bool {} = {STATE}.ref().{seen};\n\
+                 {indent}if ({}.valid() && !{STATE}.ref().{seen}) {STATE}.modify().{seen} = true;\n",
+                names::input_held(local),
+                names::input_observer(local)
+            ));
+        }
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
             let mut wakes = also_woken.clone();

@@ -497,24 +497,53 @@ struct impl_
 {
     static constexpr auto name = "demo.lists::second_delta";
 
-    static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    // The node's `state` and `cache` (TIME-6).
+    struct state_type_
     {
+        // TIME-10: the observer of `pair` held a designation in an earlier evaluation.
+        bool observer_seen_0_{false};
+    };
+
+    static void start([[maybe_unused]] ::hgraph::State<state_type_> state_)
+    {
+        state_.set(state_type_{});
+    }
+
+    static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::State<state_type_> state_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
+    {
+        [[maybe_unused]] const bool input_held_0_ = state_.ref().observer_seen_0_;
+        if (input_observer_0_.valid() && !state_.ref().observer_seen_0_) state_.modify().observer_seen_0_ = true;
         // when, line 116 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 1)))
         {
-            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1));
+            [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1), input_observer_0_, input_held_0_);
             out_.set(((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
             return;
         }
     }
 };
 }  // namespace n_::second_delta_hgl
+}  // namespace hgl::demo_hgl::lists_hgl::m_
+
+// The state of the node, as hgraph holds it (TIME-6).
+template <>
+struct hgraph::scalar_descriptor<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_::state_type_>
+{
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta()
+    {
+        return TypeRegistry::instance().register_scalar<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_::state_type_>("hgl:demo.lists::second_delta.state");
+    }
+};
+
+namespace hgl::demo_hgl::lists_hgl::m_
+{
 namespace w_
 {
 // second_delta(pair: list<i64, 2>) -> bool (node), module demo.lists, line 115
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> second_delta_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl);
+    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl, pair_hgl);
 }
 }  // namespace w_
 

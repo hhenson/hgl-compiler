@@ -648,8 +648,20 @@ impl Family for Lists {
                 let endpoint = emitter.child_endpoint(scope, child)?;
                 scope.read = true;
                 scope.acted = true;
+                // TIME-10: a position of an observed list is read with the
+                // designation of the list.
+                let observed = if *operation == EndpointOperation::DeltaValue {
+                    emitter.observation_of(child)
+                } else {
+                    None
+                };
                 match native(*operation) {
-                    Some(native) => Some(format!("::{namespace}::{native}({endpoint})")),
+                    Some(native) => Some(match observed {
+                        Some(observed) => {
+                            format!("::{namespace}::{native}({endpoint}, {observed})")
+                        }
+                        None => format!("::{namespace}::{native}({endpoint})"),
+                    }),
                     None => Some(emitter.missing_reason(
                         value.at,
                         reasons::with(&reasons::CHILD_OPERATION, &[&operation.name()]),
@@ -685,7 +697,12 @@ impl Family for Lists {
                 } => {
                     let endpoint = emitter.child_endpoint(scope, child)?;
                     scope.acted = true;
-                    Some(format!("::{namespace}::fn_delta_value_checked({endpoint})"))
+                    Some(match emitter.observation_of(child) {
+                        Some(observed) => {
+                            format!("::{namespace}::fn_delta_value_checked({endpoint}, {observed})")
+                        }
+                        None => format!("::{namespace}::fn_delta_value_checked({endpoint})"),
+                    })
                 }
                 _ => None,
             },

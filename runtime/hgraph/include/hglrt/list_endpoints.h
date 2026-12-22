@@ -210,32 +210,46 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
 
 namespace detail {
 
+/// How a reader of a fixed list stands to the list it is given this cycle
+/// (TIME-10, TYPE-16e.1, END-3, END-10), as the designation it observes says:
+/// `kept`, the same list, whose publications are the reader's own; `bound`,
+/// a list given to a reader that held none, which observes it from nothing;
+/// and `switched`, another list given to a reader that held one, which
+/// samples every valid position, a window's first arrival included.
+enum class taking { kept, bound, switched };
+
+/// The standing where the designation `modified` (it was set or set again) and
+/// the reader `held` a designation before this cycle.
+inline taking taking_of(bool modified, bool held) {
+    return !modified ? taking::kept : (held ? taking::switched : taking::bound);
+}
+
 /// Whether a valid position `child` of the form `C` has a delta to report in a
-/// list taken whole: any other form's value, and a window's arrival only where
-/// it is the window's first value (TYPE-11, TIME-10, END-3). A window the old
-/// list also held keeps its producer through the switch, so hgraph reports no
-/// rebind and admits the arrival of the cycle; the reader holds that value
-/// rather than receiving it, as at a sampled rebind (`window_has_arrival`). A
-/// window with nothing before the arrival is new to the reader (a first bind
-/// that hgraph does not sample), and the arrival is its own.
+/// list the reader was given (`mode` is not `kept`): any other form's value,
+/// and a window's arrival only where the reader held no list before (TYPE-11,
+/// TIME-10, END-3). A window the old list also held keeps its producer through
+/// a switch, so hgraph reports no rebind and admits the arrival of the cycle,
+/// even its first; the reader holds that value rather than receiving it, as at
+/// a sampled rebind (`window_has_arrival`).
 template <class C, class P>
-bool position_has_delta(const P& child) {
+bool position_has_delta(const P& child, taking mode) {
     if constexpr (is_window<C>::value) {
-        const auto& window = viewed(child);
-        return window_has_arrival(window) && window.size() <= 1 && !window.has_removed_value();
+        return mode != taking::switched && window_has_arrival(viewed(child));
     } else {
+        static_cast<void>(child);
+        static_cast<void>(mode);
         return true;
     }
 }
 
-/// The delta of a valid position `child` of the form `C` in a list taken
-/// whole: a list position is taken whole as well, as the row it holds is the
-/// one the reader was given (TIME-10), whichever of its own positions
+/// The delta of a valid position `child` of the form `C` in a list the reader
+/// was given: a list position is given whole as well, as the row it holds is
+/// the one the reader was given (TIME-10), whichever of its own positions
 /// published; any other form's delta is its plain one.
 template <class C, class P>
-auto delta_taken(const P& child) {
-    if constexpr (requires { endpoint_read<C>::delta(child, true); }) {
-        return endpoint_read<C>::delta(child, true);
+auto delta_taken(const P& child, taking mode) {
+    if constexpr (requires { endpoint_read<C>::delta(child, mode); }) {
+        return endpoint_read<C>::delta(child, mode);
     } else {
         return endpoint_read<C>::delta(child);
     }
@@ -286,27 +300,27 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     /// report no removals.
     template <class E>
     static delta_type delta(const E& endpoint) {
-        return delta(endpoint, false);
+        return delta(endpoint, detail::taking::kept);
     }
 
-    /// The same delta where `taken` says the reader was given another list
-    /// whole this cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result,
-    /// a temporal `if` or a projection that moves, which a fixed list's
-    /// reader learns from the designation it also observes (`fn_delta_value`
-    /// below). The reader then holds nothing of the old list to lose: it
-    /// observes the new one from nothing, each position that holds a value
-    /// updated, a row of a list of lists as a whole, and none removed, and the
-    /// removals of the list it was given are that list's. A reader whose list stayed its own (`taken` false)
-    /// keeps every removal, as the producers publish them.
+    /// The same delta where `mode` says the reader was given a list this
+    /// cycle (TIME-10, TYPE-16e.1, END-3, END-10): a `ref` result, a temporal
+    /// `if` or a projection that moves, which a list's reader learns from the
+    /// designation it also observes (`fn_delta_value` below). The reader then
+    /// holds nothing of the old list to lose: it observes the new one from
+    /// nothing, each position that holds a value updated, a row of a list of
+    /// lists as a whole, and none removed, and the removals of the list it was
+    /// given are that list's. A reader whose list stayed its own (`kept`) keeps
+    /// every removal, as the producers publish them.
     template <class E>
-    static delta_type delta(const E& endpoint, bool taken) {
+    static delta_type delta(const E& endpoint, detail::taking mode) {
         const auto& view = detail::viewed(endpoint);
         delta_type change;
-        if (taken) {
+        if (mode != detail::taking::kept) {
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto child = view[index];
-                if (fn_valid(child) && detail::position_has_delta<C>(child)) {
-                    change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child));
+                if (fn_valid(child) && detail::position_has_delta<C>(child, mode)) {
+                    change.updated.emplace(static_cast<i64>(index), detail::delta_taken<C>(child, mode));
                 }
             }
             if constexpr (Shape::growing) {
@@ -347,38 +361,35 @@ struct endpoint_read<hgraph::TSL<C, N>> {
     }
 };
 
-namespace detail {
-
-/// A fixed list's endpoint.
-template <class E>
-concept fixed_list_endpoint = list_schema<schema_of<E>>::value && !list_schema<schema_of<E>>::growing;
-
-} // namespace detail
-
-/// `delta_value` of a fixed list whose reader also observes the list it is
-/// given, `designation` (TIME-10, TYPE-16e.1, END-3, END-10): a `REF` input
-/// on the same port, modified where the reader is bound to a list or given
-/// another one, and quiet where the same list is designated again. The
-/// plain form does not know which: the links of a list that moved and of one
-/// that kept its producers look alike (CTRL-2).
+/// `delta_value` of an endpoint that is a fixed list, or a position of one,
+/// whose reader also observes the list it is given, `designation` (TIME-10,
+/// TYPE-16e.1, END-3, END-10): a `REF` input on the same port, modified where
+/// the reader is bound to a list or given another one, and quiet where the same
+/// list is designated again. `held` says the reader held a designation before
+/// this cycle. The plain form does not know either: the links of a list that
+/// moved and of one that kept its producers look alike (CTRL-2).
 template <class E, class D>
-    requires detail::fixed_list_endpoint<E>
-endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation,
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+endpoint_delta_t<E> fn_delta_value(const E& endpoint, const D& designation, bool held,
                                    std::source_location where = std::source_location::current()) {
-    if (!has_delta(endpoint)) {
+    const detail::taking mode = detail::taking_of(designation.modified(), held);
+    if (!has_delta(endpoint) ||
+        (mode != detail::taking::kept && !detail::position_has_delta<schema_of<E>>(endpoint, mode))) {
         unset_read("the delta of an endpoint that has none in the cycle is read", where);
     }
-    return endpoint_read<schema_of<E>>::delta(endpoint, designation.modified());
+    return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
 /// The same where the place takes `result<delta<T>, error>` (ERR-14).
 template <class E, class D>
-    requires detail::fixed_list_endpoint<E>
-result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation) {
-    if (!has_delta(endpoint)) {
+    requires requires(const E& endpoint) { endpoint_read<schema_of<E>>::delta(endpoint); }
+result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& designation, bool held) {
+    const detail::taking mode = detail::taking_of(designation.modified(), held);
+    if (!has_delta(endpoint) ||
+        (mode != detail::taking::kept && !detail::position_has_delta<schema_of<E>>(endpoint, mode))) {
         return detail::unset_result("the delta of an endpoint that has none in the cycle is read");
     }
-    return endpoint_read<schema_of<E>>::delta(endpoint, designation.modified());
+    return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
 // ---- Publishing (TIME-7, TYPE-16) ------------------------------------------

@@ -219,7 +219,7 @@ pub fn is_reference(locals: &[Local], signature: Option<&Signature>, local: usiz
 }
 
 /// The inputs of the node of `signature`, whose body is `body`, whose
-/// delta it reads whole and which hold a fixed list of positions (TIME-10,
+/// delta it reads, whole or at a position, and which hold a fixed list of positions (TIME-10,
 /// TYPE-16e.1, END-3, END-10): each is given to the node a second time, as
 /// a `ref` input it is passive and unchecked on, so that the node knows in
 /// which cycle the list it reads was designated again. hgraph's list input
@@ -241,6 +241,17 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
                 }
             }
         }
+        // A position of such a list read on its own is given the same
+        // designation (`delta_value(q[0])`).
+        if let ExprKind::ChildEndpoint {
+            operation: EndpointOperation::DeltaValue,
+            child,
+        } = &expression.kind
+            && let Some(local) = child_root(child)
+            && !read.contains(&local)
+        {
+            read.push(local);
+        }
     });
     signature
         .parameters
@@ -259,6 +270,16 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         })
         .map(|(local, _)| local)
         .collect()
+}
+
+/// The temporal input that `child`, an element or field path (`q[0]`,
+/// `q[0][1]`), is rooted at, or `None` for any other expression (TIME-1).
+pub fn child_root(child: &Expr) -> Option<usize> {
+    match &child.kind {
+        ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local),
+        ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base),
+        _ => None,
+    }
 }
 
 /// True when `local`, among a node's `locals`, is its `inject out`
