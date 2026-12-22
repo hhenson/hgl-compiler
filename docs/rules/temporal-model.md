@@ -25,7 +25,8 @@ hgraph: partial
 
 - Checks validity of reads, preserving silence, null and equal publications. Whole and
   child reads use the value's temporal family.
-- A guarded child below a fixed-list field follows its fields and positions to its own endpoint.
+- A guarded child below a list, fixed or growing, an input or a field, follows its fields and
+  positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -147,7 +148,8 @@ analyser: partial
 - `inject out` needs a result, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
-- A window that is a child of `out` is read as the `list<V>` it holds (TYPE-11)
+- A window that is a child of `out` is read as the `list<V>` it holds, and assigned a V, which arrives, or a nullable V's delta (TYPE-11)
+- No value held by a window in `out` is assigned, `out.prices[0] = x` (`binding.immutable`, TYPE-11)
 - What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
 - A `ref` result takes no value: a `return` to it, and `out =` of it, names an endpoint, which it designates, and `out` of it is as a `ref` parameter is (FN-16)
 
@@ -181,11 +183,14 @@ hgraph: partial
   path continues from one to the next, `invalidate(out)` counts as a write, and a `return`
   ends its path, so two handlers that each only return count one. A read in `stop` changes
   neither.
+- A key removed and set again in one evaluation starts a new entry on either path: a
+  direct write clears what hgraph kept of the old one, at every depth, before the
+  delta applies.
 - Otherwise a set or dictionary of sets, atomic structs or dictionaries (nested
   leaves of scalars, sets or atomic structs) with at least two potential writes stages whole
   and delta assignments, `invalidate(out)` and the final return. Direct writes
-  can tick on set cancellation (hgraph#2188), retain withdrawn inner keys on
-  nested restore or tick on restoring an empty child (#1070, #1812).
+  can tick on set cancellation (hgraph#2188) or on restoring an empty child (#1070,
+  #1812).
   For an atomic struct dictionary, a direct whole write followed by removal
   can tick an empty delta. Clearing then restoring the same keys can wake a
   key-set subscriber (hgraph#2199, END-5, SET-1). Staging also keeps an unset

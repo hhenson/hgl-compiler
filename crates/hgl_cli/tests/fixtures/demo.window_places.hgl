@@ -1,0 +1,43 @@
+module demo.window_places
+
+# TIME-7, TYPE-11: a value assigned to a window in `out` arrives there.
+
+struct Quote { tag: i64
+    prices: rolling_window<f64, 3, 1> }
+struct Timed { tag: i64
+    prices: rolling_window<f64, 3us, 0us> }
+
+fn priced(price: f64) -> Quote { inject out
+    when { out.prices = price } }
+fn held(q: Quote) -> list<f64> { when valid(q.prices) { return q.prices } }
+fn arrived(q: Quote) -> f64 { when modified(q.prices) { return delta_value(q.prices) } }
+fn f_held(p: f64) -> list<f64> => held(priced(p))
+fn f_arrived(p: f64) -> f64 => arrived(priced(p))
+test t_held { assert eval f_held(p: [1.0, 2.0, 3.0, 4.0]) == [[1.0], [1.0, 2.0], [1.0, 2.0, 3.0], [2.0, 3.0, 4.0]] }
+test t_arrived { assert eval f_arrived(p: [1.0, 2.0]) == [1.0, 2.0] }
+
+fn timed(price: f64) -> Timed { inject out
+    when { out.prices = price } }
+fn theld(q: Timed) -> list<f64> { when all_valid(q.prices) { return q.prices } }
+fn f_timed(p: f64) -> list<f64> => theld(timed(p))
+test t_timed { assert eval f_timed(p: [1.0, 2.0]) == [[1.0], [1.0, 2.0], _, _, [2.0]] }
+
+fn tup(price: f64) -> tuple<i64, rolling_window<f64, 3, 1>> { inject out
+    when { out[1] = price } }
+fn tread(q: tuple<i64, rolling_window<f64, 3, 1>>) -> list<f64> { when valid(q[1]) { return q[1] } }
+fn f_tup(p: f64) -> list<f64> => tread(tup(p))
+test t_tuple { assert eval f_tup(p: [1.0, 2.0]) == [[1.0], [1.0, 2.0]] }
+
+fn both(price: f64) -> Quote { inject out
+    when { out.tag = 7
+        out.prices = price } }
+fn f_both(p: f64) -> bool => is_both(both(p))
+fn is_both(q: Quote) -> bool { when { return delta_value(q) == delta<Quote>(tag: 7, prices: 1.0) } }
+test t_parent_delta { assert eval f_both(p: [1.0, 2.0]) == [true, false] }
+
+struct V { x: i64 }
+fn structs(v: i64) -> tuple<i64, rolling_window<V, 2, 1>> { inject out
+    when { out[1] = V(x: v) } }
+fn sread(q: tuple<i64, rolling_window<V, 2, 1>>) -> list<V> { when all_valid(q[1]) { return q[1] } }
+fn f_structs(v: i64) -> list<V> => sread(structs(v))
+test t_struct_window { assert eval f_structs(v: [1, 2]) == [[V(x: 1)], [V(x: 1), V(x: 2)]] }

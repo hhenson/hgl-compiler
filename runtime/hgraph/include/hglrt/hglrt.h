@@ -4,7 +4,8 @@
 // The library holds what the generated code calls and hgraph does not have:
 // core's native declarations written in C++ (scalar.h, temporal.h, text.h,
 // conversions.h, tenors.h, lists.h, endpoints.h, capabilities.h, output.h), HGL's failures
-// (failure.h), a capture and the temporal values of errors and results
+// (failure.h), a child graph given a connection assembled from others
+// (boundary.h), a capture and the temporal values of errors and results
 // (capture.h), sets, dictionaries and what a struct tells the library
 // (collections.h), the order of two values of an abstract struct
 // (parent_order.h), the temporal forms of a nullable scalar (nullables.h), of
@@ -24,6 +25,7 @@
 #include <hglrt/admitted.h>
 #include <hglrt/any.h>
 #include <hglrt/application.h>
+#include <hglrt/boundary.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/capture.h>
 #include <hglrt/checked.h>

@@ -518,6 +518,59 @@ struct NormalizeUnsetDictRemovals<hgraph::TSD<K, hgraph::TSD<K2, V2>>> {
     }
 };
 
+/// TIME-7: hgraph keeps a removed key's child until the cycle ends, and gives
+/// the same child back when the key returns. Clear the child of each key that
+/// a delta adds, at every depth, so that nothing of the removed entry shows
+/// where the delta leaves a part out. `replaced`: the form's delta is its
+/// whole value, so there is nothing to clear; `needed`: a delta of the form
+/// can add a key whose child must be cleared. A tuple entry holds no keyed
+/// position (`emit/keyed.rs`).
+template <class S>
+struct ClearRestoredEntries {
+    static constexpr bool replaced = false;
+    static constexpr bool needed = false;
+};
+
+template <class T>
+struct ClearRestoredEntries<hgraph::TS<T>> {
+    static constexpr bool replaced = true;
+    static constexpr bool needed = false;
+};
+
+template <class K, class V>
+struct ClearRestoredEntries<hgraph::TSD<K, V>> {
+    static constexpr bool replaced = false;
+    static constexpr bool needed = !ClearRestoredEntries<V>::replaced;
+
+    /// False of an empty set or dictionary, which has nothing to clear and
+    /// would be named in the parent's delta for it.
+    template <class C>
+    static bool holds(const C& child) {
+        if constexpr (std::is_base_of_v<hgraph::TSDOutputView, C> || std::is_base_of_v<hgraph::TSSOutputView, C>) {
+            return !child.empty();
+        } else {
+            return true;
+        }
+    }
+
+    template <class O, class Delta>
+    static void apply(const O& out, const Delta& delta) {
+        for (const auto& [key, change] : delta.updated) {
+            const bool held = out.contains(key);
+            if (held && !ClearRestoredEntries<V>::needed) {
+                continue;
+            }
+            const auto child = out.at(key);
+            if (!held && holds(child)) {
+                detail::invalidated(child);
+            }
+            if constexpr (ClearRestoredEntries<V>::needed) {
+                ClearRestoredEntries<V>::apply(child, change);
+            }
+        }
+    }
+};
+
 /// A keyed evaluation visits only keys named by its writes (TIME-7).
 struct Membership {
     bool initial;
@@ -752,6 +805,9 @@ void keyed_publish(const E& out, const endpoint_delta_t<E>& delta) {
             hgraph::apply_current_value(out.base(), Form::whole(typename Form::type{}).view());
             return;
         }
+        if constexpr (keyed_detail::ClearRestoredEntries<Schema>::needed) {
+            keyed_detail::ClearRestoredEntries<Schema>::apply(out, delta);
+        }
         if constexpr (keyed_detail::NormalizeUnsetDictRemovals<Schema>::needed) {
             auto normalized = delta;
             const auto base = out.valid() ? out.base().data_view().borrowed_ref() : hgraph::TSDataView{};
@@ -784,20 +840,6 @@ void keyed_publish(const E& out, const typename keyed_form<schema_of<E>>::type& 
         }
     }
     hgraph::apply_current_value(out.base(), keyed_form<Schema>::whole(value).view());
-}
-
-/// `invalidate(out)` of a set's result (END-4): clears its validity and its
-/// members.
-template <class K>
-void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
-    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
-}
-
-/// `invalidate(out)` of a dictionary's result (END-4): clears its validity
-/// and its entries.
-template <class K, class V>
-void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
-    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
 
 /// Hold the changes of a multiply written keyed result until the evaluation

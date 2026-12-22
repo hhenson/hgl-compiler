@@ -110,3 +110,30 @@ fn a_windows_value_is_a_list_wherever_it_is_read() {
     ));
     assert_eq!(checked.summary(), ["m.hgl:24:34 type/type.mismatch EXPR-5"]);
 }
+
+/// TIME-1, TYPE-9, TYPE-11: in a hook a loop's item is a value, an
+/// atomic's payload or the list a window holds, and no endpoint.
+#[test]
+fn a_loop_in_a_hook_binds_what_an_atomic_or_a_window_holds() {
+    let checked = module(concat!(
+        "struct Order { q: i64 }\nstruct Sent { order: Order }\n",
+        "const fn size(o: Order) -> i64 => o.q\n",
+        "fn whole(os: dict<str, atomic<Order>>) -> Order { when { for k, o in os { return o } } }\n",
+        "fn atom(os: list<atomic<Order>>) -> atomic<Order> { when { for o in os { return o } } }\n",
+        "fn sent(os: dict<str, atomic<Order>>) -> Sent { when { for k, o in os { return Sent(order: o) } } }\n",
+        "fn all(os: dict<str, atomic<Order>>) -> list<Order> { when { return [for k, o in os: o] } }\n",
+        "fn equal(os: list<atomic<Order>>) -> bool { when { for o in os { return o == Order(q: 1) } } }\n",
+        "fn nullable(os: dict<str, atomic<Order?>>) -> Order? { when { for k, o in os { return o } } }\n",
+        "fn window(ws: dict<str, rolling_window<i64, 3>>) -> list<i64> { when { for k, w in ws { return w } } }\n",
+        "fn control(os: dict<str, atomic<Order>>) -> i64 { when { for k, o in os { return size(o) + size(os[k]) + o.q } } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(concat!(
+        "struct Order { q: i64 }\n",
+        "fn tested(os: dict<str, atomic<Order>>) -> bool { when { for k, o in os { return modified(o) } } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:91 phase/endpoint.argument TIME-9"]
+    );
+}

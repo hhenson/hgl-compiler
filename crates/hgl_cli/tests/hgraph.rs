@@ -21,6 +21,8 @@ mod atomic_struct_dict;
 #[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
+#[path = "hgraph/captured_lists.rs"]
+mod captured_lists;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;

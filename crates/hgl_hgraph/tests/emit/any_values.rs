@@ -328,10 +328,10 @@ fn round_two_any_positions_delta_and_abstract_fields() {
         unit.contains("return p_hgl;")
             && unit.contains("::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::hglrt::any(1)}")
             && unit.contains(
-                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::std::optional<::hglrt::any>{}}"
+                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>::of(::std::optional<::hglrt::any>{})"
             )
             && unit.contains(
-                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>{::std::optional<::hglrt::any>(p_hgl)}"
+                "::hglrt::nullable_delta<::hglrt::any, ::hglrt::any>::of(::std::optional<::hglrt::any>(p_hgl))"
             ),
         "expected unambiguous delta<any?> emission:\n{unit}"
     );

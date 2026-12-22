@@ -1,8 +1,13 @@
 // Unit tests of assertions, eval and run bounds (testing.h).
 #include "core_nodes.h"
 
-#include <doctest/doctest.h>
+#include <hglrt/boundary.h>
+#include <hglrt/keyed.h>
 
+#include <doctest/doctest.h>
+#include <hgraph/types/generated.h>
+
+#include <array>
 #include <chrono>
 #include <exception>
 #include <limits>
@@ -34,6 +39,94 @@ struct Lifecycle {
     static void eval(hgraph::DateTime now) { phases.emplace_back("evaluate", now); }
     static void stop(hgraph::DateTime now) { phases.emplace_back("stop", now); }
 };
+
+/// `fn per_unit(units: i64) -> i64 { when { return 100 // units } stop { ... } }`:
+/// its `stop` fails where `Fails`, with the code of its evaluation's failure.
+template <bool Fails>
+struct PerUnit {
+    static constexpr auto name = "test::per_unit";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        if (value.value() == 0) {
+            hglrt::fail("numeric.division_by_zero", "a division by zero");
+        }
+        out.set(100 / value.value());
+    }
+    static void stop() {
+        if constexpr (Fails) {
+            hglrt::fail("numeric.division_by_zero", "a division by zero in stop");
+        }
+    }
+};
+
+/// `fn passed(value: i64) -> i64 { when { return value } stop { ... } }`:
+/// its `stop` alone fails, with a code of its own.
+struct Unstoppable {
+    static constexpr auto name = "test::unstoppable";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        out.set(value.value());
+    }
+    static void stop() { hglrt::fail("value.index_out_of_range", "an index in stop"); }
+};
+
+using Entries = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+/// Holds the keys 1 to `count`, and none where it is 0.
+struct Keys {
+    static constexpr auto name = "test::keys";
+
+    static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<Entries> out) {
+        for (i64 key = 1; key <= 2; ++key) {
+            if (key <= count.value()) {
+                out[key].set(key);
+            } else {
+                static_cast<void>(out.erase(key));
+            }
+        }
+    }
+};
+
+/// Reads what a map gives: hgraph leaves out a node that none reads.
+struct Reader {
+    static constexpr auto name = "test::reader";
+
+    static void eval(hgraph::In<"entries", Entries>) {}
+};
+
+/// `map(per_unit, xs)`: the child of a key holds one node whose `stop` fails.
+struct OneInChild {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<PerUnit<true>>(wiring, value);
+    }
+};
+
+/// The child of a key holds two, which stop from the last to the first.
+struct TwoInChild {
+    static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<i64>> value) {
+        return hgraph::wire<PerUnit<true>>(wiring, hgraph::wire<Unstoppable>(wiring, value));
+    }
+};
+
+/// A map of `Child` over `keys` keys, which all leave in the next cycle.
+template <class Child>
+hglrt::testing::Entry keys_leave(i64 keys) {
+    return [keys](hgraph::Wiring& wiring, datetime) {
+        const auto entries = hgraph::wire<Keys>(wiring, hglrt_test::replayed(wiring, Dense<i64>{keys, 0}));
+        const std::array<hgraph::WiringPortRef, 1> inputs{hglrt::map_split(wiring, entries.erased())};
+        constexpr std::array<std::size_t, 1> split{0};
+        const hgraph::Port<Entries> mapped{
+            wiring, hgraph::compiled::map_(
+                        wiring, inputs, split,
+                        hgraph::DeferredSubGraph{
+                            hgraph::boundary_of<Child>(), hglrt::deferred_composer([](hgraph::Wiring& live) {
+                                return hglrt::compile_deferred_subgraph<Child>("test::child", live);
+                            }),
+                            "test::child"},
+                        hgraph::MapKeyArg::None, std::nullopt)};
+        hgraph::wire<Reader>(wiring, mapped);
+    };
+}
 
 } // namespace
 
@@ -201,6 +294,70 @@ TEST_CASE("a failure of a run escapes the eval, with its code (CEVAL-6, ERR-8)")
         (void)hglrt::constant(wiring, i64{1});
     };
     CHECK(code_raised([&] { (void)hglrt::testing::evaluate<i64>(unrecorded); }) == "(no code)");
+}
+
+TEST_CASE("assert raises refuses its failure where a stop then fails (TST-10)") {
+    using hglrt::testing::evaluate;
+    using hglrt::testing::raises;
+    using hglrt_test::entry_of;
+    const auto failing = [] { (void)evaluate<i64>(entry_of<PerUnit<true>>(Dense<i64>{0})); };
+    try {
+        raises("numeric.division_by_zero", failing);
+        FAIL("the assertion passed");
+    } catch (const hglrt::testing::AssertionFailed& failure) {
+        const std::string said = failure.what();
+        CHECK(said.starts_with("the block raised numeric.division_by_zero: a division by zero (in "));
+        CHECK(said.contains(", and the `stop` of test::per_unit"));
+        CHECK(said.ends_with(" then failed"));
+    }
+    // An enclosing `raises` does not take the refusal for its failure (TST-11).
+    CHECK_THROWS_AS(raises("numeric.division_by_zero", [&] { raises("numeric.division_by_zero", failing); }),
+                    hglrt::testing::AssertionFailed);
+    // A cleanup that succeeds leaves the failure as it is, after one that failed too.
+    raises("numeric.division_by_zero",
+           [] { (void)evaluate<i64>(entry_of<PerUnit<false>>(Dense<i64>{0})); });
+}
+
+TEST_CASE("assert raises refuses the failure of a stop where another stop then fails (TST-10)") {
+    using hglrt::testing::raises;
+    // One that fails by itself is the run's failure.
+    raises("numeric.division_by_zero", [] {
+        (void)hglrt::testing::evaluate<i64>(hglrt_test::entry_of<PerUnit<true>>(Dense<i64>{1}));
+    });
+    // The nodes stop from the last to the first.
+    const hglrt::testing::Entry both = [](hgraph::Wiring& wiring, datetime) {
+        auto value = hglrt_test::replayed(wiring, Dense<i64>{1});
+        auto result = hgraph::wire<PerUnit<true>>(wiring, hgraph::wire<Unstoppable>(wiring, value));
+        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
+    };
+    try {
+        raises("numeric.division_by_zero", [&] { (void)hglrt::testing::run(both); });
+        FAIL("the assertion passed");
+    } catch (const hglrt::testing::AssertionFailed& failure) {
+        const std::string said = failure.what();
+        INFO(said);
+        CHECK(said.starts_with("the block raised numeric.division_by_zero: a division by zero in stop"));
+        CHECK(said.contains(", and the `stop` of test::unstoppable"));
+    }
+}
+
+TEST_CASE("assert raises refuses two failures of stops as keys leave a map (TST-10, MAP-7)") {
+    using hglrt::testing::raises;
+    // The one failure of a child that a cycle stops is the run's failure.
+    raises("numeric.division_by_zero", [] { (void)hglrt::testing::run(keys_leave<OneInChild>(1)); });
+    const auto refused = [](const hglrt::testing::Entry& entry, std::string_view node) {
+        try {
+            raises("numeric.division_by_zero", [&] { (void)hglrt::testing::run(entry); });
+            FAIL("the assertion passed");
+        } catch (const hglrt::testing::AssertionFailed& failure) {
+            const std::string said = failure.what();
+            INFO(said);
+            CHECK(said.contains(node));
+        }
+    };
+    // Two nodes of one child, then one node in each of two children.
+    refused(keys_leave<TwoInChild>(1), ", and the `stop` of test::unstoppable");
+    refused(keys_leave<OneInChild>(2), ", and the `stop` of test::per_unit");
 }
 
 TEST_CASE("a construction failure keeps its code, phase and HGL raise site (RUN-4, CRUN-6)") {

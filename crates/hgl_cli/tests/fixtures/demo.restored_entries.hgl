@@ -1,0 +1,89 @@
+module demo.restored_entries
+
+# TIME-7: a key removed and set again in one evaluation is a new entry.
+fn src(step: i64) -> dict<str, tuple<i64, i64>> { inject out
+    when {
+        if step == 0 { out = ["a": (1, 2)] }
+        if step == 1 { out = ["b": (3, 4)]
+            out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) }
+        if step == 2 { out = delta<dict<str, tuple<i64, i64>>>(removed: ["a"])
+            out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, 6)]) }
+        if step == 3 { out = delta<dict<str, tuple<i64, i64>>>(removed: ["a"]) }
+        if step == 4 { out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) }
+        if step == 5 { out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (7, null)])
+            out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (null, 8)]) }
+        if step == 6 { out = delta<dict<str, tuple<i64, i64>>>(removed: ["a"])
+            out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) }
+        if step == 7 { out = ["b": (1, 2)] }
+        if step == 8 { out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (3, 4)])
+            out = delta<dict<str, tuple<i64, i64>>>(removed: ["a"])
+            out = delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) }
+    } }
+fn total(d: dict<str, tuple<i64, i64>>) -> i64 { when { var sum = 0
+        for k, v in d { if k == "a" { sum += v[0] * 10 + v[1] } }
+        return sum } }
+fn chain(step: i64) -> i64 => total(src(step))
+test whole_then_part { assert raises("value.unset_read") { let got = eval chain(step: [0, 1]) } }
+test removed_then_part { assert raises("value.unset_read") { let got = eval chain(step: [0, 6]) } }
+test removed_then_full { assert eval chain(step: [0, 2]) == [12, 56] }
+test two_cycles { assert raises("value.unset_read") { let got = eval chain(step: [0, 3, 4]) } }
+test parts_accumulate { assert eval chain(step: [0, 5]) == [12, 78] }
+test new_key { assert raises("value.unset_read") { let got = eval chain(step: [7, 8]) } }
+fn delta_ok(d: dict<str, tuple<i64, i64>>) -> bool { when { return delta_value(d) == delta<dict<str, tuple<i64, i64>>>(updated: ["a": (5, null)]) } }
+fn dchain(step: i64) -> bool => delta_ok(src(step))
+test delta_names_position_0 { assert eval dchain(step: [0, 6]) == [false, true] }
+# a dictionary of sets whose node reads `out` whole, so its writes are not staged
+fn sets(step: i64) -> dict<str, set<i64>> { inject out
+    when { if step == 0 { out = ["a": [1, 2]] }
+        if step == 1 { out = delta<dict<str, set<i64>>>(removed: ["a"])
+            let now = out
+            out = delta<dict<str, set<i64>>>(updated: ["a": delta<set<i64>>(added: [9])]) } } }
+fn members(d: dict<str, set<i64>>) -> set<i64> { when valid(d["a"]) { return d["a"] } }
+fn schain(step: i64) -> set<i64> => members(sets(step))
+test unstaged_sets { assert eval schain(step: [0, 1]) == [[1, 2], [9]] }
+
+# windows
+fn wsrc(tick: i64) -> dict<str, rolling_window<i64, 3, 1>> {
+    inject out
+    when modified(tick) {
+        if tick < 3 { out = delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": tick]) }
+        if tick == 3 {
+            out = delta<dict<str, rolling_window<i64, 3, 1>>>(removed: ["a"])
+            out = delta<dict<str, rolling_window<i64, 3, 1>>>(updated: ["a": 9])
+        }
+    }
+}
+fn wread(d: dict<str, rolling_window<i64, 3, 1>>) -> list<i64> {
+    when modified(d) && valid(d["a"]) { return d["a"] }
+}
+fn wchain(tick: i64) -> list<i64> => wread(wsrc(tick))
+test window { assert eval wchain(tick: [1, 2, 3]) == [[1], [1, 2], [9]] }
+
+# nested dictionary of tuples
+fn nsrc(tick: i64) -> dict<str, dict<str, tuple<i64, i64>>> {
+    inject out
+    when modified(tick) {
+        if tick == 1 { out = ["x": ["a": (1, 2), "b": (3, 4)]] }
+        if tick == 2 {
+            out = delta<dict<str, dict<str, tuple<i64, i64>>>>(removed: ["x"])
+            out = delta<dict<str, dict<str, tuple<i64, i64>>>>(updated: ["x": delta<dict<str, tuple<i64, i64>>>(updated: ["b": (5, 6)])])
+        }
+    }
+}
+fn nsize(d: dict<str, dict<str, tuple<i64, i64>>>) -> i64 {
+    when modified(d) {
+        var sum = 0
+        for key, inner in d { for k, value in inner { sum += value[0] * 10 + value[1] } }
+        return sum
+    }
+}
+fn nchain(tick: i64) -> i64 => nsize(nsrc(tick))
+test nested { assert eval nchain(tick: [1, 2]) == [46, 56] }
+
+# a tuple entry with a window: the old samples go with the old entry
+fn csrc(step: i64) -> dict<str, tuple<i64, rolling_window<i64, 3, 1>>> { inject out
+    when { if step == 2 { out = delta<dict<str, tuple<i64, rolling_window<i64, 3, 1>>>>(removed: ["a"]) }
+        out = delta<dict<str, tuple<i64, rolling_window<i64, 3, 1>>>>(updated: ["a": (step, step * 10)]) } }
+fn samples(w: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(w) { return w } }
+fn cchain(step: i64) -> list<i64> => samples(csrc(step)["a"][1])
+test window_in_a_tuple { assert eval cchain(step: [1, 2, 3]) == [[10], [20], [20, 30]] }

@@ -70,6 +70,95 @@ struct NoEqual {
     i64 value;
 };
 
+struct ReflectedNoEqual {
+    i64 value;
+};
+
+struct RecursiveNoEqual {
+    hglrt::recursive<RecursiveNoEqual> next;
+};
+
+template <class T>
+struct Checked {
+    T value;
+
+    friend bool operator==(const Checked& a, const Checked& b) noexcept(noexcept(a.value == b.value)) {
+        return a.value == b.value;
+    }
+};
+
+struct CheckedField {
+    Checked<ReflectedNoEqual> field;
+
+    // TYPE-8: `any` must reject this type without calling the operator, so
+    // nothing uses it; clang warns about that without the attribute.
+    [[maybe_unused]] friend bool operator==(const CheckedField&, const CheckedField&) = default;
+};
+
+template <class T>
+struct IndirectChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndirectChecked& a, const IndirectChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T, int N>
+struct IndexedChecked {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const IndexedChecked& a, const IndexedChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct DerefChecked {
+    T value;
+
+    friend bool operator==(const DerefChecked& a, const DerefChecked& b)
+        noexcept(noexcept(*a.value == *b.value)) {
+        return a.value == b.value;
+    }
+};
+
+template <class T>
+struct Edge {
+    hglrt::recursive<T> value;
+
+    friend bool operator==(const Edge&, const Edge&) = default;
+};
+
+struct Node {
+    std::optional<Edge<Node>> next;
+
+    friend bool operator==(const Node&, const Node&) = default;
+};
+
+struct ParameterAncestor {
+    hglrt::recursive<IndexedChecked<ParameterAncestor, 1>> indexed;
+    hglrt::recursive<DerefChecked<hglrt::recursive<ParameterAncestor>>> indirect;
+};
+
+struct MissingAncestor {
+    hglrt::recursive<IndirectChecked<MissingAncestor>> next;
+};
+
+struct DeletedAncestor {
+    hglrt::recursive<IndirectChecked<DeletedAncestor>> next;
+
+    friend bool operator==(const DeletedAncestor&, const DeletedAncestor&) = delete;
+};
+
+struct ComparableAncestor {
+    hglrt::recursive<IndirectChecked<ComparableAncestor>> next;
+
+    friend bool operator==(const ComparableAncestor&, const ComparableAncestor&) = default;
+};
+
 class Shape {
   public:
     struct of_ : hglrt::held_value {
@@ -324,6 +413,71 @@ struct std::hash<CyclicAnyB> {
     std::size_t operator()(const CyclicAnyB& value) const {
         return ::hglrt::detail::combined(::hglrt::hash_of(value.a), ::hglrt::hash_of(value.payload));
     }
+};
+
+template <>
+struct hglrt::fields<ReflectedNoEqual> {
+    static constexpr auto members = std::tuple{&ReflectedNoEqual::value};
+};
+
+template <>
+struct hglrt::fields<RecursiveNoEqual> {
+    static constexpr auto members = std::tuple{&RecursiveNoEqual::next};
+};
+
+template <class T>
+struct hglrt::fields<Checked<T>> {
+    static constexpr auto members = std::tuple{&Checked<T>::value};
+};
+
+template <>
+struct hglrt::fields<CheckedField> {
+    static constexpr auto members = std::tuple{&CheckedField::field};
+};
+
+template <class T>
+struct hglrt::fields<IndirectChecked<T>> {
+    static constexpr auto members = std::tuple{&IndirectChecked<T>::value};
+};
+
+template <class T, int N>
+struct hglrt::fields<IndexedChecked<T, N>> {
+    static constexpr auto members = std::tuple{&IndexedChecked<T, N>::value};
+};
+
+template <class T>
+struct hglrt::fields<DerefChecked<T>> {
+    static constexpr auto members = std::tuple{&DerefChecked<T>::value};
+};
+
+template <class T>
+struct hglrt::fields<Edge<T>> {
+    static constexpr auto members = std::tuple{&Edge<T>::value};
+};
+
+template <>
+struct hglrt::fields<Node> {
+    static constexpr auto members = std::tuple{&Node::next};
+};
+
+template <>
+struct hglrt::fields<ParameterAncestor> {
+    static constexpr auto members = std::tuple{&ParameterAncestor::indexed, &ParameterAncestor::indirect};
+};
+
+template <>
+struct hglrt::fields<MissingAncestor> {
+    static constexpr auto members = std::tuple{&MissingAncestor::next};
+};
+
+template <>
+struct hglrt::fields<DeletedAncestor> {
+    static constexpr auto members = std::tuple{&DeletedAncestor::next};
+};
+
+template <>
+struct hglrt::fields<ComparableAncestor> {
+    static constexpr auto members = std::tuple{&ComparableAncestor::next};
 };
 
 template <>
@@ -648,6 +802,85 @@ TEST_CASE("TYPE-3, TYPE-6, TYPE-8, ERR-2: boxed result names require both argume
     CHECK(named.text() == "Wrap<result<i64, error>>(inner: ok(7))");
 }
 
+TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before defaulted equality") {
+    const auto check_missing_equality = []<class T>(const T& value) {
+        static_assert(!hglrt::detail::can_equal<T>::value);
+        const any box = value;
+        const any copy = box;
+        CHECK(box != any{1});
+        try {
+            static_cast<void>(box == copy);
+            FAIL("expected missing equality");
+        } catch (const hglrt::Failure& failure) {
+            CHECK_FALSE(failure.error().code.has_value());
+            CHECK(failure.error().message == "the value held by `any` has no equality");
+        }
+    };
+
+    check_missing_equality(Wrap{hglrt::list<NoEqual>{NoEqual{1}}});
+    check_missing_equality(Wrap{hglrt::set<NoHash>{}});
+    check_missing_equality(Wrap{hglrt::dict<NoHash, i64>{}});
+
+    // Comparable fields alone cannot supply a missing struct operator.
+    static_assert(hglrt::detail::trait_base<hglrt::detail::eq_tag, ReflectedNoEqual>::value);
+    check_missing_equality(ReflectedNoEqual{1});
+    check_missing_equality(hglrt::list<ReflectedNoEqual>{ReflectedNoEqual{1}});
+
+    // TYPE-8: probing Checked's exception specification needs its child's operator.
+    check_missing_equality(Wrap<Checked<ReflectedNoEqual>>{{{1}}});
+    check_missing_equality(Wrap<CheckedField>{{{{1}}}});
+    CHECK(any{Wrap<Checked<i64>>{{1}}} == any{Wrap<Checked<i64>>{{1}}});
+
+    // TYPE-3, TYPE-8: Label stores only its id, so its argument needs no equality.
+    CHECK(any{Label<ReflectedNoEqual>{1}} == any{Label<ReflectedNoEqual>{1}});
+
+    // TYPE-6, TYPE-8: indirection alone does not imply a cycle.
+    check_missing_equality(IndirectChecked<ReflectedNoEqual>{ReflectedNoEqual{1}});
+    // Both structs have the same field type, but only the inner edge closes a cycle.
+    check_missing_equality(IndirectChecked<RecursiveNoEqual>{RecursiveNoEqual{}});
+    CHECK(any{IndirectChecked<i64>{1}} == any{IndirectChecked<i64>{1}});
+    const any cycle = IndirectChecked<StableCyclicA>{StableCyclicA{}};
+    CHECK(cycle == any{cycle});
+
+    // TYPE-3, TYPE-8: the stored payload matters regardless of the template signature.
+    check_missing_equality(IndexedChecked<ReflectedNoEqual, 1>{ReflectedNoEqual{1}});
+    check_missing_equality(DerefChecked<hglrt::recursive<ReflectedNoEqual>>{ReflectedNoEqual{1}});
+    check_missing_equality(ParameterAncestor{});
+    // TYPE-6, TYPE-8: enter the cycle through each wrapper before the missing operator.
+    check_missing_equality(IndexedChecked<ParameterAncestor, 1>{ParameterAncestor{}});
+    check_missing_equality(DerefChecked<hglrt::recursive<ParameterAncestor>>{ParameterAncestor{}});
+    using Indexed = IndexedChecked<i64, 1>;
+    using Deref = DerefChecked<hglrt::recursive<i64>>;
+    CHECK(any{Indexed{1}} == any{Indexed{1}});
+    CHECK(any{Deref{1}} == any{Deref{1}});
+
+    // TYPE-6, TYPE-8: the cycle crosses an inline optional and a recursive payload.
+    static_assert(hglrt::detail::can_equal<Node>::value);
+    CHECK(any{Node{}} == any{Node{}});
+    CHECK(any{Edge<Node>{Node{}}} == any{Edge<Node>{Node{}}});
+
+    // TYPE-6, TYPE-8: the missing operator can be on the active ancestor.
+    // Entering through a nullable places the back edge on the wrapper.
+    check_missing_equality(MissingAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<MissingAncestor>>{MissingAncestor{}});
+    check_missing_equality(IndirectChecked<MissingAncestor>{MissingAncestor{}});
+
+    // TYPE-8: a deleted declaration wins overload resolution but cannot be called.
+    check_missing_equality(DeletedAncestor{});
+    check_missing_equality(Wrap<hglrt::recursive<DeletedAncestor>>{DeletedAncestor{}});
+    check_missing_equality(IndirectChecked<DeletedAncestor>{DeletedAncestor{}});
+
+    const any ancestor = ComparableAncestor{IndirectChecked<ComparableAncestor>{ComparableAncestor{}}};
+    CHECK(ancestor == any{ancestor});
+    CHECK(ancestor != any{ComparableAncestor{}});
+
+    using Comparable = Wrap<hglrt::list<i64>>;
+    static_assert(hglrt::detail::can_equal<Comparable>::value);
+    const any box = Comparable{{1}};
+    CHECK(box == any{Comparable{{1}}});
+    CHECK(box != any{Comparable{{2}}});
+}
+
 TEST_CASE("TYPE-8: missing hash or equality capabilities inside any fail without inventing one") {
     const any no_hash = NoHash{1};
     CHECK_THROWS_AS(static_cast<void>(no_hash.hash()), hglrt::Failure);
@@ -716,7 +949,7 @@ TEST_CASE("TYPE-8, TYPE-18: type_value, nullable_delta<any, any>, and dicts of a
                                   std::hash<str>{}(int_type.identity)));
 
     const std::optional<hglrt::nullable_delta<any, any>> opt_delta =
-        hglrt::nullable_delta<any, any>{std::optional<any>{1}};
+        hglrt::nullable_delta<any, any>::of(std::optional<any>{1});
     CHECK(opt_delta.has_value());
     CHECK(*opt_delta->value == any{1});
 
@@ -762,7 +995,7 @@ TEST_CASE("TYPE-1, TYPE-8: abstract_fields catches empty lists and diamond graph
         CHECK(failure.error().code == hglrt::codes::key_unstable);
     }
 
-    // 25 levels x 2 branches = 2^24 paths; one trait_node_holder per distinct type.
+    // 25 levels x 2 branches = 2^24 paths; one operator check per distinct type.
     using HotDiamond = Diamond<24, 0, true>;
     using ColdDiamond = Diamond<24, 0, false>;
     static_assert(hglrt::detail::type_holds_f64<HotDiamond>::value);
