@@ -548,6 +548,8 @@ hgraph: partial
 - Emits result invalidation, including clearing collection results and reference
   designations, and permits observation of the transition without a modified guard.
 - Withdrawing a window discards its history (END-3, END-9, #2035).
+  A keyed map also discards its published copy when the child clears
+  the window but keeps its input key (END-5, #2161).
 - Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
 - Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
@@ -561,6 +563,8 @@ analyser: partial
 hgraph: partial
 
 - Writes input activity control and suppresses silent no-change collection updates. A window result holds its last arrival until the handler's evaluation finishes (END-9).
+- A keyed map reports a cleared window and a departing key together in
+  the parent delta's `removed` set (#2161).
 - Left: one net change across all writes, including nested removals (TIME-7, TYPE-16i). Unsupported temporal shapes follow TYPE-9.
 
 ## END-6
@@ -624,6 +628,8 @@ hgraph: partial
 - Invalidating a struct, tuple or fixed list clears its windows before
   subscribers observe the withdrawal. No old sample can expire or return
   on republication (END-4, TYPE-11, #2140).
+- Clearing a keyed child's window cancels even an exit due that cycle.
+  A sibling can still report an exit and an arrival together (#2161).
 - A node's body observes its latest staged window arrival, including its
   retention and endpoint metadata (TIME-7).
 - Left: Reports a handler selecting on its own window result, a native
