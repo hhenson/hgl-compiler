@@ -5019,7 +5019,7 @@ fn a_zone_literal_is_checked_by_the_run_provider() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
-    let absent = "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue";
+    let absent = "date_time.zone_resolution: the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue";
     for (test, line, message) in [
         ("a_zone_not_in_the_catalogue", 3, absent),
         ("a_time_in_a_zone_not_in_the_catalogue", 7, absent),
@@ -5027,7 +5027,7 @@ fn a_zone_literal_is_checked_by_the_run_provider() {
         (
             "an_offset_the_zone_does_not_have",
             15,
-            "the offset of `2026-09-03T08:30:00` is not the offset of the zone `Europe/London` at that time",
+            "date_time.zone_resolution: the offset of `2026-09-03T08:30:00` is not the offset of the zone `Europe/London` at that time",
         ),
     ] {
         let row = format!("FAILED   executable  demo.zones::{test}\n    {file}:{line}:");

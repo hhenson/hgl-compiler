@@ -43,6 +43,8 @@ pub mod codes {
     pub const DATE_TIME_INVALID_FIELD: &str = "date_time.invalid_field";
     /// A zone name that breaks LEX-12.
     pub const DATE_TIME_INVALID_ZONE: &str = "date_time.invalid_zone";
+    /// A literal whose UTC instant is outside the years 1 to 9999 (LEX-19).
+    pub const DATE_TIME_INSTANT_RANGE: &str = "date_time.instant_range";
 }
 
 /// Why a literal's text has no value.
@@ -644,7 +646,8 @@ pub struct TemporalLiteral<'a> {
 ///
 /// Field values are checked: the date must exist, the time must be a real
 /// time of day (no `24:00:00`, no leap second), an offset must be within a
-/// day, and a zone name must meet LEX-12's limits.
+/// day, and a zone name must meet LEX-12's limits. The UTC instant of a
+/// literal with an offset must be in the years 1 to 9999.
 pub fn decode_temporal(text: &str) -> Result<TemporalLiteral<'_>, LiteralError> {
     let mut reader = FieldReader { text, pos: 0 };
     if !reader.eat(b'@') {
@@ -678,10 +681,31 @@ pub fn decode_temporal(text: &str) -> Result<TemporalLiteral<'_>, LiteralError> 
     }
 
     // Anything left over means the text was not one complete literal.
-    if reader.pos == text.len() {
-        Ok(literal)
-    } else {
-        Err(LiteralError::Malformed)
+    if reader.pos != text.len() {
+        return Err(LiteralError::Malformed);
+    }
+    if let (Some(date), Some(time), Some(offset)) = (literal.date, literal.time, literal.offset)
+        && !instant_in_range(date, time, offset)
+    {
+        return invalid(
+            codes::DATE_TIME_INSTANT_RANGE,
+            "LEX-19",
+            format!("the UTC instant of `{text}` is outside the years 1 to 9999"),
+        );
+    }
+    Ok(literal)
+}
+
+/// Whether the UTC instant of a date, a time and an offset is in the years
+/// 1 to 9999 (LEX-19, TYPE-2). An offset is less than a day, so it can carry
+/// only the first and the last day out of them.
+fn instant_in_range(date: Date, time: Time, offset: UtcOffset) -> bool {
+    // UTC minutes from the start of the written day.
+    let minutes = i16::from(time.hour) * 60 + i16::from(time.minute) - offset.minutes;
+    match (date.year, date.month, date.day) {
+        (1, 1, 1) => minutes >= 0,
+        (9999, 12, 31) => minutes < 24 * 60,
+        _ => true,
     }
 }
 
@@ -1543,6 +1567,39 @@ mod tests {
             decode_temporal("@2026-09-03T09:30[Europe/London]"),
             Err(LiteralError::Malformed)
         );
+    }
+
+    #[test]
+    fn an_instant_is_in_the_years_1_to_9999() {
+        // LEX-19, with the chapter's first and last instants.
+        for text in [
+            "@0001-01-01T00:00:00Z",
+            "@0001-01-01T01:00+01",
+            "@0001-01-01T00:00-23:59",
+            "@0001-01-02T00:00+23:59",
+            "@9999-12-31T23:59:59.999999Z",
+            "@9999-12-31T22:59:59.999999-01",
+            "@9999-12-31T23:59+23:59",
+            "@9999-12-30T23:59-23:59",
+            // With no offset there is no instant.
+            "@0001-01-01T00:00",
+            "@9999-12-31T23:59:59.999999",
+        ] {
+            assert!(decode_temporal(text).is_ok(), "{text}");
+        }
+        for text in [
+            "@0001-01-01T00:59:59.999999+01",
+            "@0001-01-01T00:00:00+01:00[Europe/London]",
+            "@9999-12-31T23:00-01[UTC]",
+            "@9999-12-31T23:59:59.999999-01:00",
+        ] {
+            assert_eq!(
+                invalid_code(decode_temporal(text)),
+                codes::DATE_TIME_INSTANT_RANGE,
+                "{text}"
+            );
+            assert_eq!(invalid_rule(decode_temporal(text)), "LEX-19", "{text}");
+        }
     }
 
     #[test]

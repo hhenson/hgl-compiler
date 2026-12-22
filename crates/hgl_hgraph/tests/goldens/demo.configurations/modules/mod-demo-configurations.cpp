@@ -645,6 +645,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{1, 2});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::shifted_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Int, ::hgraph::Int>{10, 20});
         return ::hgraph::wire<lifted_02_>(wiring_, port_00_, port_01_);
@@ -684,6 +685,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{5}, 1});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::first_hgl(wiring_, probe_hgl, ::hgl::demo_hgl::configurations_hgl::m_::Holder_hgl{::hglrt::list<::hgraph::Int>{50}, 10});
         return ::hgraph::wire<lifted_02_>(wiring_, port_00_, port_01_);
@@ -738,6 +740,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Str>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"a"}));
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::failed_label_hgl(wiring_, x_hgl, ::hglrt::make_error(::hgraph::Str{"bad"}, ::hgraph::Str{"b"}));
         return ::hgl::demo_hgl::configurations_hgl::m_::w_::join_text_hgl(wiring_, port_00_, port_01_);
@@ -764,7 +767,7 @@ struct impl_
     {
         // when, line 161 (TIME-3)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d65_::of_bool_hgl(::hglrt::checked_value(a_hgl), ::hglrt::checked_value(b_hgl)));
+            out_.set(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_bool_hgl(::hglrt::checked_value(a_hgl), ::hglrt::checked_value(b_hgl)));
             return;
         }
     }
@@ -900,11 +903,11 @@ struct impl_
         // when, line 189 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value())), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(by_hgl.value())), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -935,11 +938,11 @@ struct impl_
         // when, line 198 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(by_hgl.value(), 0)), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(by_hgl.value(), 0)), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(by_hgl.value(), 1)), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::item(by_hgl.value(), 1)), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -975,11 +978,11 @@ struct impl_
                 return;
             }
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>((*by_hgl.value()))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>((*by_hgl.value()))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -1037,6 +1040,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)});
         const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::pair_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0});
@@ -1067,6 +1071,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, 0.0});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{0.0, ::hglrt::neg__f64(0.0)});
         const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::list_weight_hgl(wiring_, x_hgl, ::std::array<::hgraph::Float, 2>{::hglrt::neg__f64(0.0), 0.0});
@@ -1097,6 +1102,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)});
         const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nullable_weight_hgl(wiring_, x_hgl, ::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0});
@@ -1126,11 +1132,11 @@ struct impl_
         // when, line 245 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int n_hgl = 0;
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<0>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 1);
             }
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_f64_hgl(::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(::hglrt::checked_value(x_hgl), ::hglrt::tuple_position<1>(::hglrt::item(::hglrt::tuple_position<0>(by_hgl.value()), 0))), 0.0))
             {
                 n_hgl = ::hglrt::add__i64_i64(n_hgl, 2);
             }
@@ -1162,6 +1168,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> x_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, 0.0}}, 1});
         const auto port_01_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{0.0, ::hglrt::neg__f64(0.0)}}, 1});
         const auto port_02_ = ::hgl::demo_hgl::configurations_hgl::m_::w_::nested_weight_hgl(wiring_, x_hgl, ::std::tuple<::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>, ::hgraph::Int>{::std::array<::std::tuple<::hgraph::Float, ::hgraph::Float>, 1>{::std::tuple<::hgraph::Float, ::hgraph::Float>{::hglrt::neg__f64(0.0), 0.0}}, 1});

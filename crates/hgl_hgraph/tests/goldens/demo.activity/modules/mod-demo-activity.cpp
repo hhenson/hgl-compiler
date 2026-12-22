@@ -61,7 +61,7 @@ struct impl_
     {
         // when, line 24 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_i64_hgl(::hglrt::checked_value(value_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_i64_hgl(::hglrt::checked_value(value_hgl), 0))
             {
                 out_.set(::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
                 return;
@@ -121,6 +121,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        ::hglrt::check_graph_body();
         return ::hgl::demo_hgl::activity_hgl::m_::w_::bindings_hgl(wiring_, value_hgl, value_hgl);
     }
 };
@@ -147,6 +148,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> data_hgl)
     {
+        ::hglrt::check_graph_body();
         const auto port_00_ = ::hglrt::constant<::hgl::demo_hgl::activity_hgl::m_::Mode_hgl>(wiring_, ::hgl::demo_hgl::activity_hgl::m_::Mode_hgl::listen_hgl);
         return ::hgl::demo_hgl::activity_hgl::m_::w_::gated_hgl(wiring_, port_00_, data_hgl);
     }

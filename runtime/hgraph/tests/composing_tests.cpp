@@ -17,20 +17,26 @@
 namespace {
 
 template <std::size_t Bytes = 16>
-std::optional<hglrt::error> nested(std::size_t calls, std::string_view graph = "m::f");
+std::optional<hglrt::error> nested(std::size_t calls, std::string_view graph = "m::f",
+                                   void (*helper)() = nullptr);
 
 /// The body of a graph that takes `Bytes` of the stack, which wires `calls`
-/// more of `graph`. Never inlined, as a generated body is not.
+/// more of `graph`, the last of which calls `helper` where one is given.
+/// Never inlined, as a generated body is not.
 template <std::size_t Bytes>
-[[gnu::noinline]] std::optional<hglrt::error> body(std::size_t calls, std::string_view graph) {
+[[gnu::noinline]] std::optional<hglrt::error> body(std::size_t calls, std::string_view graph,
+                                                   void (*helper)()) {
     std::array<char, Bytes> frame;
     frame.fill(1);
     // The compiler cannot see what reads the frame, so it keeps all of it,
     // here and until the call has ended.
     asm volatile("" : : "r"(frame.data()) : "memory");
+    hglrt::check_graph_body();
     std::optional<hglrt::error> inner;
     if (calls > 0) {
-        inner = nested<Bytes>(calls, graph);
+        inner = nested<Bytes>(calls, graph, helper);
+    } else if (helper != nullptr) {
+        helper();
     }
     asm volatile("" : : "r"(frame.data()) : "memory");
     return inner;
@@ -40,10 +46,10 @@ template <std::size_t Bytes>
 /// it is wired. Each call takes `Bytes` of the stack besides its count, once
 /// it is counted, as a generated `compose` does.
 template <std::size_t Bytes>
-std::optional<hglrt::error> nested(std::size_t calls, std::string_view graph) {
+std::optional<hglrt::error> nested(std::size_t calls, std::string_view graph, void (*helper)()) {
     try {
         const hglrt::ComposedGraph composed{graph};
-        return body<Bytes>(calls - 1, graph);
+        return body<Bytes>(calls - 1, graph, helper);
     } catch (const hglrt::Failure& failure) {
         return failure.error();
     }
@@ -126,6 +132,31 @@ TEST_CASE("a second frame that the stack cannot hold is not entered") {
     });
     CHECK_FALSE(one.has_value());
     check_half_used(two, "1 deep, at the call of `m::f` in `m::f`");
+}
+
+TEST_CASE("a nested body checks the stack again before what it calls (#2538)") {
+    // Two frames fit the stack and a third, of a helper that makes no check,
+    // does not. The thread's own stack is larger, so that a check that is
+    // missing fails the test and not the process.
+    static constexpr std::size_t held_bytes = 1024 * 1024;
+    static constexpr std::size_t frame_bytes = 384 * 1024;
+    static std::optional<hglrt::error> failed;
+    static bool helped;
+    failed.reset();
+    helped = false;
+    on_a_stack_of(4 * held_bytes, [] {
+        const auto here = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+        const hglrt::detail::WithinStack held{hglrt::detail::Stack{here - held_bytes, here}};
+        failed = nested<frame_bytes>(2, "m::f", [] {
+            std::array<char, frame_bytes> frame;
+            frame.fill(1);
+            asm volatile("" : : "r"(frame.data()) : "memory");
+            helped = true;
+        });
+    });
+    check_half_used(failed, "1 deep, at the call of `m::f` in `m::f`");
+    CHECK_FALSE(helped);
+    CHECK(hglrt::detail::graphs_being_wired().empty());
 }
 
 TEST_CASE("the outermost graph is held to the stack too") {

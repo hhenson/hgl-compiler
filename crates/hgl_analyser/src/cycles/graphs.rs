@@ -278,8 +278,7 @@ fn round(wired: &Wired, first: Declared, called: Declared) -> Vec<Declared> {
     round
 }
 
-/// `graph.recursive` at the call that begins `round`. The pinned catalogue
-/// has no row for it yet, so the code is this compiler's own until it does.
+/// `graph.recursive` at the call that begins `round` (FN-3).
 fn recursive(program: &Program, at: Location, round: &[Declared]) -> Diagnostic {
     let names: Vec<String> = round
         .iter()
@@ -302,7 +301,7 @@ fn recursive(program: &Program, at: Location, round: &[Declared]) -> Diagnostic 
     };
     let mut report = Diagnostic::error(
         Category::Type,
-        Code::Local(codes::local::GRAPH_RECURSIVE),
+        Code::Catalogued(codes::GRAPH_RECURSIVE),
         at,
         message,
     )

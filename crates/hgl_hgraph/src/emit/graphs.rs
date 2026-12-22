@@ -14,7 +14,7 @@
 //! | A call of a temporal function | its wiring function, `w_::f(wiring_, a)`; a generic one's instance's |
 //! | A native temporal candidate (NATIVE-7) | the provider's `wire_<candidate>` function, with the wiring and its inputs |
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
-//! | An `expect` line (FN-20) | a guard at the top of the graph's body, before the wiring (`expectations`) |
+//! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
 //! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
@@ -387,7 +387,9 @@ impl Emitter<'_> {
         // FN-3, RUN-4: the graph counts itself before anything it wires, at
         // the line of its declaration. A function takes its whole frame as it
         // is entered, so the body is a function of its own, never inlined:
-        // the count is made while the body's frame is not yet taken.
+        // the count is made while the body's frame is not yet taken. The body
+        // checks the stack again with its frame taken, before its `expect`
+        // lines and its wiring: what they call makes no check of its own.
         let parameters = parameters.join(", ");
         let entry = format!(
             "{INDENT}static {result} compose({parameters})\n{INDENT}{{\n\
@@ -398,7 +400,9 @@ impl Emitter<'_> {
         );
         text.push_str(&self.debug_stamp(at, entry));
         let opening = format!(
-            "{INDENT}[[gnu::noinline]] static {result} {GRAPH_BODY}({parameters})\n{INDENT}{{\n"
+            "{INDENT}[[gnu::noinline]] static {result} {GRAPH_BODY}({parameters})\n{INDENT}{{\n\
+             {INDENT}{INDENT}::{}::check_graph_body();\n",
+            runtime::NAMESPACE
         );
         text.push_str(&self.debug_stamp(at, opening));
         text.push_str(&statements);

@@ -171,6 +171,18 @@ hgraph: done
 - Writes native division with the analysed zero policy for the applicable numeric or
   duration signature.
 
+## NUM-13
+
+hgraph: planned
+
+- `abs` of an `i64`, an `f64` and a `duration`. Core declares none yet (hgl_core#742).
+
+## NUM-14
+
+hgraph: planned
+
+- The runtime function for core's native `sqrt` (#2500). Core declares none yet (hgl_core#745).
+
 ## OPS-1
 
 analyser: partial
@@ -291,7 +303,8 @@ hgraph: done
 analyser: done
 
 - In a graph `invalid: .identity`, by symbol or by name, selects core's temporal candidate of `add_` or `sub_` for two operands of one type, where the value operations it requires exist for that type (GEN-16); without the option the value candidate is selected and lifted
-- Core's two candidates are nodes, and are read as any node is
+- Core's candidates are graphs over nodes: one for two operands of one type, and one with a single type parameter where a literal takes its type from the other operand. They are read as any graph and node are
+- Left to core: a struct and a tuple part by part (hgl_core#747)
 - The hgraph target writes the selected candidate as it writes any node, alternate admission
   when one input is invalid included. No hgraph code or test cites OPS-9, so it has no
   `hgraph` entry yet (#1988).
@@ -345,6 +358,12 @@ hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); only the abstract-struct candidate is emitted.
 - Left: a program's own `compare_` for a field's type is not consulted through the parent (#1436); the list, tuple, concrete struct, set and dictionary candidates await their core implementations.
+
+## OPS-15
+
+hgraph: planned
+
+- The operators of structs and tuples, part by part. Core declares none yet (hgl_core#753).
 
 ## LIST-1
 
@@ -436,6 +455,16 @@ hgraph: unscheduled
 
 - Structural dictionary/list writes, nested and atomic member writes, and the list-write option.
 
+## IDX-8
+
+analyser: planned
+
+- The date and clock properties, each an `i64` (#2499).
+
+hgraph: planned
+
+- Reads each property in UTC, in the value's zone or as written (#2499).
+
 ## TEN-1
 
 analyser: done
@@ -510,6 +539,24 @@ hgraph: done
 
 - Writes the native tenor-to-text conversion including mixed month/day units, signed
   counts and zero.
+
+## TEN-10
+
+hgraph: planned
+
+- `end_of_month`. Core declares none yet (hgl_core#744).
+
+## TEN-11
+
+hgraph: planned
+
+- `day_of_week`. Core declares none yet (hgl_core#743, hgl_core#744).
+
+## TEN-12
+
+hgraph: planned
+
+- `DayOfWeek`. Core does not declare it yet (hgl_core#743).
 
 ## END-1
 
@@ -727,12 +774,14 @@ hgraph: done
 
 analyser: done
 
-- `log` and `log_debug`, `log_info`, `log_warning`, `log_error` are core's declarations, typed as any call; `logger.level` is a `LogLevel`
+- `log_message` and `log_debug`, `log_info`, `log_warning`, `log_error` are core's declarations, typed as any call; `logger.level` is a `LogLevel`
 
 hgraph: done
 
-- Supplies the run logger and emits its property read, the native log call and the
+- Supplies the run logger and emits its property read, `log_message` and the
   standard HGL message helpers.
+- `log_message` is HGL over core's private native `log`. The runtime library has the
+  function under both names, so that core can make `log_message` the native (#2359).
 
 ## CAP-3
 
@@ -1225,6 +1274,12 @@ hgraph: partial
 - The positional map over one split growing list gives a list entry for each child. A forwarding node publishes a pass-through child's in-place removals and later updates without changing the size (TYPE-16c, hgraph#2194). The result is valid and empty from an empty input, silent on a repeat, and a child's growing-list result is an element. The tick, validity and value rules are checked in core's `tests/conformance/runtime/growing_list_map.hgl`.
 - Left: other native result shapes (#370). A later change of keys in a dictionary without a value inside a child's struct or list result is not passed on. Where a map splits a dictionary of dictionaries that a switch or a `ref` result gives, a key without a value that comes or goes in a row reaches it only as it next runs (#2497).
 
+## MAP-11
+
+hgraph: planned
+
+- `map` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
+
 ## RED-1
 
 hgraph: partial
@@ -1281,6 +1336,12 @@ hgraph: partial
 hgraph: planned
 
 - #367.
+
+## RED-8
+
+hgraph: planned
+
+- `reduce` in value code. Core declares no value candidate yet (hgl_core#752, #2513).
 
 ## SET-1
 
@@ -1544,6 +1605,24 @@ analyser: planned
 hgraph: planned
 
 - Emits `make_set_` and `make_dict_` whole publications and set deltas (#1597).
+
+## COLL-8
+
+hgraph: planned
+
+- `+` of two lists, sets or dictionaries, and of a list or set and an entry. Core declares none yet (hgl_core#751).
+
+## COLL-9
+
+hgraph: planned
+
+- `-` of two sets or dictionaries, and of a set and a member. Core declares none yet (hgl_core#751).
+
+## COLL-10
+
+hgraph: planned
+
+- Lifts the candidates of COLL-8 and COLL-9 (hgl_core#751).
 
 ## LIFT-1
 
@@ -1884,12 +1963,6 @@ hgraph: planned
 hgraph: planned
 
 - Specifies the cycles in which responses taken for a call are delivered.
-
-## CSVC-28
-
-hgraph: planned
-
-- Pinned Core gives a due timeout priority over client removal. SVC-7 gives cancellation priority. [hgl_core#631](https://github.com/hhenson/hgl_core/issues/631) tracks retiring CSVC-28.
 
 ## CSVC-29
 

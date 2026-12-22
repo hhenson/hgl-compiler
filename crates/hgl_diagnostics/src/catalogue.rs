@@ -35,6 +35,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Parse, "date_time.malformed"),
     (Category::Parse, "date_time.invalid_field"),
     (Category::Parse, "date_time.invalid_zone"),
+    (Category::Parse, "date_time.instant_range"),
     (Category::Parse, "doc.unattached"),
     (Category::Parse, "doc.repeated"),
     (Category::Module, "module.duplicate_unnamed"),
@@ -146,6 +147,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "generic.kind_unresolved"),
     (Category::Type, "generic.argument_kind"),
     (Category::Type, "generic.unresolved"),
+    (Category::Type, "graph.recursive"),
     (Category::Type, "generic.instance_limit"),
     (Category::Type, "reading.limit"),
     (Category::Type, "generic.argument_constant"),
@@ -258,11 +260,13 @@ pub const EXECUTION_CODES: &[&str] = &[
     "numeric.out_of_range",
     // The catalogue reserves the code. Runtime emission is planned in #516.
     "numeric.invalid_tolerance",
+    "date_time.zone_resolution", // LEX-12
     "tenor.mixed_units",
     "convert.invalid",
     "yield.negative_duration",
     "schedule.non_positive_duration",
     "yield.non_increasing_time",
+    "graph.depth_limit", // FN-3
     "run.end_and_length",
     "run.bounds",
 ];

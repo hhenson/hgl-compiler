@@ -281,7 +281,7 @@ fn an_instance_writes_its_lines() {
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("reaches_each"), None);
     let unit = unit(&emitted);
-    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_";
+    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_";
     for (declaration, instance, condition, message) in [
         (
             "positive",
@@ -312,14 +312,14 @@ fn an_instance_writes_its_lines() {
         (
             "under",
             "`3`",
-            "::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d57_::of_i64_hgl(value_hgl, 3)"
+            "::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(value_hgl, 3)"
                 .to_string(),
             "expect value < N",
         ),
         (
             "floored",
             "`i64`",
-            "::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d59_::of_i64_hgl(floor_hgl, price_hgl)"
+            "::hgl::core_hgl::m_::c_::i_::le_1_1T_1T_1hgl_d60_::of_i64_hgl(floor_hgl, price_hgl)"
                 .to_string(),
             "expect floor <= price",
         ),
@@ -489,7 +489,7 @@ fn an_instance_reads_its_lines_with_its_inputs() {
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     assert_eq!(emitted.blocked("reaches_each"), None);
     let unit = unit(&emitted);
-    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_i64_hgl";
+    let greater = "::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_i64_hgl";
     let read = guard_of(unit, "read_rest", "arguments");
     assert!(
         read.contains(&format!("if (!({greater}(pack_1_0_hgl, 0)))")),

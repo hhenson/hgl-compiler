@@ -18,7 +18,7 @@ const NONE: [&str; 0] = [];
 
 /// A core with the capability types, one operation on a logger, and
 /// the operator `+` stands for.
-/// `log` is native and so private to core (UNIT-3); `log_info` is the
+/// `log_message` is native here and so private (UNIT-3); `log_info` is the
 /// helper other modules call.
 const CORE: &str = concat!(
     "module core\n",
@@ -37,11 +37,11 @@ const CORE: &str = concat!(
     "}\n",
     "export native type Alarm\n",
     "export native type GlobalState\n",
-    "native const fn log(logger: Logger, level: LogLevel, message: str)\n",
+    "native const fn log_message(logger: Logger, level: LogLevel, message: str)\n",
     // `+`, as core declares it.
     "export operator add_<L, R, O>(lhs: L, rhs: R) -> O\n",
     "export const fn log_info(logger: Logger, message: str) {\n",
-    "    log(logger, .info, message)\n",
+    "    log_message(logger, .info, message)\n",
     "}\n",
 );
 
@@ -458,9 +458,9 @@ fn an_exported_native_function_is_another_modules_to_call() {
 /// Core's capability contract, with the core the compiler is built
 /// with. CAP-1: "Each capability but `out` has a native type of core's
 /// module, named as the capability with a capital". CAP-2:
-/// "`log(logger, level, message)` writes one record ... `log_debug`,
-/// `log_info`, `log_warning`, and `log_error` each call `log` at their
-/// level. `logger.level` is the logger's current level." CAP-3: a
+/// "`log_message(logger, level, message)` writes one record ...
+/// `log_debug`, `log_info`, `log_warning`, and `log_error` each call
+/// `log_message` at their level. `logger.level` is the logger's current level." CAP-3: a
 /// clock's four properties. CAP-4: a scheduler's three properties,
 /// `un_schedule` and `reset`. CAP-5: an alarm "has no property".
 #[test]
@@ -472,7 +472,7 @@ fn the_supplied_core_declares_the_capabilities() {
             "fn uses(value: f64) -> f64 {\n",
             "    inject clock, logger, scheduler, global_state\n",
             "    when {\n",
-            "        log(logger, .warning, \"direct\")\n",
+            "        log_message(logger, .warning, \"direct\")\n",
             "        log_debug(logger, \"debug\")\n",
             "        log_info(logger, \"info\")\n",
             "        log_warning(logger, \"warning\")\n",
@@ -495,7 +495,7 @@ fn the_supplied_core_declares_the_capabilities() {
             "    inject alarm\n",
             "    when {\n",
             "        let none = alarm.is_scheduled\n",
-            "        log(alarm, .info, \"text\")\n",
+            "        log_message(alarm, .info, \"text\")\n",
             "        return value\n",
             "    }\n",
             "}\n",
@@ -506,7 +506,7 @@ fn the_supplied_core_declares_the_capabilities() {
         checked.summary(),
         [
             "m.hgl:27:26 name/member.unknown NATIVE-6",
-            "m.hgl:28:13 type/type.mismatch EXPR-5",
+            "m.hgl:28:21 type/type.mismatch EXPR-5",
         ]
     );
     assert_eq!(checked.prelude_names("m"), [""; 0]);

@@ -69,6 +69,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> flag_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        ::hglrt::check_graph_body();
         {
             return switch_00_::wire_(wiring_, flag_hgl, value_hgl);
         }
@@ -133,6 +134,7 @@ struct impl_
 
     [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         switch_00_::wire_(wiring_, skip_hgl, input_hgl);
     }
 };
@@ -193,6 +195,7 @@ struct impl_
 
     [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         switch_00_::wire_(wiring_, mode_hgl, mode_hgl, input_hgl);
     }
 };
@@ -301,6 +304,7 @@ struct impl_
 
     [[gnu::noinline]] static void body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl = input_hgl;
         [[maybe_unused]] ::hgraph::Int n_hgl = 0;
         switch_00_::wire_(wiring_, skip_hgl, x_hgl, n_hgl);
@@ -329,6 +333,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         ::hgl::demo_hgl::control_hgl::m_::w_::return_outputless_hgl(wiring_, skip_hgl, input_hgl);
         return input_hgl;
     }
@@ -356,6 +361,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> mode_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         ::hgl::demo_hgl::control_hgl::m_::w_::switched_outputless_hgl(wiring_, mode_hgl, input_hgl);
         return input_hgl;
     }
@@ -383,6 +389,7 @@ struct impl_
 
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> skip_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
     {
+        ::hglrt::check_graph_body();
         ::hgl::demo_hgl::control_hgl::m_::w_::rebound_outputless_hgl(wiring_, skip_hgl, input_hgl);
         return input_hgl;
     }

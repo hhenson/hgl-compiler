@@ -662,6 +662,11 @@ pub mod codes {
     /// A compile-time function used as a runtime value (FN-17).
     pub const FUNCTION_VALUE: &str = "function.value";
 
+    /// A graph always calls itself, directly or through other graphs: no
+    /// ordinary `if`, `switch` or loop decides a call on the way round
+    /// (FN-3).
+    pub const GRAPH_RECURSIVE: &str = "graph.recursive";
+
     /// A function type writes a positional pack (FN-17, GEN-17).
     pub const PACK_FUNCTION_TYPE: &str = "pack.function_type";
 
@@ -710,12 +715,6 @@ pub mod codes {
         /// This compiler keeps one value of it.
         pub const APPLICATION_VALUE: &str = "application.value";
 
-        /// A graph always calls itself, directly or through other graphs:
-        /// no ordinary `if`, `switch` or loop decides a call on the way
-        /// round (FN-3). Settled in hgl_spec#551; the pinned catalogue has
-        /// no row for it yet.
-        pub const GRAPH_RECURSIVE: &str = "graph.recursive";
-
         /// An interface declared in a form its kind does not have
         /// (SVC-2, SVC-3, SVC-7).
         pub const INTERFACE_FORM: &str = "interface.form";
@@ -763,14 +762,13 @@ pub mod codes {
         pub const ADAPTOR_MEMBER: &str = "adaptor.member";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 19] = [
+        pub const ALL: [&str; 18] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
             SERVICES_UNSUPPORTED,
             APPLICATION_VALUE,
-            GRAPH_RECURSIVE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
             SERVICE_PATH,

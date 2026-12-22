@@ -43,6 +43,8 @@ const CORE_SERVICES: &str = "hgl_core/spec/services.md";
 
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
+const CONTROL_FLOW: &str = "hgl_spec/spec/language/control-flow-and-sources.md";
+
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
@@ -124,6 +126,16 @@ const PENDING: &[Pending] = &[
         file: CORE_SERVICES,
         opening: "export publish quotes(prices: rolling_window<f64, 10us>)",
         reason: "CSVC-5: `publish` declaration syntax (#2009)",
+    },
+    Pending {
+        file: CONTROL_FLOW,
+        opening: "module examples.branch_sample",
+        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    },
+    Pending {
+        file: CONTROL_FLOW,
+        opening: "module examples.branch_window",
+        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
     },
 ];
 
