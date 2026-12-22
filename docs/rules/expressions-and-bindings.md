@@ -67,6 +67,8 @@ hgraph: partial
 - An ordinary list assignment counts a negative index from the end for both
   growing and fixed lists. An index outside the list fails with
   `value.index_out_of_range`.
+- A plain assignment evaluates its indices, then its value, and then looks its
+  place up (GEN-20a, FN-15).
 - A field of an abstract struct is a place through its class's `_place_`
   function, which gives the value a copy of its own where another shares it
   (`hglrt::owned`).

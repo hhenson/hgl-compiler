@@ -91,7 +91,6 @@ const ::hgraph::TimeDelta& step_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> changed_hgl = values_hgl;
     const ::hgraph::Int index_00_ = at_hgl;
-    static_cast<void>(::hglrt::item(changed_hgl, index_00_));
     ::hglrt::item(changed_hgl, index_00_) = ::hglrt::add__i64_i64(::hglrt::item(changed_hgl, index_00_), 1);
     return changed_hgl;
 }
@@ -158,7 +157,6 @@ const ::hgraph::TimeDelta& step_hgl()
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10, 20};
     [[maybe_unused]] ::hgraph::Int at_hgl = 0;
     const ::hgraph::Int index_00_ = at_hgl;
-    static_cast<void>(::hglrt::item(items_hgl, index_00_));
     ::hglrt::item(items_hgl, index_00_) = [&] { const ::hgraph::Int argument_01_ = ::hglrt::item(items_hgl, index_00_); const ::hgraph::Int argument_02_ = [&]() -> ::hgraph::Int {
     at_hgl = 1;
     return 5;
@@ -191,7 +189,6 @@ const ::hgraph::TimeDelta& step_hgl()
 ::hglrt::list<::hgraph::Int> replaced_first_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10};
-    static_cast<void>(::hglrt::item(items_hgl, 2));
     ::hglrt::item(items_hgl, 2) = [&]() -> ::hgraph::Int {
     items_hgl = ::hglrt::list<::hgraph::Int>{10, 20, 30};
     return 5;
@@ -203,9 +200,7 @@ const ::hgraph::TimeDelta& step_hgl()
 ::hglrt::list<::hglrt::list<::hgraph::Int>> placed_at_hgl([[maybe_unused]] ::hgraph::Int divisor_hgl)
 {
     [[maybe_unused]] ::hglrt::list<::hglrt::list<::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{10}};
-    static_cast<void>(::hglrt::item(rows_hgl, 2));
     const ::hgraph::Int index_00_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, divisor_hgl);
-    static_cast<void>(::hglrt::item(::hglrt::item(rows_hgl, 2), index_00_));
     ::hglrt::item(::hglrt::item(rows_hgl, 2), index_00_) = 0;
     return rows_hgl;
 }
@@ -214,27 +209,41 @@ const ::hgraph::TimeDelta& step_hgl()
 ::hglrt::list<::hglrt::list<::hgraph::Int>> bumped_at_hgl([[maybe_unused]] ::hgraph::Int divisor_hgl)
 {
     [[maybe_unused]] ::hglrt::list<::hglrt::list<::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{10}};
-    ::hgl::demo_hgl::values_hgl::m_::bump_hgl([&]() -> ::hgraph::Int& { auto& list_00_ = ::hglrt::item(rows_hgl, 2); const auto index_01_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, divisor_hgl); return ::hglrt::item(list_00_, index_01_); }(), 1);
+    [&] { const ::hgraph::Int index_00_ = 2; const ::hgraph::Int index_01_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, divisor_hgl); const ::hgraph::Int argument_03_ = 1; auto& argument_02_ = ::hglrt::item(::hglrt::item(rows_hgl, index_00_), index_01_); return ::hgl::demo_hgl::values_hgl::m_::bump_hgl(argument_02_, argument_03_); }();
     return rows_hgl;
 }
 
-// indices_in_order() -> list<list<i64>> (`const fn`), module demo.values, line 158
+// value_fails(divisor: i64) -> list<i64> (`const fn`), module demo.values, line 156
+::hglrt::list<::hgraph::Int> value_fails_hgl([[maybe_unused]] ::hgraph::Int divisor_hgl)
+{
+    [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10};
+    ::hglrt::item(items_hgl, 9) = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, divisor_hgl);
+    return items_hgl;
+}
+
+// argument_fails(divisor: i64) -> list<i64> (`const fn`), module demo.values, line 162
+::hglrt::list<::hgraph::Int> argument_fails_hgl([[maybe_unused]] ::hgraph::Int divisor_hgl)
+{
+    [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10};
+    [&] { const ::hgraph::Int argument_01_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(1, divisor_hgl); auto& argument_00_ = ::hglrt::item(items_hgl, 4); return ::hgl::demo_hgl::values_hgl::m_::bump_hgl(argument_00_, argument_01_); }();
+    return items_hgl;
+}
+
+// indices_in_order() -> list<list<i64>> (`const fn`), module demo.values, line 170
 ::hglrt::list<::hglrt::list<::hgraph::Int>> indices_in_order_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hglrt::list<::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1, 2}, ::hglrt::list<::hgraph::Int>{3, 4}};
     [[maybe_unused]] ::hgraph::Int i_hgl = 0;
     const ::hgraph::Int index_00_ = i_hgl;
-    static_cast<void>(::hglrt::item(rows_hgl, index_00_));
     const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
         i_hgl = 1;
         return 0;
     }();
-    static_cast<void>(::hglrt::item(::hglrt::item(rows_hgl, index_00_), index_01_));
     ::hglrt::item(::hglrt::item(rows_hgl, index_00_), index_01_) = 5;
     return rows_hgl;
 }
 
-// present(a: i64?) -> bool (`const fn`), module demo.values, line 170
+// present(a: i64?) -> bool (`const fn`), module demo.values, line 182
 ::hgraph::Bool present_hgl([[maybe_unused]] ::std::optional<::hgraph::Int> a_hgl)
 {
     if ((!a_hgl.has_value()))
@@ -244,19 +253,19 @@ const ::hgraph::TimeDelta& step_hgl()
     return a_hgl.has_value();
 }
 
-// never_null(a: i64) -> bool (`const fn`), module demo.values, line 177
+// never_null(a: i64) -> bool (`const fn`), module demo.values, line 189
 ::hgraph::Bool never_null_hgl([[maybe_unused]] ::hgraph::Int a_hgl)
 {
     return (static_cast<void>(a_hgl), false);
 }
 
-// null_is_null() -> bool (`const fn`), module demo.values, line 179
+// null_is_null() -> bool (`const fn`), module demo.values, line 191
 ::hgraph::Bool null_is_null_hgl()
 {
     return true;
 }
 
-// index_first() -> list<i64> (`const fn`), module demo.values, line 182
+// index_first() -> list<i64> (`const fn`), module demo.values, line 194
 ::hglrt::list<::hgraph::Int> index_first_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10, 20};
@@ -265,12 +274,11 @@ const ::hgraph::TimeDelta& step_hgl()
         at_hgl = 1;
         return at_hgl;
     }();
-    static_cast<void>(::hglrt::item(items_hgl, index_00_));
     ::hglrt::item(items_hgl, index_00_) = at_hgl;
     return items_hgl;
 }
 
-// index_once() -> tuple<list<i64>, i64> (`const fn`), module demo.values, line 193
+// index_once() -> tuple<list<i64>, i64> (`const fn`), module demo.values, line 205
 ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int> index_once_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Int> items_hgl = ::hglrt::list<::hgraph::Int>{10, 20, 30};
@@ -279,12 +287,11 @@ const ::hgraph::TimeDelta& step_hgl()
         at_hgl = ::hglrt::add__i64_i64(at_hgl, 1);
         return at_hgl;
     }();
-    static_cast<void>(::hglrt::item(items_hgl, index_00_));
     ::hglrt::item(items_hgl, index_00_) = [&] { const ::hgraph::Int argument_01_ = ::hglrt::item(items_hgl, index_00_); const ::hgraph::Int argument_02_ = 5; return ::hglrt::add__i64_i64(argument_01_, argument_02_); }();
     return ::std::tuple<::hglrt::list<::hgraph::Int>, ::hgraph::Int>{items_hgl, at_hgl};
 }
 
-// held_text() -> str (`const fn`), module demo.values, line 205
+// held_text() -> str (`const fn`), module demo.values, line 217
 ::hgraph::Str held_text_hgl()
 {
     [[maybe_unused]] const ::hglrt::list<::hglrt::list<::hgraph::Str>> rows_hgl = ::hglrt::list<::hglrt::list<::hgraph::Str>>{::hglrt::list<::hgraph::Str>{::hgraph::Str{"text"}}};
@@ -295,7 +302,7 @@ const ::hgraph::TimeDelta& step_hgl()
     return held_hgl;
 }
 
-// tuple_first() -> tuple<i64, i64> (`const fn`), module demo.values, line 216
+// tuple_first() -> tuple<i64, i64> (`const fn`), module demo.values, line 228
 ::std::tuple<::hgraph::Int, ::hgraph::Int> tuple_first_hgl()
 {
     [[maybe_unused]] ::hgraph::Int x_hgl = 1;
@@ -305,7 +312,7 @@ const ::hgraph::TimeDelta& step_hgl()
 }(); return ::std::tuple<::hgraph::Int, ::hgraph::Int>{entry_00_, entry_01_}; }();
 }
 
-// text_first() -> tuple<str, i64> (`const fn`), module demo.values, line 224
+// text_first() -> tuple<str, i64> (`const fn`), module demo.values, line 236
 ::std::tuple<::hgraph::Str, ::hgraph::Int> text_first_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Str> words_hgl = ::hglrt::list<::hgraph::Str>{::hgraph::Str{"before"}};
@@ -315,19 +322,19 @@ const ::hgraph::TimeDelta& step_hgl()
 }(); return ::std::tuple<::hgraph::Str, ::hgraph::Int>{entry_00_, entry_01_}; }();
 }
 
-// from_a_made_row(one: i64) -> i64 (`const fn`), module demo.values, line 234
+// from_a_made_row(one: i64) -> i64 (`const fn`), module demo.values, line 246
 ::hgraph::Int from_a_made_row_hgl([[maybe_unused]] ::hgraph::Int one_hgl)
 {
     return [&]() -> ::hgraph::Int { const auto list_00_ = ::hglrt::item(::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{7}}, 0); const auto index_01_ = ::hglrt::floordiv__i64_i64<::hglrt::ZeroPolicy::fail>(0, one_hgl); return ::hglrt::item(list_00_, index_01_); }();
 }
 
-// made_rows() -> list<list<i64>> (`const fn`), module demo.values, line 237
+// made_rows() -> list<list<i64>> (`const fn`), module demo.values, line 249
 ::hglrt::list<::hglrt::list<::hgraph::Int>> made_rows_hgl()
 {
     return ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1, 2}, ::hglrt::list<::hgraph::Int>{3}};
 }
 
-// first_row_total() -> i64 (`const fn`), module demo.values, line 239
+// first_row_total() -> i64 (`const fn`), module demo.values, line 251
 ::hgraph::Int first_row_total_hgl()
 {
     [[maybe_unused]] ::hgraph::Int total_hgl = 0;
@@ -339,13 +346,13 @@ const ::hgraph::TimeDelta& step_hgl()
     return total_hgl;
 }
 
-// grown(by: i64) -> list<i64> (`const fn`), module demo.values, line 248
+// grown(by: i64) -> list<i64> (`const fn`), module demo.values, line 260
 ::hglrt::list<::hgraph::Int> grown_hgl([[maybe_unused]] ::hgraph::Int by_hgl)
 {
     return ::hglrt::list<::hgraph::Int>{::hglrt::add__i64_i64(by_hgl, 9223372036854775807)};
 }
 
-// made_error() -> str (`const fn`), module demo.values, line 250
+// made_error() -> str (`const fn`), module demo.values, line 262
 ::hgraph::Str made_error_hgl()
 {
     [[maybe_unused]] ::hgraph::Str message_hgl = ::hgraph::Str{"before"};
@@ -356,7 +363,7 @@ const ::hgraph::TimeDelta& step_hgl()
     return (made_hgl).message;
 }
 
-// code_first() -> str (`const fn`), module demo.values, line 260
+// code_first() -> str (`const fn`), module demo.values, line 272
 ::hgraph::Str code_first_hgl()
 {
     [[maybe_unused]] ::hgraph::Str text_hgl = ::hgraph::Str{"before"};
@@ -367,34 +374,33 @@ const ::hgraph::TimeDelta& step_hgl()
     return (made_hgl).message;
 }
 
-// same_level(level: Level) -> Level (`const fn`), module demo.values, line 270
+// same_level(level: Level) -> Level (`const fn`), module demo.values, line 282
 ::hgl::demo_hgl::values_hgl::m_::Level_hgl same_level_hgl([[maybe_unused]] ::hgl::demo_hgl::values_hgl::m_::Level_hgl level_hgl)
 {
     return level_hgl;
 }
 
-// flipped(flags: list<bool>) -> list<bool> (`const fn`), module demo.values, line 276
+// flipped(flags: list<bool>) -> list<bool> (`const fn`), module demo.values, line 288
 ::hglrt::list<::hgraph::Bool> flipped_hgl([[maybe_unused]] const ::hglrt::list<::hgraph::Bool>& flags_hgl)
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Bool> changed_hgl = flags_hgl;
-    static_cast<void>(::hglrt::item(changed_hgl, 0));
     ::hglrt::item(changed_hgl, 0) = (!::hglrt::item(changed_hgl, 0));
     return changed_hgl;
 }
 
-// first_flag(flags: list<bool>) -> bool (`const fn`), module demo.values, line 282
+// first_flag(flags: list<bool>) -> bool (`const fn`), module demo.values, line 294
 ::hgraph::Bool first_flag_hgl([[maybe_unused]] const ::hglrt::list<::hgraph::Bool>& flags_hgl)
 {
     return ::hglrt::item(flags_hgl, 0);
 }
 
-// pick_flag(a: bool, b: bool) -> bool (`const fn`), module demo.values, line 284
+// pick_flag(a: bool, b: bool) -> bool (`const fn`), module demo.values, line 296
 ::hgraph::Bool pick_flag_hgl([[maybe_unused]] ::hgraph::Bool a_hgl, [[maybe_unused]] ::hgraph::Bool b_hgl)
 {
     return a_hgl;
 }
 
-// first_bit_as_it_was() -> bool (`const fn`), module demo.values, line 286
+// first_bit_as_it_was() -> bool (`const fn`), module demo.values, line 298
 ::hgraph::Bool first_bit_as_it_was_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Bool> flags_hgl = ::hglrt::list<::hgraph::Bool>{false};
@@ -404,7 +410,7 @@ const ::hgraph::TimeDelta& step_hgl()
 }(); return ::hgl::demo_hgl::values_hgl::m_::pick_flag_hgl(argument_00_, argument_01_); }();
 }
 
-// bit_kept() -> bool (`const fn`), module demo.values, line 294
+// bit_kept() -> bool (`const fn`), module demo.values, line 306
 ::hgraph::Bool bit_kept_hgl()
 {
     [[maybe_unused]] ::hglrt::list<::hgraph::Bool> flags_hgl = ::hglrt::list<::hgraph::Bool>{false};
@@ -413,7 +419,7 @@ const ::hgraph::TimeDelta& step_hgl()
     return kept_hgl;
 }
 
-// set_bits(flags: list<bool>) -> i64 (`const fn`), module demo.values, line 301
+// set_bits(flags: list<bool>) -> i64 (`const fn`), module demo.values, line 313
 ::hgraph::Int set_bits_hgl([[maybe_unused]] const ::hglrt::list<::hgraph::Bool>& flags_hgl)
 {
     [[maybe_unused]] ::hgraph::Int count_hgl = 0;
@@ -427,7 +433,7 @@ const ::hgraph::TimeDelta& step_hgl()
     return count_hgl;
 }
 
-// bump(count: i64, by: i64) (`const fn`), module demo.values, line 312
+// bump(count: i64, by: i64) (`const fn`), module demo.values, line 324
 void bump_hgl([[maybe_unused]] ::hgraph::Int& count_hgl, [[maybe_unused]] ::hgraph::Int by_hgl)
 {
     count_hgl = ::hglrt::add__i64_i64(count_hgl, by_hgl);
@@ -605,23 +611,37 @@ void an_overflow_fails_with_its_code_hgl()
     });
 }
 
-void a_place_is_checked_before_its_value_hgl()
+void a_place_is_looked_up_after_its_value_hgl()
 {
     ::hglrt::testing::statement();
+    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::values_hgl::m_::replaced_first_hgl(), ::hglrt::list<::hgraph::Int>{10, 20, 5}));
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
+        [[maybe_unused]] const ::hglrt::list<::hgraph::Int> assigned_hgl_l0_ = ::hgl::demo_hgl::values_hgl::m_::value_fails_hgl(0);
+    });
+    ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        [[maybe_unused]] const ::hglrt::list<::hgraph::Int> replaced_hgl = ::hgl::demo_hgl::values_hgl::m_::replaced_first_hgl();
+        [[maybe_unused]] const ::hglrt::list<::hgraph::Int> assigned_hgl_l1_ = ::hgl::demo_hgl::values_hgl::m_::value_fails_hgl(1);
     });
 }
 
-void a_place_fails_at_its_list_first_hgl()
+void a_place_is_looked_up_after_its_indices_and_arguments_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::raises("value.index_out_of_range", [&] {
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
         [[maybe_unused]] const ::hglrt::list<::hglrt::list<::hgraph::Int>> assigned_hgl = ::hgl::demo_hgl::values_hgl::m_::placed_at_hgl(0);
     });
     ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
+        [[maybe_unused]] const ::hglrt::list<::hglrt::list<::hgraph::Int>> given_hgl_l1_ = ::hgl::demo_hgl::values_hgl::m_::bumped_at_hgl(0);
+    });
+    ::hglrt::testing::statement();
+    ::hglrt::testing::raises("numeric.division_by_zero", [&] {
+        [[maybe_unused]] const ::hglrt::list<::hgraph::Int> given_hgl_l2_ = ::hgl::demo_hgl::values_hgl::m_::argument_fails_hgl(0);
+    });
+    ::hglrt::testing::statement();
     ::hglrt::testing::raises("value.index_out_of_range", [&] {
-        [[maybe_unused]] const ::hglrt::list<::hglrt::list<::hgraph::Int>> given_hgl = ::hgl::demo_hgl::values_hgl::m_::bumped_at_hgl(0);
+        [[maybe_unused]] const ::hglrt::list<::hgraph::Int> given_hgl_l3_ = ::hgl::demo_hgl::values_hgl::m_::argument_fails_hgl(1);
     });
 }
 

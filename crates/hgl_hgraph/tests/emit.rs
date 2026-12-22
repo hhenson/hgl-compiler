@@ -5860,9 +5860,10 @@ fn a_place_beside_an_argument_that_runs_statements_is_taken_at_the_call() {
         .text;
     assert!(
         unit.contains(
-            "[&] { const ::hgraph::Int index_00_ = 0; const ::hgraph::Int argument_01_ = "
+            "[&] { const ::hgraph::Int index_00_ = 0; const ::hgraph::Int argument_02_ = "
         ) && unit.contains(
-            "return ::hgl::m_hgl::m_::bump_hgl(::hglrt::item(items_hgl, index_00_), argument_01_); }();"
+            "auto& argument_01_ = ::hglrt::item(items_hgl, index_00_); \
+             return ::hgl::m_hgl::m_::bump_hgl(argument_01_, argument_02_); }();"
         ),
         "{unit}"
     );
