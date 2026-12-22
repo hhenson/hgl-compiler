@@ -2710,6 +2710,119 @@ fn widened() -> i64 => wide(1)"#
     }
 }
 
+/// GEN-1c, GEN-7, TYPE-5: while a later field can still widen the struct
+/// that an earlier one decided, the others are read as that struct, and
+/// again as the one the instance decides. A keyed literal takes its fields
+/// from it, though a local has the name of one, and a constructor its
+/// generic arguments.
+#[test]
+fn a_field_takes_the_struct_that_a_late_field_can_widen() {
+    let found = |chosen: &str, made: &str| {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+abstract struct Base {{ count: i64 }}
+struct Child : Base {{}}
+struct Other : Base {{}}
+struct Box<V> : Base {{ value: V }}
+struct Three<U> {{
+    a: U
+    b: U
+    c: U
+}}
+const fn as_base() -> Base => Child(count: 2)
+const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
+const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
+
+fn wide<T>(const input: T) -> i64 {{
+    let count = 7
+    let chosen = if predicate(input) {{ {chosen} }}
+    let made = {made}
+    return 0
+}}
+
+fn widened() -> i64 => wide(1)"#
+        ));
+        let codes: Vec<String> = checked
+            .findings
+            .iter()
+            .map(|finding| finding.code.clone())
+            .collect();
+        if !codes.is_empty() {
+            return codes.join(" ");
+        }
+        let instance = instance_called_by(&checked, body(&checked, "widened"));
+        instance.locals[3].ty.to_string()
+    };
+    for (chosen, made, result) in [
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: {count: 3}, c: chosen)",
+            "Three<Child>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(c: chosen, b: {count: 3}, a: Child(count: 1))",
+            "Three<Child>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: chosen, c: {count: 3})",
+            "Three<Child>",
+        ),
+        (
+            "as_box()",
+            "Three(a: as_box(), b: Box(count: 1, value: 1), c: chosen)",
+            "Three<Box<f64>>",
+        ),
+        (
+            "as_base()",
+            "Three(a: as_box(), b: Box(count: 1, value: 1), c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: as_box(), b: Box(count: 1, value: \"x\"), c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "no_box()",
+            "Three(a: no_box(), b: Box(count: 1, value: null), c: chosen)",
+            "Three<Box<i64?>>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: Other(count: 3), c: chosen)",
+            "Three<Base>",
+        ),
+        // GEN-2e: declared first, the literal decides, and is a dictionary.
+        (
+            "Child(count: 2)",
+            "Three(b: Child(count: 1), a: {count: 3}, c: chosen)",
+            "type/type.mismatch type/type.mismatch",
+        ),
+        // The wider struct is abstract, and no literal makes one.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: {count: 3}, c: chosen)",
+            "type/struct.abstract",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: Other(count: 3), c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: 3, c: chosen)",
+            "type/type.mismatch",
+        ),
+    ] {
+        assert_eq!(found(chosen, made), result, "{chosen}: {made}");
+    }
+}
+
 /// TYPE-5, TYPE-7 and EXPR-9: a newly inferred field type supplies the
 /// context for its implied member or empty collection.
 #[test]

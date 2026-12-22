@@ -1499,6 +1499,8 @@ impl<'a> Typer<'a> {
             ));
         }
         let mut late = std::collections::HashSet::new();
+        // GEN-1c: the parameters a field can still widen in the instance.
+        let mut reopened = Vec::new();
         // GEN-2b, GEN-7: packs a graph value that has yet to settle can
         // still decide. One left open by settled inputs alone stays open.
         let mut pending = std::collections::HashSet::new();
@@ -1632,8 +1634,7 @@ impl<'a> Typer<'a> {
                     let fixed = source_contexts.iter().any(|ty| mentions(ty, &[at]));
                     let replayed = takes == Takes::Fields && unsettled && !fixed;
                     if this.widen_or_reopen(&mut found[generic], actual, replayed) {
-                        by_argument[generic] = false;
-                        late.insert(at);
+                        reopened.push(at);
                     }
                     return;
                 }
@@ -2339,34 +2340,28 @@ impl<'a> Typer<'a> {
                         && !matches!(pattern, Type::Function(_))
                         && pending.iter().any(|at| mentions(pattern, &[*at]));
                 let facts = depends_on_pack.then(|| self.argument_facts());
+                let given = |value| hir::Argument {
+                    parameter: Some(index),
+                    pack: None,
+                    value,
+                };
                 let mut argument = match values[position].take() {
-                    Some(value) if assigned.forwarded.is_some() => hir::Argument {
-                        parameter: Some(index),
-                        pack: None,
-                        value: self.fit_argument(value, &slot, traced, takes),
-                    },
+                    Some(value) if assigned.forwarded.is_some() => {
+                        given(self.fit_argument(value, &slot, traced, takes))
+                    }
                     None if *defer_endpoint_child && matches!(slot.ty, Type::Endpoint(_)) => {
                         let value = read_input(self, node, &slot.ty);
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value: self.fit_argument(value, &slot, traced, takes),
-                        }
+                        given(self.fit_argument(value, &slot, traced, takes))
                     }
                     None if placeless => {
                         let value = self.read_source(node, None);
                         // TST-16: a const function takes the publications
                         // of a trace even when the slot supplies no type.
-                        let value = if slot.listed {
+                        given(if slot.listed {
                             publications(value)
                         } else {
                             value
-                        };
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value,
-                        }
+                        })
                     }
                     Some(value)
                         if unfitted[position]
@@ -2376,19 +2371,14 @@ impl<'a> Typer<'a> {
                                     hir::ExprKind::StaticCallable(_) | hir::ExprKind::Unread
                                 ) =>
                     {
-                        hir::Argument {
-                            parameter: Some(index),
-                            pack: None,
-                            value,
-                        }
+                        given(value)
                     }
-                    Some(value) => hir::Argument {
-                        parameter: Some(index),
-                        pack: None,
-                        value: self.fit_prepared_argument(value, &slot, traced, takes),
-                    },
+                    Some(value) => given(self.fit_prepared_argument(value, &slot, traced, takes)),
                     None if traced && written_type.is_none() && slot.type_pack.is_some() => {
                         self.infer_trace_pack_argument(index, node, &slot)
+                    }
+                    None if mentions(pattern, &reopened) => {
+                        self.reopened_field((position, index), node, &slot, &mut contextual)
                     }
                     None => self.argument(Some(index), node, Some((&slot, traced)), takes),
                 };
@@ -2478,6 +2468,7 @@ impl<'a> Typer<'a> {
             defaultable,
             fallback,
             contextual,
+            reopened,
             missing_pack_context,
             value_prefixes,
             type_packs,
@@ -2486,20 +2477,62 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-1c: widens the struct `found` holds where a later argument of type
-    /// `actual` does. True where it is left open instead: the argument can
-    /// still widen it once its type settles, and the graph instance then
-    /// decides it again (GEN-7), as `replayed` says.
+    /// `actual` does. True where the argument can still widen it once its type
+    /// settles, and the graph instance decides it again (GEN-7), as `replayed`
+    /// says. The other fields are read as the struct found meanwhile.
     fn widen_or_reopen(&self, found: &mut Option<Argument>, actual: &Type, replayed: bool) -> bool {
         let Some(Argument::Type(decided)) = &*found else {
             return false;
         };
         if self.widens(decided, actual) {
             *found = Some(Argument::Type(actual.clone()));
-        } else if replayed && self.may_widen(decided) {
-            *found = None;
-            return true;
+            return false;
         }
-        false
+        replayed && self.may_widen(decided)
+    }
+
+    /// GEN-1c, GEN-7: reads the field `node`, whose `slot` names a struct that
+    /// a later field can still widen. It is read as that struct, which a keyed
+    /// literal takes its fields from (TYPE-5). One that is another struct is
+    /// read alone, for the wider one may take both. The graph instance reads
+    /// it again in the place it then has.
+    fn reopened_field(
+        &mut self,
+        (position, index): (usize, usize),
+        node: &SourceUse,
+        slot: &Slot,
+        contextual: &mut Vec<hir::ContextualArgument>,
+    ) -> hir::Argument {
+        let facts = self.argument_facts();
+        let reported = self.results.diagnostics.len();
+        let mark = self.mark();
+        let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+        if has_ordered_block(node) {
+            return argument;
+        }
+        if self.results.diagnostics.len() != reported
+            && !node.ungrouped().view().keyed()
+            && self.may_reread()
+        {
+            self.take_back(mark, false);
+            let mark = self.mark();
+            argument.value = self.read_source(node, None);
+            if self.results.diagnostics.len() != reported || !self.may_widen(&argument.value.ty) {
+                self.take_back(mark, false);
+                argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
+            }
+        }
+        if self.results.diagnostics.len() == reported && whole(&argument.value.ty) {
+            self.retain_read(super::Read::Contextual, node.at(), node.view());
+            contextual.push(hir::ContextualArgument {
+                position,
+                at: node.at(),
+                facts,
+                partial: Vec::new(),
+                offers: Some(argument.value.ty.clone()),
+            });
+        }
+        argument
     }
 
     /// GEN-1c, GEN-2e: whether a field read as `value`, to see if it widens
@@ -2983,6 +3016,9 @@ pub(super) struct Inferred {
     pub(super) fallback: Vec<bool>,
     /// The context-dependent arguments still waiting on graph types.
     pub(super) contextual: Vec<hir::ContextualArgument>,
+    /// The type parameters that a field still to settle can widen: `found`
+    /// has the struct decided so far (GEN-1c).
+    pub(super) reopened: Vec<Location>,
     /// Generic packs with an element that has no type of its own
     /// (GEN-8, ERR-2), even when an instance selects other argument types.
     pub(super) missing_pack_context: Vec<usize>,
