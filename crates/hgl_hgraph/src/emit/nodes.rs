@@ -1121,25 +1121,8 @@ impl Emitter<'_> {
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
         if held {
-            let module = &program.modules[self.module];
-            let registered = if (tracks_drops || filters_ref_start)
-                && (module.declarations[index].test_owner.is_some()
-                    || matches!(
-                        module.declarations[index].kind,
-                        hgl_analyser::DeclarationKind::Implementation(..)
-                    )) {
-                // Test-local nodes and operator candidates share a display name.
-                // Their emitted helper namespaces keep the state distinct.
-                format!("{}::{}.state", module.path, placed.structs)
-            } else {
-                match readers {
-                    Some((number, _)) => format!(
-                        "{}.state.reader{number}",
-                        placed.display(program, self.module)
-                    ),
-                    None => format!("{}.state", placed.display(program, self.module)),
-                }
-            };
+            let reader = readers.map(|(number, _)| number);
+            let registered = placed.state_name(program, self.module, index, reader);
             whole.push_str(&registration(
                 program,
                 self.module,
@@ -2124,6 +2107,35 @@ impl Placed {
         match &self.instance {
             Some(suffix) => format!("{path}::{}[{suffix}]", self.hgl),
             None => format!("{path}::{}", self.hgl),
+        }
+    }
+
+    /// The name under which hgraph registers the state of `declaration`'s
+    /// node, in its physical reader variant `reader` where it has one.
+    /// Operator candidates (GEN-4, GEN-5) and declarations of different
+    /// tests (TST-1) can share a display name, so theirs is made from the
+    /// namespace of their struct, which carries the variant's suffix too.
+    pub(super) fn state_name(
+        &self,
+        program: &hgl_analyser::Program,
+        module: usize,
+        declaration: usize,
+        reader: Option<usize>,
+    ) -> String {
+        let written = &program.modules[module];
+        let declaration = &written.declarations[declaration];
+        if declaration.test_owner.is_some()
+            || matches!(
+                declaration.kind,
+                hgl_analyser::DeclarationKind::Implementation(..)
+            )
+        {
+            return format!("{}::{}.state", written.path, self.structs);
+        }
+        let display = self.display(program, module);
+        match reader {
+            Some(number) => format!("{display}.state.reader{number}"),
+            None => format!("{display}.state"),
         }
     }
 }
