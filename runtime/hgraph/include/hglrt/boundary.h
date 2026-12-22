@@ -40,17 +40,28 @@ auto scalar_part(const A& argument) {
     }
 }
 
+/// The name of the child graph `G`, where it has one: hgraph takes a graph's
+/// name as optional.
+template <class G>
+struct named {};
+template <class G>
+    requires requires { G::name; }
+struct named<G> {
+    static constexpr auto name = G::name;
+};
+
 /// The child graph `G`, whose result always has a source. A position of an
 /// input with no source has none in the child either, and hgraph has nothing
 /// to bind where the child returns it: the result is then a connection that
-/// never ticks, as the position is.
+/// never ticks, as the position is. It calls `G` and does not inherit from
+/// it, as `G` may be `final`.
 template <class G, class Compose = decltype(&G::compose)>
 struct sourced {
     using type = G;
 };
 template <class G, class S, class... P>
 struct sourced<G, hgraph::Port<S> (*)(hgraph::Wiring&, P...)> {
-    struct type : G {
+    struct type : named<G> {
         static hgraph::Port<S> compose(hgraph::Wiring& wiring, P... parameters) {
             hgraph::Port<S> result = G::compose(wiring, std::forward<P>(parameters)...);
             return result.erased().is_null_source() ? never<S>(wiring) : result;

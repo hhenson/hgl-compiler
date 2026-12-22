@@ -47,8 +47,9 @@ struct Attempt {
     }
 };
 
-/// The graph the compiler writes for `capture(attempt, value)`.
-struct CapturedAttempt {
+/// The graph the compiler writes for `capture(attempt, value)`; `final`, as
+/// a child written by hand may be.
+struct CapturedAttempt final {
     static constexpr auto name = "test::capture(attempt)";
 
     static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring,
@@ -309,7 +310,7 @@ struct CapturedSecond {
 };
 
 /// A child with no name of its own, and a configuration.
-struct UnnamedChild {
+struct UnnamedChild final {
     static hgraph::Port<hgraph::TS<i64>> compose(hgraph::Wiring& wiring, hgraph::Port<Pair> pair,
                                                  [[maybe_unused]] hgraph::Scalar<"by", i64> by) {
         return hgraph::wire<Weigh>(wiring, pair);
