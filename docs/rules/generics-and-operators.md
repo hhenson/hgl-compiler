@@ -361,6 +361,7 @@ parser: partial
 
 analyser: partial
 
+- A constraint call, or a call inside an operand, of what is neither an operator nor a constraint predicate, `small(T)`, and an operator's name alone reject where the `requires` is written (`requirement.callee`, local, and `type.mismatch`)
 - A constraint call that names an operator is a requirement, and names a value operation
 - An operand written as a value, `answer(7)`, or a set, `answer({i64, str})`, rejects where the requirement is written (GEN-16, `requirement.operand`); a type, a generic type parameter and a pack member `Ts[key]` stand, and an index built on a name nothing binds keeps only `name.unknown` where the name is read (UNIT-10)
 - A candidate that marks a parameter `var` answers none

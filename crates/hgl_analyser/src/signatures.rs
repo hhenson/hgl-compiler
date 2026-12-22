@@ -644,7 +644,21 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 let generic = generics.iter().find(|generic| generic.name == name);
                 let ordinary_parameter = matches!(module.details.get(index), Some(Detail::Callable(signature))
                     if signature.parameters.iter().any(|parameter| parameter.name == name));
+                let used = Use {
+                    term: term.term,
+                    at: term.site,
+                };
+                // A module's constant is left to the call, which does not
+                // take it as known (UNIT-13).
+                let declared = program.binding_of(owner, used).is_some_and(|binding| {
+                    matches!(binding, Binding::Declarations { module, declarations }
+                    if declarations.iter().all(|&named| {
+                        program.modules[*module].declarations[named].kind
+                            != DeclarationKind::Constant
+                    }))
+                });
                 if ordinary_parameter
+                    || declared
                     || generic.is_some_and(|generic| {
                         !matches!(
                             &generic.kind,

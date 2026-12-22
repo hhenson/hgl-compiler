@@ -6434,3 +6434,66 @@ fn a_requires_that_reads_a_parameter_in_an_expression_is_rejected() {
         checked.report
     );
 }
+
+/// GEN-3, GEN-16: a constraint call "grants no arbitrary function calls":
+/// what is neither an operator nor a predicate is rejected where the
+/// `requires` is written, and so is an operator's name alone.
+#[test]
+fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
+    let prelude = concat!(
+        "struct S { v: i64 }\n",
+        "enum Color { red }\n",
+        "const C: i64 = 1\n",
+        "operator op<T>(v: T) -> i64\n",
+        "impl const fn op(v: i64) -> i64 => 1\n",
+        "const fn small(n: i64) -> bool => false\n",
+        "fn g(n: i64) -> i64 => n\n",
+    );
+    let rows = [
+        ("small(T)", 1, "GEN-16"),
+        ("!small(T)", 2, "GEN-16"),
+        ("small(T) -> bool", 1, "GEN-16"),
+        ("small(7)", 1, "GEN-16"),
+        ("g(T)", 1, "GEN-16"),
+        ("S(T)", 1, "GEN-16"),
+        ("Color(T)", 1, "GEN-16"),
+        ("C(T)", 1, "GEN-16"),
+        ("T == i64 && small(1) == true", 13, "GEN-3"),
+        ("h(T)", 1, "GEN-16"),
+    ];
+    let mut text = format!("{prelude}operator w<T>(x: T, h: const fn(T) -> bool) -> i64\n");
+    let mut rejected = Vec::new();
+    for (index, (condition, column, rule)) in rows.into_iter().enumerate() {
+        for name in [format!("const fn f{index}"), "impl const fn w".to_string()] {
+            let line = text.lines().count() + 2;
+            let before = format!("{name}<T>(x: T, h: const fn(T) -> bool) -> i64 requires ");
+            text += &format!("{before}{condition} => 1\n");
+            rejected.push(format!(
+                "m.hgl:{line}:{} local:constraint/requirement.callee {rule}",
+                before.len() + column
+            ));
+        }
+    }
+    let checked = module(&text);
+    assert_eq!(checked.summary(), rejected, "{}", checked.report);
+    let checked = module(&format!(
+        "{prelude}{}",
+        concat!(
+            "struct R<T> requires small(T) { v: T }\n",
+            "const fn a<const n: i64>() -> i64 requires op(n) => 1\n",
+            "const fn b<T>(x: T) -> i64 requires T == i64 || op => 1\n",
+            "const fn c<T>(f: const fn(T, T) -> T, x: T) -> i64\n",
+            "    requires associative(f) && !commutative(f) && op(T) => 1\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:22 local:constraint/requirement.callee GEN-16",
+            "m.hgl:10:47 constraint/requirement.operand GEN-16",
+            "m.hgl:11:49 type/type.mismatch GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}

@@ -2744,27 +2744,58 @@ pub(super) fn read_requirement(
 /// requirement is written.
 ///
 /// A call that names no operator is a predicate, which is not a
-/// requirement (GEN-18). A name that stands where a type does and is
+/// requirement (GEN-18), and a predicate's name is one nothing binds
+/// ([`crate::laws::requirement`]). A call of anything else the program
+/// binds, a function or a struct, is rejected at its name: GEN-16 "grants
+/// no arbitrary function calls". A name that stands where a type does and is
 /// none is reported by the pass that reads it (UNIT-10), and a pack
 /// member `Ps[key]` is a type where the read table resolved it (GEN-17).
 /// An index built on a name that nothing binds is left to the read that
 /// reports the name (UNIT-10): it supplies nothing, so it is no value
 /// either.
 pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
-        for declaration in &module.declarations {
-            let Some(clause) = declaration.written_condition(program) else {
+    for (unit, module) in program.modules.iter().enumerate() {
+        for (index, declaration) in module.declarations.iter().enumerate() {
+            let Some((generics, clause)) = required(program, (unit, index)) else {
                 continue;
             };
             let file = module.files[declaration.file].file;
+            let uncallable = |name: &TokenSite, rule| {
+                crate::local_error(
+                    Category::Constraint,
+                    codes::local::REQUIREMENT_CALLEE,
+                    Location::new(file, name.span),
+                    format!(
+                        "a `requires` calls an operator or a constraint predicate, \
+                         and `{}` is neither",
+                        name.text
+                    ),
+                    rule,
+                )
+            };
+            for node in clause.operations() {
+                // GEN-3: nor does an operand call one, `small(n) == 1`. A
+                // constructed member, `Side(1)`, is a constant (TYPE-7).
+                if let Some(callee) = node.callee()
+                    && names_function(program, &callee)
+                    && let Some(name) = callee.name()
+                {
+                    diagnostics.emit(uncallable(&name, "GEN-3"));
+                }
+            }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
+                    if program.binding_of(call.owner, call.used).is_some()
+                        && let Some(name) = call.name()
+                    {
+                        diagnostics.emit(uncallable(&name, "GEN-16"));
+                    }
                     continue;
                 }
                 for operand in call.requirement_operands() {
                     // GEN-17: a resolved pack member supplies a type.
                     // UNIT-10: leave an unbound index to name resolution.
-                    if operand.source_type()
+                    if operand.source_type() && !names_value_parameter(program, generics, &operand)
                         || operand.index_operand()
                             && (program.written_of(operand.owner, operand.used).is_some()
                                 || !indexes_a_bound_name(program, &operand))
@@ -2787,6 +2818,34 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
         }
     }
+}
+
+/// Whether `callee` names a function the program declares, and so no
+/// operator, type or constant (FN-1).
+fn names_function(program: &Program, callee: &SourceUse) -> bool {
+    matches!(
+        program.binding_of(callee.owner, callee.used),
+        Some(Binding::Declarations { module, declarations })
+            if declarations.iter().any(|&named| matches!(
+                program.modules[*module].declarations[named].kind,
+                DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_)
+            ))
+    )
+}
+
+/// GEN-13, GEN-16: whether `operand` is the name of a generic value
+/// parameter, one of `generics`: a value, where a type is supplied.
+fn names_value_parameter(
+    program: &Program,
+    generics: &[GenericParameter],
+    operand: &SourceUse,
+) -> bool {
+    matches!(
+        program.binding_of(operand.owner, operand.used),
+        Some(Binding::Local { at, .. }) if generics.iter().any(|generic| {
+            generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
+        })
+    )
 }
 
 /// GEN-16 and UNIT-10: whether `operand`, an index written where a named

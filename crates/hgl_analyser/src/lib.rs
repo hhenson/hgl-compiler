@@ -705,6 +705,10 @@ pub mod codes {
         /// `schemas` is supplied something other than one pack operand (GEN-10).
         pub const SCHEMAS_FORM: &str = "schemas.form";
 
+        /// A term of a `requires` is written as a call of what is neither
+        /// an operator nor a constraint predicate (GEN-3, GEN-16).
+        pub const REQUIREMENT_CALLEE: &str = "requirement.callee";
+
         /// GEN-14 alternatives exceed the compiler's lowering allowance.
         pub const CHOICE_LIMIT: &str = "generic.choice_limit";
 
@@ -794,8 +798,9 @@ pub mod codes {
         pub const BIND_BOUND: &str = "bind.bound";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 23] = [
+        pub const ALL: [&str; 24] = [
             SCHEMAS_FORM,
+            REQUIREMENT_CALLEE,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
             APPLICATION_VALUE,
