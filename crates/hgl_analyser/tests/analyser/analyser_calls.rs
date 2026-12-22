@@ -8,6 +8,7 @@ mod default_callbacks;
 mod dependent_packs;
 mod forwarded_callbacks;
 mod function_names;
+mod generic_defaults;
 mod obligations;
 mod operator_defaults;
 mod operator_literal_options;

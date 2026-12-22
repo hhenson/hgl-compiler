@@ -3766,7 +3766,12 @@ impl<'a> Typer<'a> {
                     .position(|member| member.name == given)
                     .ok_or_else(|| format!("no member named `{given}`")),
             ),
-            _ => None,
+            // GEN-7l: the instance knows which member it is, or that it
+            // is none.
+            value => {
+                self.defer_value_check(&value, argument.view());
+                None
+            }
         }
     }
 }

@@ -367,9 +367,16 @@ impl<'a> Typer<'a> {
         };
         // TIME-8: the innermost exact-span reading, a qualified constant included.
         let written = self.checked_operand(sites, index);
-        let Some(ConstantValue::Duration(micros)) =
-            written.and_then(|node| self.source_constant(&node, Some(&duration)).ok())
-        else {
+        let Some((node, value)) = written.and_then(|node| {
+            let value = self.source_constant(&node, Some(&duration)).ok()?;
+            Some((node, value))
+        }) else {
+            return;
+        };
+        let ConstantValue::Duration(micros) = value else {
+            // GEN-7l: a duration a generic argument decides is judged in
+            // the instance.
+            self.defer_value_check(&value, node.view());
             return;
         };
         let starting = self.modes.hook == Some(Hook::Start);

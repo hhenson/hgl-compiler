@@ -224,6 +224,19 @@ impl DefaultExpr {
         found
     }
 
+    /// UNIT-8: whether the generic arguments of the call or construction
+    /// that leaves this default out, whose parameters are declared at
+    /// `own`, can decide anything of it: through `place`, the type of the
+    /// parameter or the field, or through anything the expression names.
+    pub(crate) fn depends_on_generics(&self, place: &Type, own: &[Location]) -> bool {
+        crate::type_facts::names_parameter(place)
+            || crate::type_facts::mentions(place, own)
+            || crate::type_facts::type_has_instance_query(place)
+            || self.names_generic_parameter(own)
+            || self.needs_type_specialization()
+            || self.needs_pack_specialization()
+    }
+
     /// TYPE-18: a default can use a cold query directly, or read a field or
     /// call result whose type contains an instance-dependent query. Both
     /// need the defining scope and the arguments of the call that omitted it.

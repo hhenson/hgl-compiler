@@ -57,7 +57,7 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
-pub(crate) use requirements::instance_name;
+pub(crate) use requirements::{default_arguments_settled, instance_name};
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
@@ -649,6 +649,7 @@ pub(crate) fn check(
     program.generic_store_bodies = generic_store_bodies;
     program.changing_store_slots = changing_store_slots;
     let source = requirements::independent_source_bodies(program);
+    let read = diagnostics.len();
     let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
     let mut store_keys = crate::store_keys::KeyUses::default();
     forwarded_packs::check_instances(
@@ -663,6 +664,7 @@ pub(crate) fn check(
         instance_calls,
         &source,
         &mut store_keys,
+        read,
         diagnostics,
     );
     // TYPE-10, TYPE-11: the sizes each struct application written in a

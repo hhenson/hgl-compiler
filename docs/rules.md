@@ -198,7 +198,6 @@ unsupported case blocks only the pieces that depend on it.
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | COLL-1 to COLL-5, SET-3 | Core's `len`, `has`, `remove` and `difference` on the hgraph target. [#1337](https://github.com/hhenson/hgl-compiler/issues/1337), [#1338](https://github.com/hhenson/hgl-compiler/issues/1338) |
 | LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
-| EXPR-9 | Check dictionary keys and set members whose equality becomes known only when a generic body is specialized (GEN-7). |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | END-3 to END-6, TIME-7, TIME-9, FN-16 | Check writes after invalidation and reads of the result's tick. Finish net changes and preserve the pre-evaluation timestamp of `out`. |
 | TYPE-16, OPS-4, FMT-5 | Track removals in struct and tuple deltas and implement nonempty tuple delta text. |
