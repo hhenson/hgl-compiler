@@ -243,6 +243,15 @@ impl Family for Endpoints {
                     // TIME-10: a valid position of a list given to the reader
                     // is modified for it, quiet as it may be.
                     Some(format!("::{lib}::fn_modified({view}, {observed})"))
+                } else if *operation == EndpointOperation::Modified
+                    && let ExprKind::BoundChild(root) = &child.place_root().kind
+                {
+                    // FN-14, TIME-10: a helper reads a bound row with the
+                    // decision its caller made at the capture.
+                    let sampled = scope.local(*root);
+                    Some(format!(
+                        "::{lib}::fn_modified_sampled({view}, {sampled}.sampled())"
+                    ))
                 } else {
                     Some(format!("::{lib}::fn_{native}({view})"))
                 }
@@ -546,6 +555,21 @@ impl Emitter<'_> {
                     super::names::input_held(local)
                 )
             })
+    }
+
+    /// The sampling decision of the reader for the list the bound row `local`
+    /// (`let row = q[0]`) was taken from, as a C++ expression, or `None` where
+    /// that list is not observed (TIME-10, END-8). A value helper given the
+    /// row is told it, as the row reads in the node.
+    pub(super) fn sampled_by(&self, local: usize) -> Option<String> {
+        let (_, root) = self
+            .temporal
+            .as_ref()?
+            .bound_roots
+            .iter()
+            .find(|(held, _)| *held == local)?;
+        let observed = self.observation(*root)?;
+        Some(format!("::{}::fn_sampled({observed})", runtime::NAMESPACE))
     }
 
     /// [`Self::observation`] of the list a child path `child` (`q[0]`) is

@@ -245,6 +245,32 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
         // A position of such a list read on its own is given the same
         // designation (`delta_value(q[0])`).
+        // A row bound with `let row = q[0]` and given to a call, as an
+        // argument or as a capture of an anonymous function, is read by it
+        // (FN-14, END-8): the helper is told the reader's decision for the
+        // list the row was taken from.
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &expression.kind
+        {
+            let captured = match callee {
+                Callee::Anonymous(function) => function.captures.clone(),
+                _ => Vec::new(),
+            };
+            let given = arguments
+                .iter()
+                .filter_map(|argument| match argument.value.kind {
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
+                    _ => None,
+                });
+            for local in captured.into_iter().chain(given) {
+                if let Some(&(_, root)) = bound.iter().find(|(held, _)| *held == local)
+                    && !read.contains(&root)
+                {
+                    read.push(root);
+                }
+            }
+        }
         // `modified(q[0])` is such a read too (TYPE-11, END-8): a valid
         // position of a list given to the reader is modified for it.
         if let ExprKind::ChildEndpoint {

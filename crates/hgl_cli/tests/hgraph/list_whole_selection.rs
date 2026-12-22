@@ -590,6 +590,49 @@ test a_quiet_shared_window_is_modified_by_a_whole_switch {
         (true, true, false), (true, true, true), (false, true, true),
     ]
 }
+
+# FN-14, END-8, TIME-10: a helper given a bound row reads it as the reader does.
+fn win_helper(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool, bool> {
+    when modified(q) {
+        let row = q[0]
+        let via: bool = (fn() => modified(row))()
+        return (modified(row), via, go)
+    }
+}
+fn win_helper_only(go: bool, q: list<list<rolling_window<i64, 2, 1>, 1>, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let row = q[0]
+        let via: bool = (fn() => modified(row))()
+        return (via, go)
+    }
+}
+fn shared_wins_helper(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_helper(go, pick_wins(go, left, right))
+}
+fn shared_wins_helper_only(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool> {
+    let row = make_fixed(x)
+    let left: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(a)]
+    let right: list<list<rolling_window<i64, 2, 1>, 1>, 2> = [row, make_fixed(b)]
+    return win_helper_only(go, pick_wins(go, left, right))
+}
+test a_helper_reads_a_quiet_bound_row_as_modified {
+    assert eval shared_wins_helper([false, true, _], [7, _, 9], [1], [2]) == [
+        (true, true, false), (true, true, true), (true, true, true),
+    ]
+}
+test a_helper_alone_reads_a_quiet_bound_row_as_modified {
+    assert eval shared_wins_helper_only([false, true, _], [7, _, 9], [1], [2]) == [
+        (true, false), (true, true), (true, true),
+    ]
+}
+test a_helper_reads_a_quiet_row_of_a_stable_list_as_silent {
+    assert eval shared_wins_helper_only([false, false, _], [7, _, 9], [1], [2]) == [
+        (true, false), _, (true, false),
+    ]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -606,7 +649,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 48 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 51 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

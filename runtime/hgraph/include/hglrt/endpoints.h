@@ -395,11 +395,15 @@ class BoundChild {
     using View = hgraph::In<"", S>;
 
   public:
-    /// Borrow a generated selector for the duration of the call.
+    /// Borrow a generated selector for the duration of the call. `sampled`
+    /// is the capturing reader's decision that the list the child was taken
+    /// from was given to it this cycle (TIME-10, END-8): a valid position
+    /// then reads as modified in the helper, as it does where it is bound.
     template <class Select>
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
-    BoundChild(Select& select) : select_(&select), project_([](const void* binding, std::source_location at) {
+    BoundChild(Select& select, bool sampled = false)
+        : select_(&select), sampled_(sampled), project_([](const void* binding, std::source_location at) {
         const auto child = (*static_cast<const Select*>(binding))(at);
         if (!detail::present(child)) {
             return Child<View>{};
@@ -427,8 +431,13 @@ class BoundChild {
         return project_(select_, at);
     }
 
+    /// Whether the capturing reader was given the child's list this cycle
+    /// (TIME-10, END-8): `modified` reads a valid position as modified.
+    [[nodiscard]] bool sampled() const { return sampled_; }
+
   private:
     const void* select_;
+    bool sampled_ = false;
     Child<View> (*project_)(const void*, std::source_location);
 };
 
@@ -453,6 +462,14 @@ bool fn_all_valid(const E& endpoint) {
 template <class E>
 bool fn_modified(const E& endpoint) {
     return fn_valid(endpoint) && endpoint.modified();
+}
+
+/// `modified` of an endpoint a reader was given the list of this cycle
+/// (`sampled`, TIME-10, TYPE-11, END-8): a valid one is modified for it, quiet
+/// as it may be.
+template <class E>
+bool fn_modified_sampled(const E& endpoint, bool sampled) {
+    return fn_modified(endpoint) || (sampled && fn_valid(endpoint));
 }
 
 /// The C++ type of the delta of the endpoint view `E`, `delta<T>`.

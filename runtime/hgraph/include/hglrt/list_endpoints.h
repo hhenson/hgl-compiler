@@ -402,6 +402,14 @@ result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& d
     return detail::delta_taken<schema_of<E>>(endpoint, mode);
 }
 
+/// Whether the reader of a list whose designation is `designation` was given
+/// the list this cycle, bound to it or switched onto it (TIME-10, END-8).
+/// A helper the reader calls with a position of the list is told this.
+template <class D>
+bool fn_sampled(const D& designation, bool held) {
+    return detail::taking_of(designation.modified(), held) != detail::taking::kept;
+}
+
 /// `modified` of a position of a list whose reader observes the list it is
 /// given (TIME-10, TYPE-11, END-8): a valid position of a list given to the
 /// reader is modified for it, quiet as it may be, as the reader observes it
@@ -411,11 +419,7 @@ result<endpoint_delta_t<E>> fn_delta_value_checked(const E& endpoint, const D& d
 /// a quiet one stays silent.
 template <class E, class D>
 bool fn_modified(const E& endpoint, const D& designation, bool held) {
-    if (fn_modified(endpoint)) {
-        return true;
-    }
-    const detail::taking mode = detail::taking_of(designation.modified(), held);
-    return mode != detail::taking::kept && fn_valid(endpoint);
+    return fn_modified_sampled(endpoint, fn_sampled(designation, held));
 }
 
 /// The number of designations made of a list, `designation`, including this
