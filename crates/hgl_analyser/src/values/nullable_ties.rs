@@ -1850,15 +1850,37 @@ impl Typer<'_> {
             success,
             ..bound_at_read(self.env.program, trial, read, call.clone())
         };
-        let public = |taken: &Signature, place: Option<&Type>| {
-            let taken = (taken, (trial.type_packs, trial.bound));
+        // The candidate's packs, their entries as read.
+        let read_type_packs: Vec<hir::TypePackArgument> = (trial.type_packs.iter())
+            .zip(&packs)
+            .map(|(pack, as_read)| {
+                let mut pack = pack.clone();
+                if let Some(types) = &as_read.read {
+                    pack.types.clone_from(types);
+                }
+                pack
+            })
+            .collect();
+        let public = |taken: &Signature, packs, place: Option<&Type>| {
+            let taken = (taken, (packs, trial.bound));
             self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
         };
         // GEN-10: the operator's packs, as its own condition is judged
         // with them. The arrow the reads change binds them as read,
         // splitting a sequence as it does for the trial (#1902).
-        let ((whole, whole_packs), (read, read_packs)) =
-            (public(trial.taken, trial.place), public(&taken, place));
+        let ((whole, whole_packs), (read_arguments, read_packs)) = (
+            public(trial.taken, trial.type_packs, trial.place),
+            public(&taken, &read_type_packs, place),
+        );
+        // A parameter of the candidate that the reads change: its type,
+        // or an entry a pack of it captures.
+        let changes = |slot: usize| {
+            trial.taken.parameters.get(slot).map(|p| &p.ty)
+                != taken.parameters.get(slot).map(|p| &p.ty)
+                || (trial.bound.iter().zip(trial.given).zip(read)).any(|((place, given), read)| {
+                    place.parameter() == Some(slot) && given.ty() != read
+                })
+        };
         // A public parameter is read where a public parameter that names it
         // takes an operand the reads change. One that only the requested
         // result decides is none, as of the candidate's own.
@@ -1867,11 +1889,7 @@ impl Typer<'_> {
                 (trial.public.parameters.iter())
                     .zip(trial.public.candidate_parameters(trial.declared))
                     .any(|(parameter, slot)| {
-                        let changed = slot.is_some_and(|slot| {
-                            trial.taken.parameters.get(slot).map(|p| &p.ty)
-                                != taken.parameters.get(slot).map(|p| &p.ty)
-                        });
-                        changed && mentions(&parameter.ty, &[generic.at])
+                        slot.is_some_and(changes) && mentions(&parameter.ty, &[generic.at])
                     })
             })
             .map(|generic| generic.at)
@@ -1886,7 +1904,7 @@ impl Typer<'_> {
             .public
             .generics
             .iter()
-            .zip(whole.into_iter().zip(read))
+            .zip(whole.into_iter().zip(read_arguments))
             .filter(|(generic, (whole, read))| whole != read && supplied.contains(&generic.at))
             .map(|(generic, (_, read))| (generic.at, read));
         let as_read = AsRead {

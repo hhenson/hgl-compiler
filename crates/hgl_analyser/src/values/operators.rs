@@ -640,6 +640,9 @@ impl<'a> Typer<'a> {
             replay,
             &candidates,
         );
+        if let Some(pack) = &pack {
+            self.note_written_pack(public, pack, &mut given);
+        }
         // EXPR-9: a known public collection selects which reading of the
         // literal the candidate can take. Keep the ordinary contextual
         // operand: the candidate's fixed input sizes still apply (TYPE-10).
@@ -1929,6 +1932,7 @@ impl<'a> Typer<'a> {
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
+                        spelled: None,
                     },
                     None => self.give(key.clone(), node.clone()),
                 }
@@ -2073,18 +2077,9 @@ impl<'a> Typer<'a> {
                 });
                 let explicit = match &key {
                     _ if spread_input.is_some() => spread_input,
-                    Key::Position(position) => position.checked_sub(fixed).and_then(|index| {
-                        let types = &pack?.types;
-                        if super::calls::forwards_caller_pack(types, &self.env.signature.generics) {
-                            super::members::tuple_element(
-                                self.env.program,
-                                types,
-                                i64::try_from(index).ok()?,
-                            )
-                        } else {
-                            types.get(index).cloned()
-                        }
-                    }),
+                    Key::Position(position) => position
+                        .checked_sub(fixed)
+                        .and_then(|index| self.written_entry(pack?, index)),
                     _ => None,
                 };
                 let explicit = explicit.as_ref();
@@ -2100,6 +2095,7 @@ impl<'a> Typer<'a> {
                         dependent_callback,
                         explicit: explicit.cloned(),
                         retried: by_place || by_function,
+                        spelled: None,
                     }
                 } else if let Some(value) = ready {
                     Given {
@@ -2112,6 +2108,7 @@ impl<'a> Typer<'a> {
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
+                        spelled: None,
                     }
                 } else if dependent_callback.is_none()
                     && context.is_some()
@@ -2167,6 +2164,7 @@ impl<'a> Typer<'a> {
                         dependent_callback,
                         explicit: None,
                         retried: by_function,
+                        spelled: None,
                     }
                 } else if by_function {
                     // Read this callback under the candidate's
@@ -2188,6 +2186,7 @@ impl<'a> Typer<'a> {
                         dependent_callback,
                         explicit: None,
                         retried: true,
+                        spelled: None,
                     }
                 } else if let Some(ty) = explicit {
                     let value = self.read_source(&node, Some(ty));
@@ -2202,6 +2201,7 @@ impl<'a> Typer<'a> {
                         dependent_callback: None,
                         explicit: Some(ty.clone()),
                         retried: false,
+                        spelled: None,
                     }
                 } else if let Some(schema) = public_slot.and_then(|slot| brace_schemas.get(slot)).and_then(Option::as_ref) {
                     self.give_in(key, node.clone(), Some(schema))
@@ -2221,6 +2221,7 @@ impl<'a> Typer<'a> {
                         dependent_callback: None,
                         explicit: None,
                         retried: false,
+                        spelled: None,
                     }
                 } else {
                     self.give(key, node.clone())
@@ -2605,6 +2606,7 @@ impl<'a> Typer<'a> {
             dependent_callback: None,
             value,
             explicit: schema.cloned(),
+            spelled: None,
             retried,
             node: Some(node.clone()),
         }
@@ -2719,6 +2721,37 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(diagnostic);
         }
         fits
+    }
+
+    /// The type the call writes at `index` of an operator's type pack
+    /// (GEN-8), where it writes one there.
+    fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
+        if super::calls::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
+            let index = i64::try_from(index).ok()?;
+            super::members::tuple_element(self.env.program, &pack.types, index)
+        } else {
+            pack.types.get(index).cloned()
+        }
+    }
+
+    /// GEN-2b, GEN-8b: gives each argument that the operator takes in a
+    /// type pack the type `pack`, as the call writes it, states for it,
+    /// a forwarded one included.
+    fn note_written_pack(
+        &self,
+        public: &Signature,
+        pack: &hir::TypePackArgument,
+        given: &mut [Given],
+    ) {
+        let fixed = public.positional_parameters().count();
+        let entries = given.iter_mut().filter(|argument| match argument.key {
+            Key::Position(position) => position >= fixed,
+            Key::ForwardedPosition(slot) => slot.is_none(),
+            _ => false,
+        });
+        for (index, argument) in entries.enumerate() {
+            argument.spelled = self.written_entry(pack, index);
+        }
     }
 
     /// The arguments of an operator's call as they are written, each

@@ -71,6 +71,7 @@ use super::requirements::holds;
 use super::requirements::{Condition, passes_value_on};
 use super::selection::{self, Specific};
 use super::{Candidate, Typer};
+use crate::body::terms::Predicate;
 use crate::body::{
     Site, Term,
     terms::{
@@ -1035,7 +1036,23 @@ impl<'a> Typer<'a> {
                         trials.clear();
                         initial = Some((0, Vec::new(), false));
                     }
-                    continue;
+                    // GEN-5i, GEN-5j: where only a quantifier failed, the
+                    // candidate is still judged on A1 to A5, to settle
+                    // what an integer literal is taken as. It is never
+                    // selected.
+                    let (refuses, _) = self.with_tie_frame(TieFrame::default(), |typer| {
+                        let places = (&type_packs[..], &bound[..]);
+                        typer.public_types_refuse(
+                            operator,
+                            public,
+                            (&taken, places),
+                            wanted.place,
+                            given,
+                        )
+                    });
+                    if refuses {
+                        continue;
+                    }
                 }
                 if let Some(result) = success
                     && !candidate.kind.candidate().is_some_and(|(role, _)| {
@@ -1091,7 +1108,8 @@ impl<'a> Typer<'a> {
                 });
                 match unfit {
                     Some(true) => {
-                        admitted.untold = true;
+                        // What the operator refuses is not left untold.
+                        admitted.untold |= holds;
                         continue;
                     }
                     Some(false) => continue,
@@ -1107,6 +1125,9 @@ impl<'a> Typer<'a> {
                     )
                 });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                if !holds {
+                    continue;
+                }
                 if !matches!(admits, Admits::Yes | Admits::Unknown) {
                     let trial = CandidateTrial {
                         operator,
@@ -1258,6 +1279,64 @@ impl<'a> Typer<'a> {
         );
         self.take_back(mark, false);
         !fails
+    }
+
+    /// GEN-5j: true when the public requirement, which does not hold,
+    /// fails by a condition that counts with the types, so the candidate
+    /// takes no integer literal as this reading has it. False when only a
+    /// quantifier over a pack or a struct's fields failed.
+    fn public_types_refuse(
+        &mut self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        expected: Option<&Type>,
+        given: &[Given],
+    ) -> bool {
+        let program = self.env.program;
+        let declaration = &program.modules[operator.module].declarations[operator.declaration];
+        let Some(condition) = declaration.requirement(program) else {
+            return false;
+        };
+        let (arguments, packs) = self.public_bindings(operator, public, taken, expected, given);
+        let mark = self.mark();
+        let refuses = self.condition_refuses(
+            (operator.module, operator.declaration),
+            (&arguments, &packs),
+            &condition,
+        );
+        self.take_back(mark, false);
+        refuses
+    }
+
+    /// True when `part` of the `requires` of `callee` is false whatever
+    /// its quantifiers come to, each being left untold (GEN-15).
+    fn condition_refuses(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        part: &SourceUse,
+    ) -> bool {
+        let part = part.condition_term();
+        // A part with no quantifier is judged as it is written.
+        if part.operations().all(|node| node.quantifier().is_none()) {
+            return self.condition_part_holds(callee, generics, (&[], &[]), &part) == Some(false);
+        }
+        let both = match part.predicate() {
+            Some(Predicate::And) => true,
+            Some(Predicate::Or) => false,
+            // A quantifier, or the negation of a part that has one.
+            _ => return false,
+        };
+        let mut sides = [Operand::Left, Operand::Right]
+            .into_iter()
+            .filter_map(|slot| part.operand(slot));
+        // A conjunction is refused by either side, a disjunction by both.
+        if both {
+            sides.any(|side| self.condition_refuses(callee, generics, &side))
+        } else {
+            sides.all(|side| self.condition_refuses(callee, generics, &side))
+        }
     }
 
     /// [`Typer::public_arguments`], with the operator's type packs: each
@@ -3776,6 +3855,7 @@ impl<'a> Typer<'a> {
             .cloned()
             .map(|mut given| {
                 given.explicit = given.explicit.as_ref().map(in_place);
+                given.spelled = given.spelled.as_ref().map(in_place);
                 given.by_place &= given.explicit.is_none();
                 // Without the instance's own value, retain the reading made
                 // in the generic body and substitute its argument's type.
@@ -4646,6 +4726,7 @@ impl Given {
             value,
             explicit: None,
             retried: false,
+            spelled: None,
         }
     }
 }
@@ -5074,7 +5155,11 @@ fn add_value_packs(
             .filter(|(_, place)| place.parameter() == slot)
             .enumerate()
             .map(|(position, (argument, &place))| {
-                let ty = parameter_type(taken, type_packs, place).filter(|ty| whole(ty))?;
+                // GEN-2b, GEN-8b: what the call writes of the pack fixes
+                // the entry, however wide the candidate takes it.
+                let ty = (argument.spelled.as_ref())
+                    .or_else(|| parameter_type(taken, type_packs, place))
+                    .filter(|ty| whole(ty))?;
                 let key = argument
                     .key
                     .name()

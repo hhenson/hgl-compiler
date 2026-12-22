@@ -222,6 +222,78 @@ fn an_operators_requires_over_its_pack_holds_by_every_way_in() {
     refused(&tied, NO_CANDIDATE);
 }
 
+/// GEN-5i, GEN-5j: a quantified condition of the operator that fails
+/// does not count with the types, so the candidate still takes an
+/// integer literal as an `i64` and no candidate widens it. A condition
+/// on a type that fails beside it does, and the literal is widened.
+#[test]
+fn an_operators_failed_quantifier_leaves_the_literal_an_i64() {
+    let f64s = "each T in types(Ts) { T == f64 }";
+    for stated in [format!("requires {f64s}"), String::new()] {
+        let text = format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires {f64s}\n\
+             impl const fn p<...Ts>(xs: ...Ts) -> i64 {stated} => 1\n\
+             impl const fn p(xs: ...f64) -> i64 => 2\n\
+             const fn u() -> i64 => p(1)\n"
+        );
+        refused(&text, NO_CANDIDATE);
+    }
+    // The same of a quantifier over a struct's fields.
+    refused(
+        "struct Row {\n    a: f64\n}\n\
+         operator q<T>(x: T) -> i64 requires each F in field_types(Row) { F == T }\n\
+         impl const fn q<T>(x: T) -> i64 => 1\n\
+         impl const fn q(x: f64) -> i64 => 2\n\
+         const fn u() -> i64 => q(1)\n",
+        NO_CANDIDATE,
+    );
+    let beside = |requires: &str| {
+        format!(
+            "operator marked<X>(x: X) -> bool\n\
+             impl const fn marked(x: tuple<f64, f64>) -> bool => true\n\
+             operator p<K, ...Ts>(k: K, xs: ...Ts) -> i64 requires {requires}\n\
+             impl const fn p<K, ...Ts>(k: K, xs: ...Ts) -> i64 => 1\n\
+             impl const fn p(k: f64, xs: ...f64) -> i64 => 2\n\
+             const fn u() -> i64 => p(1, 1)\n"
+        )
+    };
+    for requires in [
+        format!("K == f64 && {f64s}"),
+        format!("{f64s} && K == f64"),
+        "marked(tuple<K, ...Ts>)".to_string(),
+    ] {
+        admitted(&beside(&requires));
+    }
+    for requires in [format!("K != str && {f64s}"), format!("K == f64 || {f64s}")] {
+        refused(&beside(&requires), NO_CANDIDATE);
+    }
+}
+
+/// GEN-2b, GEN-8b: a pack the call writes is the operator's as written,
+/// where the candidate takes its entries as one wider type.
+#[test]
+fn an_operators_requires_reads_the_pack_the_call_writes() {
+    let text = |written: &str| {
+        format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T == i64 }}\n\
+             impl const fn p<U>(xs: ...U) -> i64 => 1\n\
+             const fn u() -> i64 => p<{written}>(1, 2)\n"
+        )
+    };
+    admitted(&text("i64?, i64"));
+    refused(&text("i64?, i64?"), NO_CANDIDATE);
+    // A forwarded argument is of the type the call writes for it too.
+    let forwarded = |written: &str| {
+        format!(
+            "operator p<...Ts>(xs: ...Ts) -> i64 requires any T in types(Ts) {{ T == i64 }}\n\
+             impl const fn p<U>(xs: ...U) -> i64 => 1\n\
+             const fn w<...Us>(items: ...Us) -> i64 => p<{written}, ...Us>(1, ...items)\n\
+             const fn u() -> i64 => w<i64>(2)\n"
+        )
+    };
+    admitted(&forwarded("i64?"));
+}
+
 /// The omitted Boolean takes its default, `false`, so the public
 /// requirement fails and the call is excluded, not ambiguous. Changing
 /// only the default to `true` makes the ambiguity genuine.
