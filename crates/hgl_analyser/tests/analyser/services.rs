@@ -414,6 +414,27 @@ adaptor chosen{n: list<i64, 6us // 2>} serves free<i64> { free = 1 } #! operator
     )]);
 }
 
+/// SVC-2 item 3, ERR-9: a result that is no `response`, or one of
+/// another Req, rejects whatever a size in it is, and a part that is not
+/// read is reported alone.
+#[test]
+fn a_size_hides_no_other_result_of_a_request() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+request quotient{timeout: duration = 1s}(x: i64) -> list<i64, 6us // 2us> #! local:type/interface.form SVC-2
+request unread{timeout: duration = 1s}(x: i64) -> list<i64, (2h * 0.5) // 1h> #! local:type/interface.form SVC-2
+request other{timeout: duration = 1s}(x: i64) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64> #! local:type/interface.form SVC-2
+request element{timeout: duration = 1s}(x: atomic<list<str, 1>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64> #! local:type/interface.form SVC-2
+request open<const N: i64>{timeout: duration = 1s}(x: atomic<list<i64, N>>) -> response<atomic<list<i64, 3>>, i64> #! local:type/interface.form SVC-2
+request longer{timeout: duration = 1s}(x: atomic<list<i64, 3>>) -> response<atomic<list<i64, 9us // 2us>>, i64> #! local:type/interface.form SVC-2
+request sized{timeout: duration = 1s}(x: atomic<list<i64, 3>>) -> response<atomic<list<i64, 6us // 2us>>, i64>
+request may_be{timeout: duration = 1s}(x: atomic<list<i64, 1>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64>
+request missing{timeout: duration = 1s}(x: atomic<Missing>) -> response<i64, i64> #! name/name.unknown UNIT-10
+"#,
+    )]);
+}
+
 // ---- Clients (SVC-3 to SVC-7) ----
 
 /// The interfaces the client tests call.
@@ -545,6 +566,29 @@ fn bad(x: i64) -> i64 => outer<0s>(x) #! local:type/service.timeout SVC-7
 fn mapped(xs: list<i64>) -> list<response<i64, i64>> => map(held<1s>, xs)
 fn hasty(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>, xs) #! local:type/service.timeout SVC-7
 fn patient(xs: list<i64>) -> list<response<i64, i64>> => map(held<0s>{timeout: 1s}, xs)
+"#,
+    );
+}
+
+/// SVC-7 item 4, OPS-1, OPS-10, OPS-13: a `timeout` worked out from a
+/// generic argument is judged by its value, a remainder and a quotient
+/// among them.
+#[test]
+fn an_omitted_timeout_is_worked_out() {
+    clients(
+        r#"request rest<const W: duration>{timeout: duration = W % 1s}(x: i64) -> response<i64, i64>
+request half<const W: duration>{timeout: duration = W / 2}(x: i64) -> response<i64, i64>
+request count<const W: duration>{timeout: duration = 1s * (W // 1s)}(x: i64) -> response<i64, i64>
+request nothing{timeout: duration = 2s % 1s}(x: i64) -> response<i64, i64> #! local:type/service.timeout SVC-7
+fn below(x: i64) -> i64 => rest<500ms>(x).outcome + rest<-1ms>(x).outcome
+fn whole(x: i64) -> i64 => rest<1s>(x).outcome #! local:type/service.timeout SVC-7
+fn halved(x: i64) -> i64 => half<3us>(x).outcome
+fn to_even(x: i64) -> i64 => half<1us>(x).outcome #! local:type/service.timeout SVC-7
+fn once(x: i64) -> i64 => count<1500ms>(x).outcome
+fn none(x: i64) -> i64 => count<999ms>(x).outcome #! local:type/service.timeout SVC-7
+fn wrap<const W: duration>(x: i64) -> i64 => rest<W>(x).outcome
+fn good(x: i64) -> i64 => wrap<1500ms>(x)
+fn bad(x: i64) -> i64 => wrap<2s>(x) #! local:type/service.timeout SVC-7
 "#,
     );
 }

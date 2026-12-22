@@ -622,6 +622,27 @@ adaptor shape<U, const m: U> serves many<U, m> { many = quiet(1) } #! local:type
     );
 }
 
+/// SVC-35 item 1, GEN-13b: the type a struct's place gives a value
+/// parameter is read with the struct's own arguments in place, at each
+/// struct on the way.
+#[test]
+fn a_value_parameter_placed_in_a_generic_struct_is_accepted() {
+    generic_adaptors(
+        r#"struct Held<T, const n: T> { v: T }
+struct Outer<T, n> { held: Held<list<T>, n> }
+feed sample<N>() -> Held<i64, N>
+feed deep<N>() -> Outer<i64, N>
+feed open<K, N>() -> Held<K, N>
+adaptor written<const m: i64> serves sample<m> { sample = Held<i64, m>(v: m) }
+adaptor bare<m> serves sample<m> { sample = Held<i64, m>(v: m) }
+adaptor lists<const m: list<i64>> serves deep<m> { deep = quiet(1) }
+adaptor both<U, const m: U> serves open<U, m> { open = Held<U, m>(v: m) }
+adaptor text<const m: str> serves sample<m> { sample = quiet(1) } #! local:type/adaptor.generics SVC-35
+adaptor inner<const m: i64> serves deep<m> { deep = quiet(1) } #! local:type/adaptor.generics SVC-35
+"#,
+    );
+}
+
 /// SVC-35, GEN-8b: the arguments from a pack's place on are the pack's,
 /// so that a parameter after it is left to a default or to nothing.
 #[test]

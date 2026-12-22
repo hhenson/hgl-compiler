@@ -27,7 +27,7 @@ use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, ServiceKind, Slot, Term, Use};
 use crate::constant::{Constants, Scope};
-use crate::declared::substitute_within;
+use crate::declared::{agree_as_read, substitute_within};
 use crate::key_types;
 use crate::pack_types::PackTypes;
 use crate::program::{
@@ -214,7 +214,9 @@ fn generic_value_type(program: &Program, id: Id, place: usize) -> Option<Type> {
 }
 
 /// The type the struct parameters give the value parameter declared at
-/// `at`, where `types` write it as an argument of one (GEN-13b).
+/// `at`, where `types` write it as an argument of one (GEN-13b), with
+/// the arguments written there in place of that struct's parameters:
+/// `n` of `Held<i64, n>` is an `i64` for `struct Held<T, const n: T>`.
 /// `followed` holds the struct parameters being asked, so that structs
 /// that name each other end.
 fn placed_type(
@@ -258,8 +260,10 @@ fn placed_type(
                 GenericKind::Value(ty) => Some(ty.clone()),
                 _ => None,
             };
-            if ty.is_some() {
-                *found.borrow_mut() = ty;
+            if let Some(ty) = ty {
+                let given = read.generics.iter().map(|generic| generic.at);
+                let map: Vec<(Location, &Argument)> = given.zip(arguments).collect();
+                *found.borrow_mut() = Some(substitute_within(&ty, &map));
                 return true;
             }
         }
@@ -537,17 +541,11 @@ impl<'a> Shape<'a> {
             return;
         }
         let sent = self.sent().next().map(|parameter| &parameter.ty);
-        // One that is not read whole is reported where it is written.
-        let unknown = |ty: &Type| {
-            ty.any_part(&|part| *part == Type::Unknown, &|size| {
-                size.value.same(&size.value) != Some(true)
-            })
-        };
+        // A part that is not read is reported where it is written, and
+        // may be any; the rest is compared.
         let fits = match response(self.program, result) {
-            Some((request, _)) => {
-                sent.is_none_or(|sent| request == sent || unknown(request) || unknown(sent))
-            }
-            None => unknown(result),
+            Some((request, _)) => sent.is_none_or(|sent| agree_as_read(request, sent)),
+            None => *result == Type::Unknown,
         };
         if !fits {
             let wanted = sent.map_or("Req".to_string(), ToString::to_string);

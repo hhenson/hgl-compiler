@@ -178,7 +178,8 @@ analyser: partial
 - In a value function a symbol is the call of the core operator it stands for, and admits the operand types that operator's candidates declare, core's and a module's own; any other pairing rejected (`operator.no_candidate`)
 - Its operands are read as the call's arguments are, and the type its place expects is requested of the candidates
 - Numeric arithmetic and text concatenation use the same candidate selection in node hooks and graph composition.
-- Left: a calendar given as a connection to a date symbol (#493).
+- A constant expression is worked out for numbers, text and tenors, and for durations: `+`, `-`, `*` and `/` with an `i64`, and `//` and `%` of two.
+- Left: a calendar given as a connection to a date symbol (#493); a constant duration times or divided by an `f64`, or divided by a duration, and an instant's arithmetic, have a type and no value.
 
 hgraph: done
 
@@ -325,6 +326,10 @@ hgraph: partial
 - Left: the comparison-default conformance runs and the scalar-node benchmark (#1050).
 
 ## OPS-13
+
+analyser: done
+
+- A constant `a % b` of two durations is worked out as the floor remainder, with the divisor's sign.
 
 hgraph: done
 

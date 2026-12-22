@@ -2455,8 +2455,9 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
 /// fails when it is evaluated, and not because this reader does not
 /// work it out: an `i64` result outside the `i64`s (NUM-2: "An
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
-/// of two `i64` under the default `.fail` (NUM-12), a duration outside
-/// its range (OPS-10), and a tenor sum of two forms (TEN-2).
+/// of two `i64`, two durations or a duration by an `i64` under the
+/// default `.fail` (NUM-12), a duration outside its range (OPS-10), and
+/// a tenor sum of two forms (TEN-2).
 fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -2466,8 +2467,11 @@ fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) 
             Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo,
             V::Int(_),
             V::Int(_)
-        ) | (Op::Add | Op::Subtract, V::Duration(_), V::Duration(_))
-            | (Op::Multiply, V::Duration(_), V::Int(_))
+        ) | (
+            Op::Add | Op::Subtract | Op::FloorDivide | Op::Modulo,
+            V::Duration(_),
+            V::Duration(_)
+        ) | (Op::Multiply | Op::Divide, V::Duration(_), V::Int(_))
             | (Op::Multiply, V::Int(_), V::Duration(_))
             | (Op::Add | Op::Subtract, V::Tenor(_), V::Tenor(_))
             | (Op::Multiply, V::Tenor(_), V::Int(_))
@@ -2874,6 +2878,21 @@ pub(crate) fn combined(
         | (Op::Multiply, V::Int(right), V::Duration(left)) => {
             left.checked_mul(*right).map(V::Duration)
         }
+        (Op::Divide, V::Duration(left), V::Int(right)) => {
+            rounded_quotient(*left, *right).map(V::Duration)
+        }
+        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
+        // "the duration left by the floor of their quotient" (OPS-13):
+        // the count of microseconds two `i64` counts give.
+        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
+            return combined(operator, &V::Int(*left), &V::Int(*right));
+        }
+        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
+            match combined(operator, &V::Int(*left), &V::Int(*right)) {
+                V::Int(count) => Some(V::Duration(count)),
+                _ => None,
+            }
+        }
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
@@ -2889,6 +2908,20 @@ pub(crate) fn combined(
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
+}
+
+/// A duration of `count` microseconds divided by `divisor`: "the exact
+/// result rounded to the nearest duration the type holds, a tie to the
+/// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
+/// and for a quotient out of range.
+fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
+    // An `i128` holds every step, the least `i64` by -1 included.
+    let sign = i128::from(divisor.signum());
+    let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
+    let floor = count.checked_div_euclid(divisor)?;
+    let twice = 2 * count.rem_euclid(divisor);
+    let up = twice > divisor || (twice == divisor && floor % 2 != 0);
+    i64::try_from(floor + i128::from(up)).ok()
 }
 
 /// `left / right` of two `i64`, true division (NUM-3): the `f64`
