@@ -13,7 +13,7 @@
 use hgl_diagnostics::Location;
 
 use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
-use crate::types::{Argument, Constant, ConstantValue, EnumOf, Scalar, Type};
+use crate::types::{Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, Type};
 
 // ---- Temporal values ----
 
@@ -29,6 +29,23 @@ pub(crate) fn temporal_type(parts: &Temporal) -> Scalar {
         (None, Some(_), _) if zone => Scalar::ZonedTime,
         (None, Some(_), _) => Scalar::Time,
         (None, None, _) => Scalar::Timezone,
+    }
+}
+
+// ---- Plain types ----
+
+/// True for a scalar type but `any`, and for an enum: a type whose name
+/// alone says what a generic value parameter is a value of (GEN-7c).
+pub(crate) fn plain_value_type(ty: &Type) -> bool {
+    match ty {
+        // A boxed any keeps its payload's type (TYPE-8).
+        Type::Scalar(scalar) => *scalar != crate::Scalar::Any,
+        Type::Named {
+            kind: NamedKind::Enum,
+            arguments,
+            ..
+        } => arguments.is_empty(),
+        _ => false,
     }
 }
 

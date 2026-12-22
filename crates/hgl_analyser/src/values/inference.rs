@@ -957,6 +957,24 @@ impl<'a> Typer<'a> {
                         text: constant_text(&default),
                         value,
                     };
+                    // UNIT-8: a default of a type the call decides was not
+                    // judged where it is declared.
+                    let dependent = names_parameter(declared)
+                        && (self.typed_value(default.view(), Some(&expected)))
+                            .is_ok_and(|read| read.evaluation_failed());
+                    if dependent || default_fails(&constant, &own, found) {
+                        self.results.diagnostics.emit(failing_default(
+                            &generic.name,
+                            &constant.text,
+                            at,
+                        ));
+                        // What has been reported says nothing more (ERR-9).
+                        found[index] = Some(Argument::Constant(Constant {
+                            value: ConstantValue::Unknown,
+                            ..constant
+                        }));
+                        continue;
+                    }
                     found[index] =
                         defaulted_argument(self.env.program, constant, index, &own, found);
                 }
@@ -3964,6 +3982,41 @@ pub(super) fn defaulted_argument(
         .collect();
     constant.value = program.specialize_constant(&constant.value, &map);
     Some(Argument::Constant(constant))
+}
+
+/// GEN-2d, GEN-8c: whether `default`, of a declaration whose generic
+/// parameters are declared at `own`, fails when it is evaluated with what
+/// a call has `found` for them: `100 // parts` with `parts` 0 has no value
+/// (NUM-2, NUM-12). One that fails whatever the call gives, `10 // 0`, is
+/// reported where it is declared (`signatures`).
+pub(super) fn default_fails(
+    default: &Constant,
+    own: &[Location],
+    found: &[Option<Argument>],
+) -> bool {
+    crate::constant::fails_when_given(&default.value, &|at| {
+        let index = own.iter().position(|own| *own == at)?;
+        match found.get(index)?.as_ref()? {
+            Argument::Constant(constant) => Some(constant.value.clone()),
+            Argument::Type(_) | Argument::NoResult => None,
+        }
+    })
+}
+
+/// The rejection of the call at `at`, which leaves the generic value
+/// parameter `name` to a default, `text`, that [`default_fails`] for it.
+pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagnostics::Diagnostic {
+    error(
+        Category::Type,
+        codes::GENERIC_ARGUMENT_CONSTANT,
+        at,
+        format!(
+            "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
+             this call: an operation in it is out of its type's range, divides by zero or names no \
+             member of its enum"
+        ),
+        "GEN-8",
+    )
 }
 
 /// True where `value` is a lambda kept as its reading made it

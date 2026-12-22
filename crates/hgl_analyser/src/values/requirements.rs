@@ -17,7 +17,7 @@ pub(super) use omitted::{concrete_default_calls, dependent_default_call_sites};
 pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
-pub(super) use fields::{field_types, field_view, over_fields};
+pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
@@ -56,6 +56,7 @@ use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
+use crate::type_facts::plain_value_type;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Signature,
     Type,
@@ -1277,7 +1278,6 @@ impl<'a> Typer<'a> {
     /// GEN-7c: read direct written plain type bounds on forwarded values. They
     /// stay independent of the ordinary type and reflected member trials.
     fn stated_type_trials(&self, generics: &[Argument]) -> Option<Vec<Vec<(usize, Type)>>> {
-        let program = self.env.program;
         let own = self.env.generic_locations();
         let forwarded: Vec<_> = generics
             .iter()
@@ -1290,76 +1290,10 @@ impl<'a> Typer<'a> {
         if forwarded.is_empty() {
             return None;
         }
-        let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
-        if let Some(condition) = self.env.declaration.written_condition(program) {
-            let mut relations = Vec::new();
-            conjoined_relations(&condition, &mut relations);
-            let read_type = |node: &SourceUse| {
-                // Only a type name supplies evidence. A type function
-                // cannot narrow the domain even if it resolves to a scalar.
-                let name = ungrouped(node.clone());
-                if !matches!(name.term(), Term::Ref(_))
-                    || matches!(
-                        program.binding_of(name.owner, name.used),
-                        Some(Binding::Local {
-                            kind: LocalKind::GenericParameter,
-                            ..
-                        })
-                    )
-                {
-                    return None;
-                }
-                let ty = self.env.written_of(node.owner, node.used)?;
-                plain_value_type(ty).then(|| ty.clone())
-            };
-            let subject = |node: &SourceUse| {
-                queried_parameter(program, node)
-                    .filter(|at| forwarded.iter().any(|(_, source)| source == at))
-            };
-            for relation in relations {
-                let Some((left, right)) = relation.predicate_pair() else {
-                    continue;
-                };
-                let bound = match relation.predicate() {
-                    Some(Predicate::Membership) if right.constraint_set() => {
-                        subject(&left).zip(right.parts().map(|part| read_type(&part)).collect())
-                    }
-                    Some(Predicate::Equal) => subject(&left)
-                        .zip(read_type(&right))
-                        .map(|(at, ty)| (at, vec![ty])),
-                    _ => None,
-                };
-                let Some((at, types)) = bound else { continue };
-                let parameter = self
-                    .env
-                    .signature
-                    .generics
-                    .iter()
-                    .find(|parameter| parameter.at == at)?;
-                let GenericKind::Value(mark) = &parameter.kind else {
-                    return None;
-                };
-                let types: Vec<_> = if *mark == Type::Unknown {
-                    types
-                } else if plain_value_type(mark) {
-                    types
-                        .into_iter()
-                        .filter(|ty| same_type(ty, mark) == Some(true))
-                        .collect()
-                } else {
-                    return None;
-                };
-                if let Some((_, current)) = bounds.iter_mut().find(|(slot, _)| *slot == at) {
-                    current
-                        .retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)));
-                } else {
-                    bounds.push((at, types));
-                }
-            }
-        }
         // GEN-7c item 2: a plain scalar or enum type declared on a
         // forwarded value parameter supplies its own single-type domain
         // when the caller's `requires` states no bound for it.
+        let mut bounds: Vec<(Location, Vec<Type>)> = Vec::new();
         for (_, at) in &forwarded {
             if bounds.iter().any(|(source, _)| source == at) {
                 continue;
@@ -1373,10 +1307,17 @@ impl<'a> Typer<'a> {
             let GenericKind::Value(mark) = &parameter.kind else {
                 return None;
             };
-            if !plain_value_type(mark) {
-                return None;
-            }
-            bounds.push((*at, vec![mark.clone()]));
+            let types = match &parameter.stated_types {
+                Some(types) if *mark == Type::Unknown => types.clone(),
+                _ if !plain_value_type(mark) => return None,
+                Some(types) => types
+                    .iter()
+                    .filter(|ty| same_type(ty, mark) == Some(true))
+                    .cloned()
+                    .collect(),
+                None => vec![mark.clone()],
+            };
+            bounds.push((*at, types));
         }
         let trials = super::candidates::combinations(&bounds);
         if trials.is_empty() || trials.len() > crate::INSTANCES {
@@ -3560,7 +3501,12 @@ pub(super) fn instances_hold(
             // instance (GEN-13); judge the labels there.
             let recheck_labels = generic_value_labels.contains(&made.callee);
             let declaration = &unit.declarations[made.callee.1];
-            if recheck_resultless
+            // GEN-13a, condition 4: the body of a parameter whose kind
+            // nothing determines is judged where it is declared.
+            let undetermined = matches!(&unit.details[made.callee.1],
+                Detail::Callable(signature) if signature.generics.iter()
+                    .any(|generic| generic.kind == GenericKind::Plain));
+            if (recheck_resultless || undetermined)
                 && diagnostics.as_slice()[..declared_reports]
                     .iter()
                     .any(|report| {
@@ -3571,7 +3517,7 @@ pub(super) fn instances_hold(
                     })
             {
                 // ERR-9: the declaration already rejects. Do not
-                // report a second reading of its resultless instance.
+                // report a second reading of its instance.
                 continue;
             }
             // GEN-17: rechecking a reflected result's consumers needs the
@@ -4878,7 +4824,7 @@ fn argument_fails(
             );
             let why = if crate::constant::fails_when_given(&constant.value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, or divides by zero"
+                 type's range, divides by zero or names no member of its enum"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -5069,19 +5015,6 @@ fn plain_forwarding(
                         plain_value_type(&expected) && same_type(actual, &expected) == Some(true)
                     }))
         })
-}
-
-fn plain_value_type(ty: &Type) -> bool {
-    match ty {
-        // A boxed any keeps its payload's type (TYPE-8).
-        Type::Scalar(scalar) => *scalar != crate::Scalar::Any,
-        Type::Named {
-            kind: NamedKind::Enum,
-            arguments,
-            ..
-        } => arguments.is_empty(),
-        _ => false,
-    }
 }
 
 /// A key supplied as a value argument can constrain that argument's own trials.
@@ -6976,19 +6909,7 @@ fn each_holds(
         return held;
     }
     for (position, ty) in pack.types.iter().enumerate() {
-        // GEN-10: a zero-length forwarded pack contributes no element
-        // to an each/any view, even while its tuple marker is symbolic.
-        let forwarded =
-            |at: &Location| pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at);
-        // GEN-30: a pattern written for a source pack, `...Pair<Us, i64>`,
-        // stands for one element at each of the source's types. That
-        // element is the pattern with `Us` one type, and the source's
-        // bounds say how many there are (GEN-7, GEN-10a).
-        let (source, ty) = match ty {
-            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
-            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
-            _ => (None, ty),
-        };
+        let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;
