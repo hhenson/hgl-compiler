@@ -538,7 +538,7 @@ What is rejected there:
 | `out` read or written in `start`; written, or `invalidate(out)`, in `stop`; `return value` in either | `out.lifecycle` | TIME-7 |
 | A temporal function called in a hook | `call.role` | FN-3 |
 | `scheduled()` in a node that injects neither `scheduler` nor `alarm`: in a hook, a `state`'s or a `cache`'s initialiser, or a source's body | `inject.no_scheduler` | TIME-9, SOURCE-1 |
-| `scheduled()` in a value function, a graph or a test, which is no node | `scheduled.outside_node` | FN-9, TIME-9 |
+| `scheduled()` in a value function, a graph, a test or any anonymous function, which is no node | `scheduled.outside_node` | FN-9, TIME-9 |
 | A capability retained: the value of a `state` or a `cache`, an entry of a tuple, list, set, dictionary or struct, returned, or published: `(clock, value)`, `return clock` | `capability.as_value` | TIME-8 |
 | `alarm` and `scheduler` injected in one node | `inject.alarm_and_scheduler` | TIME-8 |
 | `scheduled()` in `start` or `stop` | `scheduled.lifecycle` | TIME-9 |

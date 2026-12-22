@@ -89,8 +89,7 @@ impl<'a> Typer<'a> {
                 // argument, `delta_value<i64>(out)`, is the form it is
                 // without one, and is held to the same rules; so is one
                 // named through an alias of core, `c::valid<i64>(a)`.
-                if self.modes.hook.is_some()
-                    && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                if let Some(operation) = self.hook_operation(name.text.as_ref())
                     && self.language_name(node)
                 {
                     let read = self.endpoint(operation, &name, &list);
@@ -104,9 +103,8 @@ impl<'a> Typer<'a> {
                 // So is `scheduled<T>()` where no hook stands: it is
                 // judged as `scheduled()` is there (`call_read`), and
                 // takes no generic argument.
-                if self.modes.hook.is_none()
-                    && EndpointOperation::language_form(name.text.as_ref())
-                        == Some(EndpointOperation::Scheduled)
+                if EndpointOperation::language_form(name.text.as_ref())
+                    == Some(EndpointOperation::Scheduled)
                     && self.language_name(node)
                 {
                     self.scheduled_outside_hooks(node.at());

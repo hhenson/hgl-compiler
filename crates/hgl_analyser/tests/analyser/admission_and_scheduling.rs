@@ -60,22 +60,14 @@ fn a_header_is_judged_after_five_thousand_handlers() {
     header_reads_are_judged_after(5_000);
 }
 
-/// TIME-9: "`scheduled()` is the handler selector for a wake by the
-/// node's scheduler or alarm ... A node that injects neither rejects it
-/// (`inject.no_scheduler`), and so do `start` and `stop`
-/// (`scheduled.lifecycle`)." FN-14: "An anonymous function's scope is
-/// the scope around it plus its parameters", so the selector in one is
-/// judged where the function is written: in a hook or an initializer of
-/// a node that injects neither, nested or twice; in `start` and `stop`;
-/// in a source, which injects "not `out`, `scheduler`, or `alarm`"
-/// (SOURCE-1); and in a value function, a graph and a test, which are no
-/// node: FN-9, "A value function injects none", and TIME-9, it "has no
-/// output or schedule of its own" (`scheduled.outside_node`).
-/// A `return` in the function is the function's,
-/// and is no publication of the node's (TIME-7): `returned` publishes an
-/// `i64`, and its function's `bool` is no mismatch.
+/// FN-9, TIME-9: `scheduled()` asks a node's scheduler or alarm, and an
+/// anonymous function is no node, whatever function encloses it
+/// (`scheduled.outside_node`): in a hook or an initializer, nested or
+/// twice; in `start` and `stop`; in a source; and in a value function, a
+/// graph and a test. A handler that injects a scheduler asks it outside
+/// the function, which may use the answer.
 #[test]
-fn scheduled_in_an_anonymous_function_is_judged_where_it_is_written() {
+fn scheduled_in_an_anonymous_function_is_outside_the_node() {
     let checked = module(concat!(
         "fn neither(value: i64) -> bool {\n",
         "    when { return (fn() => scheduled())() }\n",
@@ -112,24 +104,29 @@ fn scheduled_in_an_anonymous_function_is_judged_where_it_is_written() {
         "    start { schedule(scheduler, 1s) }\n",
         "    when {\n",
         "        let due = (fn() { return scheduled() })()\n",
-        "        return value\n",
+        "        let woken = scheduled()\n",
+        "        let kept = (fn() => woken)()\n",
+        "        return apply(fn(a) => if scheduled() { a } else { 1 }, value)\n",
         "    }\n",
         "}\n",
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:28 injectable/inject.no_scheduler TIME-9",
-            "m.hgl:6:37 injectable/inject.no_scheduler TIME-9",
-            "m.hgl:9:28 injectable/inject.no_scheduler TIME-9",
-            "m.hgl:9:43 injectable/inject.no_scheduler TIME-9",
-            "m.hgl:12:34 injectable/inject.no_scheduler TIME-9",
-            "m.hgl:18:28 phase/scheduled.lifecycle TIME-9",
-            "m.hgl:22:31 phase/scheduled.lifecycle TIME-9",
+            "m.hgl:3:28 phase/scheduled.outside_node FN-9",
+            "m.hgl:6:37 phase/scheduled.outside_node FN-9",
+            "m.hgl:9:28 phase/scheduled.outside_node FN-9",
+            "m.hgl:9:43 phase/scheduled.outside_node FN-9",
+            "m.hgl:12:34 phase/scheduled.outside_node FN-9",
+            "m.hgl:18:28 phase/scheduled.outside_node FN-9",
+            "m.hgl:22:31 phase/scheduled.outside_node FN-9",
             "m.hgl:24:39 phase/scheduled.outside_node FN-9",
-            "m.hgl:26:24 injectable/inject.no_scheduler TIME-9",
+            "m.hgl:26:24 phase/scheduled.outside_node FN-9",
             "m.hgl:28:45 phase/scheduled.outside_node FN-9",
             "m.hgl:30:21 phase/scheduled.outside_node FN-9",
+            "m.hgl:36:34 phase/scheduled.outside_node FN-9",
+            "m.hgl:39:34 phase/scheduled.outside_node FN-9",
         ]
     );
 }
@@ -167,6 +164,7 @@ fn scheduled_takes_no_generic_argument() {
             "m.hgl:6:10 type/generic.argument_count GEN-8",
             "m.hgl:9:19 injectable/inject.no_scheduler TIME-9",
             "m.hgl:9:19 type/generic.argument_count GEN-8",
+            "m.hgl:14:28 phase/scheduled.outside_node FN-9",
             "m.hgl:14:28 type/generic.argument_count GEN-8",
         ]
     );
@@ -226,9 +224,9 @@ fn scheduled_calls_keep_their_meaning_beside_a_rejected_binding() {
 /// function's own parameter, nor a `let` of its body, and not an
 /// endpoint at all in a value function; core's `is_active` alike, and a
 /// child of the function's parameter is no child of an input. Each is
-/// held to the number of arguments it takes too, `scheduled()` none and
-/// `delta_value` one, and to the type its generic argument names
-/// (EXPR-5); and a `signal` has no delta, and a `ref` parameter's is not
+/// held to the number of arguments it takes too, `delta_value` one, and
+/// to the type its generic argument names (EXPR-5). `scheduled()` is
+/// outside the node there, and takes no argument in the hook (FN-9); and a `signal` has no delta, and a `ref` parameter's is not
 /// read (TYPE-16, FN-16).
 #[test]
 fn an_endpoint_operation_in_an_anonymous_function_takes_what_it_would_where_written() {
@@ -251,7 +249,7 @@ fn an_endpoint_operation_in_an_anonymous_function_takes_what_it_would_where_writ
         "fn counted(value: i64) -> bool {\n",
         "    inject scheduler\n",
         "    start { schedule(scheduler, 1s) }\n",
-        "    when { return (fn() => scheduled(value) || delta_value() == 1)() }\n",
+        "    when { return (fn() => scheduled() || delta_value() == 1)() || scheduled(value) }\n",
         "}\n",
         "fn active(value: i64) -> bool {\n",
         "    when { return (fn(given: i64) => is_active(given))(value) }\n",
@@ -277,8 +275,9 @@ fn an_endpoint_operation_in_an_anonymous_function_takes_what_it_would_where_writ
             "m.hgl:9:29 phase/endpoint.argument TIME-9",
             "m.hgl:14:38 phase/endpoint.argument TIME-9",
             "m.hgl:16:54 phase/endpoint.argument TIME-9",
-            "m.hgl:20:38 type/argument.unexpected TIME-9",
-            "m.hgl:20:48 type/argument.missing TIME-9",
+            "m.hgl:20:28 phase/scheduled.outside_node FN-9",
+            "m.hgl:20:43 type/argument.missing TIME-9",
+            "m.hgl:20:78 type/argument.unexpected TIME-9",
             "m.hgl:23:48 phase/endpoint.argument TIME-9",
             "m.hgl:26:34 type/type.mismatch EXPR-5",
             "m.hgl:29:50 phase/endpoint.argument TIME-9",
