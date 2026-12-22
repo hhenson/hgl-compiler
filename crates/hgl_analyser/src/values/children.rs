@@ -568,7 +568,10 @@ impl Typer<'_> {
         // atomic child's value is its complete ordinary payload. TIME-7:
         // "`inject out` exposes that same result for reads": a window or
         // atomic child of `out` is read as its payload too.
-        if (matches!(value.ty, Type::RollingWindow { .. }) || is_atomic_field(&value.ty))
+        // The place an assignment names is not read, and a window there is
+        // the window, which takes an arrival.
+        let window = matches!(value.ty, Type::RollingWindow { .. });
+        if (window && self.modes.naming != Some(value.at) || is_atomic_field(&value.ty))
             && self.rooted_at_out(&value)
         {
             return Expr {
@@ -1065,7 +1068,7 @@ pub(super) fn all_valid_fact(input: LocalId) -> Fact {
 /// The payload type of a temporal child read as a value in a hook: a
 /// window reads as the list it holds (TYPE-11), and an `atomic<V>` child
 /// reads as its complete ordinary payload (TYPE-9).
-fn child_payload_type(ty: &Type) -> Type {
+pub(super) fn child_payload_type(ty: &Type) -> Type {
     match ty {
         Type::RollingWindow { .. } => window_value(ty),
         _ if is_atomic_field(ty) => field_value_type(ty),

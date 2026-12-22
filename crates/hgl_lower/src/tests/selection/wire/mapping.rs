@@ -92,6 +92,70 @@ fn apply(a: dict<str, tuple<i64, i64>>, b: dict<str, tuple<i64, i64>>,
     );
 }
 
+/// MAP-2, TIME-10, FN-16: each nested map is summarized by its own
+/// callback, named or anonymous, whichever is written first. Only the
+/// split whose nested callback reads a reference needs the entry's
+/// designation (#2215).
+#[test]
+fn nested_anonymous_callbacks_keep_their_own_reference_demand() {
+    let plain = "let p = map(fn(v: i64) => plain(v), first)";
+    let designated = "let q = map(fn(v: i64) => designations(v), items)";
+    let deep = "let q = map(fn(d: dict<i64, i64>) => \
+        total(map(fn(v: i64) => designations(v), d)), deep)";
+    let deep_plain = "let r = map(fn(d: dict<i64, i64>) => \
+        total(map(fn(v: i64) => plain(v), d)), other)";
+    for (lets, inputs, expected) in [
+        ([plain, designated], "first, items", 1),
+        ([designated, plain], "first, items", 1),
+        ([deep_plain, deep], "other, deep", 1),
+        ([deep, deep_plain], "other, deep", 1),
+    ] {
+        let nested = inputs.contains("deep");
+        let entry = if nested {
+            "dict<i64, dict<i64, i64>>"
+        } else {
+            "dict<i64, i64>"
+        };
+        let (left, right) = inputs.split_once(", ").unwrap();
+        let (one, two) = if nested { ("r", "q") } else { ("p", "q") };
+        let source = format!(
+            "module m
+fn designations(ref data: i64) -> i64 {{
+    when modified(data) {{ return 1 }}
+}}
+fn plain(value: i64) -> i64 {{
+    when {{ return value }}
+}}
+fn total(xs: dict<i64, i64>) -> i64 {{
+    when all_valid(xs) {{ return xs[7] }}
+}}
+fn both(xs: dict<i64, i64>, ys: dict<i64, i64>) -> i64 {{
+    when all_valid(xs) && all_valid(ys) {{ return xs[7] + ys[7] }}
+}}
+fn child({left}: {entry}, {right}: {entry}) -> i64 {{
+    {}
+    {}
+    return both({one}, {two})
+}}
+fn apply(a: dict<str, {entry}>, b: dict<str, {entry}>) -> dict<str, i64> =>
+    map(child, a, b)
+",
+            lets[0], lets[1]
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "apply", 0);
+        let run = steps(&program, "apply");
+        let [Step::KeyedMap(map)] = run.as_slice() else {
+            panic!("{run:?}")
+        };
+        assert_eq!(
+            crate::references::map_split_references(&program, &at.instances, at.body, map),
+            [expected].into(),
+            "{source}"
+        );
+    }
+}
+
 fn check_child(child: &Graph, inputs: &[usize], configured: &[usize]) {
     assert_eq!(child.captures.inputs, inputs);
     assert_eq!(child.captures.configured, configured);

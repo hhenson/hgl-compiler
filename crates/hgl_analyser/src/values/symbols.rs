@@ -311,7 +311,8 @@ impl<'a> Typer<'a> {
         }
         // A null presence check is intrinsic, unlike the calls of a
         // comparison identity (GEN-4 and the generics chapter).
-        let identity = if matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+        let identity = if config.is_none()
+            && matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
             && (written_null(&left) || written_null(&right))
         {
             None
@@ -814,10 +815,24 @@ impl<'a> Typer<'a> {
         // the candidates either: a call that leaves a generic parameter
         // for its place to say, `repeat(1)`.
         let equality = matches!(operator, Op::Equal | Op::NotEqual);
+        // EXPR-19, TYPE-14: `null` is written as it stands only in a
+        // presence check. Beside any other symbol, or a configured one, it
+        // is an argument of the call, typed by the candidate's parameter,
+        // and a `T?` beside it in a configured one is an argument too.
+        let presence = equality && !configured;
+        let beside_null =
+            configured && (written_null(left.source()) || written_null(right.source()));
+        let stands_alone = |operand: &Given| {
+            let source = operand.source();
+            source.needs_place()
+                && !source.ungrouped().implied()
+                && (presence || !written_null(source))
+        };
         let as_written = |operand: &Given| {
-            (operand.source().needs_place() && !operand.source().ungrouped().implied())
+            stands_alone(operand)
                 || !operand.by_place
                     && match &operand.value.ty {
+                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
                         Type::Nullable(_) => equality,
                         ty => unjudged_operand(ty) || !whole(ty),
                     }
@@ -849,7 +864,7 @@ impl<'a> Typer<'a> {
             && let Some(identity) = identity
             && [&left, &right].into_iter().all(|operand| {
                 !operand.by_place
-                    && !(operand.source().needs_place() && !operand.source().ungrouped().implied())
+                    && !stands_alone(operand)
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
         {
@@ -916,25 +931,24 @@ impl<'a> Typer<'a> {
                     (&right_node, &operand_type(&right_type, &left_type)),
                 )
             {
-                self.take_back(mark, false);
-                let [left, right] = given;
-                let mut given = vec![left];
-                given.extend(entries);
-                given.push(right);
-                let Some(identity) = identity else {
-                    self.results.diagnostics.emit(error(
-                        Category::Operator,
-                        codes::OPERATOR_NO_CANDIDATE,
-                        symbol.at,
-                        format!("`{}` has no candidates", symbol.text),
-                        "OPS-2",
-                    ));
-                    return (self.unselected(given, symbol.form), symbol.unjudged);
-                };
-                return self.call_symbol(symbol, identity, given);
+                return self.called_as_given(mark, symbol, identity, given, entries);
             }
             let left = self.operand_form(left, &right_type, is_null(&right_node));
             let right = self.operand_form(right, &left_type, is_null(&left_node));
+            // TYPE-14: beside a value that is never null this is no presence
+            // check, and the `null` is an argument of `eq_` or `ne_`.
+            if presence
+                && !faulty
+                && self.null_beside_plain(
+                    symbol.at,
+                    (&left_node, &left, &left_type),
+                    (&right_node, &right, &right_type),
+                )
+            {
+                let identity =
+                    identity.or_else(|| self.symbol_operator(operator.identity(), symbol.at));
+                return self.called_as_given(mark, symbol, identity, given, entries);
+            }
             if !configured {
                 let kind = ExprKind::Binary {
                     operator,
@@ -1174,8 +1188,16 @@ impl<'a> Typer<'a> {
         }
         // OPS-2: a `T?` beside a `T` or a `T?` is equal where both are
         // null or both hold equal values, the payloads compared by what
-        // `==` selects for their type.
-        for ty in [left, right] {
+        // `==` selects for their type. TYPE-3: of two types, a `Fill?`
+        // beside an `Event?`, that is the one that takes the other.
+        let compared = if self.admits(left, right) {
+            [Some(left), None]
+        } else if self.admits(right, left) {
+            [Some(right), None]
+        } else {
+            [Some(left), Some(right)]
+        };
+        for ty in compared.into_iter().flatten() {
             if let Type::Nullable(payload) = ty {
                 if self.env.dependent_part(payload) {
                     // GEN-7 (I1), GEN-13: the payload's `==` is selected
@@ -1195,9 +1217,6 @@ impl<'a> Typer<'a> {
                 if !self.modes.defer_parts {
                     self.check_parts(ty, symbol.at);
                 }
-            }
-            if left == right {
-                break;
             }
         }
         true
@@ -1241,6 +1260,75 @@ impl<'a> Typer<'a> {
         let fits = self.results.diagnostics.len() == mark.results.diagnostics && value.ty == *ty;
         self.take_back(mark, true);
         fits
+    }
+
+    /// The call an equality stands for, of its operands as they were given:
+    /// what was read of them since `mark` is taken back (OPS-1, GEN-5).
+    fn called_as_given(
+        &mut self,
+        mark: super::typer::Mark,
+        symbol: Symbol,
+        identity: Option<OperatorRef>,
+        [left, right]: [Given; 2],
+        entries: Vec<Given>,
+    ) -> (ExprKind, Type) {
+        self.take_back(mark, false);
+        let mut given = vec![left];
+        given.extend(entries);
+        given.push(right);
+        let Some(identity) = identity else {
+            self.results.diagnostics.emit(error(
+                Category::Operator,
+                codes::OPERATOR_NO_CANDIDATE,
+                symbol.at,
+                format!("`{}` has no candidates", symbol.text),
+                "OPS-2",
+            ));
+            return (self.unselected(given, symbol.form), symbol.unjudged);
+        };
+        self.call_symbol(symbol, identity, given)
+    }
+
+    /// TYPE-14: true for a `null` beside an operand that is never null,
+    /// `i == null` for an `i64`, which is no presence check. Each operand
+    /// is given with the form the comparison takes and the type it has as
+    /// written: a result, and a checked temporal read, take their `T?`
+    /// (ERR-14, ERR-15). A binding a test has refined is still declared a
+    /// `T?` (ERR-12). A generic parameter is no nullable, whatever a call
+    /// gives it, and is judged where its declaration is read (GEN-7). What
+    /// an operator gives there is left to each instance, which compares the
+    /// type its selected candidate gives (GEN-7 I3).
+    fn null_beside_plain(
+        &self,
+        at: Location,
+        left: (&SourceUse, &Expr, &Type),
+        right: (&SourceUse, &Expr, &Type),
+    ) -> bool {
+        let (_, operand, written) = match (is_null(left.0), is_null(right.0)) {
+            (true, false) => right,
+            (false, true) => left,
+            _ => return false,
+        };
+        let refined = matches!(
+            operand.kind,
+            ExprKind::Narrowed(_) | ExprKind::DeferredPresent(_) | ExprKind::PresentChild(_)
+        );
+        if refined || self.takes_nullable_form(operand) || !never_null(written) {
+            return false;
+        }
+        if !self.env.instance().is_empty() {
+            return never_null(&operand.ty);
+        }
+        // GEN-7: what an operator gives is each instance's to select, and
+        // one may select a candidate that gives a `T?` or a result.
+        match self.provisional_type(operand, 0) {
+            Some(settled) if !never_null(&settled) => {
+                let node = if is_null(left.0) { right.0 } else { left.0 };
+                self.leave_result_use(node, at);
+                false
+            }
+            settled => never_null(settled.as_ref().unwrap_or(&operand.ty)),
+        }
     }
 
     /// An operand `value` of `==` or another symbol recorded as it is
@@ -1860,6 +1948,17 @@ fn scalar_link(operator: BinaryOperator, left: Expr, right: Expr) -> Expr {
 /// of a candidate that takes any type.
 fn unjudged_operand(ty: &Type) -> bool {
     open(ty) || matches!(ty, Type::Nullable(_))
+}
+
+/// TYPE-14: true when a value of this type is known never to be null, a
+/// generic parameter's among them (UNIT-8, GEN-7). A result is compared as
+/// its `T?` (ERR-15), and an `any` is not judged here (TYPE-8).
+fn never_null(ty: &Type) -> bool {
+    match ty {
+        Type::Atomic(inner) | Type::Endpoint(inner) => never_null(inner),
+        Type::Nullable(_) | Type::Result { .. } | Type::Expansion { .. } => false,
+        ty => whole(ty) && !open(ty),
+    }
 }
 
 /// True for a link of a chain of binary operators that is not read:

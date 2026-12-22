@@ -929,12 +929,52 @@ impl<'a> Typer<'a> {
                 self.flow.locals[local].kind,
                 LocalKind::Var | LocalKind::State | LocalKind::Cache
             );
-        let mut target = self.expression(place, None);
+        // TIME-7, TYPE-11: a window that is a part of `out` is named here,
+        // and not read as the list it holds. A compound assignment reads it.
+        let mut target = if is_out && operator.is_none() {
+            self.with_position(
+                |modes| &mut modes.naming,
+                Some(place.at()),
+                |typer| typer.expression(place, None),
+            )
+        } else {
+            self.expression(place, None)
+        };
+        // TYPE-14, TYPE-16: the `?` of a window's field marks that it may be
+        // left out, and is no part of what is published.
+        if is_out && matches!(target.ty.omission_removed(), Type::RollingWindow { .. }) {
+            target.ty = target.ty.omission_removed().clone();
+        }
         // A hook reads `out` of an atomic as its whole V (`read_local`);
         // as the root of a place it is the atomic it is declared, a part
         // that publishes whole (TYPE-9).
         if is_out {
             root_as_declared(&mut target, &self.flow.locals);
+        }
+        // TYPE-11: "A node publishes a V to a window, an arrival, and
+        // nothing else", so no value a window in `out` holds is assigned.
+        // `stop` writes no `out` at all, which is reported above.
+        if is_out && self.modes.hook == Some(Hook::When) && self.inside_a_window(&target) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::BINDING_IMMUTABLE,
+                    place.at(),
+                    "this is inside a window of `out`, which takes a value that arrives and \
+                     nothing else: no value it holds is assigned"
+                        .to_string(),
+                    "TYPE-11",
+                )
+                .with_note("assign the value that arrives to the window itself"),
+            );
+            // The value is still read, for what it reports itself.
+            let value = self.expression(value, Some(&target.ty));
+            return Stmt::AssignPlace {
+                place: target,
+                operator,
+                value,
+                at,
+            };
         }
         // NATIVE-6: "None is assigned." TYPE-16: a delta that is a type
         // of its own "has properties, none is assigned". Each is
@@ -984,6 +1024,10 @@ impl<'a> Typer<'a> {
             };
         }
         let value = match operator {
+            // TIME-7: such a window takes what a window result takes.
+            None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
+                self.published(value, &target.ty, "the place").0
+            }
             None => {
                 let value = self.expression(value, Some(&target.ty));
                 self.fit(value, &target.ty, "the type of the place")
@@ -1100,6 +1144,19 @@ impl<'a> Typer<'a> {
             ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => Some(result),
             _ => None,
         }
+    }
+
+    /// True where `place` is a part of what a window holds, at any depth:
+    /// `out.prices[0]`, and not `out.prices`, for a window `prices`.
+    fn inside_a_window(&self, place: &Expr) -> bool {
+        let mut at = place;
+        while let Some(base) = Self::place_base(at) {
+            if self.window_read(base) {
+                return true;
+            }
+            at = base;
+        }
+        false
     }
 
     /// The root of a place, read through the parts of an error, the

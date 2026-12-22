@@ -165,16 +165,14 @@ const fn indices_in_order() -> list<list<i64>> {
     return rows
 }
 
-# ERR-12, TYPE-14: a null test of a binding a test has refined, of a
-# value that is no `T?`, and of `null` itself.
+# ERR-12, TYPE-14: a null test of a binding a test has refined, and of
+# `null` itself.
 const fn present(a: i64?) -> bool {
     if a == null {
         return false
     }
     return a != null
 }
-
-const fn never_null(a: i64) -> bool => a == null
 
 const fn null_is_null() -> bool => null == null
 
@@ -350,7 +348,6 @@ test tuples_and_constants {
 
 test null_tests_of_any_value {
     assert present(3) && !present(null)
-    assert !never_null(1)
     assert null_is_null()
 }
 

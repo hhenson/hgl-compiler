@@ -146,6 +146,9 @@ hgraph: partial
   `S` where the call projects it. A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
+- A list written in the graph, or a struct or tuple with a field rebound, crosses
+  position by position, so the callable reads each position's own connection
+  (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
   example, direct capture of temporal `reduce` or `map`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
