@@ -1286,6 +1286,47 @@ pub struct StructType {
     pub members: Vec<Member>,
 }
 
+impl StructType {
+    /// Which of the `count` arguments of the struct's application its
+    /// parameter `slot` takes. An application writes them all (GEN-10c), so
+    /// a type pack takes what the parameters on both sides of it leave:
+    /// `Tagged<i64, str, 3>` of `<...Ts, const n: i64>` gives `Ts` two.
+    /// Empty where the application gives too few, which has been reported.
+    pub(crate) fn taken(&self, slot: usize, count: usize) -> std::ops::Range<usize> {
+        let one = |at: usize| at..at + 1;
+        let Some(pack) = self
+            .generics
+            .iter()
+            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter(|pack| *pack <= slot)
+        else {
+            return if slot < count { one(slot) } else { 0..0 };
+        };
+        let after = self.generics.len() - pack - 1;
+        match count.checked_sub(pack + after) {
+            Some(held) if slot == pack => pack..pack + held,
+            Some(held) => one(slot + held - 1),
+            None => 0..0,
+        }
+    }
+
+    /// Each parameter that is no pack, with the argument it takes.
+    pub(crate) fn single_arguments<'a>(
+        &self,
+        arguments: &'a [Argument],
+    ) -> Vec<(Location, &'a Argument)> {
+        self.generics
+            .iter()
+            .enumerate()
+            .filter(|(_, generic)| !matches!(generic.kind, GenericKind::Pack { .. }))
+            .filter_map(|(slot, generic)| {
+                let argument = arguments[self.taken(slot, arguments.len())].first()?;
+                Some((generic.at, argument))
+            })
+            .collect()
+    }
+}
+
 /// A field a struct has: its own, or one from a parent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {

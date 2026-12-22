@@ -926,7 +926,7 @@ impl GraphDestinations {
         // GEN-2b, GEN-10c: a pack the fields decided only now has its final
         // width only now.
         if completed && std::mem::take(&mut pending.width) {
-            typer.check_settled_pack(at, &structure.generics, generic_arguments);
+            typer.check_settled_pack(at, structure, generic_arguments);
         }
         for argument in arguments {
             let Some(slot) = argument.parameter else {

@@ -265,8 +265,19 @@ impl Typer<'_> {
                         &self.env.program.modules[*module].details[*declaration]
                     && let Some(field) = read.members.get(*member)
                 {
-                    let map: Vec<_> = read.generics.iter().map(|g| g.at).zip(arguments).collect();
-                    self.env.program.specialize_type(&field.ty, &map)
+                    if read
+                        .generics
+                        .iter()
+                        .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+                    {
+                        self.env
+                            .program
+                            .specialized_member(read, arguments, *member)
+                            .unwrap_or(Type::Unknown)
+                    } else {
+                        let map = read.single_arguments(arguments);
+                        self.env.program.specialize_type(&field.ty, &map)
+                    }
                 } else {
                     Type::Unknown
                 }

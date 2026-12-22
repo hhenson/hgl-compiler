@@ -1009,3 +1009,80 @@ fn a_call_writes_a_pack_no_parameter_uses() {
         assert_eq!(faults(&text), [found], "{text}");
     }
 }
+
+/// GEN-10c, condition 4, and GEN-14a: a struct's application writes every
+/// argument, so the parameters after its pack take the last ones.
+#[test]
+fn struct_arguments_after_a_pack_are_the_last_ones() {
+    let tagged = "struct Tagged<...Ts, const n: i64> { v: i64 }\n";
+    for text in [
+        "const limit: i64 = 3\n\
+         const fn f(t: Tagged<i64, 3>) -> i64 => t.v\n\
+         const fn g(t: Tagged<i64, limit>) -> i64 => f(t)\n\
+         const fn h<T, const k: i64>(t: Tagged<T, k>) -> i64 => t.v\n\
+         const fn i(t: Tagged<3>) -> i64 => t.v\n\
+         const fn j() -> i64 => f(Tagged<i64, 3>(v: 1))\n",
+        "const fn f<...Us{2}>(t: Tagged<...Us, 3>) -> i64 => t.v\n\
+         const fn g<...Us>(t: Tagged<...Us, 3>) -> i64 => t.v\n",
+        "struct M<A, ...Ts, U, const n: i64> {\n a: A\n u: U\n}\n\
+         const fn f(t: M<i64, str, bool, 3>) -> i64 => t.a\n",
+        "struct M<...Ts, const v: tuple<...Ts>> { a: i64 }\n\
+         const fn f(t: M<i64, str, (1, \"a\")>) -> i64 => t.a\n",
+        "abstract struct P<const n: i64> { xs: list<i64, n> }\n\
+         struct M<...Ts, const n: i64>: P<n> { v: i64 }\n\
+         const fn f(t: M<i64, 2>) -> P<2> => t\n",
+    ] {
+        assert_eq!(faults(&format!("{tagged}{text}")), NONE, "{text}");
+    }
+    for (text, found) in [
+        (
+            "const fn f(t: Tagged<i64, str>) -> i64 => t.v\n",
+            "type/generic.argument_kind str",
+        ),
+        (
+            "const fn f(t: Tagged<3, 3>) -> i64 => t.v\n",
+            "type/generic.argument_kind 3",
+        ),
+        (
+            "struct M<...Ts{2}, const n: i64> { v: i64 }\n\
+             const fn f(t: M<i64, str, bool>) -> i64 => t.v\n",
+            "type/generic.argument_kind bool",
+        ),
+        (
+            "const fn f<...Us{1:*}>(t: Tagged<...Us>) -> i64 => t.v\n",
+            "type/generic.argument_kind Us",
+        ),
+        (
+            "struct M<...Ts, const v: tuple<...Ts>> { a: i64 }\n\
+             const fn f(t: M<i64, str, (1, 2)>) -> i64 => t.a\n",
+            "type/type.mismatch (1, 2)",
+        ),
+        (
+            "struct M<...Ts, const n: i64> { xs: list<i64, n> }\n\
+             const fn f() -> i64 { let m = M<i64, 2>(xs: [4, 5, 6])\n return 1 }\n",
+            "type/type.mismatch [4, 5, 6]",
+        ),
+        (
+            "struct M<...Ts, const n: i64> { v: set<tuple<...Ts>> }\n\
+             const fn f(t: M<f64, 3>) -> i64 => 1\n",
+            "type/key.unstable M<f64, 3>",
+        ),
+        (
+            "abstract struct P<T> { x: T }\n\
+             struct M<...Ts, U>: P<U> { v: i64 }\n\
+             const fn f(t: M<i64, str>) -> P<i64> => t\n",
+            "type/type.mismatch t",
+        ),
+    ] {
+        assert_eq!(faults(&format!("{tagged}{text}")), [found], "{text}");
+    }
+    // The report names the parameter the argument is for.
+    let checked = common::module(&format!(
+        "{tagged}const fn f(t: Tagged<i64, str>) -> i64 => t.v\n"
+    ));
+    assert!(
+        checked.report.contains("`Tagged` takes a value for `n`"),
+        "{}",
+        checked.report
+    );
+}

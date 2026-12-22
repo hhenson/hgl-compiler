@@ -50,16 +50,7 @@ impl Program {
         else {
             return None;
         };
-        // An argument is given to each parameter before a type pack,
-        // place for place (GEN-2); a pack takes the ones its neighbours
-        // leave (GEN-10), as `specialized_members` has them.
-        let map: Vec<(Location, &Argument)> = read
-            .generics
-            .iter()
-            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .zip(arguments)
-            .collect();
+        let map: Vec<(Location, &Argument)> = read.single_arguments(arguments);
         if read
             .generics
             .iter()

@@ -1128,13 +1128,7 @@ impl Program {
                 return None;
             };
             budget = budget.checked_sub(1)?;
-            let bindings: Vec<_> = read
-                .generics
-                .iter()
-                .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                .map(|generic| generic.at)
-                .zip(&arguments)
-                .collect();
+            let bindings = read.single_arguments(&arguments);
             // The last parent whose members take this default gives it. A
             // parent that gives another default, or none, does not.
             let supplier = read.parents.iter().rev().find(|parent| {

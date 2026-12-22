@@ -333,7 +333,8 @@ impl StoredTypes {
                 };
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
-                        && let Some(Argument::Constant(argument)) = arguments.get(slot)
+                        && let [Argument::Constant(argument)] =
+                            &arguments[read.taken(slot, arguments.len())]
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -342,12 +343,7 @@ impl StoredTypes {
                     let Some(slot) = read.generics.iter().position(|p| p.at == *at) else {
                         continue;
                     };
-                    let range = if matches!(read.generics[slot].kind, GenericKind::Pack { .. }) {
-                        slot..arguments.len()
-                    } else {
-                        slot..slot + 1
-                    };
-                    for argument in arguments.get(range).unwrap_or(&[]) {
+                    for argument in &arguments[read.taken(slot, arguments.len())] {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, program, structs));
                         }
@@ -486,21 +482,16 @@ impl TypeStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read
-                        .generics
-                        .iter()
-                        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                        .map(|generic| generic.at)
-                        .zip(&arguments)
-                        .collect();
-                    let slot = |at| {
-                        read.generics.iter().position(|generic| {
+                    let map: Vec<_> = read.single_arguments(&arguments);
+                    // The arguments the pack declared at `at` takes.
+                    let held = |at| {
+                        let slot = read.generics.iter().position(|generic| {
                             generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })
+                        })?;
+                        Some(&arguments[read.taken(slot, arguments.len())])
                     };
                     let pack = |at| -> Option<Vec<Type>> {
-                        arguments
-                            .get(slot(at)?..)?
+                        held(at)?
                             .iter()
                             .map(|argument| match argument {
                                 Argument::Type(ty) => Some(ty.clone()),
@@ -512,8 +503,7 @@ impl TypeStorage {
                         let ConstantValue::Int(index) = key.value else {
                             return None;
                         };
-                        let index = slot(at)?.checked_add(usize::try_from(index).ok()?)?;
-                        match arguments.get(index)? {
+                        match held(at)?.get(usize::try_from(index).ok()?)? {
                             Argument::Type(ty) => Some(ty.clone()),
                             _ => None,
                         }

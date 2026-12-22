@@ -66,7 +66,8 @@ impl StoredFloats {
                 };
                 for key in &info.keys {
                     if let Some(slot) = read.generics.iter().position(|generic| generic.at == *key)
-                        && let Some(Argument::Constant(argument)) = arguments.get(slot)
+                        && let [Argument::Constant(argument)] =
+                            &arguments[read.taken(slot, arguments.len())]
                     {
                         result.keys.extend(key_parameters(&argument.value));
                     }
@@ -75,12 +76,7 @@ impl StoredFloats {
                     let Some(slot) = read.generics.iter().position(|p| p.at == *at) else {
                         continue;
                     };
-                    let range = if matches!(read.generics[slot].kind, GenericKind::Pack { .. }) {
-                        slot..arguments.len()
-                    } else {
-                        slot..slot + 1
-                    };
-                    for argument in arguments.get(range).unwrap_or(&[]) {
+                    for argument in &arguments[read.taken(slot, arguments.len())] {
                         if let Argument::Type(ty) = argument {
                             result.include(Self::of(ty, program, structs));
                         }
@@ -216,21 +212,16 @@ impl FloatStorage {
                     if instances > crate::INSTANCES {
                         return Err(TypeStorageLimit);
                     }
-                    let map: Vec<_> = read
-                        .generics
-                        .iter()
-                        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-                        .map(|generic| generic.at)
-                        .zip(&arguments)
-                        .collect();
-                    let slot = |at| {
-                        read.generics.iter().position(|generic| {
+                    let map: Vec<_> = read.single_arguments(&arguments);
+                    // The arguments the pack declared at `at` takes.
+                    let held = |at| {
+                        let slot = read.generics.iter().position(|generic| {
                             generic.at == at && matches!(generic.kind, GenericKind::Pack { .. })
-                        })
+                        })?;
+                        Some(&arguments[read.taken(slot, arguments.len())])
                     };
                     let pack = |at| -> Option<Vec<Type>> {
-                        arguments
-                            .get(slot(at)?..)?
+                        held(at)?
                             .iter()
                             .map(|argument| match argument {
                                 Argument::Type(ty) => Some(ty.clone()),
@@ -242,8 +233,7 @@ impl FloatStorage {
                         let ConstantValue::Int(index) = key.value else {
                             return None;
                         };
-                        let index = slot(at)?.checked_add(usize::try_from(index).ok()?)?;
-                        match arguments.get(index)? {
+                        match held(at)?.get(usize::try_from(index).ok()?)? {
                             Argument::Type(ty) => Some(ty.clone()),
                             _ => None,
                         }
@@ -815,6 +805,19 @@ fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
         || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
 }
 
+/// The types `arguments` give the pack at `slot`; `None` where one is none.
+fn type_pack_argument(slot: usize, arguments: &[Argument]) -> Option<crate::hir::TypePackArgument> {
+    let types: Option<Vec<Type>> = arguments
+        .iter()
+        .map(|argument| match argument {
+            Argument::Type(ty) => Some(ty.clone()),
+            _ => None,
+        })
+        .collect();
+    Some(crate::hir::TypePackArgument::positional(slot, types?))
+}
+
+/// The arguments a callable's `instantiate` writes, split at its pack.
 /// `slots` is the place of the parameter each argument can be given to.
 fn split_generic_arguments<'a>(
     generics: &'a [crate::types::GenericParameter],
@@ -836,16 +839,9 @@ fn split_generic_arguments<'a>(
     let type_packs = if let Some(&pack) = slots.get(fixed_count)
         && arguments.len() >= fixed_count
     {
-        let types: Option<Vec<Type>> = arguments[fixed_count..]
-            .iter()
-            .map(|arg| match arg {
-                Argument::Type(ty) => Some(ty.clone()),
-                _ => None,
-            })
-            .collect();
-        types
-            .map(|types| vec![crate::hir::TypePackArgument::positional(pack, types)])
-            .unwrap_or_default()
+        type_pack_argument(pack, &arguments[fixed_count..])
+            .into_iter()
+            .collect()
     } else {
         Vec::new()
     };
@@ -880,8 +876,16 @@ fn struct_key_fault(
         return None;
     };
     let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
-    let slots: Vec<usize> = (0..read.generics.len()).collect();
-    let (map, packs_vec) = split_generic_arguments(&read.generics, &slots, arguments);
+    let map = read.single_arguments(arguments);
+    let packs_vec: Vec<_> = read
+        .generics
+        .iter()
+        .enumerate()
+        .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+        .filter_map(|(slot, _)| {
+            type_pack_argument(slot, &arguments[read.taken(slot, arguments.len())])
+        })
+        .collect();
     let packs = PackTypes::new(&read.generics, &packs_vec);
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
