@@ -6060,3 +6060,66 @@ fn a_candidate_is_refused_by_a_pack_keys_membership() {
         refused.report
     );
 }
+
+/// GEN-7c: a type of the caller's is one type with itself, whatever it is,
+/// and is not known to be another, or to differ from it.
+#[test]
+fn a_callers_type_equals_itself() {
+    let pair = |condition: &str, caller: &str| {
+        format!("const fn inner<A, B>(a: A, b: B) -> i64 requires {condition} => 1\n{caller}\n")
+    };
+    let one = "const fn outer<U>(x: U, y: U) -> i64 => inner(x, y)";
+    assert_body_calls(&[
+        (pair("A == B", one), true),
+        (pair("A in {i64, B}", one), true),
+        (pair("A != B", one), false),
+        (pair("!(A == B)", one), false),
+        (
+            pair(
+                "A == B",
+                "const fn outer<U, V>(x: U, y: V) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            pair(
+                "A != B",
+                "const fn outer<U, V>(x: U, y: V) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            pair(
+                "A == B",
+                "const fn outer<U>(x: list<U>, y: U) -> i64 => inner(x, y)",
+            ),
+            false,
+        ),
+        (
+            "struct Box<T> { v: T }\n\
+             const fn inner<T, U>(x: T, y: U) -> i64 requires T == Box<U> => 1\n\
+             const fn outer<U>(b: Box<U>, u: U) -> i64 => inner(b, u)\n"
+                .to_string(),
+            true,
+        ),
+        // Beside a condition a membership has to settle.
+        (
+            "const fn inner<A, B, C>(a: A, b: B, c: C) -> i64 \
+             requires A == B && C in {i64, f64} => 1\n\
+             const fn outer<U, V>(x: U, y: U, z: V) -> i64 \
+             requires V in {i64, f64} => inner(x, y, z)\n"
+                .to_string(),
+            true,
+        ),
+        // The callee's parameters are the caller's where it calls itself.
+        (
+            "const fn f<A, B>(a: A, b: B) -> i64 requires A == B => f(a, a)\n".to_string(),
+            true,
+        ),
+        (
+            "const fn f<A, B, C>(a: A, b: B, c: C) -> i64 requires A == B => f(a, c, b)\n"
+                .to_string(),
+            false,
+        ),
+    ]);
+}

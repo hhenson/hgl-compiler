@@ -51,8 +51,6 @@ pub(super) struct TrialFacts<'a> {
     pub(super) laws: &'a [(crate::body::Site, Option<bool>)],
     /// GEN-6 options supplied by the call, including defaults.
     pub(super) options: &'a [CandidateOption],
-    /// GEN-17 evidence for a type parameter's identity.
-    pub(super) symbolic_member: bool,
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
@@ -354,7 +352,6 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
-                symbolic_member: trial.symbolic_member,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,
                 options: trial.options,

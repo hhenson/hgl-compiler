@@ -8,6 +8,7 @@ mod constants;
 mod equated;
 mod fields;
 mod finite;
+mod identity;
 mod instances;
 mod line_reports;
 mod omitted;
@@ -1140,18 +1141,9 @@ impl<'a> Typer<'a> {
                 };
                 let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
                 let project = |ty: &Type| {
-                    let ty = substitute_with_members(ty, &given, &member_type, bound);
-                    // A reflected trial can establish the identity of a
-                    // parameter without choosing its concrete type (GEN-7).
-                    if matches!(ty, Type::Parameter { .. })
-                        && members
-                            .iter()
-                            .any(|(_, member)| same_type(member, &ty) == Some(true))
-                    {
-                        ty
-                    } else {
-                        placed(ty, &own)
-                    }
+                    // GEN-7: a parameter of the body no trial chooses a type
+                    // for keeps its identity ([`identity`]).
+                    substitute_with_members(ty, &given, &member_type, bound)
                 };
                 let placed_generics = generics
                     .iter()
@@ -1175,12 +1167,7 @@ impl<'a> Typer<'a> {
                         callee,
                         (&placed_generics, &placed_packs),
                         None,
-                        TrialFacts {
-                            symbolic_member: members
-                                .iter()
-                                .any(|(_, ty)| matches!(ty, Type::Parameter { .. })),
-                            ..TrialFacts::default()
-                        },
+                        TrialFacts::default(),
                     )
                     .map(|(_, held, _)| held);
                 (held != Some(Some(true))).then_some((held, before))
@@ -3477,8 +3464,6 @@ type QuantifiedCall<'a> =
 /// What the place a `requires` is tested at says of it, beyond the
 /// generic arguments ([`requires_holds`]).
 struct Told<'t> {
-    /// Whether this trial has established an outer type parameter's identity.
-    symbolic_member: bool,
     /// GEN-7c: the stated type of each forwarded value by callee slot.
     value_types: &'t [(usize, Type)],
     /// GEN-7c: whether the proof used any of those types.
@@ -3520,7 +3505,6 @@ pub(super) fn declared_requirement(
         arguments,
         &condition,
         &Told {
-            symbolic_member: false,
             value_types: &[],
             used_value_type: None,
             options: &[],
@@ -3598,15 +3582,8 @@ fn requires_holds(
         }
         Some(ty)
     };
-    // A caller's bare type parameter has an identity that GEN-3 may
-    // compare. A nested open form may still normalize at instantiation.
-    let told = |ty: Type| {
-        (whole(&ty)
-            && (!names_parameter(&ty)
-                || (place.symbolic_member
-                    && matches!(&ty, Type::Parameter { at, .. } if !own.contains(at)))))
-        .then_some(ty)
-    };
+    // A type of the caller's is no one type here ([`identity`]).
+    let told = |ty: Type| (whole(&ty) && !names_parameter(&ty)).then_some(ty);
     let type_of = |name: &str| -> Option<Type> {
         let index = parameters.iter().position(|generic| generic.name == name)?;
         match generics.get(index)? {
@@ -3635,26 +3612,16 @@ fn requires_holds(
             .filter(|pack| pack.forwarded_from.is_none() || pack.holds_its_source())
     };
     let pack_types = super::dependent_packs::PackTypes::new(parameters, place.type_packs);
-    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
+    let projected = |node: &SourceUse, keys: &[ConstraintKey<'_>]| -> Option<Type> {
         let read = program.written_of(node.owner, node.used)?;
         let mut map = map.clone();
         map.extend(keys.iter().map(|key| (key.at, &key.argument)));
-        // GEN-10: a known outer shape can rule out a quantified entry
-        // without resolving every nested generic. same_type keeps a
-        // possible match unknown; this check never contributes a binding.
-        let projected = |ty| {
-            if keys.is_empty() {
-                told(placed(ty, &own))
-            } else {
-                Some(ty)
-            }
-        };
         // GEN-10: tuple operands expand captures even without an indexed
         // PackMember; a pack's ordinary generic slot is deliberately unknown.
         match pack_types.project(&read.ty, &map) {
             // GEN-3: `strip_null(T)` reads the resolved T without its
             // outer `?`; an unresolved T supplies no type.
-            Ok(ty) => strip_null(ty).and_then(projected),
+            Ok(ty) => strip_null(ty),
             Err(fault) => {
                 if let Some(target) = place.member_fault {
                     target.borrow_mut().get_or_insert(fault);
@@ -3662,6 +3629,23 @@ fn requires_holds(
                 None
             }
         }
+    };
+    // GEN-10: a known outer shape can rule out a quantified entry
+    // without resolving every nested generic. same_type keeps a
+    // possible match unknown; this check never contributes a binding.
+    let keyed_type = |node: &SourceUse, keys: &[ConstraintKey<'_>]| {
+        let ty = projected(node, keys)?;
+        if keys.is_empty() {
+            told(placed(ty, &own))
+        } else {
+            Some(ty)
+        }
+    };
+    let symbolic = |node: &SourceUse, keys: &[ConstraintKey<'_>]| {
+        let read = &program.written_of(node.owner, node.used)?.ty;
+        identity::supplied(read, parameters, (generics, place.type_packs))
+            .then(|| projected(node, keys))?
+            .filter(identity::symbolic)
     };
     let written = |node: &SourceUse| keyed_type(node, &[]);
     // GEN-10: `field_types(Row)` names a type where the declaration is
@@ -3771,6 +3755,7 @@ fn requires_holds(
             file,
             pack: &pack,
             annotation: &keyed_type,
+            symbolic: &symbolic,
             callable: &callable,
             constant: place.constant,
             named: &named,
@@ -4007,6 +3992,8 @@ struct PackScope<'a> {
     file: FileId,
     pack: &'a PackView<'a>,
     annotation: &'a KeyedType<'a>,
+    /// A written type that names a generic parameter of the caller.
+    symbolic: &'a KeyedType<'a>,
     callable: &'a KeyedCall<'a>,
     constant: &'a ScopedConstant<'a>,
     /// The type a name written in the condition declares, a struct
@@ -4240,6 +4227,9 @@ fn holds_with_packs(
                     typed_alike(&written(other)?, &ty, of)
                 })
             };
+            if let Some(held) = scope.and_then(|scope| identity::one_type(node, scope, keys)) {
+                return Some(held);
+            }
             // A generic parameter of the candidate: the condition is of
             // the type it stands for. `T == i64`, `T in {i64, f64}`.
             // Each is told as a constant's equality is, in three answers
