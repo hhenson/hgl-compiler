@@ -211,6 +211,15 @@ impl<'a> Typer<'a> {
         value
     }
 
+    /// ERR-14: true for a checked temporal read, which takes the null of a
+    /// place that expects a `T?` ([`Typer::endpoint_read_form`]).
+    pub(super) fn takes_nullable_form(&self, value: &Expr) -> bool {
+        matches!(value.kind, ExprKind::CheckedChild { result: false, .. })
+            || self.window_read(value)
+            || self.checked_whole_read(value)
+            || reads_delta(value)
+    }
+
     /// ERR-14: a checked temporal read takes its form at this use.
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
@@ -429,7 +438,12 @@ impl<'a> Typer<'a> {
             return true;
         }
         match expected {
-            Type::Nullable(inner) => self.admits(inner, ty),
+            // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
+            // is one where its U is a T. Nothing is read (ERR-12).
+            Type::Nullable(inner) => match ty {
+                Type::Nullable(payload) => self.admits(inner, payload),
+                _ => self.admits(inner, ty),
+            },
             Type::Named { .. } => self.inherits(ty, expected),
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is

@@ -394,26 +394,6 @@ Interface& owned(std::shared_ptr<const Interface>& held) {
     return const_cast<Interface&>(*held);
 }
 
-/// The structs `S` inherits from, at any depth (TYPE-3): `type` is a
-/// `std::tuple` of them, each with the arguments `S` gives it. The compiler
-/// specializes it for each struct with a parent.
-template <class S>
-struct parents {
-    using type = std::tuple<>;
-};
-
-namespace detail {
-template <class A, class Tuple>
-struct listed : std::false_type {};
-template <class A, class... P>
-struct listed<A, std::tuple<P...>> : std::bool_constant<(std::is_same_v<A, P> || ...)> {};
-} // namespace detail
-
-/// True where the struct `S` is a value where the abstract struct `A` is
-/// expected: it inherits from it (TYPE-3, "through any number of parents").
-template <class S, class A>
-concept inherits = detail::listed<A, typename parents<std::remove_cvref_t<S>>::type>::value;
-
 /// `convert<list<B>>(values)` (core's OPS-6): the list of the abstract struct
 /// `B` that holds the same elements.
 template <class B, class A>
