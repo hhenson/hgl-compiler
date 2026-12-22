@@ -3286,6 +3286,37 @@ fn a_configured_comparison_of_a_nullable_with_null_is_a_call() {
     assert_eq!(common::selected(&declared, "symbol"), selected);
 }
 
+/// OPS-2, TYPE-3: a `Fill?` beside an `Event?` is compared as the `Event?`
+/// it is a value of, so only what `==` selects for `Event` is asked. The
+/// crossed candidates that leave `Fill`'s `Grade` with no equality reject
+/// two `Fill?`s and not that pair.
+#[test]
+fn a_widened_pair_is_compared_as_the_ancestor() {
+    let checked = module(concat!(
+        "struct Grade {\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\n",
+        "impl const fn eq_<T>(lhs: T, rhs: Grade) -> bool => true\n",
+        "abstract struct Event { id: i64 }\n",
+        "struct Fill: Event { grade: Grade }\n",
+        "const fn both(fill: Fill?, event: Event?) -> bool => event == fill\n",
+        "const fn flipped(fill: Fill?, event: Event?) -> bool => fill != event\n",
+        "const fn plain(fill: Fill, event: Event?) -> bool => event == fill\n",
+        "const fn own(a: Fill?, b: Fill?) -> bool => a == b\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:6:15 warning/operator.candidates_tie GEN-6",
+            "m.hgl:12:47 operator/operator.no_candidate OPS-2, GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-5, EXPR-19: a candidate a program declares for the pair takes the
 /// `null` beside a value that is never null, as the named call's does.
 #[test]

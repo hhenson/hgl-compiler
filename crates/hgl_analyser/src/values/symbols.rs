@@ -1187,8 +1187,16 @@ impl<'a> Typer<'a> {
         }
         // OPS-2: a `T?` beside a `T` or a `T?` is equal where both are
         // null or both hold equal values, the payloads compared by what
-        // `==` selects for their type.
-        for ty in [left, right] {
+        // `==` selects for their type. TYPE-3: of two types, a `Fill?`
+        // beside an `Event?`, that is the one that takes the other.
+        let compared = if self.admits(left, right) {
+            [Some(left), None]
+        } else if self.admits(right, left) {
+            [Some(right), None]
+        } else {
+            [Some(left), Some(right)]
+        };
+        for ty in compared.into_iter().flatten() {
             if let Type::Nullable(payload) = ty {
                 if self.env.dependent_part(payload) {
                     // GEN-7 (I1), GEN-13: the payload's `==` is selected
@@ -1208,9 +1216,6 @@ impl<'a> Typer<'a> {
                 if !self.modes.defer_parts {
                     self.check_parts(ty, symbol.at);
                 }
-            }
-            if left == right {
-                break;
             }
         }
         true

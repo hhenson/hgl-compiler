@@ -716,7 +716,7 @@ TEST_CASE("TYPE-8, TYPE-18: type_value, nullable_delta<any, any>, and dicts of a
                                   std::hash<str>{}(int_type.identity)));
 
     const std::optional<hglrt::nullable_delta<any, any>> opt_delta =
-        hglrt::nullable_delta<any, any>{std::optional<any>{1}};
+        hglrt::nullable_delta<any, any>::of(std::optional<any>{1});
     CHECK(opt_delta.has_value());
     CHECK(*opt_delta->value == any{1});
 

@@ -452,7 +452,8 @@ hgraph: partial
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
-  nullable of one, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+  nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+- An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
 - Writes a nullable tuple whose positions (at any depth) are scalars other
   than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
   other than those three,

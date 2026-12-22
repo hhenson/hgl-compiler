@@ -560,3 +560,81 @@ fn a_nullable_struct_is_its_ancestors_nullable_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// TYPE-6, TYPE-14, TYPE-3: the nullable of a struct that holds itself is
+/// its ancestor's nullable in a result, an argument, a field, a local and a
+/// comparison. TYPE-14, TYPE-16g: an `i64?` given to a struct's delta's
+/// field publishes its value, and leaves the field as it was where it is
+/// null (#2308).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_nullable_takes_the_form_of_a_wider_nullable_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("nullable_wider_form");
+    let file = write(
+        &root,
+        "src/audit/nullable_wider.hgl",
+        concat!(
+            "module audit.nullable_wider\n",
+            "abstract struct Event { id: i64 }\n",
+            "struct Link: Event { next: Link? = null }\n",
+            "struct Holder { event: Event? = null }\n",
+            "const fn returned(link: Link) -> Event? => link.next\n",
+            "const fn absent(event: Event?) -> bool => event == null\n",
+            "const fn passed(link: Link) -> bool => absent(link.next)\n",
+            "const fn held(link: Link) -> Holder => Holder(event: link.next)\n",
+            "const fn same(link: Link, event: Event?) -> bool => link.next == event\n",
+            "const fn differ(link: Link, event: Event?) -> bool => event != link.next\n",
+            "struct Row {\n",
+            "    count: i64?\n",
+            "    lines: atomic<list<i64>?>\n",
+            "}\n",
+            "const fn counted(count: i64?) -> delta<Row> => delta<Row>(count: count)\n",
+            "const fn lined(lines: list<i64>?) -> delta<Row> => delta<Row>(lines: lines)\n",
+            "const fn outer(count: i64?) -> delta<i64?>? => count\n",
+            "const fn told(count: i64?) -> delta<i64?> => delta<i64?>(value: count)\n",
+            "test a_recursive_nullable {\n",
+            "    let one = Link(id: 1)\n",
+            "    let two = Link(id: 2, next: one)\n",
+            "    let event: Event? = two.next\n",
+            "    assert event == one\n",
+            "    assert returned(one) == null\n",
+            "    assert returned(two) == one\n",
+            "    assert passed(one)\n",
+            "    assert !passed(two)\n",
+            "    assert held(one) == Holder()\n",
+            "    assert held(two) == Holder(event: one)\n",
+            "    assert same(two, one)\n",
+            "    assert same(one, null)\n",
+            "    assert !same(two, null)\n",
+            "    assert differ(two, null)\n",
+            "    assert !differ(one, null)\n",
+            "}\n",
+            "test a_delta_field {\n",
+            "    assert counted(3) == delta<Row>(count: 3)\n",
+            "    assert counted(null) == delta<Row>()\n",
+            "    assert counted(null) != delta<Row>(count: delta<i64?>())\n",
+            "    assert lined([1]) == delta<Row>(lines: [1])\n",
+            "    assert lined(null) == delta<Row>()\n",
+            "    assert outer(null) == null\n",
+            "    assert outer(4) == told(4)\n",
+            "    assert told(null) == delta<i64?>()\n",
+            "    assert outer(null) != told(null)\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 2 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
