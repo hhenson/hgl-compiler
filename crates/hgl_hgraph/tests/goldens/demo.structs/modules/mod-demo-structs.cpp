@@ -1089,7 +1089,7 @@ struct impl_
     {
         // when, line 393 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d61_::of_i64_hgl(::hglrt::checked_value(bid_hgl), 1))
+            if (::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_i64_hgl(::hglrt::checked_value(bid_hgl), 1))
             {
                 out_.set(::hgl::demo_hgl::structs_hgl::m_::NotedQuote_hgl{::hglrt::checked_value(bid_hgl), ::hgraph::Str{"high"}});
                 return;

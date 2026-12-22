@@ -75,6 +75,9 @@ inline constexpr std::string_view out_of_range = "numeric.out_of_range";
 inline constexpr std::string_view division_by_zero = "numeric.division_by_zero";
 /// A tolerance for `==` or `!=` is negative or non-finite (NUM-4).
 inline constexpr std::string_view invalid_tolerance = "numeric.invalid_tolerance";
+/// A literal's zone that the provider does not have, or an offset that is
+/// not the zone's at the written instant (LEX-12).
+inline constexpr std::string_view zone_resolution = "date_time.zone_resolution";
 /// A conversion that cannot be made (OPS-7, OPS-8).
 inline constexpr std::string_view invalid_conversion = "convert.invalid";
 /// A sum or a difference of a tenor of business days and one of months and

@@ -89,10 +89,16 @@ class Logger {
     hgraph::LoggerView view_;
 };
 
-/// `log(logger: Logger, level: LogLevel, message: str)` (CAP-2): "writes one
-/// record of `message` at `level`", through hgraph's logger, as it is: a
-/// brace in it is text. A record below the logger's level is dropped.
-void fn_log(const Logger& logger, LogLevel level, std::string_view message);
+/// `log_message(logger: Logger, level: LogLevel, message: str)` (CAP-2):
+/// "writes one record of `message` at `level`", through hgraph's logger, as
+/// it is: a brace in it is text. A record below the logger's level is dropped.
+void fn_log_message(const Logger& logger, LogLevel level, std::string_view message);
+
+/// Core's private native `log`, which its `log_message` calls until core
+/// declares `log_message` native itself (#2359).
+inline void fn_log(const Logger& logger, LogLevel level, std::string_view message) {
+    fn_log_message(logger, level, message);
+}
 
 // ---- The clock (CAP-3) -------------------------------------------------------
 

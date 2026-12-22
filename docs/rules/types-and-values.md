@@ -35,6 +35,7 @@ analyser: partial
 - A temporal constant is the value it denotes: two `datetime`s are one where they are one UTC instant (UNIT-13: "`@2026-09-03T09:30Z` and `@2026-09-03T10:30+01:00`, one instant"), and two `zoned_datetime`s where they are one instant in one zone ("zone aliases are distinct names"); a `zoned_time` is its parts
 - Left: The cold reader can leave a date computed through a call unevaluated.
   Calendar arithmetic checks its result's domain when it executes (#240).
+- Left: the date and clock properties (IDX-8, #2499).
 
 hgraph: partial
 

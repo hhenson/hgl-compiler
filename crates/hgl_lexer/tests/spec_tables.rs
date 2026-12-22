@@ -15,7 +15,7 @@ use std::path::Path;
 use hgl_lexer::{TokenKind, codes, literal};
 
 /// Every diagnostic code the lexer and the literal checks can report.
-const LEXICAL_CODES: [&str; 15] = [
+const LEXICAL_CODES: [&str; 16] = [
     codes::SYNTAX_INVALID_ENCODING,
     codes::SYNTAX_UNEXPECTED_CHARACTER,
     codes::STRING_UNCLOSED,
@@ -31,6 +31,7 @@ const LEXICAL_CODES: [&str; 15] = [
     literal::codes::TENOR_INVALID,
     literal::codes::DATE_TIME_INVALID_FIELD,
     literal::codes::DATE_TIME_INVALID_ZONE,
+    literal::codes::DATE_TIME_INSTANT_RANGE,
 ];
 
 /// Reads one chapter of the pinned language specification.
