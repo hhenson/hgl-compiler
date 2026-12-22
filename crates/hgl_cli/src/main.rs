@@ -69,6 +69,7 @@ use hgl_driver::target::{
     BuildArgs as TargetBuildArgs, BuildFormat as TargetBuildFormat, LimitArgs as TargetLimitArgs,
     RunArgs as TargetRunArgs, TestArgs as TargetTestArgs,
 };
+use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
 use hgl_lexer::{Token, TokenKind, lex, literal};
 use hgl_parser::{Entry, Limits};
@@ -222,8 +223,8 @@ struct CheckArgs {
 #[derive(Args)]
 struct DumpArgs {
     /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[arg(required = true, value_name = "ROOT", value_parser = project::given_root())]
+    roots: Vec<SourcePath>,
 
     /// Analyse as a production build does, without the test view.
     #[arg(long)]
@@ -237,8 +238,8 @@ struct DumpArgs {
 #[derive(Args)]
 struct BodyTreeArgs {
     /// Source roots, as for `hgl check`.
-    #[arg(required = true, value_name = "ROOT")]
-    roots: Vec<PathBuf>,
+    #[arg(required = true, value_name = "ROOT", value_parser = project::given_root())]
+    roots: Vec<SourcePath>,
 
     /// Print every origin record too.
     #[arg(long)]
@@ -741,6 +742,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         diagnostics: front_end,
         example_diagnostics,
         supplied,
+        ..
     } = match parse_program(&arguments.project.roots, arguments.limits.limits(), true) {
         Ok(program) => program,
         Err(status) => return status,
@@ -974,6 +976,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
         files: parsed,
         diagnostics: front_end,
         example_diagnostics,
+        trees,
         ..
     } = match parse_program_examples_apart(&arguments.project.roots, arguments.limits.limits()) {
         Ok(program) => program,
@@ -1000,7 +1003,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
     arguments
         .target
         .driver()
-        .emit(&program, &sources, diagnostics, &arguments.out)
+        .emit(&program, &sources, &trees, diagnostics, &arguments.out)
 }
 
 /// `hgl test`: checks the cases of a program and prints the outcome of
