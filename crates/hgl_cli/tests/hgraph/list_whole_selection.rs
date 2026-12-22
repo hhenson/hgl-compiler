@@ -661,6 +661,92 @@ fn shared_held(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
 test a_helper_reads_the_delta_of_a_quiet_bound_row {
     assert eval shared_held([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
 }
+
+# FN-14, ERR-14, END-8: a helper that binds a row of its captured list reads with that list's standing.
+fn changed_inside(q: list<i64>) -> bool {
+    when modified(q) {
+        return (fn() -> bool {
+            let item = q[0]
+            return modified(item)
+        })()
+    }
+}
+test a_helper_binding_a_row_of_an_unobserved_list_reads_plain {
+    assert eval changed_inside([[7]]) == [true]
+}
+
+# TIME-10, FN-14, END-8: a list captured into a helper keeps the reader's standing.
+fn captured_report(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let via: bool = (fn() -> bool {
+            let item = q[0]
+            return valid(item) && modified(q[0])
+        })()
+        return (modified(q[0]), via)
+    }
+}
+fn captured_only(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let via: bool = (fn() -> bool {
+            let item = q[0]
+            return modified(item)
+        })()
+        return (via, true)
+    }
+}
+fn captured_delta(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let via: bool = (fn() -> bool {
+            let item = q[0]
+            return if modified(item) { delta_value(item) == 8 } else { false }
+        })()
+        return (via, true)
+    }
+}
+fn captured_nested(q: list<i64, 2>) -> tuple<bool, bool> {
+    when modified(q) {
+        let via: bool = (fn() -> bool {
+            let item = q[0]
+            return (fn() -> bool => modified(item))()
+        })()
+        return (via, true)
+    }
+}
+fn shared_captured(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return captured_report(pick(go, left, right))
+}
+fn shared_captured_only(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return captured_only(pick(go, left, right))
+}
+fn shared_captured_delta(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return captured_delta(pick(go, left, right))
+}
+fn shared_captured_nested(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool> {
+    let left: list<i64, 2> = [x, vacant]
+    let right: list<i64, 2> = [x, offer_until_zero(ask)]
+    return captured_nested(pick(go, left, right))
+}
+test a_helper_capturing_the_list_reads_a_quiet_position_as_modified {
+    assert eval shared_captured([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
+}
+test a_helper_alone_capturing_the_list_reads_a_quiet_position_as_modified {
+    assert eval shared_captured_only([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
+}
+test a_helper_capturing_the_list_reads_the_delta_of_a_quiet_position {
+    assert eval shared_captured_delta([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
+}
+test a_nested_helper_reads_a_quiet_position_as_modified {
+    assert eval shared_captured_nested([false, true], [8, _], [7], [9, 0]) == [(true, true), (true, true)]
+}
+test a_helper_capturing_a_stable_list_keeps_a_quiet_position_silent {
+    assert eval shared_captured_only([false, false], [8, _], [7], [9, 0]) == [(true, true), _]
+}
 "#;
 
 /// TIME-10, TYPE-16, END-3: a position moved to another producer holds no
@@ -677,7 +763,7 @@ fn list_whole_selection_runs_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 53 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 59 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

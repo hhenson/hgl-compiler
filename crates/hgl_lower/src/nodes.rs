@@ -245,28 +245,36 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
         // A position of such a list read on its own is given the same
         // designation (`delta_value(q[0])`).
-        // A row bound with `let row = q[0]` and given to a call, as an
-        // argument or as a capture of an anonymous function, is read by it
-        // (FN-14, END-8): the helper is told the reader's decision for the
-        // list the row was taken from.
+        // A list, or a row bound with `let row = q[0]`, given to a call as an
+        // endpoint, an argument or a capture of an anonymous function, is read
+        // by it (FN-14, END-8): the helper is told the reader's standing to
+        // the list.
         if let ExprKind::Call {
             callee, arguments, ..
         } = &expression.kind
         {
-            let captured = match callee {
-                Callee::Anonymous(function) => function.captures.clone(),
-                _ => Vec::new(),
-            };
-            let given = arguments
+            let mut given: Vec<usize> = arguments
                 .iter()
                 .filter_map(|argument| match argument.value.kind {
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(local),
+                    ExprKind::Local(local) | ExprKind::Narrowed(local) => bound
+                        .iter()
+                        .find(|(held, _)| *held == local)
+                        .map(|&(_, root)| root),
+                    ExprKind::EndpointOf(local) => Some(local),
                     _ => None,
-                });
-            for local in captured.into_iter().chain(given) {
-                if let Some(&(_, root)) = bound.iter().find(|(held, _)| *held == local)
-                    && !read.contains(&root)
-                {
+                })
+                .collect();
+            if let Callee::Anonymous(function) = callee {
+                for (index, &local) in function.captures.iter().enumerate() {
+                    if let Some(&(_, root)) = bound.iter().find(|(held, _)| *held == local) {
+                        given.push(root);
+                    } else if matches!(function.capture_type(index), Type::Endpoint(_)) {
+                        given.push(local);
+                    }
+                }
+            }
+            for root in given {
+                if !read.contains(&root) {
                     read.push(root);
                 }
             }
@@ -309,10 +317,14 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
 pub fn child_root(child: &Expr, bound: &[(usize, usize)]) -> Option<usize> {
     match &child.kind {
         ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local),
-        ExprKind::BoundChild(local) => bound
-            .iter()
-            .find(|(held, _)| held == local)
-            .map(|&(_, root)| root),
+        // A local that no `let` of this body bound is a list a helper
+        // captured (FN-14), its own root.
+        ExprKind::BoundChild(local) => Some(
+            bound
+                .iter()
+                .find(|(held, _)| held == local)
+                .map_or(*local, |&(_, root)| root),
+        ),
         ExprKind::Index { base, .. } | ExprKind::Field { base, .. } => child_root(base, bound),
         _ => None,
     }

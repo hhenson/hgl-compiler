@@ -172,6 +172,15 @@ impl Emitter<'_> {
 
 /// True where a child is a previously bound endpoint, or derives from
 /// one through another projection. Existing direct reads use their families.
+/// The local that the row `local`, bound in the body `scope` is writing, was
+/// taken from, or `None` where `local` is not such a row (END-8).
+fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
+    hgl_lower::nodes::bound_roots(scope.body)
+        .into_iter()
+        .find(|&(held, _)| held == local)
+        .map(|(_, root)| root)
+}
+
 fn bound_child(value: &Expr) -> bool {
     matches!(value.place_root().kind, ExprKind::BoundChild(_))
 }
@@ -547,17 +556,20 @@ impl Emitter<'_> {
     }
 
     /// The standing, as a C++ expression, that a value helper was given for
-    /// the bound row `child` it reads (`row.taking()`, TIME-10, END-8), or
-    /// `None` where the read is a node's own (it has its observer, or reads
-    /// the plain view) and not a helper's.
+    /// the list of the bound row `child` it reads (`list.taking()`, TIME-10,
+    /// END-8), or `None` where the read is a node's own (it has its observer,
+    /// or reads the plain view) and not a helper's. A row the helper binds
+    /// itself (`let item = q[0]`) reads with the standing of the parameter it
+    /// was taken from.
     pub(super) fn helper_taking(&self, scope: &Scope, child: &Expr) -> Option<String> {
         if self.temporal.is_some() {
             return None;
         }
-        let ExprKind::BoundChild(root) = &child.place_root().kind else {
+        let ExprKind::BoundChild(local) = child.place_root().kind else {
             return None;
         };
-        Some(format!("{}.taking()", scope.local(*root)))
+        let parameter = bound_root(scope, local).unwrap_or(local);
+        Some(format!("{}.taking()", scope.local(parameter)))
     }
 
     /// `fn_delta_value_checked` of the view `view` of the child `child` (ERR-14),
@@ -574,18 +586,22 @@ impl Emitter<'_> {
         }
     }
 
-    /// The standing of the reader to the list the bound row `local`
-    /// (`let row = q[0]`) was taken from, as a C++ expression, or `None` where
-    /// that list is not observed (TIME-10, END-8). A value helper given the
-    /// row is told it, as the row reads in the node.
-    pub(super) fn taking_by(&self, local: usize) -> Option<String> {
-        let (_, root) = self
-            .temporal
-            .as_ref()?
+    /// The standing, as a C++ expression, to give a value helper with `local`,
+    /// a row (`let row = q[0]`) or a list it is given the endpoint of, or
+    /// `None` where `local` carries its standing already or has none
+    /// (TIME-10, FN-14, END-8). A node says it of a list it observes; a helper
+    /// says it of a row it bound itself, whose selector does not hold it.
+    pub(super) fn taking_for(&self, scope: &Scope, local: usize) -> Option<String> {
+        let Some(context) = self.temporal.as_ref() else {
+            let parameter = bound_root(scope, local)?;
+            return Some(format!("{}.taking()", scope.local(parameter)));
+        };
+        let root = context
             .bound_roots
             .iter()
-            .find(|(held, _)| *held == local)?;
-        let observed = self.observation(*root)?;
+            .find(|(held, _)| *held == local)
+            .map_or(local, |&(_, root)| root);
+        let observed = self.observation(root)?;
         Some(format!("::{}::fn_taking({observed})", runtime::NAMESPACE))
     }
 

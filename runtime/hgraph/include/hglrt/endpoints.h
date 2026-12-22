@@ -439,8 +439,8 @@ class BoundChild {
 
     /// Borrow the parent input of a child that the helper binds.
     template <hgraph::fixed_string Name, auto... Policy>
-    BoundChild(const hgraph::In<Name, S, Policy...>& input)
-        : select_(&input), project_([](const void* binding, std::source_location) {
+    BoundChild(const hgraph::In<Name, S, Policy...>& input, detail::taking mode = detail::taking::kept)
+        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location) {
             const auto& view = *static_cast<const hgraph::In<Name, S, Policy...>*>(binding);
             return Child<View>{View{view.base().borrowed_ref()}};
         }) {}
