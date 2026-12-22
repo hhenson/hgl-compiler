@@ -5345,9 +5345,21 @@ fn instance<'s>(
         if !written
             && let GenericKind::Value(expected) = &generic.kind
             && let Argument::Constant(value) = &resolved[index]
-            && typer.unfit_inferred(&value.value, expected).is_some()
         {
-            return None;
+            let slot = given
+                .iter()
+                .zip(bound)
+                .find_map(|(given, place)| match place {
+                    Place::Parameter(slot) => typer.slot_type(
+                        generic.at,
+                        &signature.parameters[*slot].ty,
+                        &given.value.ty,
+                    ),
+                    _ => None,
+                });
+            if typer.unfit_inferred(&value.value, slot, expected).is_some() {
+                return None;
+            }
         }
     }
     taken.result = taken

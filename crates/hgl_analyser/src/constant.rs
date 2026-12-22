@@ -1731,7 +1731,7 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
 }
 
 /// The enum declared as `declaration` of `module`, as a type.
-fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
+pub(crate) fn enum_type(program: &Program, (module, declaration): (usize, usize)) -> Type {
     Type::Named {
         name: program.modules[module].declarations[declaration]
             .name
@@ -2504,7 +2504,7 @@ fn widened(read: Typed) -> Typed {
 
 /// The type of `left op right`, from its operands' (OPS-1, NUM-1,
 /// TEN-1). `None` where that is not known.
-fn binary_type(
+pub(crate) fn binary_type(
     operator: BinaryOperator,
     left: Option<&Type>,
     right: Option<&Type>,

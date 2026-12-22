@@ -25,12 +25,12 @@ use super::{Fact, Typer, Written};
 use crate::constant::{Fault, Typed};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{self, Expr, ValueCategory};
+use crate::hir::{self, Expr, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::signals::is_signal;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Pack,
-    Parameter, Signature, Type,
+    Parameter, Scalar, Signature, Type,
 };
 use crate::{Program, codes, error};
 
@@ -665,7 +665,8 @@ impl<'a> Typer<'a> {
 
     /// The type of `value`, a constant an argument's type gives: of one
     /// that forwards a value parameter of the declaration being read, or
-    /// names a module's constant, the type declared for it (TYPE-11).
+    /// names a module's constant, the type declared for it (TYPE-11), and
+    /// of an expression over one, `d * 2`, what its symbol gives (OPS-1).
     fn inferred_value_type(&self, value: &ConstantValue) -> Option<Type> {
         match value {
             ConstantValue::Parameter { at, .. } => {
@@ -682,16 +683,158 @@ impl<'a> Typer<'a> {
                 Detail::Constant(ty) => Some(ty.clone()),
                 _ => None,
             },
+            ConstantValue::Unary(UnaryOperator::Negate, operand) => {
+                self.inferred_value_type(operand)
+            }
+            ConstantValue::Unary(UnaryOperator::Not, _) => Some(Type::Scalar(Scalar::Bool)),
+            ConstantValue::Binary(operator, left, right) => crate::constant::binary_type(
+                *operator,
+                self.inferred_value_type(left).as_ref(),
+                self.inferred_value_type(right).as_ref(),
+            ),
+            ConstantValue::RangeLength(..) => Some(Type::Scalar(Scalar::I64)),
+            ConstantValue::Constructed { of, .. } => {
+                Some(crate::constant::enum_type(self.env.program, of.declared))
+            }
+            ConstantValue::List(values) => {
+                let mut element = Type::Unknown;
+                let mut null = false;
+                for value in values {
+                    match self.inferred_value_type(value) {
+                        _ if matches!(value, ConstantValue::Null) => null = true,
+                        Some(ty) => element = ty,
+                        None => {}
+                    }
+                }
+                if null {
+                    element = Type::Nullable(Box::new(element));
+                }
+                Some(Type::List {
+                    element: Box::new(element),
+                    size: None,
+                })
+            }
+            ConstantValue::Tuple(values) => Some(Type::Tuple(
+                values
+                    .iter()
+                    .map(|value| self.inferred_value_type(value).unwrap_or(Type::Unknown))
+                    .collect(),
+            )),
             value => crate::constant::ordinary_type(self.env.program, value),
+        }
+    }
+
+    /// GEN-13: the type a struct declares for the value parameter that
+    /// takes, in `actual`, what `pattern` names the parameter at `at` for:
+    /// the `list<str>` of `Fixed<list<str>, []>` for the `K` of
+    /// `Fixed<T, K>`. `None` where no struct says it.
+    pub(super) fn slot_type(&self, at: Location, pattern: &Type, actual: &Type) -> Option<Type> {
+        let part = |pattern: &Type, actual: &Type| self.slot_type(at, pattern, actual);
+        match (pattern, actual) {
+            (Type::Nullable(pattern), Type::Nullable(actual))
+            | (Type::Set(pattern), Type::Set(actual))
+            | (Type::Endpoint(pattern), Type::Endpoint(actual))
+            | (Type::Atomic(pattern), Type::Atomic(actual))
+            | (Type::Delta(pattern), Type::Delta(actual))
+            | (
+                Type::List {
+                    element: pattern, ..
+                },
+                Type::List {
+                    element: actual, ..
+                },
+            )
+            | (
+                Type::RollingWindow { value: pattern, .. },
+                Type::RollingWindow { value: actual, .. },
+            ) => part(pattern, actual),
+            (Type::Nullable(pattern) | Type::Atomic(pattern), actual) => part(pattern, actual),
+            (
+                Type::Dict { key, value },
+                Type::Dict {
+                    key: actual_key,
+                    value: actual_value,
+                },
+            )
+            | (
+                Type::Result {
+                    value: key,
+                    error: value,
+                },
+                Type::Result {
+                    value: actual_key,
+                    error: actual_value,
+                },
+            ) => part(key, actual_key).or_else(|| part(value, actual_value)),
+            (Type::Tuple(patterns), Type::Tuple(actuals)) if patterns.len() == actuals.len() => {
+                patterns
+                    .iter()
+                    .zip(actuals)
+                    .find_map(|(pattern, actual)| part(pattern, actual))
+            }
+            (
+                Type::Named {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                },
+                Type::Named {
+                    module: actual_module,
+                    declaration: actual_declaration,
+                    arguments: actual_arguments,
+                    ..
+                },
+            ) if (module, declaration) == (actual_module, actual_declaration)
+                && arguments.len() == actual_arguments.len() =>
+            {
+                let Detail::Struct(read) = &self.env.program.modules[*module].details[*declaration]
+                else {
+                    return None;
+                };
+                let (map, _) =
+                    crate::key_types::split_generic_arguments(&read.generics, actual_arguments);
+                arguments
+                    .iter()
+                    .zip(actual_arguments)
+                    .find_map(|(pattern, actual)| match (pattern, actual) {
+                        (Argument::Type(pattern), Argument::Type(actual)) => part(pattern, actual),
+                        (Argument::Constant(named), Argument::Constant(_))
+                            if matches!(named.value, ConstantValue::Parameter { at: named, .. } if named == at) =>
+                        {
+                            read.generics.iter().find_map(|generic| match &generic.kind {
+                                GenericKind::Value(ty)
+                                    if map.iter().any(|(slot, given)| {
+                                        *slot == generic.at && std::ptr::eq(*given, actual)
+                                    }) =>
+                                {
+                                    Some(substitute_within(ty, &map))
+                                }
+                                _ => None,
+                            })
+                        }
+                        _ => None,
+                    })
+            }
+            _ => None,
         }
     }
 
     /// GEN-2b, TYPE-11: whether `value`, which a type says a generic value
     /// parameter is, is of the type `expected` declared for the parameter;
-    /// what it is instead, for a message, where it is not. One whose type
-    /// is not known here fits.
-    pub(super) fn unfit_inferred(&self, value: &ConstantValue, expected: &Type) -> Option<String> {
-        let read = Typed::of(value.clone(), self.inferred_value_type(value));
+    /// what it is instead, for a message, where it is not. `slot` is the
+    /// type declared where the value stands, where a struct says one
+    /// ([`Typer::slot_type`]). One whose type is not known here fits.
+    pub(super) fn unfit_inferred(
+        &self,
+        value: &ConstantValue,
+        slot: Option<Type>,
+        expected: &Type,
+    ) -> Option<String> {
+        let read = Typed::of(
+            value.clone(),
+            slot.or_else(|| self.inferred_value_type(value)),
+        );
         let described = crate::constant::described(&read);
         crate::constant::fit(read, Some(expected), self.env.program)
             .is_err()
@@ -719,32 +862,43 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let expected = generic_value_place(declared, &own, found);
-            let Some(described) = self.unfit_inferred(&value.value, &expected) else {
-                continue;
-            };
-            let gives = |bind: &dyn Fn(&mut [Option<Argument>])| {
-                let mut said = vec![None; generics.len()];
-                bind(&mut said);
-                said[index].is_some()
-            };
-            let by_place = place.is_some_and(|(result, expected)| {
-                gives(&|said| {
-                    infer_from_place(result, expected, false, generics, said);
+            // Each is matched as inference matched it, with what the others
+            // give known: a pack that one argument gives says how another's
+            // tuple is matched (GEN-10), whichever comes first.
+            // A pack kept apart from `found` is unknown in it.
+            let mut said: Vec<_> = found
+                .iter()
+                .map(|given| {
+                    given
+                        .clone()
+                        .filter(|given| !matches!(given, Argument::Type(Type::Unknown)))
                 })
+                .collect();
+            said[index] = None;
+            let by_place = place.filter(|(result, expected)| {
+                infer_from_place(result, expected, false, generics, &mut said);
+                said[index].is_some()
             });
-            let source = if by_place {
-                Some(at)
+            let source = if let Some((result, expected)) = by_place {
+                Some((result, expected, at))
             } else {
-                inputs
-                    .iter()
-                    .filter(|(_, pattern, actual, _)| {
-                        gives(&|said| infer(pattern, actual, generics, said))
+                let mut inputs: Vec<_> = inputs.iter().collect();
+                inputs.sort_by_key(|(slot, ..)| *slot);
+                let twice = inputs.iter().chain(&inputs);
+                twice
+                    .into_iter()
+                    .find(|(_, pattern, actual, _)| {
+                        infer(pattern, actual, generics, &mut said);
+                        said[index].is_some()
                     })
-                    .min_by_key(|(slot, ..)| *slot)
-                    .map(|(.., at)| *at)
+                    .map(|(_, pattern, actual, at)| (*pattern, actual, *at))
             };
             // What the call writes is held to its type as it is read.
-            let Some(source) = source else {
+            let Some((pattern, actual, source)) = source else {
+                continue;
+            };
+            let slot = self.slot_type(generic.at, pattern, actual);
+            let Some(described) = self.unfit_inferred(&value.value, slot, &expected) else {
                 continue;
             };
             self.results.diagnostics.emit(error(

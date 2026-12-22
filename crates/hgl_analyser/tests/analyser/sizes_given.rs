@@ -388,6 +388,11 @@ fn an_inferred_value_is_held_to_its_parameters_type() {
         "    let g = Wrap(w: y)\n",
         "}\n",
         "fn forwarded<const d: duration>(x: rolling_window<i64, d>) -> i64 => ticks(x)\n",
+        "fn doubled<const d: duration>(x: rolling_window<i64, d * 2>) -> i64 => ticks(x)\n",
+        "fn scaled<const k: i64>(x: rolling_window<i64, k * 1s>) -> i64 => ticks(x)\n",
+        "fn counted<const k: i64>(x: rolling_window<i64, k * 2>) -> i64 => span(x)\n",
+        "fn fits<const k: i64>(x: rolling_window<i64, k * 2>) -> i64 => ticks(x)\n",
+        "fn lasts<const d: duration>(x: rolling_window<i64, d * 2>) -> i64 => span(x)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -397,6 +402,9 @@ fn an_inferred_value_is_held_to_its_parameters_type() {
             "m.hgl:9:38 type/type.mismatch GEN-2",
             "m.hgl:10:21 type/type.mismatch GEN-2",
             "m.hgl:15:76 type/type.mismatch GEN-2",
+            "m.hgl:16:78 type/type.mismatch GEN-2",
+            "m.hgl:17:73 type/type.mismatch GEN-2",
+            "m.hgl:18:72 type/type.mismatch GEN-2",
         ],
         "{}",
         checked.report
@@ -415,11 +423,78 @@ fn an_inferred_value_is_held_to_its_parameters_type() {
         "fn by_ticks(x: rolling_window<i64, 3>) -> str => size(x)\n",
         "fn by_span(x: rolling_window<i64, 3s>) -> str => size(x)\n",
         "fn no_span(x: rolling_window<i64, 3s>) -> str => ticks(x)\n",
+        "fn no_double<const d: duration>(x: rolling_window<i64, d * 2>) -> str => ticks(x)\n",
     ));
     assert_eq!(
         selected.summary(),
-        ["m.hgl:9:50 operator/operator.no_candidate GEN-5"],
+        [
+            "m.hgl:9:50 operator/operator.no_candidate GEN-5",
+            "m.hgl:10:74 operator/operator.no_candidate GEN-5",
+        ],
         "{}",
         selected.report
+    );
+}
+
+/// GEN-2, GEN-13: a list or a tuple that a struct's argument gives a value
+/// parameter has the type that struct declares for it, an empty list's
+/// among them, and is held to the parameter's own as a scalar is (#2339).
+#[test]
+fn an_inferred_composite_value_is_held_to_its_parameters_type() {
+    let checked = module(concat!(
+        "struct Fixed<T, const X: T> { v: i64 }\n",
+        "const fn text<T, const K: str>(x: Fixed<T, K>) -> i64 => 1\n",
+        "const fn ints<T, const K: list<i64>>(x: Fixed<T, K>) -> i64 => 1\n",
+        "const fn a(x: Fixed<list<i64>, [1]>) -> i64 => text(x)\n",
+        "const fn b(x: Fixed<list<i64>, []>) -> i64 => text(x)\n",
+        "const fn c(x: Fixed<tuple<i64, str>, (1, \"a\")>) -> i64 => text(x)\n",
+        "const fn d(x: Fixed<list<str>, [\"a\"]>) -> i64 => ints(x)\n",
+        "const fn e(x: Fixed<list<str>, []>) -> i64 => ints(x)\n",
+        "const fn f(x: Fixed<list<i64?>, [1, null]>) -> i64 => ints(x)\n",
+        "const fn g(x: Fixed<list<i64>, [1]>) -> i64 => ints(x)\n",
+        "const fn h(x: Fixed<list<i64>, []>) -> i64 => ints(x)\n",
+        "const fn i(x: Fixed<str, \"a\">) -> i64 => text(x)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["5:53", "6:52", "7:64", "8:55", "9:52", "10:60"]
+            .map(|at| format!("m.hgl:{at} type/type.mismatch GEN-2")),
+        "{}",
+        checked.report
+    );
+
+    let selected = module(concat!(
+        "struct Fixed<T, const X: T> { v: i64 }\n",
+        "operator kind<T, U>(x: Fixed<T, U>) -> i64\n",
+        "impl const fn kind<T, const K: str>(x: Fixed<T, K>) -> i64 => 1\n",
+        "impl const fn kind<T, const K: list<str>>(x: Fixed<T, K>) -> i64 => 2\n",
+        "const fn none(x: Fixed<list<i64>, []>) -> i64 => kind(x)\n",
+        "const fn texts(x: Fixed<list<str>, []>) -> i64 => kind(x)\n",
+        "const fn text(x: Fixed<str, \"a\">) -> i64 => kind(x)\n",
+    ));
+    assert_eq!(
+        selected.summary(),
+        ["m.hgl:6:50 operator/operator.no_candidate GEN-5"],
+        "{}",
+        selected.report
+    );
+}
+
+/// GEN-2, GEN-10: the argument that gives a value is found where another
+/// argument decides how its tuple is matched: `a` says what `As` is, so
+/// that `b` gives `k` from `Held<i64, 3>` (#2339).
+#[test]
+fn a_value_inferred_past_a_pack_is_held_to_its_parameters_type() {
+    let checked = module(concat!(
+        "struct Held<T, const n: T> { v: i64 }\n",
+        "const fn f<T, const k: str, ...As, ...Bs>(a: tuple<...As>, b: tuple<...As, Held<T, k>, ...Bs>) -> i64 => 1\n",
+        "const fn bad(a: tuple<i64, str>, b: tuple<i64, str, Held<i64, 3>, bool>) -> i64 => f(a, b)\n",
+        "const fn good(a: tuple<i64, str>, b: tuple<i64, str, Held<str, \"x\">, bool>) -> i64 => f(a, b)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:89 type/type.mismatch GEN-2"],
+        "{}",
+        checked.report
     );
 }
