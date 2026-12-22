@@ -2776,7 +2776,9 @@ impl<'a> Typer<'a> {
     /// a later field can still widen. It is read as that struct, which a keyed
     /// literal takes its fields from (TYPE-5). One that is another struct is
     /// read alone, for the wider one may take both. The graph instance reads
-    /// it again in the place it then has.
+    /// it again in the place it then has. A block with statements is not read
+    /// again, for they would run twice (CTRL-10): the instance fits the value
+    /// it has to that place.
     fn reopened_field(
         &mut self,
         (position, index): (usize, usize),
@@ -2788,9 +2790,6 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mark = self.mark();
         let mut argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
-        if has_ordered_block(node) {
-            return argument;
-        }
         if self.results.diagnostics.len() != reported
             && !node.ungrouped().view().keyed()
             && self.may_reread()
@@ -2803,7 +2802,10 @@ impl<'a> Typer<'a> {
                 argument = self.argument(Some(index), node, Some((slot, false)), Takes::Fields);
             }
         }
-        if self.results.diagnostics.len() == reported && whole(&argument.value.ty) {
+        if !has_ordered_block(node)
+            && self.results.diagnostics.len() == reported
+            && whole(&argument.value.ty)
+        {
             self.retain_read(super::Read::Contextual, node.at(), node.view());
             contextual.push(hir::ContextualArgument {
                 position,
