@@ -256,11 +256,7 @@ results_writers = 13
 "values/reports" = 2
 "values/requirements" = 1
 
-[exceptions."values/control"]
-"obligations" = 1
-
 [exceptions."values/deltas"]
-"obligations" = 1
 "values/calls" = 2
 "values/expressions" = 2
 "values/inference" = 1
@@ -276,9 +272,6 @@ results_writers = 13
 
 [exceptions."values/env"]
 "values/anonymous" = 1
-
-[exceptions."values/expectations"]
-"obligations" = 1
 
 [exceptions."values/expressions"]
 "instance" = 2
@@ -360,11 +353,7 @@ results_writers = 13
 "values/members" = 1
 "values/readings" = 1
 
-[exceptions."values/part_equalities"]
-"obligations" = 1
-
 [exceptions."values/provisional_types"]
-"obligations" = 1
 "values/members" = 1
 
 [exceptions."values/read_flow"]
@@ -398,7 +387,6 @@ results_writers = 13
 "values/expressions" = 2
 
 [exceptions."values/symbols"]
-"obligations" = 1
 "values/control" = 1
 "values/evals" = 3
 "values/expressions" = 3

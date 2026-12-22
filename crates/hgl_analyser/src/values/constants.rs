@@ -478,6 +478,31 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
+    /// GEN-7 (I8): a rule that rejects a constant for its value has read
+    /// `value` at `node`. Where that names a generic value parameter of
+    /// the declaration, the rule is not judged here (GEN-7a, condition 2)
+    /// and is left to each instance, which reads the body again with the
+    /// argument in place. True where it is left so.
+    pub(super) fn defer_value_check(&self, value: &ConstantValue, node: Written<'_>) -> bool {
+        let given = self.env.instance();
+        let own: Vec<Location> = self
+            .env
+            .generic_locations()
+            .into_iter()
+            .filter(|at| !given.iter().any(|(declared, _)| declared == at))
+            .collect();
+        let deferred = value.names_one_of(&own);
+        if deferred {
+            self.env.program.defer_to_instances(
+                self.env.declaration.typing_owner(),
+                (node.owner, node.used),
+                crate::obligations::Entry::ValueCheck,
+                node.at(),
+            );
+        }
+        deferred
+    }
+
     /// Read a public operator default in its definition scope, with the
     /// types and values the reference gives its generic parameters (GEN-8).
     /// Each parameter keeps its own type while the candidate provides the

@@ -37,7 +37,7 @@ use std::sync::Arc;
 use hgl_diagnostics::Location;
 
 use crate::Program;
-use crate::body::{OwnerId, Slot, Use};
+use crate::body::{OwnerId, Slot};
 use crate::instance::InstanceInputs;
 use crate::types::{Argument, Signature};
 
@@ -84,74 +84,6 @@ impl Obligation {
 }
 
 impl Program {
-    /// Records that the declaration written at `declaration` left `use_`
-    /// to each of its instances (GEN-7). A typer that reads a body where
-    /// it is declared calls this in place of a check a provisional type
-    /// fails. A reading that is taken back may have recorded one: an
-    /// extra obligation costs a reading, never a check.
-    pub(crate) fn defer_to_instances(
-        &self,
-        declaration: OwnerId,
-        (owner, used): (OwnerId, Use),
-        entry: Entry,
-        at: Location,
-    ) {
-        self.defer_origin_to_instances(declaration, (owner, Some(used)), entry, at);
-    }
-
-    /// [`Program::defer_to_instances`] for a use in an `expect` line of
-    /// `declaration` (FN-20): each instance reads its lines again, and
-    /// reads its body again for this use nowhere ([`Need::Lines`]).
-    pub(crate) fn defer_line_to_instances(
-        &self,
-        declaration: OwnerId,
-        (owner, used): (OwnerId, Use),
-        entry: Entry,
-        at: Location,
-    ) {
-        self.defer_with_need(declaration, (owner, Some(used)), entry, at, Need::Lines);
-    }
-
-    /// [`Program::defer_to_instances`] for a fact of the declaration's
-    /// body as a whole, which has no one use to name: the origin is the
-    /// declaration's own owner.
-    pub(crate) fn defer_body_to_instances(&self, declaration: OwnerId, entry: Entry, at: Location) {
-        self.defer_origin_to_instances(declaration, (declaration, None), entry, at);
-    }
-
-    /// Records `origin` among what `declaration` leaves to its instances,
-    /// each of which reads its body again for it ([`Need::Always`]).
-    fn defer_origin_to_instances(
-        &self,
-        declaration: OwnerId,
-        origin: (OwnerId, Option<Use>),
-        entry: Entry,
-        at: Location,
-    ) {
-        self.defer_with_need(declaration, origin, entry, at, Need::Always);
-    }
-
-    /// Records `origin` among what `declaration` leaves to the instances
-    /// `need` names, once for each origin and entry.
-    fn defer_with_need(
-        &self,
-        declaration: OwnerId,
-        origin: (OwnerId, Option<Use>),
-        entry: Entry,
-        at: Location,
-        need: Need,
-    ) {
-        let obligation = Obligation {
-            origin,
-            entry,
-            at,
-            need,
-        };
-        self.deferred_uses
-            .borrow_mut()
-            .record(declaration, obligation);
-    }
-
     /// The uses the declaration written at `declaration` deferred to its
     /// instances, in the order recorded.
     pub fn deferred_uses(&self, declaration: Location) -> Vec<Obligation> {
@@ -183,9 +115,7 @@ impl Program {
             return read;
         }
         let read = Arc::new(self.read_obligations((module, declaration)));
-        self.deferred_uses
-            .borrow_mut()
-            .keep_read(owner, Arc::clone(&read));
+        self.keep_obligations(owner, Arc::clone(&read));
         read
     }
 

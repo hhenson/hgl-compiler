@@ -1036,12 +1036,20 @@ impl<'a> Typer<'a> {
         }
         match index.kind {
             ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
-            _ => written
-                .or_else(|| self.retained_operand(Read::Key, index.at))
+            _ => self
+                .index_source(index, written)
                 .map_or(Err(Fault::Reported), |node| {
                     self.read_value(node, Some(INTEGER))
                 }),
         }
+    }
+
+    /// The written index: given with a lexical read, kept for a later one.
+    fn index_source<'w>(&self, index: &Expr, written: Option<Written<'w>>) -> Option<Written<'w>>
+    where
+        'a: 'w,
+    {
+        written.or_else(|| self.retained_operand(Read::Key, index.at))
     }
 
     /// EXPR-7, GEN-21 and GEN-33: fixed list reads and writes count
@@ -1093,9 +1101,18 @@ impl<'a> Typer<'a> {
                 }
             }
             Err(Fault::NotConstant) => {}
-            // A value not known yet, a failed constant or a reported
-            // fault does not establish the type of the element.
-            _ => return Type::Unknown,
+            // GEN-7l: an index a generic argument decides selects its
+            // element in the instance, where the place that takes it is
+            // checked.
+            Ok(value) => {
+                if let Some(node) = self.index_source(index, written) {
+                    self.defer_value_check(&value, node);
+                }
+                return Type::Unknown;
+            }
+            // A failed constant or a reported fault does not establish
+            // the type of the element.
+            Err(_) => return Type::Unknown,
         }
         // FN-3: a connection where a constant is required rejects as
         // `connection.as_constant`; the `tuple.index` row (EXPR-7)

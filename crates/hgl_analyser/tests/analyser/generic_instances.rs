@@ -6,6 +6,7 @@
 //! rule.
 
 mod pack_replay;
+mod value_checks;
 
 use crate::common;
 
