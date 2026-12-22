@@ -4645,6 +4645,7 @@ impl Key {
         match self {
             Self::Position(_) | Self::ForwardedPosition(_) => None,
             Self::Name(name)
+            | Self::Callback(name)
             | Self::Brace(name)
             | Self::Configuration(name)
             | Self::Generic(name) => Some(name),
@@ -4669,7 +4670,7 @@ impl Key {
     /// The index of a public parameter, if this entry names one.
     pub(super) fn public_parameter(&self, signature: &Signature) -> Option<usize> {
         match self {
-            Self::Generic(_) => None,
+            Self::Callback(_) | Self::Generic(_) => None,
             Self::ForwardedPosition(index) => *index,
             Self::Position(position) => signature
                 .positional_parameters()
@@ -5081,11 +5082,16 @@ pub(super) fn bound<'g>(
         .positional_parameters()
         .map(|(index, _)| index)
         .collect();
+    // FN-18: past the operator's own, a position is the callback's.
+    let fixed = public.positional_parameters().count();
     let given = given.into_iter();
     let mut places = Vec::with_capacity(given.size_hint().0);
     for given in given {
         let place = match &given.key {
-            Key::Position(position) => match positional.get(*position) {
+            Key::Position(position) => match positional
+                .get(*position)
+                .filter(|_| dependent.is_none() || *position < fixed)
+            {
                 Some(&index) => Place::Parameter(index),
                 None => {
                     let index = positional_pack.or(dependent)?;
@@ -5094,7 +5100,10 @@ pub(super) fn bound<'g>(
             },
             Key::ForwardedPosition(Some(index)) => Place::Parameter(mapping[*index]),
             Key::ForwardedPosition(None) => {
-                if let Some(&index) = positional.iter().find(|&&index| !taken[index]) {
+                if let Some(&index) = positional
+                    .iter()
+                    .find(|&&index| dependent.is_none() && !taken[index])
+                {
                     Place::Parameter(index)
                 } else {
                     let index = positional_pack.or(dependent)?;
@@ -5115,7 +5124,7 @@ pub(super) fn bound<'g>(
                     return None;
                 }
             }
-            Key::Name(_) | Key::Brace(_) => {
+            Key::Name(_) | Key::Callback(_) | Key::Brace(_) => {
                 if let Some(index) = given
                     .key
                     .named_candidate_parameter(signature, public, &mapping)

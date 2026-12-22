@@ -87,13 +87,13 @@ fn call_take_list() -> i64 => take_list(double_i, [])
 fn id_i(a: i64) -> i64 => a
 fn also_set(a: set<i64>) -> i64 => 0
 operator two<R, S, ...Ps, ...Qs, ...As>(
-    f: fn(...{Ps}) -> R, g: fn(...{Qs}) -> S, args: ...{As for f},
+    g: fn(...{Qs}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
 ) -> i64
 impl fn two<R, S, ...Ps, ...Qs, ...As>(
-    f: fn(...{Ps}) -> R, g: fn(...{Qs}) -> S, args: ...{As for f},
+    g: fn(...{Qs}) -> S, f: fn(...{Ps}) -> R, args: ...{As for f},
 ) -> i64
     requires each k in arg_keys(As) { As[k] in {list<i64>, set<i64>} } => 1
-fn call() -> i64 => two(id_i, also_set, [])
+fn call() -> i64 => two(also_set, id_i, [])
 "#;
     assert_eq!(codes(source), ["operator/operator.ambiguous"], "{source}");
 }
@@ -204,10 +204,10 @@ fn an_empty_literal_uses_its_designated_callbacks_pack() {
 fn id_list(a: list<i64>) -> i64 => 0
 {callback}
 operator two<R, S, ...Ps, ...Qs, ...As>(
-    f: fn(...{{Ps}}) -> R, g: fn(...{{Qs}}) -> S, args: ...{{As for f}},
+    g: fn(...{{Qs}}) -> S, f: fn(...{{Ps}}) -> R, args: ...{{As for f}},
 ) -> i64
 impl fn two<R, S, ...Ps, ...Qs, ...As>(
-    f: fn(...{{Ps}}) -> R, g: fn(...{{Qs}}) -> S, args: ...{{As for f}},
+    g: fn(...{{Qs}}) -> S, f: fn(...{{Ps}}) -> R, args: ...{{As for f}},
 ) -> i64
     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, set<i64>}} }} => 1
 fn call() -> i64 => two(id_list, {name}, [])

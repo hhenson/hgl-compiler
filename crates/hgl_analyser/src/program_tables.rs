@@ -595,6 +595,9 @@ pub(crate) enum Key {
     ForwardedPosition(Option<usize>),
     /// `name: value` in the parentheses.
     Name(String),
+    /// A name written after the function a dependent pack is for: that
+    /// function's own, whatever the declaration names (FN-18).
+    Callback(String),
     /// A brace entry naming an ordinary parameter.
     Brace(String),
     /// A named compile-time option, from braces or parentheses.
