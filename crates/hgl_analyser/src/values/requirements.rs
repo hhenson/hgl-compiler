@@ -680,6 +680,7 @@ impl<'a> Typer<'a> {
         // that test's report. A test underway keeps its own.
         self.solver.clear_idle_rejections();
         let past_requiring = self.solver.past_requiring();
+        let open_types = self.solver.open_types();
         let cycles_before = self.solver.cycles();
         let Some((condition, held, unvalued)) = self.requires_told(callee, generics) else {
             return true;
@@ -734,8 +735,13 @@ impl<'a> Typer<'a> {
             // by what its `requires` states, and never again for the
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
             // so is a call in it of another generic function).
-            // GEN-7c, GEN-16: so is a struct's named operator requirement.
-            None if (function || names_operator(program, &condition))
+            // GEN-7c, GEN-16: so is a struct's named operator requirement
+            // that no one candidate answers for every type. One not told
+            // for a candidate's own `requires`, or past the bound, is told
+            // for each instance ([`instances_hold`]).
+            None if (function
+                || self.solver.open_types() > open_types
+                    && names_operator(program, &condition))
                 && (passes_on(generics, &own) || reflects(generics, &own)) =>
             {
                 return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
@@ -1169,7 +1175,6 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             stated: &stated,
-                            open_untold: true,
                             ..TrialFacts::default()
                         },
                     )

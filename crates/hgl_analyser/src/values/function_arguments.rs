@@ -877,30 +877,30 @@ impl<'a> Typer<'a> {
             return false;
         }
         let bound = self.flow.bound.clone();
-        let was_trying = std::mem::replace(&mut self.modes.trying_member, true);
-        let selects = trials.iter().all(|combination| {
-            let map: Vec<_> = bound
-                .iter()
-                .chain(combination)
-                .map(|(at, argument)| (*at, argument))
-                .collect();
-            let Type::Function(listed) =
-                substitute_within(&Type::Function(Box::new(template.clone())), &map)
-            else {
-                return false;
-            };
-            let env = (*self.env)
-                .clone()
-                .with_arguments(combination.iter().cloned().collect());
-            self.with_env(env, |typer| {
-                let mark = typer.mark();
-                let read = typer.operator_target(node, name, operator, (&listed, inputs));
-                let selects = read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
-                typer.take_back(mark, false) && selects
+        self.with_position(Modes::TRYING_MEMBER, true, |typer| {
+            trials.iter().all(|combination| {
+                let map: Vec<_> = bound
+                    .iter()
+                    .chain(combination)
+                    .map(|(at, argument)| (*at, argument))
+                    .collect();
+                let Type::Function(listed) =
+                    substitute_within(&Type::Function(Box::new(template.clone())), &map)
+                else {
+                    return false;
+                };
+                let env = (*typer.env)
+                    .clone()
+                    .with_arguments(combination.iter().cloned().collect());
+                typer.with_env(env, |typer| {
+                    let mark = typer.mark();
+                    let read = typer.operator_target(node, name, operator, (&listed, inputs));
+                    let selects =
+                        read.is_some_and(|(_, actual)| matches_template(&listed, &actual));
+                    typer.take_back(mark, false) && selects
+                })
             })
-        });
-        self.modes.trying_member = was_trying;
-        selects
+        })
     }
 
     fn operator_target(

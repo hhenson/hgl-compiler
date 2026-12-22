@@ -141,10 +141,15 @@ struct FunctionTrial<'a> {
     request: Option<Requested>,
 }
 
+/// The candidates, by module and declaration, that have the form of the
+/// operands and whose own condition does not hold.
+pub(super) type Refused = RefCell<HashSet<(usize, usize)>>;
+
 #[derive(Clone, Copy, Default)]
 struct AdmissionOptions<'a> {
     // Distinct declarations that passed admission, before any ranking.
     admitted: Option<&'a RefCell<HashSet<(usize, usize)>>>,
+    refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
     requirement_probe: bool,
@@ -213,14 +218,15 @@ impl<'a> Typer<'a> {
 
     /// Test a named requirement with every supplied result or nullable
     /// operand whole. Required calls cannot materialize implicit reads
-    /// (GEN-16, ERR-15).
+    /// (GEN-16, ERR-15). `refused` is given each candidate that has the
+    /// form of the operands and whose own condition does not hold.
     pub(super) fn admitted_for_requirement(
         &mut self,
         operator: OperatorRef,
         candidates: &[Candidate<'a>],
         given: &[Given],
         wanted: &Wanted,
-        frame: Option<AdmissionFrame>,
+        (frame, refused): (Option<AdmissionFrame>, &Refused),
     ) -> ((Vec<Chosen<'a>>, bool), usize) {
         let (selection, excluded) = self.observed_admission(
             operator,
@@ -228,6 +234,7 @@ impl<'a> Typer<'a> {
             given,
             wanted,
             AdmissionOptions {
+                refused: Some(refused),
                 requirement_probe: true,
                 frame,
                 ..AdmissionOptions::default()
@@ -1151,6 +1158,12 @@ impl<'a> Typer<'a> {
                     )
                 });
                 admitted.fits |= !matches!(admits, Admits::Misfit | Admits::No);
+                // GEN-7b: the operator's own condition is every candidate's.
+                if (public_holds == Some(false) || matches!(admits, Admits::No | Admits::Guarded))
+                    && let Some(refused) = options.refused
+                {
+                    refused.borrow_mut().insert((module, declaration));
+                }
                 if public_holds == Some(false) {
                     continue;
                 }
@@ -4136,7 +4149,7 @@ impl<'a> Typer<'a> {
         }
         // GEN-7b: in a trial, one candidate known to take the call admits it,
         // though a parameter the `requires` does not list is still open.
-        let untold = untold && !(self.modes.trying_member && selected.len() == 1);
+        let untold = untold && !(self.modes.trying_member() && selected.len() == 1);
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold

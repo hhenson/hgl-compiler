@@ -3294,6 +3294,49 @@ fn a_listed_type_answers_a_callees_operator_requirement() {
     );
 }
 
+/// GEN-7b, GEN-16: a candidate that requires a type to lack an operator
+/// takes no type the body says nothing of (#2364), by value and in a graph.
+/// A listed type that lacks it, a stated call and the stated negation each
+/// admit it, and so does a second candidate that takes every type.
+#[test]
+fn a_candidates_negated_requirement_is_not_known_of_an_open_type() {
+    let checked = module(concat!(
+        "operator k<T>(v: T) -> i64\n",
+        "impl const fn k<T>(v: T) -> i64 requires !(add_(T, T) -> T) => 2\n",
+        "operator g<T>(v: T) -> i64\n",
+        "impl fn g<T>(v: T) -> i64 requires !(add_(T, T) -> T) => 2\n",
+        "operator w<T>(v: T) -> i64\n",
+        "impl const fn w<T>(v: T) -> i64 => 1\n",
+        "impl const fn w<T>(v: list<T>) -> i64 requires !(add_(T, T) -> T) => 2\n",
+        "const fn listed<U>(v: U) -> i64 requires U in {bool} => k(v)\n",
+        "const fn stated<U>(v: U) -> i64 requires k(U) -> i64 => k(v)\n",
+        "const fn negated<U>(v: U) -> i64 requires !(add_(U, U) -> U) => k(v)\n",
+        "const fn general<U>(v: list<U>) -> i64 => w(v)\n",
+        "const fn used() -> i64 => listed(true) + stated(true) + negated(true) + general([1])\n",
+        // Line 14: each of these rejects.
+        "const fn bare<U>(v: U) -> i64 => k(v)\n",
+        "fn wired<U>(v: U) -> i64 => g(v)\n",
+        "const fn lacks<U>(v: U) -> i64 requires U in {bool, i64} => k(v)\n",
+        // Line 17: so does one that comes to `add_` through another operator.
+        "operator mark<T>(v: T) -> i64\n",
+        "impl const fn mark<T>(v: T) -> i64 requires add_(T, T) -> T => 1\n",
+        "operator n<T>(v: T) -> i64\n",
+        "impl const fn n<T>(v: T) -> i64 requires !(mark(T) -> i64) => 2\n",
+        "const fn nested<U>(v: U) -> i64 => n(v)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:14:34 operator/operator.no_candidate GEN-5",
+            "m.hgl:15:29 operator/operator.no_candidate GEN-5",
+            "m.hgl:16:61 operator/operator.no_candidate GEN-5",
+            "m.hgl:21:36 operator/operator.no_candidate GEN-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-8: "A call may supply its generic arguments as a generic
 /// constructor does ... The value a call gives a generic value
 /// parameter is a compile-time constant: a literal, an enum member
@@ -3441,6 +3484,27 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
             "m.hgl:10:24 constraint/requires.unmet GEN-3",
             "m.hgl:11:31 constraint/requires.unmet GEN-3",
         ]
+    );
+}
+
+/// GEN-3, GEN-16: a struct's operator requirement that waits for a
+/// candidate's own `requires` is told for each instance, and is not
+/// refused where the struct is applied with the body's parameter.
+#[test]
+fn a_structs_requirement_that_waits_for_a_candidate_is_told_per_instance() {
+    let checked = module(concat!(
+        "operator shown<T>(x: T) -> str\n",
+        "impl const fn shown<T>(x: T) -> str requires T == str => \"s\"\n",
+        "struct Only<T> requires shown(T) -> str { v: T }\n",
+        "struct Outer<T> { held: Only<T>? }\n",
+        "const fn holds(held: Outer<str>?) -> i64 => 1\n",
+        "const fn lacks(held: Outer<i64>?) -> i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:22 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
     );
 }
 

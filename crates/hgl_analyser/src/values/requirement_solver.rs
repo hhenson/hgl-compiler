@@ -81,6 +81,10 @@ struct SolverProgress {
     /// in this reading. A call whose candidates cannot be told for it
     /// reports the bound (GEN-13) and is not left unjudged.
     past_requiring: u32,
+    /// How many times a requirement of a type that names a generic
+    /// parameter of the body was not told only because no one candidate
+    /// takes every type the parameter stands for (GEN-7b).
+    open_types: u32,
     /// How many times a test of a requirement has come, with a
     /// negation on the way, back to a requirement still being tested
     /// in this reading (GEN-16). Each check that found one is not told,
@@ -569,6 +573,17 @@ impl Solver {
     /// Number of tests whose recursion passed the configured bound (GEN-13).
     pub(in crate::values) fn past_requiring(&self) -> u32 {
         self.progress.past_requiring
+    }
+
+    /// Notes a requirement that no one candidate answers for every type a
+    /// parameter of the body stands for (GEN-7b).
+    pub(in crate::values) fn note_open_type(&mut self) {
+        self.progress.open_types += 1;
+    }
+
+    /// Number of requirements [`Solver::note_open_type`] has noted.
+    pub(in crate::values) fn open_types(&self) -> u32 {
+        self.progress.open_types
     }
 
     /// The number of candidate requirements currently under test (GEN-13).
@@ -1311,6 +1326,7 @@ mod tests {
         let mut solver = Solver {
             progress: SolverProgress {
                 past_requiring: 1,
+                open_types: 0,
                 cycles: 2,
                 flips: 1,
                 unjudged: None,
