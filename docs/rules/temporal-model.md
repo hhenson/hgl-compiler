@@ -25,7 +25,8 @@ hgraph: partial
 
 - Checks validity of reads, preserving silence, null and equal publications. Whole and
   child reads use the value's temporal family.
-- A guarded child below a fixed-list field follows its fields and positions to its own endpoint.
+- A guarded child below a list, fixed or growing, an input or a field, follows its fields and
+  positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.

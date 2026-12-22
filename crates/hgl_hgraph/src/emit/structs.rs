@@ -670,10 +670,7 @@ impl Family for Structs {
             // is read as the child's own form reads it.
             ExprKind::Field { .. } | ExprKind::Index { .. } if hook => {
                 let Some((view, out)) = child_view(emitter, scope, value) else {
-                    let root = fixed_list_field_root(value)?;
-                    if emitter.role(root) != Role::Input
-                        || matches!(scope.body.locals[root].ty, Type::Atomic(_))
-                    {
+                    if !below_a_list(emitter, scope, value) {
                         return None;
                     }
                     let view = emitter.read_endpoint_view(scope, value)?;
@@ -794,24 +791,70 @@ fn endpoint_type(
     }
 }
 
-/// Find the local root of a path that indexes a fixed-list field.
-/// TIME-1 admits the final child of this path.
-fn fixed_list_field_root(mut value: &Expr) -> Option<usize> {
-    let mut crosses_field = false;
-    loop {
-        match &value.kind {
-            ExprKind::Index { base, .. } => {
-                if matches!(base.kind, ExprKind::Field { .. })
-                    && matches!(base.ty, Type::List { size: Some(_), .. })
-                {
-                    crosses_field = true;
-                }
-                value = base;
-            }
-            ExprKind::Field { base, .. } => value = base,
-            _ => return value.local_read().filter(|_| crosses_field),
-        }
+/// True where `value` is a child of an input, below a list on its path:
+/// `quotes[0].bid`, `book.levels[1]` (TIME-1 admits that child alone). A
+/// direct element of the input, `parts[1]`, is the lists' family's.
+fn below_a_list(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    declared_child(emitter, scope, value)
+        .is_some_and(|child| child.crosses_a_list && child.steps > 1)
+}
+
+/// A child of an input, found from the types the program declares.
+struct DeclaredChild {
+    /// The type the child is declared with.
+    ty: Type,
+    /// The number of fields and positions from the input to the child.
+    steps: usize,
+    /// Whether one of those steps is an element of a list.
+    crosses_a_list: bool,
+}
+
+/// The child `value` of an input, through structs, tuples and lists. `None`
+/// for a part of what an atomic, a window or a nullable holds, which is no
+/// endpoint (TYPE-9, TYPE-11, TYPE-14).
+fn declared_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> Option<DeclaredChild> {
+    if let Some(local) = value.local_read() {
+        return (emitter.role(local) == Role::Input).then(|| DeclaredChild {
+            ty: scope.body.locals[local].ty.clone(),
+            steps: 0,
+            crosses_a_list: false,
+        });
     }
+    let (parent, ty) = match &value.kind {
+        ExprKind::Field { base, member } => {
+            let parent = declared_child(emitter, scope, base)?;
+            let ty = emitter
+                .program
+                .field_types(&parent.ty)?
+                .get(*member)
+                .cloned()?;
+            (parent, ty)
+        }
+        ExprKind::Index { base, index } => {
+            let mut parent = declared_child(emitter, scope, base)?;
+            let ty = match &parent.ty {
+                Type::List { element, .. } => {
+                    let element = (**element).clone();
+                    parent.crosses_a_list = true;
+                    element
+                }
+                Type::Tuple(positions) => {
+                    let ExprKind::Literal(Value::Int(position)) = index.kind else {
+                        return None;
+                    };
+                    positions.get(usize::try_from(position).ok()?).cloned()?
+                }
+                _ => return None,
+            };
+            (parent, ty)
+        }
+        _ => return None,
+    };
+    Some(DeclaredChild {
+        ty,
+        steps: parent.steps + 1,
+        crosses_a_list: parent.crosses_a_list,
+    })
 }
 
 /// The view of `value`, a temporal input, `out`, or a field of a struct

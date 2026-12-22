@@ -18,6 +18,7 @@ crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder 
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
+crates/hgl_cli/tests/fixtures/demo.list_child_guards.hgl	15	compiler	Hgraph endpoint paths of a guarded child below a list, and where a path stops at a held value #2221
 crates/hgl_cli/tests/fixtures/demo.map_boundaries.hgl	7	compiler	Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
 crates/hgl_cli/tests/fixtures/demo.map_switches.hgl	28	compiler	Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061
 crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	37	compiler	Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
