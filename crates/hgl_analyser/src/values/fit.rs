@@ -309,7 +309,10 @@ impl<'a> Typer<'a> {
         let given = value.ty.omission_removed();
         takes == Takes::Parameters
             && listed
-            && self.composes(value)
+            // FN-17a: an input a function type writes, `fn(rolling_window<V,
+            // N>)`, has no expression: it is the connection the function
+            // is to be given.
+            && (self.composes(value) || matches!(value.kind, ExprKind::Unread))
             && matches!(given, Type::RollingWindow { .. })
             && matches!(not_null(Some(ty)), Some(Type::List { size: None, .. }))
             && self.admits(ty, &window_value(given))

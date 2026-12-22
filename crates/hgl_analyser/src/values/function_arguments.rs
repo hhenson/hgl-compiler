@@ -1310,7 +1310,13 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let map: Vec<_> = own.iter().copied().zip(&generics).collect();
         let signature = function_type(&in_instance(public, &map), template.value);
-        if !matches_template(template, &signature) {
+        // FN-17a: the candidate says whether it is lifted, and is checked
+        // against the template once it is selected.
+        let candidate = FunctionType {
+            value: true,
+            ..signature.clone()
+        };
+        if !matches_template(template, &candidate) {
             self.template_mismatch(node.at(), template, &signature);
             return None;
         }
@@ -2837,8 +2843,22 @@ fn reference_result_decides(
         && !signature.parameters.iter().any(|input| occurs(&input.ty))
 }
 
+/// What a lifted value function reads of an input of type `ty`, where that
+/// is another type (GEN-5d): "its value, an `atomic<S>` as its S, a window
+/// as the list it reads as".
+fn lifted_input(ty: &Type) -> Option<Type> {
+    let read = super::fit::hook_payload_type(ty);
+    (matches!(
+        ty.omission_removed(),
+        Type::Atomic(_) | Type::RollingWindow { .. }
+    ))
+    .then_some(read)
+}
+
 /// FN-17's fixed input types, required names and phase. A `ref` mark on
-/// either result is no part of its type (FN-16), and is not compared.
+/// either result is no part of its type (FN-16), and is not compared. A
+/// value function given where `fn(...)` is expected is lifted there
+/// (FN-17a), and takes each input as lifting passes it.
 pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -> bool {
     (!expected.value || actual.value)
         && takes_input_count(expected, actual.ordinary_parameters().count())
@@ -2846,12 +2866,16 @@ pub(super) fn matches_template(expected: &FunctionType, actual: &FunctionType) -
         && expected
             .ordinary_parameters()
             .zip(actual.ordinary_parameters())
-            .all(|(expected, actual)| {
-                actual.declared().is_none_or(plain_parameter)
-                    && expected
+            .all(|(input, parameter)| {
+                parameter.declared().is_none_or(plain_parameter)
+                    && input
                         .name()
-                        .is_none_or(|name| Some(name) == actual.name())
-                    && agree(expected.ty(), actual.ty())
+                        .is_none_or(|name| Some(name) == parameter.name())
+                    && (agree(input.ty(), parameter.ty())
+                        || !expected.value
+                            && actual.value
+                            && lifted_input(input.ty())
+                                .is_some_and(|read| agree(&read, parameter.ty())))
             })
         && match (&expected.result, &actual.result) {
             (Some(expected), Some(actual)) => agree(expected, actual),
