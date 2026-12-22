@@ -1741,6 +1741,7 @@ impl<'a> Typer<'a> {
         // Where it is rejected the symbol's own report is made, with
         // what says why beside it.
         let mut unsettled: Vec<String> = Vec::new();
+        let mut untold = untold;
         {
             let written = given
                 .iter()
@@ -1765,6 +1766,7 @@ impl<'a> Typer<'a> {
                     return (self.unselected(given, symbol.form), ty);
                 }
                 Settled::Elsewhere => {}
+                Settled::Provisional => untold = false,
                 Settled::Rejected(report) => {
                     if report.code.as_str() == codes::OPERATOR_AMBIGUOUS
                         && report.rule == Some("ERR-15")

@@ -63,6 +63,11 @@ pub(super) struct TrialFacts<'a> {
     /// supplied with the trial's types for it. Set for the conditions of
     /// an operator candidate at a call.
     pub(super) supplied_packs: bool,
+    /// GEN-7c, GEN-16: a named requirement of a type that names a generic
+    /// parameter of the body, which the body does not state and no one
+    /// candidate answers, is not told: it may hold for each type the body
+    /// lists. Set for the `requires` of a function or a struct.
+    pub(super) open_untold: bool,
     /// GEN-10, GEN-16: where given, each named requirement over a type
     /// pack's members that holds, with the constraint call that states
     /// it, read with the member's types ([`Typer::member_answers`]).
@@ -211,6 +216,7 @@ impl<'a> Typer<'a> {
             member_fault,
             TrialFacts {
                 laws,
+                open_untold: true,
                 ..TrialFacts::default()
             },
         )
@@ -299,9 +305,13 @@ impl<'a> Typer<'a> {
                 read_requirement(typer.env.program, node, &written)
             }?;
             let (operator, operands, result) = read;
-            typer
-                .borrow_mut()
-                .callable(operator, (file, operands), result.as_ref(), node)
+            let mut typer = typer.borrow_mut();
+            let supplied = (file, operands);
+            if trial.open_untold {
+                typer.callable_where_told(operator, supplied, result.as_ref(), node)
+            } else {
+                typer.callable(operator, supplied, result.as_ref(), node)
+            }
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
             typer.borrow().source_constant(node, ty).ok()
@@ -787,6 +797,26 @@ impl<'a> Typer<'a> {
             }
             Some(Answered::Unmet) | None => hir::Answer::Unread,
         }
+    }
+
+    /// GEN-7, GEN-16: [`Typer::callable`], where the enclosing generic body
+    /// relies on the answer. Of a type that names one of its parameters,
+    /// "no" says only that no one candidate takes every type. That is not
+    /// told, unless the body states it: it may be callable for some.
+    pub(in crate::values) fn callable_where_told(
+        &mut self,
+        operator: OperatorRef,
+        supplied: (FileId, Vec<(SourceUse, Type)>),
+        result: Option<&Type>,
+        site: &SourceUse,
+    ) -> Option<bool> {
+        let body = self.env.generic_locations();
+        let open = (supplied.1.iter().map(|(_, ty)| ty))
+            .chain(result)
+            .any(|ty| mentions(ty, &body))
+            && !self.states_unmet(operator, &supplied.1, result);
+        self.callable(operator, supplied, result, site)
+            .filter(|held| *held || !open)
     }
 
     /// Whether `operator` is callable with values of the types

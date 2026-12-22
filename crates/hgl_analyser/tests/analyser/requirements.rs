@@ -3246,9 +3246,51 @@ fn a_call_in_a_generic_body_meets_what_the_body_states() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:40 constraint/requires.unmet GEN-3",
+            "m.hgl:5:40 constraint/requires.unmet GEN-7",
             "m.hgl:6:38 constraint/requires.unmet GEN-7",
         ]
+    );
+}
+
+/// GEN-7c, GEN-16: a membership or an equality of the body's parameter
+/// makes a callee's named operator requirement known where each listed
+/// type has a candidate, for a function and a struct (#2316). A listed
+/// type without one, a parameter the body says nothing of, and a
+/// negated requirement a listed type meets each reject.
+#[test]
+fn a_listed_type_answers_a_callees_operator_requirement() {
+    let checked = module(concat!(
+        "const fn twice<T>(a: T) -> T requires add_(T, T) -> T => a + a\n",
+        "struct Sum<T> requires add_(T, T) -> T { v: T }\n",
+        "operator mark<T>(v: T) -> i64\n",
+        "impl const fn mark(v: i64) -> i64 => 1\n",
+        "impl const fn mark(v: str) -> i64 => 2\n",
+        "const fn marked<T>(a: T) -> i64 requires mark(T) -> i64 => mark(a)\n",
+        "const fn unadded<T>(a: T) -> i64 requires !(add_(T, T) -> T) => 1\n",
+        "const fn member<T>(a: T) -> T requires T in {i64, f64} => twice(a)\n",
+        "const fn equal<T>(a: T) -> T requires T == i64 => twice(a)\n",
+        "const fn through<T>(a: T) -> T requires T in {i64, f64} => member(a)\n",
+        "const fn own<T>(a: T) -> i64 requires T in {i64, str} => marked(a)\n",
+        "const fn held<T>(a: T) -> T requires T in {i64, f64} => Sum<T>(v: a).v\n",
+        "fn wired<T>(a: T) -> T requires T in {i64, f64} => twice(a)\n",
+        "const fn used() -> i64 => through(2) + equal(2) + own(\"a\") + held(1)\n",
+        // Line 16: each of these rejects.
+        "const fn lacks<T>(a: T) -> T requires T in {i64, bool} => twice(a)\n",
+        "const fn bare<T>(a: T) -> T => Sum<T>(v: a).v\n",
+        "const fn negated<T>(a: T) -> i64 requires T in {i64, f64} => unadded(a)\n",
+        // A body that states the negation meets it.
+        "const fn states<T>(a: T) -> i64 requires eq_(T, T) -> bool && !(add_(T, T) -> T) => unadded(a)\n",
+        "const fn stating() -> i64 => states(true)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:16:59 constraint/requires.unmet GEN-7",
+            "m.hgl:17:32 constraint/requires.unmet GEN-7",
+            "m.hgl:18:62 constraint/requires.unmet GEN-7",
+        ],
+        "{}",
+        checked.report
     );
 }
 
@@ -3393,9 +3435,9 @@ fn a_structs_operator_requirement_is_told_where_its_type_is_written() {
         checked.summary(),
         [
             "m.hgl:6:22 constraint/requires.unmet GEN-3",
-            "m.hgl:7:28 constraint/requires.unmet GEN-3",
+            "m.hgl:7:28 constraint/requires.unmet GEN-7",
             "m.hgl:8:23 constraint/requires.unmet GEN-3",
-            "m.hgl:9:28 constraint/requires.unmet GEN-3",
+            "m.hgl:9:28 constraint/requires.unmet GEN-7",
             "m.hgl:10:24 constraint/requires.unmet GEN-3",
             "m.hgl:11:31 constraint/requires.unmet GEN-3",
         ]

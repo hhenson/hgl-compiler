@@ -3683,8 +3683,8 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let admits_without_membership =
-            memberships.is_empty() && !untold && (provisional.is_some() || !uses_member);
-        if admits_without_membership && (!generic_operands || provisional.is_none()) {
+            memberships.is_empty() && (provisional.is_some() || !untold && !uses_member);
+        if admits_without_membership && (provisional.is_none() || !generic_operands && !untold) {
             return Settled::Elsewhere;
         }
         let program = self.env.program;
@@ -3717,7 +3717,7 @@ impl<'a> Typer<'a> {
                 record.result = chosen.taken.result.clone();
                 chosen.selecting = Some(Box::new(record));
             }
-            return Settled::Elsewhere;
+            return Settled::Provisional;
         }
         // The report where nothing the `requires` states settles it.
         let operator_name =
@@ -4134,6 +4134,9 @@ impl<'a> Typer<'a> {
                 });
             return AtInstance::Rejected(report);
         }
+        // GEN-7b: in a trial, one candidate known to take the call admits it,
+        // though a parameter the `requires` does not list is still open.
+        let untold = untold && !(self.modes.trying_member && selected.len() == 1);
         if untold || self.rereads == 0 && given.iter().any(|given| given.by_place) {
             // GEN-13: a requirement tested past [`REQUIRING`] is why.
             if untold
@@ -4308,6 +4311,9 @@ impl<'a> Typer<'a> {
 pub(super) enum Settled {
     /// None does: the call is read as any other.
     Elsewhere,
+    /// The one candidate selected takes all the body admits (GEN-7b). It
+    /// checks the body, though a narrower one may win in an instance.
+    Provisional,
     /// The body's `requires` authorises it, and each instance selects
     /// its candidate: what it gives in the body.
     Deferred(Type),

@@ -734,7 +734,10 @@ impl<'a> Typer<'a> {
             // by what its `requires` states, and never again for the
             // generic arguments a call of it gives" (hhenson/hgl_spec#144:
             // so is a call in it of another generic function).
-            None if function && (passes_on(generics, &own) || reflects(generics, &own)) => {
+            // GEN-7c, GEN-16: so is a struct's named operator requirement.
+            None if (function || names_operator(program, &condition))
+                && (passes_on(generics, &own) || reflects(generics, &own)) =>
+            {
                 return self.check_stated_requirements(at, callee, (generics, &[]), &condition);
             }
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
@@ -972,6 +975,12 @@ impl<'a> Typer<'a> {
         let cycles = self.solver.cycles();
         let past_requiring = self.solver.past_requiring();
         let ordinary = self.check_requirement_trials(at, callee, arguments, condition);
+        // GEN-7e, GEN-16: the types a trial lists may each select another
+        // candidate for a requirement of the callee. Each instance reads
+        // the call again and answers it with its own.
+        if self.results.diagnostics.len() == before && names_operator(self.env.program, condition) {
+            self.defer_use(condition, crate::program_tables::Entry::Select, at);
+        }
         let reports = &self.results.diagnostics.as_slice()[before..];
         if reports.len() != 1
             || reports[0].code != Code::Catalogued(codes::REQUIRES_UNMET)
@@ -1160,6 +1169,7 @@ impl<'a> Typer<'a> {
                         None,
                         TrialFacts {
                             stated: &stated,
+                            open_untold: true,
                             ..TrialFacts::default()
                         },
                     )
@@ -2206,6 +2216,30 @@ impl<'a> Typer<'a> {
         found
     }
 
+    /// GEN-7, GEN-16: whether the enclosing declaration states that
+    /// `operator` does not take these types: `!(add_(T, T) -> T)` alone
+    /// in its `requires`, or joined to the rest by `&&`.
+    pub(in crate::values) fn states_unmet(
+        &self,
+        operator: OperatorRef,
+        operands: &[(SourceUse, Type)],
+        result: Option<&Type>,
+    ) -> bool {
+        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        refused_calls(&condition, &mut calls);
+        calls.iter().any(|call| {
+            self.requirement_of(call, &[])
+                .is_some_and(|(stated, types, arrow)| {
+                    stated == operator
+                        && types.iter().eq(operands.iter().map(|(_, ty)| ty))
+                        && arrow.as_ref() == result
+                })
+        })
+    }
+
     /// The operator a constraint call written in the enclosing
     /// declaration's `requires` names, the types it is supplied with and
     /// the type its arrow states, with `binding` in place of a
@@ -2895,6 +2929,16 @@ struct RequiredPlace {
     parameter: usize,
 }
 
+/// GEN-16: whether `condition` cannot hold without a named operator
+/// requirement.
+fn names_operator(program: &Program, condition: &SourceUse) -> bool {
+    let mut calls = Vec::new();
+    required_calls(condition, &mut calls);
+    calls
+        .iter()
+        .any(|call| named_operator(program, call).is_some())
+}
+
 /// The constraint calls of a condition that hold wherever the condition
 /// does: the condition itself, and each side of an `&&` (GEN-15).
 fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
@@ -2904,6 +2948,25 @@ fn required_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
         Some(Predicate::And) => {
             for side in node.parts() {
                 required_calls(&side, calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The constraint calls that hold nowhere a condition does: each under a
+/// `!` that is the condition itself or a side of its `&&` (GEN-15).
+fn refused_calls(node: &SourceUse, calls: &mut Vec<SourceUse>) {
+    let node = &node.condition_term();
+    match node.predicate() {
+        Some(Predicate::Not) => calls.extend(
+            node.operand(Operand::Sole)
+                .map(|inner| inner.condition_term())
+                .filter(|inner| inner.predicate() == Some(Predicate::Call)),
+        ),
+        Some(Predicate::And) => {
+            for side in node.parts() {
+                refused_calls(&side, calls);
             }
         }
         _ => {}
