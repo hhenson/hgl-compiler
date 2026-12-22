@@ -3223,6 +3223,31 @@ pub(crate) fn fails_when_given(
     }
 }
 
+/// EXPR-6: whether working `value` out with what `given` gives reads the
+/// parameter declared at `at` whatever an instance gives the others: no
+/// `&&` or `||` whose left operand is not known yet may skip the read.
+pub(crate) fn surely_reads(
+    value: &ConstantValue,
+    given: &dyn Fn(Location) -> Option<ConstantValue>,
+    at: Location,
+) -> bool {
+    let reads = |value: &ConstantValue| surely_reads(value, given, at);
+    match value {
+        ConstantValue::Binary(operator, left, right) => {
+            reads(left)
+                || reads(right)
+                    && skipping(*operator).is_none_or(|skips| {
+                        matches!(left.substituted(given), ConstantValue::Bool(left) if left != skips)
+                    })
+        }
+        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
+            reads(operand)
+        }
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(reads),
+        _ => value.names_one_of(&[at]),
+    }
+}
+
 // ---- Giving parameters values ----
 
 impl ConstantValue {

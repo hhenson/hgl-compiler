@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
+use crate::constant::surely_reads;
 use crate::values::inference::{failing_default, generic_value_place};
 
 /// What is known of the defaults a call takes with one candidate.
@@ -16,6 +17,17 @@ pub(in crate::values) struct TakenDefault {
     /// whether the candidate's admission reads such a one.
     left: bool,
     left_required: bool,
+}
+
+/// Whether the admission of a candidate reads a parameter (GEN-2d). The
+/// order is what lets `max` keep the stronger of two answers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::values) enum Read {
+    No,
+    /// It does unless `&&` or `||` skips the read, for what only an
+    /// instance of the enclosing declaration decides (EXPR-6, GEN-7l).
+    InSomeInstance,
+    Yes,
 }
 
 /// A generic value parameter's default as a call reads it.
@@ -39,8 +51,8 @@ pub(in crate::values) struct JudgedDefault {
     fails: bool,
     /// Whether an instance of the enclosing declaration may fail it.
     left: bool,
-    /// The parameters it names.
-    reads: Vec<String>,
+    /// The parameters it names, and whether it reads each.
+    reads: Vec<(String, Read)>,
 }
 
 /// A default a call takes that fails when it is evaluated for that call.
@@ -178,18 +190,22 @@ impl Typer<'_> {
     }
 
     /// GEN-2d: what an equality of the `requires` of `declaration` gives its
-    /// parameter at `index`, from what is `found` for the others. It comes
-    /// before a default, so one that fails is not taken where there is such
-    /// a value. An option's default that does not fail still decides
-    /// whether the candidate is for the call (GEN-6).
+    /// parameter at `index`, from what is `found` for the others but those
+    /// `defaulted` already. It comes before any default, so one that fails
+    /// is not taken where there is such a value. An option's default that
+    /// does not fail still decides whether the candidate is for the call
+    /// (GEN-6).
     pub(in crate::values) fn bound_for_default(
         &self,
         declaration: &Declaration,
         generics: &[GenericParameter],
         index: usize,
-        found: &[Option<Argument>],
+        (found, defaulted): (&[Option<Argument>], &[usize]),
     ) -> Option<Argument> {
         let mut bound = found.to_vec();
+        for &index in defaulted {
+            bound[index] = None;
+        }
         let mut provisional = vec![false; generics.len()];
         self.generic_value_equalities(declaration, generics, &mut bound, &mut provisional);
         bound.swap_remove(index)
@@ -229,6 +245,24 @@ impl Typer<'_> {
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
             let value = program.specialize_constant(&read.constant.value, &given);
+            let constant = |at: Location| match given.iter().find(|(own, _)| *own == at)?.1 {
+                Argument::Constant(given) => Some(given.value.clone()),
+                Argument::Type(_) | Argument::NoResult => None,
+            };
+            // What an instance decides may skip the read (EXPR-6).
+            let waits = |name: &str| {
+                let own = all.generics.iter().find(|own| own.name == *name);
+                own.is_some_and(|own| {
+                    read.constant.value.names_one_of(&[own.at])
+                        && !surely_reads(&read.constant.value, &constant, own.at)
+                })
+            };
+            let reads = (reads.into_iter())
+                .map(|name| match waits(&name) {
+                    true => (name, Read::InSomeInstance),
+                    false => (name, Read::Yes),
+                })
+                .collect();
             JudgedDefault {
                 name: generic.name.clone(),
                 text: read.constant.text,
@@ -299,7 +333,10 @@ impl Typer<'_> {
 
     /// GEN-2d: where the generic parameters are declared that the
     /// candidate's `requires` and the operator's read at `trial`'s call.
-    pub(super) fn read_by_admission(&mut self, trial: &CandidateTrial<'_>) -> Vec<Location> {
+    pub(super) fn read_by_admission(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+    ) -> Vec<(Location, Read)> {
         let program = self.env.program;
         let declared = |(module, declaration): (usize, usize)| {
             &program.modules[module].declarations[declaration]
@@ -335,7 +372,8 @@ impl Typer<'_> {
 
     /// GEN-2d, EXPR-6: where the generic parameters are declared that
     /// `part`, a part of the `requires` of `callee`, reads for a call that
-    /// gives it `generics`: a side that `&&` or `||` skips reads none.
+    /// gives it `generics`: a side that `&&` or `||` skips reads none, and
+    /// one it may skip in an instance reads there.
     pub(in crate::values) fn read_by_requirement(
         &mut self,
         callee: (usize, usize),
@@ -345,7 +383,7 @@ impl Typer<'_> {
             &[crate::values::requirements::CandidateOption],
         ),
         part: &SourceUse,
-    ) -> Vec<Location> {
+    ) -> Vec<(Location, Read)> {
         let part = part.condition_term();
         let connective = part.predicate();
         if matches!(connective, Some(Predicate::And | Predicate::Or))
@@ -356,7 +394,9 @@ impl Typer<'_> {
             let held = self.condition_part_holds(callee, generics, facts, &left);
             self.take_back(mark, false);
             if held != Some(connective == Some(Predicate::Or)) {
-                read.extend(self.read_by_requirement(callee, generics, facts, &right));
+                let most = held.map_or(Read::InSomeInstance, |_| Read::Yes);
+                let right = self.read_by_requirement(callee, generics, facts, &right);
+                read.extend(right.into_iter().map(|(at, read)| (at, read.min(most))));
             }
             return read;
         }
@@ -365,7 +405,9 @@ impl Typer<'_> {
         {
             return self.read_by_requirement(callee, generics, facts, &operand);
         }
-        part.generic_reads(self.env.program).collect()
+        part.generic_reads(self.env.program)
+            .map(|at| (at, Read::Yes))
+            .collect()
     }
 
     /// Whether an instance of the enclosing declaration may fail `value`,
@@ -416,22 +458,30 @@ impl TakenDefault {
     pub(in crate::values) fn new(
         judged: Vec<JudgedDefault>,
         candidate: (&str, Location),
-        required: &dyn Fn(&str) -> bool,
+        required: &dyn Fn(&str) -> Read,
     ) -> Self {
-        let mut read: Vec<bool> = (judged.iter())
+        let mut read: Vec<Read> = (judged.iter())
             .map(|default| required(&default.name))
             .collect();
         for _ in 0..judged.len() {
             for index in 0..judged.len() {
-                read[index] |= judged.iter().zip(&read).any(|(reader, &read)| {
-                    read && !reader.settled && reader.reads.contains(&judged[index].name)
-                });
+                let through = (judged.iter().zip(&read))
+                    .filter(|(reader, _)| !reader.settled)
+                    .flat_map(|(reader, &read)| {
+                        (reader.reads.iter())
+                            .filter(|(name, _)| *name == judged[index].name)
+                            .map(move |&(_, own)| own.min(read))
+                    })
+                    .max();
+                read[index] = read[index].max(through.unwrap_or(Read::No));
             }
         }
         let mut taken = Self::default();
-        for (default, required) in judged.into_iter().zip(read) {
+        for (default, read) in judged.into_iter().zip(read) {
+            let required = read == Read::Yes;
             taken.left |= default.left;
-            taken.left_required |= default.left && required;
+            taken.left_required |=
+                default.left && required || default.in_doubt() && read == Read::InSomeInstance;
             // One admission reads rejects the call whichever is selected.
             if default.fails && (taken.failed.is_none() || required && !taken.required) {
                 taken.required = required;

@@ -994,6 +994,79 @@ fn a_losing_candidate_rejects_for_what_its_admission_reads() {
     }
 }
 
+/// EXPR-6, GEN-7l, GEN-2d: where the enclosing function's parameter decides
+/// whether admission reads a failing default, each instance judges it: in
+/// the `requires`, and in a default the `requires` reads.
+#[test]
+fn a_losing_candidates_default_waits_for_what_skips_it() {
+    for (more, requires) in [
+        ("", "s || (b != 1 || a == 0)"),
+        ("", "s || b != 1"),
+        ("", "!(!s && b == 1)"),
+        (", const c: bool = s || b == 1", "c || a == 0"),
+        (", const c: i64 = b", "s || c != 1"),
+        (", const c: bool = !(!s && b == 1)", "c || a == 0"),
+    ] {
+        for (skips, expected) in [
+            ("true", None),
+            (
+                "false",
+                Some("m.hgl:6:27 type/generic.argument_constant GEN-8"),
+            ),
+        ] {
+            let checked = module(&format!(
+                "operator wide<T, const s: bool, const a: i64>(x: T) -> i64\n\
+                 impl const fn wide<T, const s: bool, const a: i64, const b: i64 = 10 // a{more}>(x: T) -> i64 requires {requires} => b\n\
+                 impl const fn wide<const s: bool, const a: i64>(x: i64) -> i64 => x\n\
+                 const fn outer<const S: bool>() -> i64 => wide(1, s: S, a: 0)\n\
+                 const fn used() -> i64 => outer<{skips}>()\n",
+            ));
+            assert_eq!(
+                checked.summary(),
+                Vec::from_iter(expected),
+                "{more} {requires} {skips}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-2d: an equality of the `requires` binds from what the call gives
+/// before any default is taken, so it does not hand one default on in place
+/// of another that fails, in whichever order they are declared.
+#[test]
+fn an_equality_does_not_replace_a_failing_default_with_another_default() {
+    let first = "const a: i64 = 0, const b: i64 = 10 // z";
+    let last = "const b: i64 = 10 // z, const a: i64 = 0";
+    let rejects = ["generic.argument_constant"].as_slice();
+    for (defaults, used, expected) in [
+        (first, "instantiate op<0>", rejects),
+        (last, "instantiate op<0>", rejects),
+        (first, "const fn u() -> i64 => op(1, z: 0)", rejects),
+        (last, "const fn u() -> i64 => op(1, z: 0)", rejects),
+        (first, "const fn u() -> i64 => op(1, z: 0, a: 0)", &[]),
+        (last, "const fn u() -> i64 => op(1, z: 0, a: 0)", &[]),
+    ] {
+        let checked = module(&format!(
+            "operator op<const z: i64>(x: i64) -> i64\n\
+             impl const fn op<const z: i64, {defaults}>(x: i64) -> i64 requires b == a => b\n\
+             {used}\n",
+        ));
+        let summary = checked.summary();
+        assert_eq!(
+            summary.len(),
+            expected.len(),
+            "{defaults} {used}: {}",
+            checked.report
+        );
+        assert!(
+            (summary.iter().zip(expected)).all(|(told, code)| told.contains(code)),
+            "{defaults} {used}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-17, GEN-16, GEN-2d: a candidate whose default fails is no instance,
 /// so an operator given as a function rejects there, and a requirement of
 /// the operator is not met by it.

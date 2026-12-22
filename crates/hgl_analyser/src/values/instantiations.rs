@@ -24,7 +24,7 @@ use crate::types::{
     Scalar, Signature, Type,
 };
 
-use super::candidates::{FailedDefault, Implementation, TakenDefault};
+use super::candidates::{FailedDefault, Implementation, Read, TakenDefault};
 use super::fit::whole;
 use super::inference::{
     defaulted_argument, failing_default, generic_value_place, infer, mentions, placed, unsaid,
@@ -767,8 +767,14 @@ fn bind_candidate_generics(
         request.public_arguments(typer, implementation, &found)
     });
     let named = (operator.name.as_str(), candidate.at);
-    let failed =
-        TakenDefault::new(judged, named, &|name| !request.retains(name)).required_failure();
+    let required = |name: &str| {
+        if request.retains(name) {
+            Read::No
+        } else {
+            Read::Yes
+        }
+    };
+    let failed = TakenDefault::new(judged, named, &required).required_failure();
     if failed.is_none()
         && !generics
             .iter()
@@ -842,7 +848,7 @@ fn fill_defaults(
         let fails = read.fails(&own, found);
         if fails
             && let Some(bound) =
-                typer.bound_for_default(candidate, &cand_sig.generics, index, found)
+                typer.bound_for_default(candidate, &cand_sig.generics, index, (found, &defaulted))
         {
             found[index] = Some(bound);
             continue;

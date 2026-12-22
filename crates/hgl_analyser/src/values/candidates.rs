@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
 mod defaults;
-pub(super) use defaults::{FailedDefault, Implementation, TakenDefault};
+pub(super) use defaults::{FailedDefault, Implementation, Read, TakenDefault};
 mod report;
 mod sequence_readings;
 use super::nullable_ties::{CandidateTrial, TieFrame};
@@ -1173,16 +1173,17 @@ impl<'a> Typer<'a> {
                     (&operator_declaration.name, candidate.at),
                     &|name| {
                         let declared = signature.generics.iter().chain(&public.generics);
+                        if admits == Admits::Yes
+                            && defaults::fitted_type_reads(signature, &bound, wanted.place, name)
+                        {
+                            return defaults::Read::Yes;
+                        }
                         declared
                             .filter(|generic| generic.name == name)
-                            .any(|generic| read.contains(&generic.at))
-                            || admits == Admits::Yes
-                                && defaults::fitted_type_reads(
-                                    signature,
-                                    &bound,
-                                    wanted.place,
-                                    name,
-                                )
+                            .flat_map(|generic| read.iter().filter(|(at, _)| *at == generic.at))
+                            .map(|&(_, read)| read)
+                            .max()
+                            .unwrap_or(defaults::Read::No)
                     },
                 );
                 let reads: Vec<usize> = given
@@ -5354,7 +5355,8 @@ fn instance<'s>(
         }
         if let Some((default, fails)) = defaults(generic, &found) {
             if fails
-                && let Some(bound) = typer.bound_for_default(declaration, generics, index, &found)
+                && let Some(bound) =
+                    typer.bound_for_default(declaration, generics, index, (&found, &defaulted))
             {
                 found[index] = Some(bound);
                 continue;
