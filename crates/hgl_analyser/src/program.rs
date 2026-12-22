@@ -1030,6 +1030,9 @@ pub struct StoreStatement {
     pub(crate) span: Span,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
+    /// What starts the application supplied it, and the application does
+    /// not write it (`ParsedFile::supplied_configuration`, RUN-6).
+    pub(crate) supplied: bool,
 }
 
 impl StoreStatement {

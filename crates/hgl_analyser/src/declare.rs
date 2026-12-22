@@ -567,6 +567,9 @@ impl Walk<'_> {
                             file: index,
                             span: body.span(),
                             owner,
+                            supplied: self.store.files[body.key.file as usize]
+                                .supplied_configuration
+                                == Some(body.first_token.start),
                         },
                         followed: false,
                         late: !self.runs.is_empty(),
