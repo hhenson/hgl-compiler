@@ -220,24 +220,28 @@ const fn boxed<K>(key: K) -> any {
 }
 const fn uncomparable() -> any => boxed((error(message: "test").context, 1))
 fn flag(n: i64, const yes: bool) -> i64 { when { return if yes { n } else { 0 } } }
-fn eq(open: bool, n: i64, const x: any) -> i64 {
-    if open { return flag(n, x == x) }
+fn eq(open: bool, n: i64, const x: any, const y: any) -> i64 {
+    if open { return flag(n, x == y) }
     return 0
 }
-fn ne(open: bool, n: i64, const x: any) -> i64 {
-    if open { return flag(n, x != x) }
+fn ne(open: bool, n: i64, const x: any, const y: any) -> i64 {
+    if open { return flag(n, x != y) }
     return 0
 }
 test unselected {
-    assert eval eq(open: [false], n: [1], x: uncomparable()) == [0]
-    assert eval ne(open: [false], n: [1], x: uncomparable()) == [0]
+    assert eval eq(open: [false], n: [1], x: uncomparable(), y: uncomparable()) == [0]
+    assert eval ne(open: [false], n: [1], x: uncomparable(), y: uncomparable()) == [0]
 }
 test comparable {
-    assert eval eq(open: [false, true], n: [1], x: 42) == [0, 1]
-    assert eval ne(open: [false, true], n: [1], x: 42) == [0, 0]
+    assert eval eq(open: [false, true], n: [1], x: 42, y: 42) == [0, 1]
+    assert eval ne(open: [false, true], n: [1], x: 42, y: 43) == [0, 1]
 }
-test selected_eq { assert eval eq(open: [false, true], n: [1], x: uncomparable()) == [0, 1] }
-test selected_ne { assert eval ne(open: [false, true], n: [1], x: uncomparable()) == [0, 0] }
+test selected_eq {
+    assert eval eq(open: [false, true], n: [1], x: uncomparable(), y: uncomparable()) == [0, 1]
+}
+test selected_ne {
+    assert eval ne(open: [false, true], n: [1], x: uncomparable(), y: uncomparable()) == [0, 0]
+}
 "#,
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
