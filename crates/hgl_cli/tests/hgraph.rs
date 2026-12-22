@@ -84,6 +84,8 @@ mod ref_start;
 mod result_only;
 #[path = "hgraph/run_entry_order.rs"]
 mod run_entry_order;
+#[path = "hgraph/same_state.rs"]
+mod same_state;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
