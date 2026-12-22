@@ -1,0 +1,67 @@
+module notes.desk
+
+errors {
+    /** The quantity is not a whole number of lots. */
+    "lots.part",
+}
+
+/** A venue's symbol in the desk's form, or null for text that is none. Its body is C++. */
+export native const fn desk_symbol(text: str) -> str?
+
+/** The symbol of each order, however its venue writes it. */
+export fn order_symbols(text: str) -> str {
+    when {
+        let symbol = desk_symbol(text)
+        if symbol != null { return symbol }
+    }
+}
+
+test only_a_symbol_is_published {
+    assert eval order_symbols(text: ["vod.l", "?", "bp.l "]) == ["VOD.L", _, "BP.L"]
+}
+
+/** The quantity an order has filled, once it has filled any. */
+fn filled(quantity: i64) -> i64 {
+    when quantity > 0 { return quantity }
+}
+
+/** Every order the desk is working, filled or not. */
+export fn working(quantities: dict<str, i64>) -> set<str> => keys(map(filled, quantities))
+
+test an_order_is_listed_before_it_fills {
+    assert eval working(quantities: [["A": 0], delta<dict<str, i64>>(updated: ["A": 2])]) == [["A"], _]
+}
+
+/** The mean of a desk's marks, or null where it gives none. */
+const fn mean(marks: list<f64>?) -> f64? {
+    if marks == null { return null }
+    var total = 0.0
+    var count = 0
+    for mark in marks {
+        total += mark
+        count += 1
+    }
+    return total / count
+}
+
+/** The mean of a quote's two sides. */
+const fn mid(sides: list<f64, 2>) -> f64? => mean(sides)
+
+test a_sized_list_is_a_list {
+    assert mid([99.0, 101.0]) == 100.0
+    assert mean(null) == null
+}
+
+/** What `step` gives for each quantity it does not fail for. */
+fn passed(quantity: i64, step: fn(i64) -> i64) -> i64 => capture(step, quantity).value
+
+/** The lots in a quantity: a quantity that is no whole number of lots fails. */
+fn lots(quantity: i64) -> i64
+    expect quantity % 100 == 0 raises "lots.part"
+{
+    when { return quantity // 100 }
+}
+
+test a_failing_step_is_captured {
+    assert eval passed(quantity: [300, 250, 200], step: lots) == [3, _, 2]
+}
