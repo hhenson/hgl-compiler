@@ -18,7 +18,7 @@ pub(super) use solving::{strip_null, strip_null_where_resolved};
 
 pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
-pub(super) use fields::{field_types, field_view, over_fields};
+pub(super) use fields::{field_types, field_view, over_fields, tests_its_body};
 use finite::FiniteDomains;
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
@@ -4830,7 +4830,7 @@ fn argument_fails(
             );
             let why = if crate::constant::fails_when_given(&constant.value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, or divides by zero"
+                 type's range, divides by zero or names no member of its enum"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -6895,19 +6895,7 @@ fn each_holds(
         return held;
     }
     for (position, ty) in pack.types.iter().enumerate() {
-        // GEN-10: a zero-length forwarded pack contributes no element
-        // to an each/any view, even while its tuple marker is symbolic.
-        let forwarded =
-            |at: &Location| pack.tuple_sources.contains(at) || pack.forwarded_from == Some(*at);
-        // GEN-30: a pattern written for a source pack, `...Pair<Us, i64>`,
-        // stands for one element at each of the source's types. That
-        // element is the pattern with `Us` one type, and the source's
-        // bounds say how many there are (GEN-7, GEN-10a).
-        let (source, ty) = match ty {
-            Type::Parameter { at, .. } if forwarded(at) => (Some(*at), ty),
-            Type::Expansion { pack: at, pattern } if forwarded(at) => (Some(*at), &**pattern),
-            _ => (None, ty),
-        };
+        let (source, ty) = pack.element_source(ty);
         let bounds = source.and_then(|at| type_pack_bounds(of.program, at));
         if bounds.is_some_and(|(_, maximum)| maximum == Some(0)) {
             continue;

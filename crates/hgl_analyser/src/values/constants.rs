@@ -23,7 +23,7 @@ use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
     Body, Callee, DefaultExpr, Expr, ExprKind, TypePackArgument, Value, walk_statements_mut,
 };
-use crate::program::{Declaration, DeclarationKind, Program, Role};
+use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, Parameter,
     Signature, StructType, Type,
@@ -406,7 +406,7 @@ impl<'a> Typer<'a> {
         if let Some((_, given)) = given.find(|(declared, _)| *declared == at) {
             return match given {
                 Argument::Constant(given) => {
-                    crate::constant::ordinary_type(self.env.program, &given.value)
+                    crate::constant::given_type(self.env.program, &given.value)
                         .into_iter()
                         .collect()
                 }
@@ -418,6 +418,31 @@ impl<'a> Typer<'a> {
             .find(|generic| generic.at == at)
             .and_then(|generic| generic.stated_types.clone())
             .unwrap_or_default()
+    }
+
+    /// GEN-13a, GEN-7a: whether nothing in the signature says what
+    /// `generic`, a parameter written without a type, is a value of. That
+    /// it is a value may still be known, from a default that reads it.
+    pub(super) fn nothing_types(&self, generic: &GenericParameter) -> bool {
+        if generic.kind != GenericKind::Value(Type::Unknown) {
+            return generic.kind == GenericKind::Plain;
+        }
+        // As written: a list's size `N + 1` is not worked out in the type.
+        let owner = self.env.declaration.typing_owner();
+        let body = self.env.tree().owner(owner);
+        let written = &body.declaration;
+        let types = (written.configuration.iter().chain(&written.parameters))
+            .filter_map(|parameter| parameter.annotation)
+            .chain(body.root(Slot::Result))
+            .chain(body.root(Slot::Requires));
+        !types
+            .flat_map(|used| walk::references(body, used))
+            .any(|used| {
+                matches!(
+                    self.env.program.binding_of(owner, used),
+                    Some(Binding::Local { at, .. }) if *at == generic.at
+                )
+            })
     }
 
     /// The declared type of a generic value parameter of the declaration
