@@ -737,16 +737,56 @@ impl<'a> Typer<'a> {
         else {
             return unread;
         };
-        let GenericKind::Value(ty) = &generic.kind else {
-            if generic.kind == GenericKind::Type {
+        let given = self
+            .env
+            .instance()
+            .iter()
+            .find(|(parameter, _)| parameter == declared)
+            .map(|(_, argument)| argument);
+        // GEN-13a, condition 4: nothing in the signature says what a plain
+        // parameter is, and the call does.
+        let ty = match &generic.kind {
+            GenericKind::Value(ty) => ty,
+            GenericKind::Plain if !matches!(given, Some(Argument::Type(_))) => &Type::Unknown,
+            GenericKind::Plain | GenericKind::Type => {
                 self.reject_type_name_value(name.text.as_ref(), at, *declared);
+                return unread;
             }
-            return unread;
+            GenericKind::Pack { .. } => return unread,
         };
         // GEN-7, GEN-13 and TYPE-10: a signature's list size is read as
         // an integer constant. Other value parameters use their declared type.
         let ty = if generic.inferred_list_size {
             Type::Scalar(Scalar::I64)
+        } else if *ty == Type::Unknown {
+            // GEN-13b: one written without a type is of the type the
+            // `requires` states. Where that is not one type, each
+            // instance reads the body with the type its argument has.
+            match self.untyped_parameter_types(*declared).as_slice() {
+                [ty] => ty.clone(),
+                _ => {
+                    self.env.program.defer_to_instances(
+                        self.env.declaration.typing_owner(),
+                        (node.owner, node.used),
+                        crate::obligations::Entry::ValueCheck,
+                        at,
+                    );
+                    // GEN-7, D1: where nothing says what `X` is, the body
+                    // reads it as a value of a type of its own, which is
+                    // no other, as `a` of `a: T` is of `T`. A default is
+                    // no body: the call that takes it judges it.
+                    let default =
+                        self.modes.default || self.env.declaration.kind == DeclarationKind::Struct;
+                    if given.is_none() && !default && self.nothing_types(generic) {
+                        Type::Parameter {
+                            name: generic.name.clone(),
+                            at: *declared,
+                        }
+                    } else {
+                        Type::Unknown
+                    }
+                }
+            }
         } else {
             ty.clone()
         };
@@ -1638,8 +1678,14 @@ impl<'a> Typer<'a> {
         // GEN-7, EXPR-9: an unfinished entry can change the sequence's
         // inferred type, even when another entry supplies a type now.
         // Leave a hole for the instance's join rather than fixing the
-        // types of this list and of every place that infers from it.
-        let pending = self.modes.graph && !misplaced && known.iter().any(|ty| !whole(ty));
+        // types of this list and of every place that infers from it. One
+        // that waits for nothing, `(1, [])`, changes no type. Pairs wait
+        // for the place that reads them as a dictionary.
+        let pending = self.modes.graph
+            && !misplaced
+            && read.iter().flatten().any(|entry| {
+                !whole(&entry.ty) && (pairs || super::shared_packs::waiting_for_input(self, entry))
+            });
         // EXPR-9: "Entries of two types reject, and so do entries that
         // give no type: `[]`, `[null]`." Where what the place expects
         // is not known, neither is the sequence, and nothing is

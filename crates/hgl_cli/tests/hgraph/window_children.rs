@@ -43,8 +43,8 @@ fn temporal_window_children_run_on_the_sdk() {
     );
 }
 
-/// TYPE-11, END-3, END-4, END-9 and MAP-10. Distinguish samples from
-/// arrivals and discard a cleared child's history and pending exits.
+/// TYPE-11, CTRL-2, END-3, END-4, END-9 and MAP-10. Distinguish samples
+/// from arrivals and discard history and exits on a clear or fresh producer.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn mapped_windows_run_on_the_sdk() {
@@ -66,7 +66,7 @@ fn mapped_windows_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 28 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 37 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }
@@ -97,4 +97,20 @@ fn composite_window_invalidation_runs_on_the_sdk() {
         stdout.contains("executable cases: 7 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
+}
+
+/// TIME-7, TYPE-11 (#2307): a value assigned to a window's place arrives.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_value_assigned_to_a_window_place_arrives_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("window-places");
+    let program = include_str!("../fixtures/demo.window_places.hgl");
+    let file = write(&root, "window_places.hgl", program);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    let passed = "executable cases: 6 passed, 0 failed, 0 not run";
+    assert!(stdout.contains(passed), "{stdout}{}", text(&output.stderr));
 }

@@ -59,6 +59,9 @@ hgraph: partial
   route, including through calls that also use a switch capture's designation
   (CTRL-15, EXPR-17, TIME-10, FN-16, #2119).
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
+- A live keyed map entry follows the fresh window's first arrival and
+  samples the outer history on switching back (TYPE-11, MAP-10, #2177).
+  Reader deltas across generated projections remain under #2176.
 - When a branch starts over a dictionary or struct with held window samples
   and no arrival in that cycle, the input counts as modified and the parent
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
@@ -77,6 +80,9 @@ hgraph: partial
   #1494; TYPE-16, END-3). Continuing readers keep the producer's delta.
   Verified on SDK 0.9.35 for the non-map cases; SDK 0.9.36 and map cases run
   on the builders (#1930).
+- A fixed list's reader given another list whole while it runs (a `ref` result, a temporal `if`, a projection
+  that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
+  TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
 - Left: several split growing lists (#370), whole/captured map arguments (#2052), separate structural inputs (#2049), and a forwarding graph parameter that both projects a child and passes the whole input to a `ref` parameter in the same callee.
 

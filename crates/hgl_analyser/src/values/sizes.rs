@@ -27,6 +27,7 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
+use crate::type_parts::{symbolic, too_large};
 
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,
@@ -491,13 +492,6 @@ const DEPTH: usize = 32;
 /// other arguments would double the applications at each depth.
 const APPLICATIONS: usize = 256;
 
-/// How many parts, types and constants and the values inside them, a
-/// struct application followed may have, a string counting a part for
-/// each byte. A struct may apply itself with an argument that doubles at
-/// each depth, `Grow<[N, N]>` in `Grow<N>` or `Grow<S + S>` in `Grow<const
-/// S: str>`, and an application past this is not followed.
-const PARTS: usize = 4096;
-
 /// A size that TYPE-10 or TYPE-11 rejects, as an application gives it.
 struct Fault {
     /// The field it is in, through the fields of the structs on the
@@ -816,58 +810,6 @@ fn names_a_parameter(ty: &Type) -> bool {
         &|part| matches!(part, Type::Parameter { .. }),
         &|constant| symbolic(&constant.value),
     )
-}
-
-/// True when `ty` has more than [`PARTS`] parts: types, constants, the
-/// values inside a constant that is a list, a tuple or an expression,
-/// and the bytes of a string. Counting stops once past it.
-fn too_large(ty: &Type) -> bool {
-    // `Cell` lets the two counting closures, which `any_part` takes as
-    // shared references, add to one count.
-    let count = std::cell::Cell::new(0usize);
-    ty.any_part(
-        &|_| {
-            count.set(count.get() + 1);
-            count.get() > PARTS
-        },
-        &|constant| {
-            count.set(count.get().saturating_add(value_parts(&constant.value)));
-            count.get() > PARTS
-        },
-    )
-}
-
-/// How many values `value` is made of, itself included, a string
-/// counting one for each of its bytes too: the parts that may grow where
-/// a struct applies itself.
-fn value_parts(value: &ConstantValue) -> usize {
-    1 + match value {
-        ConstantValue::Str(text) => text.len(),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            value_parts(operand)
-        }
-        ConstantValue::Binary(_, left, right) => {
-            value_parts(left).saturating_add(value_parts(right))
-        }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
-            .iter()
-            .map(value_parts)
-            .fold(0, usize::saturating_add),
-        _ => 0,
-    }
-}
-
-/// True when `value` names a generic value parameter, at any depth.
-fn symbolic(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            symbolic(operand)
-        }
-        ConstantValue::Binary(_, left, right) => symbolic(left) || symbolic(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
-        _ => false,
-    }
 }
 
 /// The first fault in the sizes of `declared`, a type written in the

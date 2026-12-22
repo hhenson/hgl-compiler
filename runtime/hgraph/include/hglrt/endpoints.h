@@ -388,6 +388,24 @@ using viewed_t = std::remove_cvref_t<decltype(viewed(std::declval<const E&>()))>
 
 } // namespace detail
 
+namespace detail {
+
+/// How a reader of a fixed list stands to the list it is given this cycle
+/// (TIME-10, TYPE-16e.1, END-3, END-10), as the designation it observes says:
+/// `kept`, the same list, whose publications are the reader's own; `bound`,
+/// a list given to a reader that held none, which observes it from nothing;
+/// and `switched`, another list given to a reader that held one, which
+/// samples every valid position, a window's first arrival included.
+enum class taking { kept, bound, switched };
+
+/// The standing where the designation `modified` (it was set or set again) and
+/// the reader `held` a designation before this cycle.
+inline taking taking_of(bool modified, bool held) {
+    return !modified ? taking::kept : (held ? taking::switched : taking::bound);
+}
+
+} // namespace detail
+
 /// An ERR-14 child binding or its parent input borrowed by a value helper
 /// (FN-14, FN-17). The calling scope retains both for the duration of the call.
 template <class S>
@@ -395,11 +413,16 @@ class BoundChild {
     using View = hgraph::In<"", S>;
 
   public:
-    /// Borrow a generated selector for the duration of the call.
+    /// Borrow a generated selector for the duration of the call. `mode` is
+    /// the capturing reader's standing to the list the child was taken from
+    /// (TIME-10, END-8): where it was given the list this cycle, a valid
+    /// position reads as modified and has its delta in the helper, as it does
+    /// where it is bound.
     template <class Select>
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
-    BoundChild(Select& select) : select_(&select), project_([](const void* binding, std::source_location at) {
+    BoundChild(Select& select, detail::taking mode = detail::taking::kept)
+        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at) {
         const auto child = (*static_cast<const Select*>(binding))(at);
         if (!detail::present(child)) {
             return Child<View>{};
@@ -416,8 +439,8 @@ class BoundChild {
 
     /// Borrow the parent input of a child that the helper binds.
     template <hgraph::fixed_string Name, auto... Policy>
-    BoundChild(const hgraph::In<Name, S, Policy...>& input)
-        : select_(&input), project_([](const void* binding, std::source_location) {
+    BoundChild(const hgraph::In<Name, S, Policy...>& input, detail::taking mode = detail::taking::kept)
+        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location) {
             const auto& view = *static_cast<const hgraph::In<Name, S, Policy...>*>(binding);
             return Child<View>{View{view.base().borrowed_ref()}};
         }) {}
@@ -427,8 +450,17 @@ class BoundChild {
         return project_(select_, at);
     }
 
+    /// The capturing reader's standing to the child's list this cycle
+    /// (TIME-10, END-8).
+    [[nodiscard]] detail::taking taking() const { return taking_; }
+
+    /// Whether the reader was given the child's list this cycle: `modified`
+    /// reads a valid position as modified.
+    [[nodiscard]] bool sampled() const { return taking_ != detail::taking::kept; }
+
   private:
     const void* select_;
+    detail::taking taking_ = detail::taking::kept;
     Child<View> (*project_)(const void*, std::source_location);
 };
 
@@ -453,6 +485,14 @@ bool fn_all_valid(const E& endpoint) {
 template <class E>
 bool fn_modified(const E& endpoint) {
     return fn_valid(endpoint) && endpoint.modified();
+}
+
+/// `modified` of an endpoint a reader was given the list of this cycle
+/// (`sampled`, TIME-10, TYPE-11, END-8): a valid one is modified for it, quiet
+/// as it may be.
+template <class E>
+bool fn_modified_sampled(const E& endpoint, bool sampled) {
+    return fn_modified(endpoint) || (sampled && fn_valid(endpoint));
 }
 
 /// The C++ type of the delta of the endpoint view `E`, `delta<T>`.
@@ -545,6 +585,20 @@ void fn_invalidate(const E& endpoint) {
         detail::clear_windows(endpoint.base(), detail::WindowReset::All);
     }
     static_cast<void>(endpoint.begin_mutation(endpoint.evaluation_time()).invalidate());
+}
+
+/// `invalidate(out)` of a set's result (END-4): clears its validity and its
+/// members.
+template <class K>
+void fn_invalidate(const hgraph::Out<hgraph::TSS<K>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
+}
+
+/// `invalidate(out)` of a dictionary's result (END-4): clears its validity
+/// and its entries.
+template <class K, class V>
+void fn_invalidate(const hgraph::Out<hgraph::TSD<K, V>>& out) {
+    static_cast<void>(out.base().begin_mutation(out.evaluation_time()).invalidate());
 }
 
 /// `is_active<T>(input: endpoint<T>) -> bool` (END-5, TIME-9): the current

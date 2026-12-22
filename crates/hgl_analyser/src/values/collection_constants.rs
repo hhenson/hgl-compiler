@@ -36,6 +36,9 @@ impl Typer<'_> {
             let Ok(value) = self.read_value(node, Some(ty)) else {
                 continue;
             };
+            // EXPR-9, GEN-7l: a key or a member that a generic argument
+            // decides may repeat another in the instance.
+            self.defer_value_check(&value, node);
             let at = node.at();
             let first = if let Some(key) = value.key() {
                 match known.entry(key) {

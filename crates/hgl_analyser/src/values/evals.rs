@@ -24,6 +24,7 @@ use crate::hir::{
     ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, Injectable, LocalKind, Role, StoreStatement};
+use crate::signatures::report_run_position;
 use crate::types::{CallArguments, ConstantValue, Detail, NamedKind, Scalar, TraceStyle, Type};
 use crate::{codes, error};
 
@@ -107,20 +108,6 @@ fn report_run_in_plain_test(word: Location, diagnostics: &mut Diagnostics) {
              may run in real time",
         ),
     );
-}
-
-/// RUN-3: the `run.position` report itself, at the word of a `run`
-/// (`run` true) or an `eval`, for a reader of the body tree or of the
-/// parser's nodes.
-pub(crate) fn report_run_position(word: Location, run: bool, diagnostics: &mut Diagnostics) {
-    let mode = if run { "run" } else { "eval" };
-    diagnostics.emit(error(
-        Category::Phase,
-        codes::RUN_POSITION,
-        word,
-        format!("`{mode}` belongs among a test's or an application's own statements"),
-        "RUN-3",
-    ));
 }
 
 impl<'a> Typer<'a> {

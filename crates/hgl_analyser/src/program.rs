@@ -10,7 +10,7 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
 use crate::RUN_CONFIG;
-use crate::body::{OwnerId, Site, TermKey};
+use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, InstantiationCheck, InstantiationRequest,
@@ -151,6 +151,9 @@ pub struct Program {
         std::cell::RefCell<Vec<crate::program_tables::StoreInputContext>>,
     /// Bodies that read a generic value to fix a run-store key.
     pub(crate) generic_store_bodies: HashSet<(usize, usize)>,
+    /// Bodies that use a fixed run-store key with a payload of a generic
+    /// type: each instance gives the type to compare (TIME-12).
+    pub(crate) generic_payload_bodies: HashSet<(usize, usize)>,
     /// Lexical lookup ranges reused across concrete checks of one body.
     pub(crate) instance_sites: Vec<crate::program_tables::InstanceSites>,
     /// Concrete selected calls already examined for an ordinary const slot.
@@ -243,6 +246,43 @@ pub(crate) struct RejectedInstance {
 }
 
 impl Program {
+    /// Whether a declaration uses a fixed key with a payload of a generic type
+    /// (TIME-12), and leaves a call of its body or of its `expect` lines
+    /// (FN-20) to each instance, which may be that use.
+    pub(crate) fn leaves_store_payloads(&self, callee: (usize, usize)) -> bool {
+        let module = &self.modules[callee.0];
+        self.generic_payload_bodies.contains(&callee)
+            && [&module.selecting, &module.expect_selecting]
+                .iter()
+                .any(|calls| calls.get(callee.1).is_some_and(|calls| !calls.is_empty()))
+    }
+
+    /// TYPE-18: a deferred value retains only its location in the public
+    /// type. Keep the read that made it and any instance-dependent queries
+    /// in that expression. A default can belong to another module.
+    pub(crate) fn keep_query_source(&self, owner: OwnerId, used: Use) {
+        let body = self.body_tree.owner(owner);
+        // Select the operand itself, then the site of that operand, which
+        // can have its own recovery wrapper.
+        let operand = walk::own(body, used);
+        let site = Site {
+            owner,
+            origin: walk::own(body, operand).at,
+        };
+        let at = Location::new(
+            self.body_tree.files[body.key.file as usize].file,
+            self.body_tree.origin(site).span,
+        );
+        let mut sources = self.query_sources.borrow_mut();
+        let saved = sources.entry(at).or_insert(site);
+        debug_assert_eq!(*saved, site);
+    }
+
+    /// The retained site of a deferred value (TYPE-18).
+    pub(crate) fn retained_operand(&self, at: Location) -> Option<Site> {
+        self.query_sources.borrow().get(&at).copied()
+    }
+
     /// The path of core's mandatory module (UNIT-11).
     pub const CORE: &'static str = "core";
 
@@ -1004,6 +1044,9 @@ pub struct StoreStatement {
     pub(crate) span: Span,
     /// The statement's owner in the body store (#1254).
     pub(crate) owner: OwnerId,
+    /// What starts the application supplied it, and the application does
+    /// not write it (`ParsedFile::supplied_configuration`, RUN-6).
+    pub(crate) supplied: bool,
 }
 
 impl StoreStatement {

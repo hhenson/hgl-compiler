@@ -3,20 +3,22 @@
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
-use hgl_lexer::literal::decode_integer;
 use hgl_source::FileId;
 
 use crate::body::terms::{
-    Binder, Head, Operand, Passing, Phase, Policy, Primitive, Role, Term, TypeConstructor,
+    Aggregate, Binder, Head, Operand, Passing, Phase, Policy, Predicate, Primitive, Role, Term,
+    TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{
-    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm,
+    BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, TermId, TokenSite, Use, WrittenForm,
 };
-use crate::declared::names_one_of;
+pub(super) use crate::constant_terms::{Form, cardinality, generic_forms};
+use crate::declared::{names_one_of, same_type};
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, Program, Role as BindingRole,
 };
+use crate::type_facts::plain_value_type;
 use crate::types::{
     Detail, Field, FunctionParameter, FunctionType, GenericKind, GenericParameter, Pack, Parameter,
     Signature, StructType, Type,
@@ -149,69 +151,6 @@ pub(super) struct Evidence {
     /// True when it is given to a generic parameter of a struct whose
     /// own kind nothing settles. That says nothing of what it is.
     dependent: bool,
-}
-
-/// What a generic parameter is written as.
-pub(super) enum Form {
-    /// `T`
-    Plain,
-    /// `...Ts`, with the fewest and the most it holds.
-    Pack(u64, Option<u64>),
-    /// `const N: V`
-    Value,
-}
-
-/// The name and form of a generic parameter: its last name before its
-/// `:`, and its `...` or its `:`.
-fn generic_form<'b>(body: &'b OwnerBody, parameter: &'b Binder) -> Option<(&'b TokenSite, Form)> {
-    let name = parameter.parameter_name()?;
-    let form = if parameter.policy == Policy::GenericPack {
-        let (minimum, maximum) = cardinality(body, parameter.cardinality);
-        Form::Pack(minimum, maximum)
-    } else if parameter.policy == Policy::GenericValue {
-        Form::Value
-    } else {
-        Form::Plain
-    };
-    Some((name, form))
-}
-
-/// The fewest and the most a pack holds (GEN-10): `{n}` is exactly n,
-/// `{n:*}` n or more, `{n:m}` from n to m, and no cardinality any
-/// number. `written` is the cardinality's node, when one is written.
-pub(super) fn cardinality(body: &OwnerBody, written: Option<OriginId>) -> (u64, Option<u64>) {
-    let Some(written) = written else {
-        return (0, None);
-    };
-    let tokens = &body.origin(written).tokens;
-    let bounds: Vec<u64> = tokens
-        .iter()
-        .map(|(_, token)| token)
-        .filter(|token| token.is_integer())
-        .filter_map(|token| decode_integer(&token.text).ok())
-        .collect();
-    let colon = tokens.iter().any(|(_, token)| token.is_colon());
-    // `as_slice` lets the `match` look at how many there are and what
-    // they are in one step.
-    match (bounds.as_slice(), colon) {
-        ([exact], false) => (*exact, Some(*exact)),
-        ([minimum], true) => (*minimum, None),
-        ([minimum, maximum], _) => (*minimum, Some(*maximum)),
-        _ => (0, None),
-    }
-}
-
-/// The generic parameters of a declaration, as written: each binder,
-/// its name and its form. One whose name recovery lost is left out.
-pub(crate) fn generic_forms(body: &OwnerBody) -> Vec<(&Binder, &TokenSite, Form)> {
-    body.declaration
-        .generics
-        .iter()
-        .filter_map(|parameter| {
-            let (name, form) = generic_form(body, parameter)?;
-            Some((parameter, name, form))
-        })
-        .collect()
 }
 
 /// The parameters a function, an operator or a native function
@@ -375,6 +314,7 @@ impl Reader<'_> {
                     Form::Value => GenericKind::Value(Type::Unknown),
                 },
                 inferred_list_size: false,
+                stated_types: None,
                 result_only: false,
             })
             .collect();
@@ -838,29 +778,12 @@ impl Reader<'_> {
         // GEN-13: "`type(N) in {i64, f64}` constrains the ordinary type
         // of a value parameter N": `N` is a value, whatever else the
         // signature says of it.
-        for query in written.iter().filter(|written| {
-            matches!(
-                body.term(written.term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::TypeQuery),
-                    ..
-                }
-            )
-        }) {
-            if let Some(subject) =
-                super::first_operand(body, query.term).map(|subject| walk::ungrouped(body, subject))
-                // GEN-13: a single written name identifies the value parameter.
-                && body.origin(subject.at).form == WrittenForm::Name
-                && let Some(name) = walk::name(body, subject)
-                && let Some(Binding::Local {
-                    at,
-                    kind: LocalKind::GenericParameter,
-                }) = self.binding(subject)
-            {
-                let used = self.at(name.span);
-                self.note_value(*at, used);
+        for query in &written {
+            if let Some((declared, used)) = self.queried_parameter(query.term) {
+                self.note_value(declared, used);
             }
         }
+        self.stated_types(clause);
         self.in_signature = before;
         let named: Vec<Location> = self.named_generics(clause).collect();
         for declared in named {
@@ -868,6 +791,112 @@ impl Reader<'_> {
                 evidence.open = true;
             }
         }
+    }
+
+    /// GEN-13b: keeps what each term `type(N) == f64` or `type(N) in
+    /// {i64, f64}` of the condition `used` says of the type of `N`, for a
+    /// read of `N` in the body (GEN-7a). Only a term that must hold, the
+    /// whole condition or a side of its `&&`, says it, and only a type's
+    /// own name is evidence (GEN-7c).
+    fn stated_types(&mut self, used: Use) {
+        let body = self.body();
+        let used = walk::ungrouped(body, used);
+        let Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(predicate)),
+            inputs,
+        } = body.term(used.term)
+        else {
+            return;
+        };
+        let sides: Vec<Use> = inputs.iter().map(|input| input.value).collect();
+        let (Predicate::And | Predicate::Equal | Predicate::Membership, &[left, right]) =
+            (predicate, sides.as_slice())
+        else {
+            return;
+        };
+        if *predicate == Predicate::And {
+            self.stated_types(left);
+            self.stated_types(right);
+            return;
+        }
+        let query = walk::ungrouped(body, left).term;
+        let Some((declared, _)) = self.queried_parameter(query) else {
+            return;
+        };
+        let members = match body.term(walk::own(body, right).term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(Aggregate::Braces)),
+                inputs,
+            } if *predicate == Predicate::Membership => {
+                inputs.iter().map(|input| input.value).collect()
+            }
+            _ if *predicate == Predicate::Equal => vec![right],
+            _ => return,
+        };
+        let Some(types) = members
+            .into_iter()
+            .map(|member| self.plain_type_name(member))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        if let Some(generic) = self
+            .generics
+            .iter_mut()
+            .find(|generic| generic.at == declared)
+        {
+            match &mut generic.stated_types {
+                Some(stated) => {
+                    stated.retain(|ty| types.iter().any(|other| same_type(ty, other) == Some(true)))
+                }
+                none => *none = Some(types),
+            }
+        }
+    }
+
+    /// GEN-13: the generic value parameter `N` the query `type(N)` asks
+    /// of, a single written name, and where it is written there.
+    fn queried_parameter(&self, query: TermId) -> Option<(Location, Location)> {
+        let body = self.body();
+        if !matches!(
+            body.term(query),
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            }
+        ) {
+            return None;
+        }
+        let subject = walk::ungrouped(body, super::first_operand(body, query)?);
+        if body.origin(subject.at).form != WrittenForm::Name {
+            return None;
+        }
+        let name = walk::name(body, subject)?;
+        match self.binding(subject)? {
+            Binding::Local {
+                at,
+                kind: LocalKind::GenericParameter,
+            } => Some((*at, self.at(name.span))),
+            _ => None,
+        }
+    }
+
+    /// The plain type `used` names, a scalar or an enum. `None` for a type
+    /// function, a generic parameter and any other type.
+    fn plain_type_name(&mut self, used: Use) -> Option<Type> {
+        let body = self.body();
+        let name = walk::ungrouped(body, used);
+        let parameter = matches!(
+            self.binding(name),
+            Some(Binding::Local {
+                kind: LocalKind::GenericParameter,
+                ..
+            })
+        );
+        if parameter || !matches!(body.term(name.term), Term::Ref(_)) {
+            return None;
+        }
+        Some(self.outermost(used)).filter(plain_value_type)
     }
 
     /// The generic parameters named by uses inside the node `used` was

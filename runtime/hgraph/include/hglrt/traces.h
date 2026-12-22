@@ -42,6 +42,10 @@ template <class K, class V>
 struct dict;
 template <class K, class V, class D>
 struct dict_delta;
+// Declared in collections.h: the members of a struct the compiler writes,
+// by which a mismatch reads a struct's delta (`arrival_text`).
+template <class S>
+struct fields;
 } // namespace hglrt
 
 namespace hglrt::testing {
@@ -313,7 +317,7 @@ bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
 template <class T, class D>
 bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
     if constexpr (publishes_whole<T>) {
-        return eq__T_T(D(cell), *seen.published);
+        return eq__T_T(hglrt::detail::published_value<D>(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
             return eq__T_T(std::get<0>(cell), *seen.published);
@@ -338,10 +342,249 @@ bool same_cell(const Seen<T, D>& left, const Seen<T, D>& right) {
     return left.written != nullptr ? matches(*left.written, right) : matches(*right.written, left);
 }
 
-/// The text of a publication.
+// ---- The text of a publication holding a window (TST-4, TYPE-11) --------
+//
+// A window holds `list<W>` while its delta is the `W` that arrived, so the
+// C++ type of a composite holding one loses the window: the name of its
+// delta (values.h, `member_name`) names the held list, `delta<list<list<i64>>>`
+// for a `delta<list<rolling_window<i64, 3, 2>>>`, the name of a list of
+// lists' delta too. A mismatch names such a delta with each window
+// position as a window, `delta<list<rolling_window<i64, ...>>>`, its bounds,
+// which the runtime does not hold, left out; a value held keeps its own text.
+
+/// Whether `dict_delta` is the delta of a dictionary.
+template <class D>
+struct is_dict_delta : std::false_type {};
+template <class K, class V, class D>
+struct is_dict_delta<dict_delta<K, V, D>> : std::true_type {};
+
+/// The type of the member a member pointer `P`, `M S::*`, names.
+template <class P>
+struct member_of;
+template <class M, class S>
+struct member_of<M S::*> {
+    using type = M;
+};
+
+/// The members of struct `S`, as `fields<S>` lists them.
+template <class S>
+using members_t = std::remove_cvref_t<decltype(hglrt::fields<S>::members)>;
+
+/// How many fields struct `S` has.
+template <class S>
+inline constexpr std::size_t field_count = std::tuple_size_v<members_t<S>>;
+
+/// The type of struct `S`'s field `I`.
+template <class S, std::size_t I>
+using field_t = typename member_of<std::tuple_element_t<I, members_t<S>>>::type;
+
+/// Whether `D` is the delta of the struct `V`, both written by the
+/// compiler with their fields and names (collections.h, `fields`; values.h,
+/// `type_named`): each of `D`'s fields the optional of the delta of `V`'s.
+template <class V, class D>
+constexpr bool struct_delta() {
+    if constexpr (std::is_same_v<V, D>) {
+        return false;
+    } else if constexpr (requires {
+                             hglrt::fields<V>::members;
+                             hglrt::fields<D>::members;
+                             hglrt::type_named<D>::fields;
+                             hglrt::type_named<D>::delta;
+                         }) {
+        return hglrt::type_named<D>::delta && field_count<V> == field_count<D>;
+    } else {
+        return false;
+    }
+}
+
+/// Whether a position holding a `V` whose delta is `D` is a window: the
+/// list it holds, and the `W` (or, of a nullable W, `delta<atomic<W?>>`)
+/// that arrives (TYPE-11).
+template <class V, class D>
+inline constexpr bool window_position =
+    std::is_same_v<V, list<D>> || hglrt::detail::is_nullable_window<V, D>::value;
+
+/// Whether a `D`, the delta of a `V`, is or holds a window position.
+template <class V, class D>
+constexpr bool holds_window() {
+    if constexpr (std::is_same_v<V, D>) {
+        // A position that is its own delta, an atomic or a delta held as a
+        // value (TYPE-16b), publishes whole: it names no arrival, and keeps
+        // its own name, `delta<...>` included.
+        return false;
+    } else if constexpr (window_position<V, D>) {
+        return true;
+    } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
+        return holds_window<typename D::list_type::value_type, typename D::member_delta>();
+    } else if constexpr (is_dict_delta<D>::value) {
+        return holds_window<typename D::dict_type::mapped_type, typename D::member_delta>();
+    } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
+        return holds_window<typename D::payload_type, typename D::delta_type>();
+    } else if constexpr (hglrt::detail::is_tuple<V>::value && hglrt::detail::is_tuple<D>::value) {
+        // A tuple's delta holds an optional of each position's.
+        if constexpr (std::tuple_size_v<V> == std::tuple_size_v<D>) {
+            return []<std::size_t... I>(std::index_sequence<I...>) {
+                return (holds_window<std::tuple_element_t<I, V>,
+                                     typename std::tuple_element_t<I, D>::value_type>() ||
+                        ...);
+            }(std::make_index_sequence<std::tuple_size_v<V>>{});
+        } else {
+            return false;
+        }
+    } else if constexpr (struct_delta<V, D>()) {
+        // A struct's delta holds an optional of each field's.
+        return []<std::size_t... I>(std::index_sequence<I...>) {
+            return (holds_window<field_t<V, I>, typename field_t<D, I>::value_type>() || ...);
+        }(std::make_index_sequence<field_count<V>>{});
+    } else {
+        return false;
+    }
+}
+
+template <class V, class D>
+std::string arrival_name();
+
+/// The name of a position holding a `V` whose delta is `D`: a window as
+/// one, and otherwise as `member_name` has it.
+template <class V, class D>
+std::string position_name() {
+    if constexpr (!holds_window<V, D>()) {
+        return hglrt::detail::member_name<V, D>();
+    } else if constexpr (window_position<V, D>) {
+        return "rolling_window<" + type_name<typename V::value_type>() + ", ...>";
+    } else if constexpr (hglrt::detail::is_tuple<V>::value) {
+        return []<std::size_t... I>(std::index_sequence<I...>) {
+            std::string parts;
+            ((parts += (I == 0 ? "" : ", ") +
+                       position_name<std::tuple_element_t<I, V>,
+                                     typename std::tuple_element_t<I, D>::value_type>()),
+             ...);
+            return "tuple<" + parts + ">";
+        }(std::make_index_sequence<std::tuple_size_v<V>>{});
+    } else if constexpr (struct_delta<V, D>()) {
+        // A struct is named by its own name, which holds no window's.
+        return hglrt::detail::member_name<V, D>();
+    } else {
+        // `delta<X>`, of which this is the X.
+        const std::string delta = arrival_name<V, D>();
+        return delta.substr(6, delta.size() - 7);
+    }
+}
+
+/// The name of a list's, a dictionary's or a nullable's delta `D` that
+/// holds a window position.
+template <class V, class D>
+std::string arrival_name() {
+    if constexpr (hglrt::detail::is_list_delta<D>::value) {
+        using L = typename D::list_type;
+        const std::string element = position_name<typename L::value_type, typename D::member_delta>();
+        if constexpr (hglrt::detail::is_fixed_list<L>::value) {
+            return "delta<list<" + element + ", " + std::to_string(std::tuple_size_v<L>) + ">>";
+        } else {
+            return "delta<list<" + element + ">>";
+        }
+    } else if constexpr (is_dict_delta<D>::value) {
+        using M = typename D::dict_type;
+        return "delta<dict<" + type_name<typename M::key_type>() + ", " +
+               position_name<typename M::mapped_type, typename D::member_delta>() + ">>";
+    } else {
+        static_assert(hglrt::detail::is_nullable_delta<D>::value);
+        return "delta<" + position_name<typename D::payload_type, typename D::delta_type>() + "?>";
+    }
+}
+
+/// The text of `delta`, the delta of a `V`, as `text_of` writes it, but
+/// for the name of each delta that holds a window position (above).
+template <class V, class D>
+std::string arrival_text(const D& delta) {
+    if constexpr (!holds_window<V, D>() || window_position<V, D>) {
+        return text_of(delta);
+    } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
+        using E = typename D::list_type::value_type;
+        std::string updated;
+        for (const auto& [position, change] : delta.updated) {
+            updated += (updated.empty() ? "" : ", ") + text_of(position) + ": " +
+                       arrival_text<E, typename D::member_delta>(change);
+        }
+        std::string removed;
+        for (const i64 position : delta.removed) {
+            removed += (removed.empty() ? "" : ", ") + text_of(position);
+        }
+        std::string text = arrival_name<V, D>() + "(updated: [" + updated + "], removed: [" + removed + "]";
+        if (delta.size_modified.has_value()) {
+            text += ", size_modified: " + text_of(*delta.size_modified);
+        }
+        return text + ")";
+    } else if constexpr (is_dict_delta<D>::value) {
+        // In the order of their text, as a dictionary's are written.
+        const auto sorted = [](std::vector<std::string> parts) {
+            std::ranges::sort(parts);
+            std::string joined;
+            for (const std::string& part : parts) {
+                joined += (joined.empty() ? "" : ", ") + part;
+            }
+            return "[" + joined + "]";
+        };
+        using W = typename D::dict_type::mapped_type;
+        std::vector<std::string> updated;
+        for (const auto& [key, change] : delta.updated) {
+            updated.push_back(text_of(key) + ": " + arrival_text<W, typename D::member_delta>(change));
+        }
+        std::vector<std::string> removed;
+        for (const auto& key : delta.removed) {
+            removed.push_back(text_of(key));
+        }
+        return arrival_name<V, D>() + "(updated: " + sorted(std::move(updated)) +
+               ", removed: " + sorted(std::move(removed)) + ")";
+    } else if constexpr (struct_delta<V, D>()) {
+        // As the struct's delta is written (collections.h, `value_form`):
+        // each field that changed, by name.
+        std::string parts;
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (
+                [&] {
+                    const auto& field = delta.*std::get<I>(hglrt::fields<D>::members);
+                    if (field.has_value()) {
+                        parts += (parts.empty() ? "" : ", ") +
+                                 std::string{hglrt::type_named<D>::fields[I]} + ": " +
+                                 arrival_text<field_t<V, I>, typename field_t<D, I>::value_type>(*field);
+                    }
+                }(),
+                ...);
+        }(std::make_index_sequence<field_count<D>>{});
+        return type_name<D>() + "(" + parts + ")";
+    } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
+        return arrival_name<V, D>() + "(" +
+               (delta.value.has_value()
+                    ? "value: " + arrival_text<typename D::payload_type, typename D::delta_type>(*delta.value)
+                    : "") +
+               ")";
+    } else {
+        // A tuple's: each position's delta, or null.
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            std::string parts;
+            ((parts += (I == 0 ? "" : ", ") +
+                       (std::get<I>(delta).has_value()
+                            ? arrival_text<std::tuple_element_t<I, V>,
+                                           typename std::tuple_element_t<I, D>::value_type>(
+                                  *std::get<I>(delta))
+                            : std::string{"null"})),
+             ...);
+            return "(" + parts + ")";
+        }(std::make_index_sequence<std::tuple_size_v<V>>{});
+    }
+}
+
+/// The text of a publication: its delta's, a window position named as one,
+/// and the value the result held, where it held one.
 template <class T, class D>
 std::string seen_text(const Seen<T, D>& seen) {
     if (seen.written != nullptr) {
+        if constexpr (!publishes_whole<T>) {
+            if (seen.written->index() == 0) {
+                return arrival_text<T, D>(std::get<0>(*seen.written));
+            }
+        }
         return text_of(*seen.written);
     }
     std::string text;
@@ -349,11 +592,14 @@ std::string seen_text(const Seen<T, D>& seen) {
         // "the two are one": the delta is written as the value it holds.
         text = text_of(seen.published->value);
     } else {
-        text = text_of(*seen.published);
+        text = arrival_text<T, D>(*seen.published);
     }
     if constexpr (!publishes_whole<T>) {
-        if (seen.held != nullptr) {
-            text += ", holding " + text_of(*seen.held);
+        // A recorded instant where the result held no whole value (a part
+        // not valid, or a window short of its minimum, TYPE-11) holds
+        // nothing to name; a nullable T that held a null names it (TST-4).
+        if (seen.held != nullptr && seen.held->has_value()) {
+            text += ", holding " + text_of(**seen.held);
         }
     }
     return text;
@@ -373,6 +619,11 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
     using T = typename detail::trace_of<Left>::type;
     static_assert(std::is_same_v<T, typename detail::trace_of<Right>::type>,
                   "hglrt::testing::difference: two traces of one type");
+    // The held C++ type alone loses the distinction between a window and a
+    // list (TYPE-11): the two traces' deltas must be one type as well.
+    static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
+                                 typename detail::trace_of<Right>::delta>,
+                  "hglrt::testing::difference: two traces of one delta type");
     std::optional<datetime> start = detail::start_of(left);
     if (!start.has_value()) {
         start = detail::start_of(right);
@@ -452,7 +703,7 @@ class Publisher {
   public:
     delta_t<T> operator()(const Cell<T>& cell) {
         if constexpr (publishes_whole<T>) {
-            return delta_t<T>(cell);
+            return hglrt::detail::published_value<delta_t<T>>(cell);
         } else if (cell.index() == 0) {
             return std::get<0>(cell);
         } else if constexpr (hglrt::detail::is_optional<T>::value) {
@@ -619,7 +870,7 @@ template <class T>
 delta_t<T> whole_delta(const T& value, std::size_t size) {
     if constexpr (publishes_whole<T>) {
         static_cast<void>(size);
-        return delta_t<T>(value);
+        return hglrt::detail::published_value<delta_t<T>>(value);
     } else if constexpr (requires { whole_publication<T>::delta(value); }) {
         static_cast<void>(size);
         return whole_publication<T>::delta(value);
@@ -669,8 +920,8 @@ class Writer {
             // arrival, even where D, an `any`, could box the list.
             static_cast<void>(value);
             window_written_whole();
-        } else if constexpr (std::is_constructible_v<D, const T&>) {
-            return D(value);
+        } else if constexpr (hglrt::detail::publishes_value<D, T>) {
+            return hglrt::detail::published_value<D>(value);
         } else if constexpr (hglrt::detail::is_recursive<T>::value && hglrt::detail::is_nullable_delta<D>::value) {
             // TYPE-6, TYPE-16: a nullable that holds itself, `recursive<P>`,
             // records a null published, or its payload published whole,

@@ -117,7 +117,7 @@ impl LocalNames {
     /// selection children keep them separate even across nested captures.
     ///
     /// No disambiguated name collides with [`identifier`] (which ends with
-    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`),
+    /// `hgl`), [`temporary`] (`_0{n}_`), [`input_watch`] (`input_watch_{n}_`), [`input_observer`] (`input_observer_{n}_`), [`input_count`], [`input_held`],
     /// [`template_parameter`] (`_p_`), `candidate_identifier` (`_d{n}_`), or
     /// fixed target-owned names.
     pub(crate) fn local(&self, locals: &[Local], id: LocalId) -> String {
@@ -156,6 +156,15 @@ impl LocalNames {
 pub(crate) fn module_namespace(path: &str) -> String {
     let parts: Vec<String> = path.split('.').map(identifier).collect();
     format!("::hgl::{}::m_", parts.join("::"))
+}
+
+/// The C++ namespace of the provider of the module at `path`: that of
+/// `std.text` is `hgl_native::std_hgl::text_hgl::n_`. It hangs on the path
+/// alone, and is no part of the generated code's. The `n_` at its end keeps
+/// a function of `std` apart from the module `std.text` of the same name.
+pub(crate) fn provider_namespace(path: &str) -> String {
+    let parts: Vec<String> = path.split('.').map(identifier).collect();
+    format!("hgl_native::{}::n_", parts.join("::"))
 }
 
 /// The C++ namespace the named tests of module `path` are written in,
@@ -355,6 +364,25 @@ pub(super) fn temporary(word: &str, number: usize) -> String {
 /// in a name ending in `_`.
 pub(super) fn input_watch(local: usize) -> String {
     format!("input_watch_{local}_")
+}
+
+/// The unchecked `REF` input that observes which list `local` designates
+/// (TIME-10, TYPE-16e.1). It ends in `_` and contains `_o`, which
+/// [`identifier`] never does in a name ending in `_`.
+pub(super) fn input_observer(local: usize) -> String {
+    format!("input_observer_{local}_")
+}
+
+/// The passive input of a node that counts the designations made of `local`
+/// (TIME-10), including the cycle's own.
+pub(super) fn input_count(local: usize) -> String {
+    format!("input_count_{local}_")
+}
+
+/// The local of an evaluation that is true where the node's observer of `local`
+/// held a designation before this cycle's.
+pub(super) fn input_held(local: usize) -> String {
+    format!("input_held_{local}_")
 }
 
 /// The suffix that distinguishes a physical reader variant (ERR-15).
@@ -607,6 +635,9 @@ mod tests {
         given.extend([
             super::temporary("answer", 1),
             super::input_watch(1),
+            super::input_observer(1),
+            super::input_count(1),
+            super::input_held(1),
             super::template_parameter("answer"),
         ]);
         let mut unique = given.clone();

@@ -18,15 +18,19 @@ crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder 
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
+crates/hgl_cli/tests/fixtures/demo.list_child_guards.hgl	15	compiler	Hgraph endpoint paths of a guarded child below a list, and where a path stops at a held value #2221
+crates/hgl_cli/tests/fixtures/demo.loop_items.hgl	6	compiler	Hgraph loop bindings over keyed children held as atomic structs or windows #2235
 crates/hgl_cli/tests/fixtures/demo.map_boundaries.hgl	7	compiler	Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
 crates/hgl_cli/tests/fixtures/demo.map_switches.hgl	28	compiler	Hgraph deferred map lifecycle slots, split designations and sampling across switched ports #2061
-crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	28	compiler	Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation #2035 #2161
+crates/hgl_cli/tests/fixtures/demo.mapped_windows.hgl	37	compiler	Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
 crates/hgl_cli/tests/fixtures/demo.negative_list_indices.hgl	9	compiler	Hgraph value, lifted, fixed-port and delta publication paths for list indices #1268
 crates/hgl_cli/tests/fixtures/demo.ordered_bindings.hgl	3	compiler	Hgraph temporal branch captures and held nullable comparison operands at each graph operand's evaluation point #1656
 crates/hgl_cli/tests/fixtures/demo.own_window_reads.hgl	6	compiler	baseline 2026-12-06
+crates/hgl_cli/tests/fixtures/demo.restored_entries.hgl	11	compiler	Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
 crates/hgl_cli/tests/fixtures/demo.wake_sources.hgl	15	compiler	Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
 crates/hgl_cli/tests/fixtures/demo.window_children.hgl	9	compiler	Hgraph child schemas, arrival deltas and endpoint readers for windows in temporal collections #1325
 crates/hgl_cli/tests/fixtures/demo.window_invalidation.hgl	7	compiler	Hgraph output and list position invalidation, window history and expiry across map republication #2140
+crates/hgl_cli/tests/fixtures/demo.window_places.hgl	6	compiler	Hgraph window arrivals written through a field or position of `out` #2307
 crates/hgl_cli/tests/fixtures/demo.window_withdrawal.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_cli/tests/fixtures/test_local_declarations.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/audit.covered_switch_loop_return.hgl	2	compiler	Covering enum switch as a loop return continuation and early return #1502

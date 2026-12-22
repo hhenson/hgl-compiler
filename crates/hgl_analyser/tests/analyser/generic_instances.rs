@@ -6,6 +6,7 @@
 //! rule.
 
 mod pack_replay;
+mod value_checks;
 
 use crate::common;
 
@@ -4561,7 +4562,10 @@ fn graph_instances_bind_tuple_packs_in_declaration_order() {
         "{}",
         checked.report
     );
-    assert!(checked.report.contains("the parameter `b` is `tuple<i64>`"));
+    // EXPR-5, EXPR-8: `b` is read in the type `a` gives the pack, as where no
+    // graph has to settle first.
+    let place = "this is `str`, and this element of the tuple is `i64`";
+    assert!(checked.report.contains(place), "{}", checked.report);
 }
 
 /// FN-8, GEN-10: a pack that a tuple and a value parameter share is bound

@@ -21,6 +21,8 @@ mod atomic_struct_dict;
 #[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
+#[path = "hgraph/captured_lists.rs"]
+mod captured_lists;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -60,6 +62,8 @@ mod instance_obligations;
 mod list_branch_entry;
 #[path = "hgraph/list_indices.rs"]
 mod list_indices;
+#[path = "hgraph/list_whole_selection.rs"]
+mod list_whole_selection;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
 #[path = "hgraph/nullable_default.rs"]
@@ -80,14 +84,20 @@ mod rebind_place;
 mod recursive_nullable;
 #[path = "hgraph/ref_start.rs"]
 mod ref_start;
+#[path = "hgraph/reference_children.rs"]
+mod reference_children;
 #[path = "hgraph/result_only.rs"]
 mod result_only;
 #[path = "hgraph/run_entry_order.rs"]
 mod run_entry_order;
+#[path = "hgraph/same_state.rs"]
+mod same_state;
 #[path = "hgraph/stop_activity.rs"]
 mod stop_activity;
 #[path = "hgraph/string_append.rs"]
 mod string_append;
+#[path = "hgraph/supplied_configuration.rs"]
+mod supplied_configuration;
 #[path = "hgraph/test_candidate_options.rs"]
 mod test_candidate_options;
 #[path = "hgraph/tuple_fields.rs"]

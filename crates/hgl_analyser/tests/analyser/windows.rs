@@ -549,3 +549,95 @@ fn a_value_candidate_takes_a_windows_connection_as_its_list() {
         checked.report
     );
 }
+
+/// TIME-7, TYPE-11: "A node publishes a V to a window, an arrival, and
+/// nothing else", so a window that is a part of `out` takes a V, or a
+/// nullable V's delta, and no list; a V that is a list arrives whole.
+#[test]
+fn an_assignment_to_a_window_in_out_takes_an_arrival() {
+    let checked = module(concat!(
+        "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1> }\n",
+        "fn field(x: f64) -> Quote { inject out\n    when { out.prices = x } }\n",
+        "fn entry(x: f64) -> dict<i64, rolling_window<f64, 3us>> { inject out\n    when { out[1] = x } }\n",
+        "fn element(x: f64) -> list<rolling_window<f64?, 3>, 2> { inject out\n    when { out[1] = null\n",
+        "        out[0] = delta<f64?>(value: x) } }\n",
+        "fn lists(x: f64) -> tuple<i64, rolling_window<list<f64>, 3>> { inject out\n    when { out[1] = [x] } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(concat!(
+        "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1> }\n",
+        "fn field(x: f64) -> Quote { inject out\n    when { out.prices = [x] } }\n",
+        "fn entry(x: f64) -> dict<i64, rolling_window<f64, 3us>> { inject out\n    when { out[1] = [x] } }\n",
+        "fn position(x: f64) -> tuple<i64, rolling_window<f64, 3>> { inject out\n    when { out[1] = [x] } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:25 type/type.mismatch EXPR-5",
+            "m.hgl:7:21 type/type.mismatch EXPR-5",
+            "m.hgl:9:21 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// TIME-7, TYPE-11: a window in `out` takes an arrival "and nothing
+/// else", so nothing it holds is assigned. A list copied from it is.
+#[test]
+fn a_value_held_by_a_window_in_out_is_not_assigned() {
+    let checked = module(concat!(
+        "struct Bid { price: f64 }\nstruct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1>\n",
+        "    bids: rolling_window<Bid, 3, 1> }\n",
+        "fn whole(x: f64) -> rolling_window<f64, 3us> { inject out\n    when { out[0] = x } }\n",
+        "fn field(x: f64) -> Quote { inject out\n    when { out.prices[0] = x } }\n",
+        "fn compound(x: f64) -> Quote { inject out\n    when { out.prices[0] += x } }\n",
+        "fn deeper(x: f64) -> Quote { inject out\n    when { out.bids[0].price = x } }\n",
+        "fn entry(x: f64) -> dict<str, rolling_window<f64, 3>> { inject out\n    when { out[\"a\"][0] = x } }\n",
+        "fn position(x: f64) -> tuple<i64, rolling_window<f64, 3>> { inject out\n    when { out[1][0] = x } }\n",
+        "fn generic<V>(x: V) -> rolling_window<V, 3> { inject out\n    when { out[0] = x } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:12 name/binding.immutable TYPE-11",
+            "m.hgl:9:12 name/binding.immutable TYPE-11",
+            "m.hgl:11:12 name/binding.immutable TYPE-11",
+            "m.hgl:13:12 name/binding.immutable TYPE-11",
+            "m.hgl:15:12 name/binding.immutable TYPE-11",
+            "m.hgl:17:12 name/binding.immutable TYPE-11",
+            "m.hgl:19:12 name/binding.immutable TYPE-11",
+        ]
+    );
+    let checked = module(concat!(
+        "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1> }\n",
+        "fn copied(x: f64) -> list<f64> { when { var held = [0.0]\n    held[0] = x\n    return held } }\n",
+        "fn read(x: f64) -> rolling_window<f64, 3, 1> { inject out\n",
+        "    when { if all_valid(out) { var held = out\n        held[0] = x }\n        out = x } }\n",
+        "fn index(x: i64) -> tuple<list<i64>, rolling_window<i64, 3, 1>> { inject out\n",
+        "    when { out[0][out[1][0]] = x } }\n",
+        "fn element(x: f64) -> list<rolling_window<f64, 3, 1>> { inject out\n    when { out[0] = x } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+}
+
+/// TYPE-14, TYPE-16: the `?` of a window's field marks that it may be left
+/// out, and changes nothing of what is published to it.
+#[test]
+fn an_assignment_to_a_window_that_may_be_left_out_takes_an_arrival() {
+    let quote = "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1>?\n    last: rolling_window<f64?, 3>? }\n";
+    let checked = module(&format!(
+        "{quote}fn field(x: f64) -> Quote {{ inject out\n    when {{ out.prices = x\n        out.last = null }} }}\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(&format!(
+        "{quote}{}{}",
+        "fn listed(x: f64) -> Quote { inject out\n    when { out.prices = [x] } }\n",
+        "fn none(x: f64) -> Quote { inject out\n    when { out.prices = null } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:25 type/type.mismatch EXPR-5",
+            "m.hgl:8:25 type/type.mismatch TYPE-14",
+        ]
+    );
+}

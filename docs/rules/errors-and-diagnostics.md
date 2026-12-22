@@ -146,6 +146,9 @@ hgraph: partial
   `S` where the call projects it. A `ref` result passed in is absent before its
   first reference and cleared on withdrawal inside the boundary too (TIME-10,
   FN-16, #2105).
+- A list written in the graph, or a struct or tuple with a field rebound, crosses
+  position by position, so the callable reads each position's own connection
+  (EXPR-9, EXPR-15, #2246).
 - Left: Capturing an unsupported target or unemitted callable instance (for
   example, direct capture of temporal `reduce` or `map`, a native temporal
   function, or a native candidate with no provided wiring) is declined with
@@ -169,6 +172,7 @@ analyser: partial
 - A fixed-arity type constructor keeps one edge for each grammar slot: an operand the parser found missing is an empty gap in its slot, so one written after it is not read as it (`dict<, V>`, `rolling_window<T, , minimum>`); a node that fills no slot stays outside the edges
 - A module constant whose failure the constant reader establishes is rejected where it is declared (`constant.failure`, UNIT-13), and nothing is reported of its uses
 - Known required-constant failures in parameter and field defaults use `constant.failure` (UNIT-8)
+- A tuple's index whose evaluation fails, `row[1 // 0]`, is `constant.failure`, in the instance where a generic argument decides it (GEN-7l); one with a position outside the tuple is `tuple.index` (EXPR-7)
 - A generic value argument a generic body works out from its own parameters, `times<(M * 2)>`, whose evaluation fails, or that this compiler does not work out, with what an instance gives them is `generic.argument_constant` at the call that makes the instance, as the same argument written in place is, and the callee's `requires` is then not told ("Failure during argument evaluation precedes later admission checks"); one fault is reported once at each such call
 - Left: Required-constant failures the constant reader cannot establish in module
   constants, parameter defaults or struct-field defaults can pass checking and

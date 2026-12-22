@@ -955,6 +955,7 @@ impl<'a> Reader<'a> {
                     declaration: *declaration,
                     arguments: fields,
                     infer_types: false,
+                    pending: crate::hir::PendingFields::default(),
                 }
             }
             ExprKind::Field { base, member } => {
@@ -2172,6 +2173,7 @@ pub(crate) fn demands(
     Demands,
     HashSet<TermKey>,
     HashSet<Declaration>,
+    HashSet<Declaration>,
     ChangingSlots,
 ) {
     let mut required = Demands::new();
@@ -2182,6 +2184,9 @@ pub(crate) fn demands(
     // The arguments of calls that hand the store on, and the slots each reads.
     let mut store_arguments: HashMap<TermKey, Vec<Slot>> = HashMap::new();
     let mut generic_reads = HashSet::new();
+    // TIME-12: the bodies that use a fixed key with a type only an
+    // instance knows, which compares it with the key's other uses.
+    let mut generic_payloads = HashSet::new();
     let mut generic_uses: HashMap<Slot, Vec<Declaration>> = HashMap::new();
     let mut store_calls = StoreCalls::default();
     let store = program.capability_type("global_state");
@@ -2263,6 +2268,9 @@ pub(crate) fn demands(
             for selection in module.selecting[declaration].iter().chain(line_selecting) {
                 if let Some(key) = crate::store_keys::deferred_key(program, selection) {
                     read_compile_time_value(key, Demand::StoreKey);
+                    if known_store_key_in(program, Some(owner), key).is_some() {
+                        generic_payloads.insert(caller);
+                    }
                 }
                 if selection.graph {
                     continue;
@@ -2388,6 +2396,11 @@ pub(crate) fn demands(
                 }
                 if let Some(key) = program.store_key_argument(callee, arguments) {
                     read_compile_time_value(key, Demand::StoreKey);
+                    if binds_generic_type(callee, signature)
+                        && known_store_key_in(program, Some(owner), key).is_some()
+                    {
+                        generic_payloads.insert(caller);
+                    }
                 }
                 for argument in arguments {
                     let Some(position) = argument.parameter else {
@@ -2507,7 +2520,25 @@ pub(crate) fn demands(
         .chain(store_arguments)
         .filter_map(|(at, slots)| slots.iter().any(runtime_slot).then_some(at))
         .collect();
-    (required, runtime_store_keys, generic_reads, changing)
+    (
+        required,
+        runtime_store_keys,
+        generic_reads,
+        generic_payloads,
+        changing,
+    )
+}
+
+/// Whether a call in the body of `caller` is given a type that names a
+/// generic parameter of it, in a constant too: `T`, `list<i64, N>`.
+fn binds_generic_type(callee: &Callee, caller: &Signature) -> bool {
+    let (Callee::Function { generics, .. } | Callee::Candidate { generics, .. }) = callee else {
+        return false;
+    };
+    let own: Vec<Location> = caller.generics.iter().map(|generic| generic.at).collect();
+    generics.iter().any(
+        |given| matches!(given, GenericArgument::Type(ty) if crate::type_facts::mentions(ty, &own)),
+    )
 }
 
 fn names_generic_value(value: &Expr) -> bool {

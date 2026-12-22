@@ -65,14 +65,38 @@ std::optional<std::string> escaping_code(const std::exception_ptr& failure);
 /// What an `assert raises` that expected `code` says of `failure`, which it
 /// does not take.
 std::string refused(std::string_view code, const std::exception_ptr& failure);
+
+/// Notes, while it lives, the first node of a run on this thread whose
+/// `stop` failed after a failure of the run, another node's `stop` among
+/// them. hgraph lets the first failure out and drops the later ones.
+class Cleanup {
+  public:
+    Cleanup() noexcept;
+    ~Cleanup();
+    Cleanup(const Cleanup&) = delete;
+    Cleanup& operator=(const Cleanup&) = delete;
+
+    /// Fails the assertion where a cleanup failed (TST-10), saying what the
+    /// block raised, `failure`, and the node.
+    void check(const std::exception_ptr& failure) const;
+
+    /// Notes that the `stop` of `node` failed.
+    void failed(std::string node);
+
+  private:
+    Cleanup* before_;
+    std::optional<std::string> node_;
+};
 } // namespace detail
 
 /// `assert raises(code) { block }` (TST-10): "A matching escaping error
-/// passes ...; then continue after the assertion. ... a different code ...
-/// fails the test", and so does "Normal completion". A failure it does not
-/// take is let out inside the assertion's own, which says what it was.
+/// passes only after normal cleanup succeeds; then continue after the
+/// assertion. Normal completion, a different code, or failed cleanup fails
+/// the test." A failure it does not take is let out inside the assertion's
+/// own, which says what it was.
 template <class Block>
 void raises(std::string_view code, Block&& block) {
+    detail::Cleanup cleanup;
     try {
         std::forward<Block>(block)();
     } catch (const AssertionFailed&) {
@@ -80,6 +104,7 @@ void raises(std::string_view code, Block&& block) {
     } catch (...) {
         const std::exception_ptr failure = std::current_exception();
         if (detail::escaping_code(failure) == code) {
+            cleanup.check(failure);
             return;
         }
         std::throw_with_nested(AssertionFailed(detail::refused(code, failure)));

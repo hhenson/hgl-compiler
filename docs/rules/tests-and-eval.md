@@ -28,7 +28,8 @@ hgraph: partial
   helpers and test-only instances to separate `test-mod-` objects. An
   application entry links reachable production units. A module's test entry
   links its own runnable dependency set. Test-local types and
-  callables have distinct generated identities. Generic instances retain the
+  callables have distinct generated identities, a stateful helper's
+  registered state among them. Generic instances retain the
   test candidates that answer their requirements (GEN-16). Calls within a test get separate instance identities so their candidate scope cannot change production.
 - A mixed build's production and test objects share their module declaration
   header. The emitter has defensive reports for a missing test block and a
@@ -173,7 +174,7 @@ analyser: done
 hgraph: done
 
 - Emits an assertion and its `raises` block. A matching escaping failure passes after
-  successful teardown. Assertion statements outside the harness have defensive reports.
+  successful teardown; a node whose `stop` fails after it fails the test, and is named. Assertion statements outside the harness have defensive reports.
 
 runner: planned
 

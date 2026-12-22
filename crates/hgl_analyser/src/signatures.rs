@@ -25,27 +25,42 @@ use crate::constant::{Constants, Fault, Scope};
 use crate::declared::names_parameter;
 use crate::program::{DeclarationKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
-use crate::values::report_run_position;
 use crate::{codes, error};
 
 mod native;
 
-/// Checks the signature of every callable of the program.
-pub(crate) fn check(
-    program: &Program,
-    store: &BodyStore,
-    diagnostics: &mut Diagnostics,
-    tests: bool,
-) {
+/// RUN-3: the `run.position` report itself, at the word of a `run`
+/// (`run` true) or an `eval`, shared by signature checks and body typing.
+pub(crate) fn report_run_position(word: Location, run: bool, diagnostics: &mut Diagnostics) {
+    let mode = if run { "run" } else { "eval" };
+    diagnostics.emit(error(
+        Category::Phase,
+        codes::RUN_POSITION,
+        word,
+        format!("`{mode}` belongs among a test's or an application's own statements"),
+        "RUN-3",
+    ));
+}
+
+/// Checks constants and generic defaults before checking requirements (GEN-13).
+pub(crate) fn check_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     constant_failures(program, store, diagnostics);
     generic_defaults(program, store, diagnostics);
-    crate::laws::check_requirements(program, store, diagnostics);
-    crate::values::check_requirement_operands(program, diagnostics);
-    crate::laws::check_properties(program, store, diagnostics);
+}
+
+/// Checks operator options (GEN-6), packs (FN-8) and configuration shapes.
+pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
-    crate::values::check_candidate_contracts(program, diagnostics, tests);
+}
+
+/// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
+pub(crate) fn check_parameters(
+    program: &Program,
+    store: &BodyStore,
+    diagnostics: &mut Diagnostics,
+) {
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, diagnostics);
@@ -548,6 +563,24 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     misplaced = true;
                 }
                 if misplaced {
+                    continue;
+                }
+                // UNIT-8, ERR-9: a default is a required constant. One that
+                // fails whatever a call gives, `10 // 0`, is reported here,
+                // and one that fails for what a call gives, at the call. A
+                // call decides the type of a `const b: T`, and with it what
+                // the arithmetic of its default comes to (EXPR-5).
+                if !names_parameter(ty)
+                    && crate::constant::typed((owner, default), Some(ty), &scope)
+                        .is_ok_and(|read| read.evaluation_failed())
+                {
+                    diagnostics.emit(error(
+                        Category::Type,
+                        codes::CONSTANT_FAILURE,
+                        Location::new(file, span(default)),
+                        format!("evaluating the default of `{}` fails", generic.name),
+                        "UNIT-8",
+                    ));
                     continue;
                 }
                 if names_parameter(ty) {

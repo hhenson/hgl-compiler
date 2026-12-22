@@ -80,8 +80,11 @@ Classification records which declarations are sources
 written types, constructions and instantiations. `walk::Parents` records
 the root slot or parent edge that reaches each term. Origins supply the
 form, tokens, name (`walk::name`) and text (`walk::text`) of a written
-use. The constant reader takes an owner and a use and asks typing for a
-cold `type(e)` by its use (`values::query_type_of`).
+use. `constant_terms` identifies written constant operands, type inputs
+and generic defaults for the constant and declaration readers. The
+constant reader takes an owner and a use and asks typing for a cold
+`type(e)` (`values::query_type_of`). `Program` keeps the source site of
+each deferred query.
 
 `body::boundary` checks the analyser outside the builder, including
 tests, and checks `hgl_doc/src` for syntax reads. The builder borrows
@@ -173,7 +176,16 @@ under its code.
 
 ## Declared types
 
-The declarations are then read against one another:
+The declarations are then read against one another. The pipeline
+prepares struct members, resolves deferred declaration-level type
+queries, and refreshes members when resolution changes them. It then
+checks the structs. During signature checking, requirement operand checks
+follow the requirement-law checks, and candidate contract checks follow
+the option, pack and configuration checks.
+
+`pack_types` projects written types through the packs of a specialization.
+`type_parts` shares the constant-key and type-size walks used by
+declaration and typing checks.
 
 | Subject | Rule | What is done |
 | --- | --- | --- |
@@ -1291,7 +1303,11 @@ instance. `checked_instance` reads the body again where one needs a
 reading. A typer that reads a body where it is declared records a use
 of a selected result whose check the provisional type fails
 (`Program::defer_to_instances`, I3) in place of rejecting it; every
-instance then reads it, and reports at the call that makes it. A
+instance then reads it, and reports at the call that makes it. A rule
+that rejects a constant for its value records the use the same way
+where the constant names a generic value parameter
+(`Typer::defer_value_check`, I8): a repeated key or member, an enum's
+member, a wake's duration, a tuple's index. A
 membership trial types an argument that is a selected operator call's
 result as the member's instance selects it (`Typer::trial_values`).
 

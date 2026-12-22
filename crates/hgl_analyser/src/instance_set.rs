@@ -35,6 +35,125 @@ use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, Detail, GenericKind, Signature, Type};
 use crate::{Program, TestCandidateScope};
 
+/// How long, written out, an instance's generic arguments may grow: `S +
+/// S` in `doubled<const S: str>` doubles a string at each instance. One
+/// past it is not made, and is reported as [`crate::INSTANCES`] is.
+pub(crate) const ARGUMENTS: usize = 1 << 16;
+
+/// How deep a type an instance's generic arguments may hold: `list<T>`
+/// in `nest<T>` nests a list in a list at each instance. One past it is
+/// not made, and is reported as [`crate::INSTANCES`] is: the instances of a
+/// type that grows so never end (GEN-13), and a type that deep is not
+/// read further.
+pub(crate) const NESTING: usize = 256;
+
+/// How deep `ty` nests one type in another: one for a type that holds
+/// none. It is counted with a list of what is still to look at, and not
+/// by a function calling itself, so a type of any depth is counted.
+fn nesting<'t>(ty: &'t Type) -> usize {
+    let mut deepest = 0;
+    let mut waiting: Vec<(&'t Type, usize)> = vec![(ty, 1)];
+    while let Some((ty, depth)) = waiting.pop() {
+        deepest = deepest.max(depth);
+        let mut inside = |part: &'t Type| waiting.push((part, depth + 1));
+        match ty {
+            Type::Named { arguments, .. } => {
+                for argument in arguments {
+                    if let Argument::Type(argument) = argument {
+                        inside(argument);
+                    }
+                }
+            }
+            Type::Tuple(elements) => elements.iter().for_each(&mut inside),
+            Type::List { element: inner, .. }
+            | Type::Set(inner)
+            | Type::Endpoint(inner)
+            | Type::Atomic(inner)
+            | Type::Delta(inner)
+            | Type::Trace { cell: inner, .. }
+            | Type::Nullable(inner)
+            | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. }
+            | Type::RollingWindow { value: inner, .. } => inside(inner),
+            Type::Dict { key, value } => {
+                inside(key);
+                inside(value);
+            }
+            Type::Result { value, error } => {
+                inside(value);
+                inside(error);
+            }
+            Type::Function(function) => function.types().for_each(&mut inside),
+            Type::TypeValue
+            | Type::Scalar(_)
+            | Type::Parameter { .. }
+            | Type::PackMember { .. }
+            | Type::Signal
+            | Type::Error
+            | Type::ErrorContext
+            | Type::Unknown => {}
+        }
+    }
+    deepest
+}
+
+/// The generic part of an instance's identity, within the GEN-13 walk's bounds.
+pub(crate) fn bounded_instance_key(
+    callee: (usize, usize),
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+    answers: &[Answer],
+) -> Option<String> {
+    if generics
+        .iter()
+        .any(|argument| matches!(argument, Argument::Type(ty) if nesting(ty) > NESTING))
+        || type_packs
+            .iter()
+            .flat_map(TypePackArgument::types_with_prefix)
+            .any(|ty| nesting(ty) > NESTING)
+    {
+        return None;
+    }
+    let key = generic_instance_key(callee, generics, type_packs, answers);
+    (key.len() <= ARGUMENTS).then_some(key)
+}
+
+fn generic_instance_key(
+    callee: (usize, usize),
+    generics: &[Argument],
+    type_packs: &[TypePackArgument],
+    answers: &[Answer],
+) -> String {
+    let generics: Vec<String> = generics
+        .iter()
+        .map(|argument| match argument {
+            Argument::Constant(constant) => format!("{:?}", constant.value),
+            Argument::Type(ty) => format!("{:?}", by_value(ty)),
+            Argument::NoResult => "no result".to_string(),
+        })
+        .collect();
+    let packs = type_packs
+        .iter()
+        .map(|pack| {
+            let reflected = pack.reflected.as_ref().map(|inputs| {
+                let prefix = inputs
+                    .prefix
+                    .iter()
+                    .map(|(key, ty)| (key, by_value(ty)))
+                    .collect::<Vec<_>>();
+                (inputs.fixed, prefix)
+            });
+            (
+                pack.parameter,
+                &pack.keys,
+                pack.types.iter().map(by_value).collect::<Vec<_>>(),
+                reflected,
+            )
+        })
+        .collect::<Vec<_>>();
+    format!("{callee:?}{generics:?}{packs:?}{answers:?}")
+}
+
 // ---- What a making call gives an instance, and what it is read as ----
 
 /// The compile-time call inputs that specialize a declaration (FN-17, FN-19).

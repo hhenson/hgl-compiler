@@ -200,7 +200,7 @@ impl Builder<'_, '_> {
         &mut self,
         value: &Expr,
         arguments: &[Argument],
-        map: calls::KeyedMap,
+        map: calls::KeyedMap<'_>,
         held: &Held,
     ) -> Result<Operand, Unwritten> {
         if let Some(keys) = map.keys

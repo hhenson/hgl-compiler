@@ -1,0 +1,80 @@
+module demo.list_child_guards
+
+# TIME-1: a guard of one child below a list admits a read of that child.
+
+struct Quote { bid: i64
+    ask: i64 }
+struct Fixed { fixed: list<i64, 2> }
+struct Grow { items: list<i64, unbounded> }
+struct Book { levels: list<Quote> }
+
+fn half(v: i64) -> list<Quote, 2> { when { return delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: v)]) } }
+fn bid(quotes: list<Quote, 2>) -> i64 { when valid(quotes[0].bid) { return quotes[0].bid } }
+fn f_bid(v: i64) -> i64 => bid(half(v))
+test fixed_child { assert eval f_bid(v: [1, 2]) == [1, 2] }
+
+fn mbid(quotes: list<Quote, 2>) -> i64 { when modified(quotes[0].bid) { return quotes[0].bid } }
+fn f_mbid(v: i64) -> i64 => mbid(half(v))
+test modified_child { assert eval f_mbid(v: [1, 2]) == [1, 2] }
+
+fn ghalf(v: i64) -> list<Quote> { when { return delta<list<Quote>>(updated: [0: delta<Quote>(bid: v)]) } }
+fn gbid(quotes: list<Quote>) -> i64 { when valid(quotes[0].bid) { return quotes[0].bid } }
+fn f_gbid(v: i64) -> i64 => gbid(ghalf(v))
+test growing_child { assert eval f_gbid(v: [1, 2]) == [1, 2] }
+
+fn thalf(v: i64) -> list<tuple<i64, i64>, 2> { when { return delta<list<tuple<i64, i64>, 2>>(updated: [0: (v, null)]) } }
+fn t0(items: list<tuple<i64, i64>, 2>) -> i64 { when valid(items[0][0]) { return items[0][0] } }
+fn f_t0(v: i64) -> i64 => t0(thalf(v))
+test tuple_child { assert eval f_t0(v: [1, 2]) == [1, 2] }
+
+fn nhalf(v: i64) -> list<list<Quote, 2>, 2> { when { return delta<list<list<Quote, 2>, 2>>(updated: [0: delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: v)])]) } }
+fn nbid(q: list<list<Quote, 2>, 2>) -> i64 { when valid(q[0][0].bid) { return q[0][0].bid } }
+fn f_nbid(v: i64) -> i64 => nbid(nhalf(v))
+test nested_child { assert eval f_nbid(v: [1, 2]) == [1, 2] }
+
+fn nfull(v: i64) -> list<list<Quote, 2>, 2> { when { return delta<list<list<Quote, 2>, 2>>(updated: [0: delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: v, ask: v)])]) } }
+fn nwhole(q: list<list<Quote, 2>, 2>) -> Quote { when all_valid(q[0][0]) { return q[0][0] } }
+fn f_nwhole(v: i64) -> Quote => nwhole(nfull(v))
+test nested_whole { assert eval f_nwhole(v: [1]) == [Quote(bid: 1, ask: 1)] }
+
+fn gr(v: i64) -> Grow { when { return delta<Grow>(items: delta<list<i64, unbounded>>(updated: [1: v])) } }
+fn gr1(h: Grow) -> i64 { when valid(h.items[1]) { return h.items[1] } }
+fn f_gr(v: i64) -> i64 => gr1(gr(v))
+test growing_field { assert eval f_gr(v: [1, 2]) == [1, 2] }
+
+fn bk(v: i64) -> Book { when { return delta<Book>(levels: delta<list<Quote>>(updated: [0: delta<Quote>(bid: v)])) } }
+fn bk1(b: Book) -> i64 { when valid(b.levels[0].bid) { return b.levels[0].bid } }
+fn f_bk(v: i64) -> i64 => bk1(bk(v))
+test growing_field_child { assert eval f_bk(v: [1, 2]) == [1, 2] }
+
+fn fx(v: i64) -> Fixed { when { return delta<Fixed>(fixed: delta<list<i64, 2>>(updated: [1: v])) } }
+fn fx1(h: Fixed) -> i64 { when valid(h.fixed[1]) { return h.fixed[1] } }
+fn f_fx(v: i64) -> i64 => fx1(fx(v))
+test fixed_field { assert eval f_fx(v: [1, 2]) == [1, 2] }
+
+fn bound(quotes: list<Quote, 2>) -> i64 { when valid(quotes[0].bid) { let b = quotes[0].bid
+    return b } }
+fn f_bound(v: i64) -> i64 => bound(half(v))
+test bound_child { assert eval f_bound(v: [1, 2]) == [1, 2] }
+
+fn direct(parts: list<i64, 2>) -> i64 { when valid(parts[1]) { return parts[1] } }
+test direct_element { assert eval direct(parts: [[1, 2]]) == [2] }
+
+struct Atom { q: atomic<Quote>
+    other: i64 }
+struct Win { w: rolling_window<i64, 3, 1>
+    other: i64 }
+fn mk(v: i64) -> list<Atom, 2> { when { return delta<list<Atom, 2>>(updated: [0: delta<Atom>(q: Quote(bid: v, ask: v))]) } }
+fn lat(rows: list<Atom, 2>) -> i64 { when valid(rows[0].q) { return rows[0].q.bid } }
+fn f_lat(v: i64) -> i64 => lat(mk(v))
+test atomic_part { assert eval f_lat(v: [1, 2]) == [1, 2] }
+fn law(rows: list<Atom, 2>) -> Quote { when valid(rows[0].q) { return rows[0].q } }
+fn f_law(v: i64) -> Quote => law(mk(v))
+test atomic_whole { assert eval f_law(v: [1]) == [Quote(bid: 1, ask: 1)] }
+fn mw(v: i64) -> list<Win, 2> { when { return delta<list<Win, 2>>(updated: [0: delta<Win>(w: v)]) } }
+fn lw(rows: list<Win, 2>) -> i64 { when all_valid(rows[0].w) { return rows[0].w[0] } }
+fn f_lw(v: i64) -> i64 => lw(mw(v))
+test window_part { assert eval f_lw(v: [1, 2]) == [1, 1] }
+fn lww(rows: list<Win, 2>) -> list<i64> { when all_valid(rows[0].w) { return rows[0].w } }
+fn f_lww(v: i64) -> list<i64> => lww(mw(v))
+test window_whole { assert eval f_lww(v: [1, 2]) == [[1], [1, 2]] }

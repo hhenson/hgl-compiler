@@ -358,6 +358,8 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
             whole.insert(index);
         }
     }
+    // TIME-10, TYPE-16e.1: a list whose delta is read is observed whole.
+    whole.extend(crate::nodes::observed_inputs(signature, body));
     for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
         if local < signature.parameters.len() {
             if how == Designated::Whole {
@@ -901,6 +903,8 @@ enum CalleeKey {
     /// Keyed by the borrowed `Instance` address for this pass only.
     Instance(usize),
     /// Keyed by the borrowed `AnonymousFunction` address for this pass only.
+    /// The analysis borrows the function for its own lifetime, so no other
+    /// function takes the address while the memo holds it.
     Anonymous(usize),
 }
 
@@ -960,12 +964,11 @@ impl<'a> RefUseAnalysis<'a> {
     /// MAP-2, FN-16: a nested map needs the original dictionary if a
     /// reference reader observes which entry its split selects. Recover
     /// the callback parameter for each written pack argument (MAP-9).
-    fn nested_split_references(&mut self, expr: &Expr) -> BTreeSet<usize> {
+    fn nested_split_references(&mut self, expr: &'a Expr) -> BTreeSet<usize> {
         let Some(Ok(map)) = keyed_map_call(self.program, expr) else {
             return BTreeSet::new();
         };
         let ExprKind::Call {
-            callee,
             arguments,
             lifted: false,
             ..
@@ -976,7 +979,8 @@ impl<'a> RefUseAnalysis<'a> {
         if map.positional {
             return BTreeSet::new();
         }
-        let (summary, instance, _) = self.hir_callee_summary(callee, arguments);
+        // The bound call holds a copy of the callback, which is dropped here.
+        let (summary, instance, _) = self.hir_callee_summary(map.target, arguments);
         map.inputs
             .iter()
             .zip(arguments)
@@ -990,7 +994,7 @@ impl<'a> RefUseAnalysis<'a> {
             .collect()
     }
 
-    fn analyse_branch(&mut self, body: &Body, branch: &Branch) -> RouteDemands {
+    fn analyse_branch(&mut self, body: &Body, branch: &'a Branch) -> RouteDemands {
         let locals = &body.locals;
         let mut demand = DemandGraph::for_body(body);
         let scope = demand.fresh_scope();
@@ -1001,7 +1005,7 @@ impl<'a> RefUseAnalysis<'a> {
         demand.solve_uses()
     }
 
-    fn lowered_callee_summary(&mut self, call: &Call) -> CalleeRefSummary {
+    fn lowered_callee_summary(&mut self, call: &'a Call) -> CalleeRefSummary {
         match &call.callee {
             Callee::Anonymous(function) => {
                 if function.template.value {
@@ -1023,7 +1027,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn hir_callee_summary(
         &mut self,
-        callee: &Callee,
+        callee: &'a Callee,
         arguments: &[Argument],
     ) -> (
         CalleeRefSummary,
@@ -1093,7 +1097,7 @@ impl<'a> RefUseAnalysis<'a> {
         self.summary_for(key, &instance.signature, phase, Some(&instance.body))
     }
 
-    fn anonymous_summary(&mut self, function: &AnonymousFunction) -> CalleeRefSummary {
+    fn anonymous_summary(&mut self, function: &'a AnonymousFunction) -> CalleeRefSummary {
         let key = CalleeKey::Anonymous(std::ptr::from_ref(function) as usize);
         let signature = anonymous_signature(function);
         let mut summary =
@@ -1111,7 +1115,7 @@ impl<'a> RefUseAnalysis<'a> {
         key: CalleeKey,
         signature: &Signature,
         phase: Option<Phase>,
-        body: Option<&Body>,
+        body: Option<&'a Body>,
     ) -> CalleeRefSummary {
         if self.stable.contains(&key) {
             return self.memo.get(&key).cloned().unwrap_or_default();
@@ -1161,7 +1165,7 @@ impl<'a> RefUseAnalysis<'a> {
     /// CTRL-1, CTRL-5, CTRL-13, FN-16: the parameters a graph may return
     /// with their designation, through any of its returns, so that its
     /// `*_refs_` form takes and returns both routes.
-    fn graph_forwarded(&mut self, signature: &Signature, body: &Body) -> BTreeSet<usize> {
+    fn graph_forwarded(&mut self, signature: &Signature, body: &'a Body) -> BTreeSet<usize> {
         if !signature.result.as_ref().is_some_and(can_wrap_ref) {
             return BTreeSet::new();
         }
@@ -1190,7 +1194,7 @@ impl<'a> RefUseAnalysis<'a> {
         &mut self,
         signature: &Signature,
         phase: Option<Phase>,
-        body: Option<&Body>,
+        body: Option<&'a Body>,
     ) -> CalleeRefSummary {
         let mut summary = CalleeRefSummary::default();
         if phase == Some(Phase::Graph) {
@@ -1235,6 +1239,15 @@ impl<'a> RefUseAnalysis<'a> {
                 summary.ref_params.insert(index);
             }
         }
+        // TIME-10, TYPE-16e.1: a node that reads the delta of a fixed list
+        // takes the list's designation as a reference input too.
+        if phase == Some(Phase::Node)
+            && let Some(body) = body
+        {
+            summary
+                .ref_params
+                .extend(crate::nodes::observed_inputs(signature, body));
+        }
         if signature.reference
             && let Some(body) = body
         {
@@ -1269,7 +1282,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn collect_steps(
         &mut self,
-        steps: &[Step],
+        steps: &'a [Step],
         scope: usize,
         locals: &[Local],
         inputs: &[Option<DemandNode>],
@@ -1403,7 +1416,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn collect_each(
         &mut self,
-        each: &Each,
+        each: &'a Each,
         scope: usize,
         locals: &[Local],
         inputs: &[Option<DemandNode>],
@@ -1446,7 +1459,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn collect_wire(
         &mut self,
-        wire: &wire::Wire,
+        wire: &'a wire::Wire,
         scope: usize,
         locals: &[Local],
         inputs: &[Option<DemandNode>],
@@ -1575,7 +1588,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn operand_node(
         &mut self,
-        operand: &Operand,
+        operand: &'a Operand,
         scope: usize,
         locals: &[Local],
         inputs: &[Option<DemandNode>],
@@ -1603,7 +1616,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn collect_hir_stmts(
         &mut self,
-        stmts: &[Stmt],
+        stmts: &'a [Stmt],
         locals: &[Local],
         result_type: Option<&Type>,
         track_return: bool,
@@ -1622,7 +1635,7 @@ impl<'a> RefUseAnalysis<'a> {
 
     fn collect_hir_stmt(
         &mut self,
-        stmt: &Stmt,
+        stmt: &'a Stmt,
         locals: &[Local],
         result_type: Option<&Type>,
         track_return: bool,
@@ -1834,7 +1847,7 @@ impl<'a> RefUseAnalysis<'a> {
     /// merging until the consumer has used the truth value.
     fn condition(
         &mut self,
-        expr: &Expr,
+        expr: &'a Expr,
         locals: &[Local],
         result_type: Option<&Type>,
         track_return: bool,
@@ -1916,7 +1929,7 @@ impl<'a> RefUseAnalysis<'a> {
     #[allow(clippy::too_many_arguments)]
     fn collect_hir_expr(
         &mut self,
-        expr: &Expr,
+        expr: &'a Expr,
         ref_target: Option<DemandNode>,
         value_target: Option<DemandNode>,
         locals: &[Local],

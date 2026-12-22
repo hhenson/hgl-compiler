@@ -12,6 +12,7 @@ use crate::body::{
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use crate::program_tables::{StoredTypes, TypeStorage};
+use crate::type_parts::key_parameters;
 use crate::{
     Argument, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Program, Type,
 };
@@ -20,16 +21,6 @@ use crate::{
 /// This is a compiler limit, never evidence that a type stores no Type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypeStorageLimit;
-
-/// Parameters in a deferred integer key, using the ordinary constant walker.
-fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
-    let found = std::cell::RefCell::new(HashSet::new());
-    key.substituted(&|at| {
-        found.borrow_mut().insert(at);
-        None
-    });
-    found.into_inner()
-}
 
 fn holds_or_report(
     program: &Program,
@@ -468,7 +459,7 @@ impl TypeStorage {
                     }
                     // Reuse the existing GEN-13 depth and written-size
                     // guard before computing or following another state.
-                    let key = crate::values::bounded_instance_key(
+                    let key = crate::instance_set::bounded_instance_key(
                         (module, declaration),
                         &state,
                         &[],

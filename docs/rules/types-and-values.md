@@ -353,6 +353,8 @@ hgraph: partial
   list position is removed, including in a map child (END-4, END-9, #2140).
   A keyed child that clears its own window restarts both count and
   duration history at the next arrival (END-4, END-9, #2161).
+  A live map key switching to a fresh window retains only that window's
+  samples, including when its first arrival is delayed (CTRL-2, #2177).
   A keyed map preserves each window's own arrival and omits sampled
   windows from updates, including in the first cycle (END-3, MAP-10,
   #2035, hgl_spec#521).
@@ -422,7 +424,10 @@ parser: done
 analyser: partial
 
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
+- A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340)
+- A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
 - a literal `null` is no value of a type with no `?`, and is rejected where nothing gives it a type
+- `==` or `!=` of a `null` and a value that is never null, `i == null` for an `i64`, is no presence check: the `null` is an argument of `eq_` or `ne_` (`operator.no_candidate`, #2303). So is one beside an `x: T`, judged where it is declared: a generic parameter is no nullable, whatever a call gives it (UNIT-8, GEN-7). What an operator gives in a generic body is judged in each instance (GEN-7 I3). Tests: `nullable_comparisons`
 - A conditional combines a null branch with an ordinary result to give `T?`,
   including when the binding leaves its type unwritten (CTRL-10). An `any` gives
   `any?` (#2073).
@@ -446,6 +451,10 @@ hgraph: partial
   null, applies partial field deltas and refines in a hook; a replayed null
   between present values publishes nothing through a guarded read (#965,
   #1234, #1228).
+- Compares a nullable of an abstract struct with a struct that inherits from it, or a
+  nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
+- An `i64?` given to a `delta<i64?>?`, a struct's delta's field, publishes its value, and nothing where it is null (TYPE-16g, #2308).
+  The two are compared as the delta's nullable, on either side: a null `i64?` is no published null (OPS-2).
 - Writes a nullable tuple whose positions (at any depth) are scalars other
   than `timezone`, `zoned_time` and `any`, enums, optional scalars or enums
   other than those three,

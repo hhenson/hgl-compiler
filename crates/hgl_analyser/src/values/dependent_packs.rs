@@ -2,7 +2,6 @@
 
 use crate::body::TokenSite;
 use crate::values::SourceUse;
-use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use hgl_diagnostics::{Category, Location};
@@ -13,273 +12,16 @@ use super::candidates::Given;
 use super::function_arguments::CallbackInputs;
 use super::inference::{pack_bounds, type_pack};
 use super::{Candidate, Typer};
-use crate::declared::{substitute_storage, weight};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
+pub(crate) use crate::pack_types::{MemberFault, PackTypes};
 use crate::types::{
-    Argument as GenericArgument, Constant, ConstantValue, Detail, FunctionType, GenericParameter,
-    Pack, Signature, Type,
+    Argument as GenericArgument, ConstantValue, Detail, FunctionType, GenericParameter, Pack,
+    Signature, Type,
 };
 use crate::{Module, Program};
 use crate::{codes, error};
 
-/// Generic type packs read in the scope of one specialization.
-pub(crate) struct PackTypes<'p> {
-    packs: Vec<(Location, &'p TypePackArgument)>,
-    heaviest: usize,
-    sequence_weight: usize,
-}
-
-impl<'p> PackTypes<'p> {
-    /// The lexical declaration and concrete pack of each generic slot.
-    pub(super) fn bindings(&self) -> &[(Location, &'p TypePackArgument)] {
-        &self.packs
-    }
-
-    /// Match resolved packs to their declarations, by generic slot.
-    pub(crate) fn new(generics: &[GenericParameter], packs: &'p [TypePackArgument]) -> Self {
-        Self {
-            packs: packs
-                .iter()
-                .filter_map(|pack| Some((generics.get(pack.parameter)?.at, pack)))
-                .collect(),
-            heaviest: packs
-                .iter()
-                .flat_map(|pack| &pack.types)
-                .map(weight)
-                .max()
-                .unwrap_or(1),
-            sequence_weight: packs
-                .iter()
-                .map(|pack| {
-                    pack.types
-                        .iter()
-                        .fold(1usize, |sum, ty| sum.saturating_add(weight(ty)))
-                })
-                .max()
-                .unwrap_or(1),
-        }
-    }
-
-    /// Put the enclosing compile-time inputs into a passed-on pack (GEN-17).
-    pub(crate) fn place_forwarded(&self, pack: &mut TypePackArgument) {
-        if !pack.tuple_sources.is_empty() {
-            let sources = std::mem::take(&mut pack.tuple_sources);
-            let mut unresolved = Vec::new();
-            let mut types = Vec::new();
-            for ty in std::mem::take(&mut pack.types) {
-                // GEN-30: `...list<Us>` takes the pattern for each of the
-                // types the source supplies.
-                let (source, pattern) = match &ty {
-                    Type::Parameter { at, .. } if sources.contains(at) => (Some(*at), None),
-                    Type::Expansion { pack: at, pattern } if sources.contains(at) => {
-                        (Some(*at), Some(pattern.as_ref().clone()))
-                    }
-                    _ => (None, None),
-                };
-                let supplied = source.and_then(|source| {
-                    self.packs
-                        .iter()
-                        .find(|(at, _)| *at == source)
-                        .map(|(_, given)| *given)
-                });
-                if let Some(given) = supplied
-                    && (given.forwarded_from.is_none() || !given.tuple_sources.is_empty())
-                {
-                    match (&pattern, source) {
-                        (Some(pattern), Some(source)) => types.extend(
-                            given
-                                .types
-                                .iter()
-                                .map(|each| crate::declared::expand_pattern(pattern, source, each)),
-                        ),
-                        _ => types.extend(given.types.iter().cloned()),
-                    }
-                    for source in &given.tuple_sources {
-                        if !unresolved.contains(source) {
-                            unresolved.push(*source);
-                        }
-                    }
-                } else {
-                    if let Some(source) = source
-                        && !unresolved.contains(&source)
-                    {
-                        unresolved.push(source);
-                    }
-                    types.push(ty);
-                }
-            }
-            // GEN-32 (proposed): keys a named pack took from the call keep
-            // their names once the source gives as many types.
-            if pack.keys.len() != types.len() {
-                pack.keys = (0..types.len())
-                    .map(crate::hir::PackKey::Position)
-                    .collect();
-            }
-            pack.types = types;
-            pack.forwarded_from = unresolved.first().copied();
-            pack.tuple_sources = unresolved;
-            return;
-        }
-        let Some(source) = pack.forwarded_from else {
-            return;
-        };
-        if let Some((_, given)) = self.packs.iter().find(|(at, _)| *at == source) {
-            if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
-                // The original fixed inputs and the reflected suffix are
-                // one sequence. GEN-17 takes the suffix left by this template.
-                let mut inputs = original.prefix.iter().cloned().chain(
-                    given
-                        .keys
-                        .iter()
-                        .cloned()
-                        .zip(given.types.iter().cloned())
-                        .map(|(key, ty)| (Some(key), ty)),
-                );
-                receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                (pack.keys, pack.types) = inputs.filter_map(|(key, ty)| Some((key?, ty))).unzip();
-            } else {
-                pack.keys.extend(given.keys.iter().cloned());
-                pack.types.extend(given.types.iter().cloned());
-            }
-            pack.forwarded_from = given.forwarded_from;
-        }
-    }
-
-    /// Specialize a written type, including its GEN-17 member types. A
-    /// type pack expands in a struct application's arguments, as in
-    /// `Packed<bool, ...Ts, A>`, as it does in a tuple's elements (GEN-10d).
-    pub(crate) fn project(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-    ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_known(ty, map, &[]);
-        faults.into_iter().next().map_or(Ok(ty), Err)
-    }
-
-    /// Specialize a written type as [`PackTypes::project`] does, with
-    /// each member its pack has not left unknown, and every such fault,
-    /// in written order (GEN-17). A member of a pack in `unresolved` is
-    /// unknown too, and a type that spreads one is not known at all.
-    pub(crate) fn project_known(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-        unresolved: &[Location],
-    ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved)
-    }
-
-    /// [`PackTypes::project_known`]. A pack expands in a struct
-    /// application's arguments as in a tuple's elements (GEN-10d).
-    fn project_in(
-        &self,
-        ty: &Type,
-        map: &[(Location, &GenericArgument)],
-        unresolved: &[Location],
-    ) -> (Type, Vec<MemberFault>) {
-        let faults = RefCell::new(Vec::new());
-        let member = |at, name: &str, key: &Constant| {
-            if unresolved.contains(&at) {
-                return Some(Type::Unknown);
-            }
-            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
-            let fault_here = match &key.value {
-                ConstantValue::Str(_) | ConstantValue::Int(_) => {
-                    if let Some(ty) = pack.member(&key.value) {
-                        return Some(ty.clone());
-                    }
-                    if pack.forwarded_from.is_some() {
-                        return None;
-                    }
-                    MemberFault::Missing {
-                        pack: name.to_string(),
-                        key: key.clone(),
-                    }
-                }
-                ConstantValue::Unknown
-                | ConstantValue::Unevaluated
-                | ConstantValue::Parameter { .. }
-                | ConstantValue::Named { .. }
-                | ConstantValue::Constructed { .. }
-                | ConstantValue::Unary(..)
-                | ConstantValue::Binary(..) => return None,
-                _ => MemberFault::KeyKind { key: key.clone() },
-            };
-            faults.borrow_mut().push(fault_here);
-            Some(Type::Unknown)
-        };
-        let untold_sequence = Cell::new(false);
-        let sequence = |at| {
-            if unresolved.contains(&at) {
-                untold_sequence.set(true);
-                return Some(Vec::new());
-            }
-            let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
-            let types = pack.types.clone();
-            if pack.forwarded_from.is_some() && !pack.holds_its_source() {
-                // GEN-17: the pack a callback reflects is its types and then
-                // the pack the callback forwards, which stands as its own
-                // expansion, so the result still names it.
-                if let (Some(source), Some(name)) = (
-                    pack.forwarded_from,
-                    pack.reflected
-                        .as_ref()
-                        .and_then(|reflected| reflected.forwarded.clone()),
-                ) {
-                    let mut types = types;
-                    types.push(Type::Expansion {
-                        pack: source,
-                        pattern: Box::new(Type::Parameter { name, at: source }),
-                    });
-                    return Some(types);
-                }
-                // A tuple whose suffix is not yet supplied has no arity.
-                // Keep the entire type unresolved.
-                untold_sequence.set(true);
-                return Some(Vec::new());
-            }
-            // GEN-30 (proposed): a pack the caller passes on stands among
-            // the types as its own expansion, so that a pattern written
-            // for it stays an expansion of it.
-            let types = types
-                .into_iter()
-                .map(|ty| match ty {
-                    Type::Parameter { at, .. } if pack.tuple_sources.contains(&at) => {
-                        Type::Expansion {
-                            pack: at,
-                            pattern: Box::new(ty),
-                        }
-                    }
-                    other => other,
-                })
-                .collect();
-            Some(types)
-        };
-        // Only a tuple expansion spends the sequence's combined weight;
-        // a lookup of one reflected member keeps its existing bound.
-        let expands = ty.any_part(
-            &|part| {
-                self.packs
-                    .iter()
-                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
-            },
-            &|_| false,
-        );
-        let bound = if expands {
-            self.heaviest.max(self.sequence_weight)
-        } else {
-            self.heaviest
-        };
-        let ty = substitute_storage(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
-        let ty = if untold_sequence.get() {
-            Type::Unknown
-        } else {
-            ty
-        };
-        (ty, faults.into_inner())
-    }
-
+impl PackTypes<'_> {
     /// A known key must exist when a declaration writes its member type.
     /// Requirements evaluate their own member lookups conditionally.
     pub(super) fn written_member_fault(
@@ -289,30 +31,13 @@ impl<'p> PackTypes<'p> {
         declaration: usize,
         map: &[(Location, &GenericArgument)],
     ) -> Option<MemberFault> {
-        if self.packs.is_empty() {
+        if self.bindings().is_empty() {
             return None;
         }
         program
             .pack_member_types(unit.declarations[declaration].typing_owner())
             .find_map(|ty| self.project(ty, map).err())
     }
-}
-
-/// A compile-time pack member lookup failed (GEN-17).
-#[derive(Debug)]
-pub(crate) enum MemberFault {
-    /// The known pack has no member under this key.
-    Missing {
-        /// The pack's declared name.
-        pack: String,
-        /// The requested key.
-        key: Constant,
-    },
-    /// The constant has neither of the permitted key types.
-    KeyKind {
-        /// The constant given as a key.
-        key: Constant,
-    },
 }
 
 /// The named pack declared for one of this declaration's callbacks (FN-8).

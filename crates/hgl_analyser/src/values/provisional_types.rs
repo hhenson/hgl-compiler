@@ -68,13 +68,20 @@ impl Typer<'_> {
             return false;
         }
         self.results.diagnostics.truncate(from);
+        self.leave_result_use(source, at);
+        true
+    }
+
+    /// GEN-7, I3: leaves the use `source` makes at `at` of what an operator
+    /// gives to each instance, which reads it with the type its selected
+    /// candidate gives.
+    pub(super) fn leave_result_use(&self, source: &super::SourceUse, at: Location) {
         self.env.program.defer_to_instances(
             self.env.declaration.typing_owner(),
             (source.owner, source.used),
             crate::obligations::Entry::ResultUse,
             at,
         );
-        true
     }
 
     /// GEN-7, EXPR-5: the arguments of `selecting` as the instance with
@@ -312,6 +319,7 @@ impl Typer<'_> {
                 declaration,
                 arguments,
                 infer_types,
+                ..
             } => {
                 if crate::constant::type_has_instance_query(&value.ty) {
                     return Some(value.ty.clone());

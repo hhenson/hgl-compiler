@@ -138,6 +138,16 @@ impl<'a> Typer<'a> {
         self.fit_with(value, expected, what, None)
     }
 
+    /// The generic value parameter `value`, of no one known type, reads:
+    /// by its name, or through a binding inferred from it (GEN-7d).
+    pub(super) fn untyped_parameter(&self, value: &Expr) -> Option<Location> {
+        match &value.kind {
+            ExprKind::GenericValue { at, .. } => Some(*at),
+            ExprKind::Local(local) => self.flow.untyped_locals.get(local).copied(),
+            _ => None,
+        }
+    }
+
     /// Fits a value with an optional read context from a required call
     /// that the analyser is now specializing (GEN-16, EXPR-5).
     pub(super) fn fit_with(
@@ -155,6 +165,34 @@ impl<'a> Typer<'a> {
             && super::reports::open_slot(expected)
             && names_one_of(expected, &self.env.generic_locations())
         {
+            return value;
+        }
+        // TYPE-10: a list a call gives a value parameter written without a
+        // type is one of its length where the place asks for that.
+        let mut value = value;
+        if let ExprKind::Sequence(entries) = &value.kind
+            && let Type::List {
+                element,
+                size: None,
+            } = &value.ty
+            && let Type::List {
+                size: Some(size), ..
+            } = expected
+            && i64::try_from(entries.len())
+                .is_ok_and(|len| size.value.same(&ConstantValue::Int(len)) == Some(true))
+        {
+            value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
+        }
+        // GEN-3b, GEN-7d: of a value parameter whose type is one of those
+        // `type(N) in {i64, str}` lists, the place admits every one.
+        if value.ty == Type::Unknown
+            && let Some(at) = self.untyped_parameter(&value)
+            && let Some(outside) = self
+                .untyped_parameter_types(at)
+                .into_iter()
+                .find(|ty| !self.admits(expected, ty))
+        {
+            self.conforms(&outside, expected, value.at, what);
             return value;
         }
         let bound = (!self.admits(expected, &value.ty))
@@ -185,9 +223,28 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(expected, &value.ty) {
             return self.take_with(value, taken, context);
         }
+        // GEN-7, ERR-12: a `T?` whose T has yet to settle in the graph is
+        // read there, once its type is known. A T that cannot fit reports now.
+        if self.modes.graph
+            && !self.env.signature.generics.is_empty()
+            && !whole(&value.ty)
+            && !self.admits(expected, &value.ty)
+            && matches!(&value.ty, Type::Nullable(payload) if self.admits(expected, payload))
+        {
+            return value;
+        }
         mark_widened(&mut value, expected);
         self.conforms(&value.ty, expected, value.at, what);
         value
+    }
+
+    /// ERR-14: true for a checked temporal read, which takes the null of a
+    /// place that expects a `T?` ([`Typer::endpoint_read_form`]).
+    pub(super) fn takes_nullable_form(&self, value: &Expr) -> bool {
+        matches!(value.kind, ExprKind::CheckedChild { result: false, .. })
+            || self.window_read(value)
+            || self.checked_whole_read(value)
+            || reads_delta(value)
     }
 
     /// ERR-14: a checked temporal read takes its form at this use.
@@ -400,7 +457,12 @@ impl<'a> Typer<'a> {
             return true;
         }
         match expected {
-            Type::Nullable(inner) => self.admits(inner, ty),
+            // TYPE-14, TYPE-3: a null is a value of every `T?`, so a `U?`
+            // is one where its U is a T. Nothing is read (ERR-12).
+            Type::Nullable(inner) => match ty {
+                Type::Nullable(payload) => self.admits(inner, payload),
+                _ => self.admits(inner, ty),
+            },
             Type::Named { .. } => self.inherits(ty, expected),
             // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is
             // expected, as a T is where a `T?` is"; "The atomic's twin is

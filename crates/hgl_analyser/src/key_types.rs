@@ -13,13 +13,14 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::declared::{names_one_of, substitute_storage, substitute_within};
 use crate::hir::walk_statements;
+use crate::pack_types::PackTypes;
 use crate::program_tables::{FloatStorage, StoredFloats};
+use crate::type_parts::{key_parameters, symbolic, too_large};
 use crate::type_values::TypeStorageLimit;
 use crate::types::{
     Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, Type,
     WrittenType,
 };
-use crate::values::PackTypes;
 use crate::{Program, codes, error};
 
 /// Maximum struct-field nesting depth followed when checking generic struct
@@ -27,18 +28,6 @@ use crate::{Program, codes, error};
 const DEPTH: usize = 32;
 /// Maximum distinct struct applications visited per fault check.
 const APPLICATIONS: usize = 256;
-/// Maximum type/constant parts inspected per struct application.
-const PARTS: usize = 4096;
-
-fn key_parameters(key: &ConstantValue) -> HashSet<Location> {
-    let found = std::cell::RefCell::new(HashSet::new());
-    key.substituted(&|at| {
-        found.borrow_mut().insert(at);
-        None
-    });
-    found.into_inner()
-}
-
 impl StoredFloats {
     fn include(&mut self, other: Self) {
         self.has_float |= other.has_float;
@@ -202,7 +191,7 @@ impl FloatStorage {
                             });
                         }
                     }
-                    let key = crate::values::bounded_instance_key(
+                    let key = crate::instance_set::bounded_instance_key(
                         (module, declaration),
                         &state,
                         &[],
@@ -356,6 +345,78 @@ fn key_diagnostic(at: Location, ty: &Type, dict: bool) -> Diagnostic {
     )
 }
 
+/// Why a type is no set element and no dictionary key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyProblem {
+    /// It may be null (TYPE-14).
+    Nullable,
+    /// It is or holds an `f64` (TYPE-1).
+    Unstable,
+}
+
+impl KeyProblem {
+    /// What is wrong with the key `ty`, which stands where `written` is
+    /// written or inferred. A `?` that `written` has itself is reported
+    /// where it stands, and not again for each instance.
+    fn of(
+        program: &Program,
+        written: Option<&Type>,
+        ty: &Type,
+    ) -> Result<Option<Self>, TypeStorageLimit> {
+        if matches!(ty, Type::Nullable(_)) && !matches!(written, Some(Type::Nullable(_))) {
+            return Ok(Some(Self::Nullable));
+        }
+        Ok(program.holds_unstable_float(ty)?.then_some(Self::Unstable))
+    }
+
+    fn code(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Nullable => (codes::NULLABLE_KEY, "TYPE-14"),
+            Self::Unstable => (codes::KEY_UNSTABLE, "TYPE-1"),
+        }
+    }
+
+    fn message(self, ty: &Type, dict: bool) -> String {
+        match self {
+            Self::Nullable if dict => {
+                format!("a dictionary's key is never null, and this is `{ty}`")
+            }
+            Self::Nullable => format!("a set's element is never null, and this is `{ty}`"),
+            Self::Unstable => key_message(ty, dict),
+        }
+    }
+}
+
+/// Reports the key `ty` of a type that inference or an instance gives
+/// (TYPE-1, TYPE-14). True where it was rejected.
+fn reject_key(
+    program: &Program,
+    (written, ty): (Option<&Type>, &Type),
+    (at, dict): (Location, bool),
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    let problem = match KeyProblem::of(program, written, ty) {
+        Ok(problem) => problem,
+        // Reports the limit.
+        Err(_) => {
+            holds_or_report(program, ty, at, diagnostics);
+            None
+        }
+    };
+    let Some(problem) = problem else {
+        return false;
+    };
+    let (code, rule) = problem.code();
+    diagnostics.emit(error(
+        Category::Type,
+        code,
+        at,
+        problem.message(ty, dict),
+        rule,
+    ));
+    true
+}
+
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
 /// and `instantiate` request in the program once struct fields are finalized.
 pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
@@ -435,7 +496,9 @@ pub(crate) fn check_instantiations(program: &Program, diagnostics: &mut Diagnost
     for module in &program.modules {
         for check in &module.instantiation_checks {
             if diagnostics.as_slice().iter().any(|existing| {
-                existing.code == hgl_diagnostics::Code::Catalogued(codes::KEY_UNSTABLE)
+                [codes::KEY_UNSTABLE, codes::NULLABLE_KEY]
+                    .map(hgl_diagnostics::Code::Catalogued)
+                    .contains(&existing.code)
                     && existing.primary.file == check.at.file
                     && check.at.span.start <= existing.primary.span.start
                     && existing.primary.span.end <= check.at.span.end
@@ -539,15 +602,16 @@ pub(crate) fn check_inferred_key(
         Type::Dict { key, .. } => (key.as_ref(), true),
         _ => return false,
     };
-    if key.any_part(
-        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
-        &|_| false,
-    ) {
+    // A `T?` is nullable whatever its T is.
+    if !matches!(key, Type::Nullable(_))
+        && key.any_part(
+            &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+            &|_| false,
+        )
+    {
         return true;
     }
-    if holds_or_report(program, key, at, diagnostics) {
-        diagnostics.emit(key_diagnostic(at, key, dict));
-    }
+    reject_key(program, (None, key), (at, dict), diagnostics);
     false
 }
 
@@ -651,11 +715,15 @@ pub(crate) fn instance_key_types(
             continue;
         }
         if let Some(projected) = project(&input.ty)
-            && holds_or_report(program, &projected, input.at, diagnostics)
+            && reject_key(
+                program,
+                (Some(&input.ty), &projected),
+                (input.at, input.dict),
+                diagnostics,
+            )
         {
             rejected.push(input.at);
             rejected_inputs.push(input.key);
-            diagnostics.emit(key_diagnostic(input.at, &projected, input.dict));
         }
     }
 
@@ -688,17 +756,15 @@ pub(crate) fn instance_key_types(
                 return;
             }
             if let Some(projected) = project(&expression.ty) {
+                let written = match &expression.ty {
+                    Type::Set(key) | Type::Dict { key, .. } => Some(key.as_ref()),
+                    _ => None,
+                };
                 match &projected {
-                    Type::Set(element) => {
-                        if holds_or_report(program, element, expression.at, diagnostics) {
+                    Type::Set(key) | Type::Dict { key, .. } => {
+                        let dict = matches!(projected, Type::Dict { .. });
+                        if reject_key(program, (written, key), (expression.at, dict), diagnostics) {
                             rejected.push(expression.at);
-                            diagnostics.emit(key_diagnostic(expression.at, element, false));
-                        }
-                    }
-                    Type::Dict { key, .. } => {
-                        if holds_or_report(program, key, expression.at, diagnostics) {
-                            rejected.push(expression.at);
-                            diagnostics.emit(key_diagnostic(expression.at, key, true));
                         }
                     }
                     Type::Named {
@@ -751,6 +817,7 @@ struct KeyFault {
     holder: Type,
     dict: bool,
     key: Type,
+    problem: KeyProblem,
 }
 
 impl KeyFault {
@@ -762,13 +829,14 @@ impl KeyFault {
             (None, Some(field)) => field,
             (None, None) => "a type".to_string(),
         };
-        let detail = key_message(&self.key, self.dict);
+        let detail = self.problem.message(&self.key, self.dict);
+        let (code, rule) = self.problem.code();
         error(
             Category::Type,
-            codes::KEY_UNSTABLE,
+            code,
             at,
             format!("{what} makes {place} a `{}`: {detail}", self.holder),
-            "TYPE-1",
+            rule,
         )
     }
 }
@@ -821,55 +889,15 @@ fn names_a_parameter(ty: &Type) -> bool {
     )
 }
 
-fn symbolic(value: &ConstantValue) -> bool {
-    match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            symbolic(operand)
-        }
-        ConstantValue::Binary(_, left, right) => symbolic(left) || symbolic(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
-        _ => false,
-    }
-}
-
-fn too_large(ty: &Type) -> bool {
-    let count = std::cell::Cell::new(0usize);
-    ty.any_part(
-        &|_| {
-            count.set(count.get() + 1);
-            count.get() > PARTS
-        },
-        &|constant| {
-            count.set(count.get().saturating_add(value_parts(&constant.value)));
-            count.get() > PARTS
-        },
-    )
-}
-
-fn value_parts(value: &ConstantValue) -> usize {
-    1 + match value {
-        ConstantValue::Str(text) => text.len(),
-        ConstantValue::Unary(_, operand) | ConstantValue::Constructed { from: operand, .. } => {
-            value_parts(operand)
-        }
-        ConstantValue::Binary(_, left, right) => {
-            value_parts(left).saturating_add(value_parts(right))
-        }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
-            .iter()
-            .map(value_parts)
-            .fold(0, usize::saturating_add),
-        _ => 0,
-    }
-}
-
 fn depends_on_own(ty: &Type, own: &[Location]) -> bool {
     names_one_of(ty, own)
         || ty.any_part(&|part| matches!(part, Type::PackMember { .. }), &|_| false)
 }
 
-fn split_generic_arguments<'a>(
+/// `arguments` bound to `generics`: each fixed parameter with the argument
+/// it takes, those after a type pack from the back, and the pack with the
+/// types its neighbours leave (GEN-10).
+pub(crate) fn split_generic_arguments<'a>(
     generics: &'a [crate::types::GenericParameter],
     arguments: &'a [Argument],
 ) -> (
@@ -880,13 +908,23 @@ fn split_generic_arguments<'a>(
         .iter()
         .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
         .unwrap_or(generics.len());
-    let map: Vec<(Location, &Argument)> = generics[..fixed_count]
+    let mut map: Vec<(Location, &Argument)> = generics[..fixed_count]
         .iter()
         .map(|generic| generic.at)
         .zip(arguments)
         .collect();
-    let type_packs = if fixed_count < generics.len() && arguments.len() >= fixed_count {
-        let types: Option<Vec<Type>> = arguments[fixed_count..]
+    let after = generics.get(fixed_count + 1..).unwrap_or_default();
+    let end = arguments.len().checked_sub(after.len());
+    let type_packs = if fixed_count < generics.len()
+        && let Some(end) = end.filter(|end| *end >= fixed_count)
+    {
+        map.extend(
+            after
+                .iter()
+                .map(|generic| generic.at)
+                .zip(&arguments[end..]),
+        );
+        let types: Option<Vec<Type>> = arguments[fixed_count..end]
             .iter()
             .map(|arg| match arg {
                 Argument::Type(ty) => Some(ty.clone()),
@@ -971,21 +1009,19 @@ fn key_fault_in(
     match declared {
         Type::Set(element) if depends_on_own(element, own) => {
             let projected = project_type(element, map, packs);
-            if program.holds_unstable_float(&projected).unwrap_or(false) {
+            if let Ok(Some(problem)) = KeyProblem::of(program, Some(element), &projected) {
                 return Some(KeyFault {
                     path: path.to_vec(),
                     holder: Type::Set(Box::new(projected.clone())),
                     dict: false,
                     key: projected,
+                    problem,
                 });
             }
         }
         Type::Dict { key, value } if depends_on_own(key, own) => {
             let projected_key = project_type(key, map, packs);
-            if program
-                .holds_unstable_float(&projected_key)
-                .unwrap_or(false)
-            {
+            if let Ok(Some(problem)) = KeyProblem::of(program, Some(key), &projected_key) {
                 let projected_value = project_type(value, map, packs);
                 return Some(KeyFault {
                     path: path.to_vec(),
@@ -995,6 +1031,7 @@ fn key_fault_in(
                     },
                     dict: true,
                     key: projected_key,
+                    problem,
                 });
             }
         }

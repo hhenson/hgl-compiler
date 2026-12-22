@@ -35,8 +35,12 @@ mod expectations;
 mod part_equality;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
+#[path = "emit/providers.rs"]
+mod providers;
 #[path = "emit/ref_start.rs"]
 mod ref_start;
+#[path = "emit/same_state.rs"]
+mod same_state;
 
 /// What the target makes of a program.
 struct Emitted {

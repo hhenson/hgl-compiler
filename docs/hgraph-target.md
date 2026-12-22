@@ -187,6 +187,55 @@ warm-up.
 | Compile without a precompiled header | 3.84 s | 2.21 s |
 | Build the precompiled header | 7.23 s, 320.8 MiB | 6.44 s, 278.9 MiB |
 
+## Providers
+
+A library implements its native declarations for this target in C++ it keeps
+under `native/hgraph/` beside its `hgl.toml` (NATIVE-4). Module `std.socket`
+has `native/hgraph/std/socket.hpp`, which
+[`hgl prepare`](architecture/cli.md#preparing-providers) writes, and
+`native/hgraph/std/socket.cpp`, which it creates once and the author fills
+in. Both are committed. No command builds or calls a provider yet (#2354).
+
+```cpp
+// Written by hgl prepare, format 1: the provider of module std.text for hgraph. Do not edit.
+#pragma once
+
+#include <hgraph/types/primitive_types.h>
+#include <optional>
+
+namespace hgl_native::std_hgl::text_hgl::n_
+{
+::std::optional<::hgraph::Int> find_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& part_hgl);
+}
+```
+
+- Line 1 is the mark, the same in every format but for the number. A file
+  whose first line is not wholly that is the author's.
+- The namespace comes from the module's path alone. Each name takes the
+  suffix every HGL name does in generated code.
+- The functions are in source order, their parameters as declared. An
+  argument the caller leaves out is filled in by the caller (UNIT-8).
+- A parameter is taken by value, and by `const` reference where it can hold
+  memory of its own: `str`, `bytes`, a nullable of either, a list.
+- The header includes what its signatures name, and not `<hglrt/hglrt.h>`.
+- The source defines nothing until the author does, so a function not
+  implemented cannot run and give a made-up result (NATIVE-7).
+
+**The format number.** The same declarations give the same bytes in every
+release and on every platform. A change to what is written for an unchanged
+declaration, its includes and comments among it, is a new number, and the
+compiler goes on accepting the earlier ones: a released library's header is
+committed, and its users cannot repair it. So the headers format 1 includes,
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h` and
+`hglrt/values.h`, stay where they are.
+
+Written so far: a `native const fn` whose parameters and result are `i64`,
+`f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
+nullable of one, or a `list` of one with no fixed size. Reported and left
+out: a native candidate, a native type, a native temporal function, a
+generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
+function with no result, one declared for tests, and any other type (#2106).
+
 ## Debugging tests
 
 `hgl test ROOTS --target hgraph --debug-build DIR` builds the selected test
@@ -281,7 +330,7 @@ their nodes use unique wiring.
 | [1922](https://github.com/hhenson/hgraph/issues/1922) | A dictionary key erased and restored in one evaluation stays in `modified_items` | No scalar-only last-write filter remains in `KeyedWrites` |
 | [2003](https://github.com/hhenson/hgraph/issues/2003) | Growing list projection follows changes of size and binding | `element_port` calls `hgraph::tsl_element` at a checked absolute position (TIME-1, TIME-9). Relative positions still follow the current length (EXPR-7) |
 | [2004](https://github.com/hhenson/hgraph/issues/2004) | A compiled child can return its input or a dictionary key set | Captured key sets use the boundary directly (SET-1, ERR-7). Positional maps, explicit keys and multiple splits keep forwarding so a live child can withdraw its result (MAP-8, MAP-10). A native positional pass-through loses in-place removals (TYPE-16c, [2194](https://github.com/hhenson/hgraph/issues/2194)) |
-| [2005](https://github.com/hhenson/hgraph/issues/2005) | Adding and removing a new key by delta in one evaluation leaves a valid dictionary quiet | Top-level scalar dictionaries write directly. Eligible multiwrite handlers keep `KeyedEvaluation` for dictionaries of atomic structs because whole writes and invalidation can wake subscribers early (hgraph#2199, hgraph#2198), nested dictionaries to discard withdrawn keys (#1070, #1812), and sets and dictionaries of sets ([2188](https://github.com/hhenson/hgraph/issues/2188)) (TIME-7, END-3, END-4, END-5, SET-1) |
+| [2005](https://github.com/hhenson/hgraph/issues/2005) | Adding and removing a new key by delta in one evaluation leaves a valid dictionary quiet | Top-level scalar dictionaries write directly. Eligible multiwrite handlers keep `KeyedEvaluation` for dictionaries of atomic structs because whole writes and invalidation can wake subscribers early (hgraph#2199, hgraph#2198), nested dictionaries to keep a restored empty entry quiet (#1070, #1812), and sets and dictionaries of sets ([2188](https://github.com/hhenson/hgraph/issues/2188)) (TIME-7, END-3, END-4, END-5, SET-1) |
 | [2083](https://github.com/hhenson/hgraph/issues/2083) | A cancelled or replaced wake is withdrawn from the node's schedule | The generated code still runs a timer's handlers only where a wake is due (CAP-4, TIME-3) |
 | [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas, and a tuple field's `tuple_value` its member's (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). A non-empty tuple or fixed list is configured as its native value where every part is a supported native part, and a nullable of one as hgraph's `Optional` (`hglrt/nullables.h`). Supported parts are scalars other than `any`, `timezone` and `zoned_time`, `error`, enums, bundled structs, such tuples and fixed lists, and unsized lists and nullables that are direct configurations themselves. A direct opaque nullable needs a payload that the library names and `std::hash` hashes: `set<i64>?` is one and stays an opaque scalar inside a tuple (`tuple<set<i64>?, i64>`), while `tuple<set<i64>, i64>?` uses `configured<T>`. A `timezone` alone is a direct configuration, but `tuple<timezone, i64>` and `list<timezone, 2>` use `configured<T>`. The store has its own boundary: a non-empty tuple or fixed list is stored natively where every part is a scalar hgraph names (`timezone` among them), an enum, a struct stored as its bundle or such a tuple or fixed list, so both of those are native there, as is an eligible fixed-list part, recursively; one with an unsized list or nullable part is not. The library's own containers are not standard ones, so `Stored<V>` and `configured<T>` stay |
 | [2189](https://github.com/hhenson/hgraph/issues/2189) | Open: a switch refuses a branch terminal widened from `TS<T>` to `TS<Optional<T>>` | A branch's result of a `T?` connection goes through `hglrt::selected_child_result`, which owns a `TS<Optional<T>>` terminal, as the widening may be inside a called graph (TYPE-14, CTRL-2) |

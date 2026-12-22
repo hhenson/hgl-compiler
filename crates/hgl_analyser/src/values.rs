@@ -57,7 +57,9 @@ pub(crate) use candidates::{Selecting, select_in_instance};
 pub(crate) use constants::{ParameterDefaultRead, reread_parameter_default};
 pub(crate) use control::check_instance_switch_labels;
 pub(crate) use lifting::record;
-pub(crate) use requirements::instance_name;
+pub(crate) use requirements::{
+    MakingCall, default_arguments_settled, emit_labeled_instance_report, instance_name,
+};
 
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
@@ -91,7 +93,7 @@ mod control;
 // A delta as a type of its own: its properties and its construction (TYPE-16).
 mod deltas;
 mod dependent_packs;
-pub(crate) use dependent_packs::PackTypes;
+pub(crate) use crate::pack_types::PackTypes;
 // The endpoint operations and an `endpoint<T>` parameter's argument (TIME-9).
 mod endpoints;
 mod env;
@@ -100,7 +102,6 @@ mod expectations;
 pub(crate) use endpoints::node_endpoint_reads;
 // A test's block, `assert`, `eval` and traces; a run statement and the store (TST-3, RUN-1).
 mod evals;
-pub(crate) use evals::report_run_position;
 // An expression, typed: literals, names, tuples and sequences (EXPR-3, EXPR-9).
 mod expressions;
 // What a place expects of a value, and the values that fit it (EXPR-5, TYPE-14).
@@ -165,7 +166,8 @@ mod readings;
 mod requirement_solver;
 mod requirements;
 mod selection;
-pub(crate) use requirements::{bounded_instance_key, check_requirement_operands};
+pub(crate) use crate::instance_set::bounded_instance_key;
+pub(crate) use requirements::check_requirement_operands;
 // The result forms, the parts of a result and of an error, and `capture` (ERR-2 to ERR-7).
 mod results;
 // The sizes a struct application or a call gives a list or a window (TYPE-10, TYPE-11).
@@ -642,13 +644,20 @@ pub(crate) fn check(
     // GEN-3: a `requires` not told where a call passes on a generic
     // parameter of its own is told where each call gives that one.
     operators::inherit_configuration_defaults(program);
-    let (const_demands, runtime_store_keys, generic_store_bodies, changing_store_slots) =
-        crate::const_inputs::demands(program);
+    let (
+        const_demands,
+        runtime_store_keys,
+        generic_store_bodies,
+        generic_payload_bodies,
+        changing_store_slots,
+    ) = crate::const_inputs::demands(program);
     program.const_demands = const_demands;
     program.set_runtime_store_keys(runtime_store_keys);
     program.generic_store_bodies = generic_store_bodies;
+    program.generic_payload_bodies = generic_payload_bodies;
     program.changing_store_slots = changing_store_slots;
     let source = requirements::independent_source_bodies(program);
+    let read = diagnostics.len();
     let mut instance_calls = operator_defaults::check(program, &source, diagnostics);
     let mut store_keys = crate::store_keys::KeyUses::default();
     forwarded_packs::check_instances(
@@ -663,6 +672,7 @@ pub(crate) fn check(
         instance_calls,
         &source,
         &mut store_keys,
+        read,
         diagnostics,
     );
     // TYPE-10, TYPE-11: the sizes each struct application written in a
@@ -811,8 +821,10 @@ fn in_instance<R>(
             ))
         })
         .collect();
+    let settled_results = settled_results(program, (module, declaration), map);
     let env = Env {
         inputs: InstanceInputs {
+            settled_results: Some(&settled_results),
             arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
             absent_type_uses: Some(&projected.absent_type_uses),
             guarded_pack_faults: Some(&projected.guarded_pack_faults),
@@ -828,6 +840,85 @@ fn in_instance<R>(
             .with_test_candidates(inputs.test_candidates)
     };
     read(env, found, &reading)
+}
+
+/// Visits each call of the body of `declaration` of `module` and of its
+/// `expect` lines (FN-20), as read where it is declared.
+pub(crate) fn walk_declared_calls(
+    module: &crate::program::Module,
+    declaration: usize,
+    visit: &mut dyn FnMut(&hir::Expr),
+) {
+    if let Some(Some(body)) = module.bodies.get(declaration) {
+        walk_body_calls(body, visit);
+    }
+    if let Some(lines) = module.expectations.get(declaration) {
+        walk_body_calls(&lines.as_body(), visit);
+    }
+}
+
+/// GEN-7, GEN-8: what the body and the `expect` lines of a declaration
+/// settled for the result parameter of each of their calls, where that is a type parameter for which the
+/// instance of `map` has a nullable type: by the call, the callee's
+/// parameter and that type. In the declaration the place `V` said what the
+/// result is. In the instance the same place is an `i64?`, which leaves a
+/// bare result parameter open (GEN-2), so the instance takes the answer the
+/// declaration has.
+fn settled_results(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    map: &[(Location, &crate::Argument)],
+) -> HashMap<Location, (Location, Type)> {
+    let nullable: Vec<(Location, &Type)> = map
+        .iter()
+        .filter_map(|(generic, argument)| match argument {
+            crate::Argument::Type(ty @ Type::Nullable(_)) => Some((*generic, ty)),
+            _ => None,
+        })
+        .collect();
+    let mut settled = HashMap::new();
+    if nullable.is_empty() {
+        return settled;
+    }
+    walk_declared_calls(&program.modules[module], declaration, &mut |call| {
+        let hir::ExprKind::Call {
+            callee:
+                hir::Callee::Function {
+                    module,
+                    declaration,
+                    ..
+                }
+                | hir::Callee::Candidate {
+                    operator: (module, declaration),
+                    ..
+                }
+                | hir::Callee::Required {
+                    operator: (module, declaration),
+                    ..
+                },
+            ..
+        } = &call.kind
+        else {
+            return;
+        };
+        let Detail::Callable(callee) = &program.modules[*module].details[*declaration] else {
+            return;
+        };
+        let (Some(index), Some(result)) =
+            (operators::bare_result_parameter(callee), &callee.result)
+        else {
+            return;
+        };
+        let mut found = vec![None; callee.generics.len()];
+        inference::infer(result, &call.ty, &callee.generics, &mut found);
+        if let Some(crate::Argument::Type(Type::Parameter { at, .. })) = &found[index]
+            && let Some((_, ty)) = nullable.iter().find(|(generic, _)| generic == at)
+        {
+            let parameter = callee.generics[index].at;
+            settled.insert(call.at, (parameter, (*ty).clone()));
+        }
+    });
+    settled
 }
 
 /// [`reread_instance_body`]'s reading of the body in `env`.

@@ -6,15 +6,14 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use std::collections::HashSet;
 use std::ops::Deref;
 
 use crate::hir::{
     Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, PackKey, Value, ValueCategory,
 };
 use crate::{
-    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, GenericKind,
-    Parameter, Program, Role, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, Parameter,
+    Program, Role, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -140,7 +139,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
 
 /// A checked result-bearing map over split dictionaries, or over one split
 /// growing list (MAP-1, MAP-2).
-pub struct KeyedMap {
+pub struct KeyedMap<'e> {
     /// Whether the children are by position over a growing list (MAP-6), not
     /// by key over dictionaries (MAP-5). A positional map has no key set.
     pub positional: bool,
@@ -148,6 +147,9 @@ pub struct KeyedMap {
     pub keys: Option<usize>,
     /// The written join option. An omitted option takes the inner join (MAP-5).
     pub join: Option<usize>,
+    /// The callback as the checked call names it. It lives as long as that
+    /// call; [`Self::callback`] holds a copy.
+    pub target: &'e Callee,
     /// The callback applied to this child's bindings.
     pub callback: Expr,
     /// Each bound argument's source, in the callback call's argument order.
@@ -200,10 +202,10 @@ fn deferred_map_splits_dictionary(
 
 /// Bind the checked dependent pack to the selected callback's own slots.
 /// A missing callback argument stays omitted, so it keeps its own default.
-pub fn keyed_map_call(
+pub fn keyed_map_call<'e>(
     program: &Program,
-    value: &Expr,
-) -> Option<Result<KeyedMap, KeyedMapProblem>> {
+    value: &'e Expr,
+) -> Option<Result<KeyedMap<'e>, KeyedMapProblem>> {
     let ExprKind::Call {
         callee, arguments, ..
     } = &value.kind
@@ -418,6 +420,7 @@ pub fn keyed_map_call(
         positional: key.is_none(),
         keys,
         join,
+        target,
         callback,
         inputs,
     }))
@@ -544,11 +547,7 @@ pub fn left_out<'p>(
 /// that leaves the field out gives it (TYPE-5), read with no local in
 /// scope (UNIT-7). `None` where the analysed program has none for it.
 pub fn field_default(program: &Program, default: FieldRef) -> Option<&DefaultExpr> {
-    program.modules[default.module]
-        .defaults
-        .get(default.declaration)
-        .and_then(|defaults| defaults.get(default.field))
-        .and_then(Option::as_ref)
+    program.declared_field_default(default)
 }
 
 /// TYPE-5: the checked default of an omitted field at an applied struct type.
@@ -560,86 +559,13 @@ pub fn applied_field_default<'p>(
     expected: &Type,
 ) -> Option<DefaultValue<'p>> {
     let default = field_default(program, field)?;
-    let Detail::Struct(owner) = program
-        .modules
-        .get(field.module)?
-        .details
-        .get(field.declaration)?
-    else {
-        return None;
-    };
-    if owner.generics.is_empty()
-        || matches!(&default.value.kind, ExprKind::Literal(Value::Null))
-        || matches!(&default.value.kind,
-        ExprKind::Sequence(entries) if entries.is_empty())
-        || matches!(&default.value.kind,
-        ExprKind::Pairs(entries) if entries.is_empty())
-    {
+    if !program.reads_field_default_per_application(field) {
         return Some(DefaultValue::Declared(default));
     }
-    let arguments = field_arguments(program, field, structure)?;
+    let arguments = program.field_arguments(field, structure)?;
     program
         .specialize_field_default(field, &arguments, expected)
         .map(|value| DefaultValue::Specialized(Box::new(value)))
-}
-
-/// The arguments of the struct that writes this default, following only
-/// parents that supply it. UNIT-9: the last parent read gives the
-/// default, so they are the arguments on that parent's path.
-fn field_arguments(
-    program: &Program,
-    field: FieldRef,
-    structure: &Type,
-) -> Option<Vec<crate::Argument>> {
-    let mut current = structure.clone();
-    let mut budget = crate::INSTANCES;
-    // A cycle of inheritance, which has been reported, ends here.
-    let mut seen = HashSet::new();
-    loop {
-        let Type::Named {
-            module,
-            declaration,
-            arguments,
-            ..
-        } = current
-        else {
-            return None;
-        };
-        if (module, declaration) == (field.module, field.declaration) {
-            return Some(arguments);
-        }
-        if !seen.insert((module, declaration)) {
-            return None;
-        }
-        let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-            return None;
-        };
-        budget = budget.checked_sub(1)?;
-        let bindings: Vec<_> = read
-            .generics
-            .iter()
-            .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-            .map(|generic| generic.at)
-            .zip(&arguments)
-            .collect();
-        // The last parent whose members take this default gives it. A
-        // parent that gives another default, or none, does not.
-        let supplier = read.parents.iter().rev().find(|parent| {
-            let Type::Named {
-                module, declaration, ..
-            } = program.checked_layout_type(parent, &bindings)
-            else {
-                return false;
-            };
-            program.modules[module]
-                .details
-                .get(declaration)
-                .is_some_and(|detail| {
-                    matches!(detail, Detail::Struct(read) if read.members.iter().any(|member| member.default == Some(field)))
-                })
-        })?;
-        current = program.checked_layout_type(supplier, &bindings);
-    }
 }
 
 /// True where evaluating `value` may fail or do anything at all: any
