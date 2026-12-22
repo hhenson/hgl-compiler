@@ -3086,3 +3086,154 @@ fn a_field_loop_rejection_is_of_its_reading() {
         }
     }
 }
+
+/// EXPR-19: "A symbol is the call of its identity, an operator of core",
+/// and its "operands are read as that call's arguments are"; TYPE-14: a
+/// `null` is a value of a `T?` alone.
+/// Only a presence check, a bare `==` or `!=`, takes a written `null` as
+/// it stands: beside any other symbol, or a configured `==`, it is an
+/// argument like another, and no candidate of core's takes it (#2303).
+#[test]
+fn a_written_null_is_an_operand_like_another_outside_a_presence_check() {
+    let checked = module(concat!(
+        "const fn all(i: i64, f: f64, s: str, n: i64?) {\n",
+        "    let a = i + null\n",
+        "    let b = null * i\n",
+        "    let c = i < null\n",
+        "    let d = i <=> null\n",
+        "    let e = s + null\n",
+        "    let g = n + null\n",
+        "    let h = i + (null)\n",
+        "    let j = i /{zero: .ieee} null\n",
+        "    let k = f =={abs: 1.0} null\n",
+        "    var x = i\n",
+        "    x += null\n",
+        "}\n",
+        "fn graph(i: i64) -> i64 => i + null\n",
+        "fn node(i: i64) -> i64 { when { return i + null } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:15 operator/operator.no_candidate OPS-1",
+            "m.hgl:4:18 operator/operator.no_candidate OPS-1",
+            "m.hgl:5:15 operator/operator.no_candidate OPS-2",
+            "m.hgl:6:15 operator/operator.no_candidate OPS-2",
+            "m.hgl:7:15 operator/operator.no_candidate OPS-1",
+            "m.hgl:8:15 operator/operator.no_candidate OPS-1",
+            "m.hgl:9:15 operator/operator.no_candidate OPS-1",
+            "m.hgl:10:15 operator/operator.no_candidate OPS-1",
+            "m.hgl:11:15 operator/operator.no_candidate OPS-2",
+            "m.hgl:13:7 operator/operator.no_candidate OPS-1",
+            "m.hgl:15:30 operator/operator.no_candidate OPS-1",
+            "m.hgl:16:42 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+
+    let admitted = module(concat!(
+        "struct P { x: i64 }\n",
+        "impl const fn add_(lhs: P, rhs: i64?) -> P => P(x: lhs.x + 1)\n",
+        "const fn all(p: P, i: i64?) {\n",
+        "    let a = i == null\n",
+        "    let b = null != i\n",
+        "    let c = (null) == i\n",
+        "    let d = p + null\n",
+        "}\n",
+    ));
+    assert_eq!(admitted.summary(), NONE, "{}", admitted.report);
+}
+
+/// TYPE-14, EXPR-19: beside an operand that is never null, `i == null` for
+/// an `i64`, `null` is an argument of `eq_`, and no candidate takes it
+/// (#2303, #2233 point 15). UNIT-8, GEN-7: a generic parameter is no
+/// nullable, whatever a call gives it, so the body rejects where it is
+/// declared, with a call or without.
+#[test]
+fn a_presence_check_of_a_value_that_is_never_null_is_rejected() {
+    let checked = module(concat!(
+        "struct P { x: i64 }\n",
+        "struct Box<T> { v: T }\n",
+        "const fn all(i: i64, s: str, p: P, l: list<i64>) {\n",
+        "    let a = i == null\n",
+        "    let b = null != i\n",
+        "    let c = (i) == (null)\n",
+        "    let d = s != null\n",
+        "    let e = p == null\n",
+        "    let f = p.x == null\n",
+        "    let g = l == null\n",
+        "}\n",
+        "fn graph(i: i64) -> bool => i == null\n",
+        "fn node(i: i64) -> bool { when { return i == null } }\n",
+        "const fn generic<T>(x: T) -> bool => x == null\n",
+        "const fn left<T>(x: T) -> bool => null != x\n",
+        "const fn stated<T>(x: T) -> bool requires eq_(T, T) -> bool => x == null\n",
+        "const fn parts<T>(b: Box<T>, l: list<T>) {\n",
+        "    let a = b.v == null\n",
+        "    let c = l == null\n",
+        "}\n",
+        "const fn member<...Ts, const k: i64>(x: Ts[k]) -> bool => x == null\n",
+        "fn wired<T>(x: T) -> bool => x == null\n",
+        "fn hook<T>(x: T) -> bool { when { return x == null } }\n",
+        "const fn given(n: i64?) -> bool => generic(n)\n",
+    ));
+    let rejected = "operator/operator.no_candidate OPS-2";
+    assert_eq!(
+        checked.summary(),
+        [
+            "5:15", "6:18", "7:17", "8:15", "9:15", "10:17", "11:15", "13:31", "14:43", "15:40",
+            "16:40", "17:66", "19:17", "20:15", "22:61", "23:32", "24:44",
+        ]
+        .map(|at| format!("m.hgl:{at} {rejected}")),
+        "{}",
+        checked.report
+    );
+
+    // A `T?`, one a test has refined among them (ERR-12), a result and a
+    // checked temporal read, as their `T?` (ERR-14, ERR-15), an `any`,
+    // and what an operator gives in a generic body, which an instance's
+    // candidate may give as a `T?` (GEN-7).
+    let admitted = module(concat!(
+        "const fn all(r: result<i64, error>, a: any, n: i64?) {\n",
+        "    let b = n == null\n",
+        "    let c = r == null\n",
+        "    let d = a == null\n",
+        "}\n",
+        "const fn refined(n: i64?) -> bool {\n",
+        "    if n == null { return false }\n",
+        "    return n != null\n",
+        "}\n",
+        "fn child(parts: list<i64, 2>, at: i64) -> bool {\n",
+        "    when { return parts[at] == null }\n",
+        "}\n",
+        "fn gaps(values: list<i64>) -> bool { when { return values == null } }\n",
+        "fn window(r: rolling_window<i64, 3, 2>) -> bool { when { return r == null } }\n",
+        "fn ticked(i: i64) -> bool { when { return delta_value(i) == null } }\n",
+        "const fn absent<T>(x: T?) -> bool => x == null\n",
+        "const fn plain(i: i64) -> bool => absent(i)\n",
+        "const fn either(n: i64?) -> bool => absent(n)\n",
+        "operator pick<T>(x: T) -> i64?\n",
+        "impl const fn pick<T>(x: T) -> i64 => 5\n",
+        "impl const fn pick(x: i64) -> i64? => null\n",
+        "const fn picked<T>(x: T) -> bool => pick(x) == null\n",
+        "const fn picks(i: i64) -> bool => picked(i)\n",
+    ));
+    assert_eq!(admitted.summary(), NONE, "{}", admitted.report);
+}
+
+/// GEN-5, EXPR-19: a candidate a program declares for the pair takes the
+/// `null` beside a value that is never null, as the named call's does.
+#[test]
+fn a_declared_candidate_takes_a_null_beside_a_plain_value() {
+    let checked = module(concat!(
+        "struct P { x: i64 }\n",
+        "impl const fn eq_(lhs: P, rhs: i64?) -> bool => lhs.x == 7\n",
+        "const fn symbol(p: P) -> bool => p == null\n",
+        "const fn named(p: P) -> bool => eq_(p, null)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for name in ["symbol", "named"] {
+        assert_eq!(common::selected(&checked, name), ["eq_(P, i64?)"], "{name}");
+    }
+}

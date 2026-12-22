@@ -200,6 +200,15 @@ impl<'a> Typer<'a> {
         value
     }
 
+    /// ERR-14: true for a checked temporal read, which takes the null of a
+    /// place that expects a `T?` ([`Typer::endpoint_read_form`]).
+    pub(super) fn takes_nullable_form(&self, value: &Expr) -> bool {
+        matches!(value.kind, ExprKind::CheckedChild { result: false, .. })
+            || self.window_read(value)
+            || self.checked_whole_read(value)
+            || reads_delta(value)
+    }
+
     /// ERR-14: a checked temporal read takes its form at this use.
     /// Reuse the result read for a nullable place, and let ERR-15
     /// discard the error. A nullable success is itself the T form.
