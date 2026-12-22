@@ -3,7 +3,6 @@
 //! (CTRL-5, CTRL-10 to CTRL-15). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
-use super::children::child_payload_type;
 use crate::body::{
     Slot, Term, TokenSite, Use,
     terms::{Head, Match, Operand, Predicate, Primitive},
@@ -12,6 +11,8 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::expressions::ExpressionFit;
 use super::fit::{is_integer_literal, not_null, nullable, open};
+use super::held::held_type;
+use super::modes::CapturePlace;
 use super::operands::takes_its_type;
 
 use super::operands::ungrouped;
@@ -285,7 +286,17 @@ impl<'a> Typer<'a> {
                 typer.conditional(node, expected, value_use, fit)
             }
             _ => {
-                let (value, source) = typer.expression_with_fit(node, expected, value_use, fit);
+                // ERR-7: a statement that drops a capture uses it nowhere.
+                let holding = if value_use.is_used() {
+                    typer.modes.holding_capture
+                } else {
+                    Some(CapturePlace::Call(node.at()))
+                };
+                let (value, source) = typer.with_position(
+                    |modes| &mut modes.holding_capture,
+                    holding,
+                    |typer| typer.expression_with_fit(node, expected, value_use, fit),
+                );
                 let outcome = if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
@@ -1766,7 +1777,7 @@ impl<'a> Typer<'a> {
                 .into_iter()
                 .map(|ty| {
                     if reads {
-                        child_payload_type(ty)
+                        held_type(self.env.program, ty)
                     } else {
                         ty.clone()
                     }
@@ -1944,6 +1955,9 @@ impl<'a> Typer<'a> {
                                 .to_string(),
                             "CTRL-12",
                         ));
+                    } else if read.is_ok() {
+                        let at = label.at;
+                        self.report_failed_constant(written.view(), &of, at, "a `switch` label");
                     }
                     let constant = read.ok();
                     let case_type = if of == Type::Unknown { &label.ty } else { &of };

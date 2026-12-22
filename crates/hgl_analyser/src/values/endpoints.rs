@@ -75,7 +75,8 @@ impl<'a> Typer<'a> {
         );
     }
 
-    /// `scheduled()`, at `selector`, where no hook of a node stands.
+    /// `scheduled()`, at `selector`, where no hook of a node stands, or in
+    /// an anonymous function ([`Self::hook_operation`]).
     ///
     /// TIME-9: "`scheduled()` is the handler selector for a wake by the
     /// node's scheduler or alarm ... A node that injects neither rejects
@@ -89,7 +90,9 @@ impl<'a> Typer<'a> {
     /// node that injects one the rule does not place the selector, and
     /// it is left as it is.
     pub(super) fn scheduled_outside_hooks(&mut self, selector: Location) {
-        let what = if self.env.testing() {
+        let what = if self.env.anonymous.is_some() {
+            "an anonymous function"
+        } else if self.env.testing() {
             "a test"
         } else if self.modes.graph {
             "a graph"

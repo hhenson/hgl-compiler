@@ -27,10 +27,11 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::type_parts::{symbolic, too_large};
+use crate::type_facts::symbolic;
+use crate::type_parts::too_large;
 
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,
+    Argument, Constant, ConstantValue, Detail, NamedKind, Scalar, Type, WrittenType,
 };
 use crate::{codes, error};
 
@@ -796,16 +797,10 @@ fn struct_fault(
     let Some(Detail::Struct(read)) = program.modules.get(*module)?.details.get(*declaration) else {
         return None;
     };
-    // An argument is given to each parameter before a type pack, place
-    // for place (GEN-2); a pack takes a sequence of them, which is not
-    // put in place here.
-    let own: Vec<Location> = read
-        .generics
-        .iter()
-        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect();
-    let map: Vec<(Location, &Argument)> = own.iter().copied().zip(arguments).collect();
+    // A pack takes a sequence of the arguments, which is not put in place
+    // here.
+    let map = read.single_arguments(arguments);
+    let own: Vec<Location> = map.iter().map(|(at, _)| *at).collect();
     read.members.iter().find_map(|member| {
         let mut path = path.to_vec();
         path.push(member.name.clone());

@@ -15,6 +15,24 @@ pub(super) enum Initializer {
     Cache,
 }
 
+/// A place that takes a capture whole (ERR-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CapturePlace {
+    /// The initializer of a `let` that writes no type, or a statement that
+    /// drops the call: only the `capture(...)` itself stands here.
+    Call(Location),
+    /// What a field is read from: the call, or the name a `let` gave it.
+    Projected(Location),
+}
+
+impl CapturePlace {
+    pub(super) fn at(self) -> Location {
+        match self {
+            Self::Call(at) | Self::Projected(at) => at,
+        }
+    }
+}
+
 /// The modes a reader carries through a body and its nested readings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Modes {
@@ -39,6 +57,12 @@ pub(super) struct Modes {
     pub(super) designating: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     pub(super) binding_child: Option<Location>,
+    /// Where an anonymous function stands that is not reported as a value:
+    /// one a `let` or a `var` with no written type holds, or an operand
+    /// whose place is not known (FN-7, FN-17).
+    pub(super) holding_function: Option<Location>,
+    /// Where a capture may stand whole (ERR-7).
+    pub(super) holding_capture: Option<CapturePlace>,
     /// The argument of `capture` that names the callable, omitted from its argument list (ERR-7).
     pub(super) callable: Option<Site>,
     /// An `expect` line's condition, which is no hook (FN-20): a `ref`

@@ -95,18 +95,18 @@ impl const fn match_arg(value: str) -> f64 => 1.0
 impl const fn match_arg(value: f64) -> f64 => value
 
 operator with_callback<...Ps, ...As>(
-    f: const fn(...{Ps}) -> f64, fixed: str, fields: ...{As for f},
+    fixed: str, f: const fn(...{Ps}) -> f64, fields: ...{As for f},
 ) -> i64 requires each key in arg_keys(As) { As[key] == Ps[key] }
 
 impl const fn with_callback<...Ps, ...As>(
-    f: const fn(...{Ps}) -> f64, fixed: str, fields: ...{As for f},
+    fixed: str, f: const fn(...{Ps}) -> f64, fields: ...{As for f},
 ) -> i64 requires each key in arg_keys(As) { As[key] == Ps[key] } => 77
 
 const fn relay_dependent_operator<...Args>(values: ...Args) -> i64 =>
-    with_callback(match_arg, ...values)
+    with_callback("fixed", match_arg, ...values)
 
 test forward_dependent_operator {
-    assert relay_dependent_operator("fixed", 3.0) == 77
+    assert relay_dependent_operator(3.0) == 77
 }
 
 const fn local_inference<...Args>(values: ...Args) -> i64 {

@@ -12,7 +12,8 @@ use hgl_source::Span;
 use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, fixed_list_for_unsized, is_atomic_field, whole};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::held::ordinary_place;
 use super::inference::{
     Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
     revisit_tuple_inputs,
@@ -21,7 +22,9 @@ use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without
 use crate::declared::is_optional;
 use crate::hir::{self, EndpointOperation, Expr, ExprKind, Value};
 use crate::program::DeclarationKind;
-use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, Type};
+use crate::types::{
+    Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
+};
 use crate::{RESULT_FORMS, codes, error};
 
 impl<'a> Typer<'a> {
@@ -89,8 +92,7 @@ impl<'a> Typer<'a> {
                 // argument, `delta_value<i64>(out)`, is the form it is
                 // without one, and is held to the same rules; so is one
                 // named through an alias of core, `c::valid<i64>(a)`.
-                if self.modes.hook.is_some()
-                    && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                if let Some(operation) = self.hook_operation(name.text.as_ref())
                     && self.language_name(node)
                 {
                     let read = self.endpoint(operation, &name, &list);
@@ -104,9 +106,8 @@ impl<'a> Typer<'a> {
                 // So is `scheduled<T>()` where no hook stands: it is
                 // judged as `scheduled()` is there (`call_read`), and
                 // takes no generic argument.
-                if self.modes.hook.is_none()
-                    && EndpointOperation::language_form(name.text.as_ref())
-                        == Some(EndpointOperation::Scheduled)
+                if EndpointOperation::language_form(name.text.as_ref())
+                    == Some(EndpointOperation::Scheduled)
                     && self.language_name(node)
                 {
                     self.scheduled_outside_hooks(node.at());
@@ -170,9 +171,7 @@ impl<'a> Typer<'a> {
         // Arguments of the wrong number or kind have been reported
         // where they are written (GEN-2, GEN-14): the struct made is
         // then not known, and nothing more is reported of it (ERR-9).
-        let reported = given
-            .as_ref()
-            .is_some_and(|given| !applies(&read.generics, given));
+        let reported = given.as_ref().is_some_and(|given| !applies(read, given));
         let given = given.filter(|_| !reported);
         // With none given, a generic struct's arguments are found from
         // the fields it is given.
@@ -225,6 +224,7 @@ impl<'a> Typer<'a> {
                 Slot {
                     name: &member.name,
                     configuration: false,
+                    constant: false,
                     // TYPE-4: "A field is optional when its type is
                     // nullable ... or an `atomic<...>` of a nullable
                     // type", the generic arguments in place: the
@@ -392,6 +392,13 @@ impl<'a> Typer<'a> {
             infer_types: inferring,
             pending,
         };
+        // TYPE-9: outside a graph what is made is an ordinary value, so a
+        // `Box<atomic<Order>>(...)` is a `Box<Order>`.
+        let ty = if self.modes.graph {
+            ty
+        } else {
+            ordinary_place(self.env.program, &ty).into_owned()
+        };
         (kind, ty)
     }
 
@@ -452,19 +459,19 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2b, GEN-10c: the bounds of the pack of `generics` judge the width a
+    /// GEN-2b, GEN-10c: the bounds of the pack of `structure` judge the width a
     /// graph settled in `arguments`.
     pub(super) fn check_settled_pack(
         &mut self,
         at: Location,
-        generics: &[GenericParameter],
+        structure: &StructType,
         arguments: &[Argument],
     ) {
-        if let Some(types) = pack_arguments(generics, arguments)
-            && let Some(pack) = generics.iter().find(|generic| is_pack(generic))
+        if let Some(slot) = only_pack(&structure.generics)
+            && let pack = &structure.generics[slot]
             && let GenericKind::Pack { minimum, maximum } = pack.kind
         {
-            let width = types.len() as u64;
+            let width = structure.taken(slot, arguments.len()).len() as u64;
             self.check_pack_count_at(at, &pack.name, (minimum, maximum), width);
         }
     }
@@ -503,23 +510,22 @@ impl<'a> Typer<'a> {
         };
         let generics = &structure.generics;
         // GEN-10d: the types of a pack stand in its place among the
-        // struct's arguments, as many as its neighbours leave.
-        let pack = generics.iter().position(is_pack);
-        let width = match pack {
-            Some(_) => pack_width(generics, arguments.len())?,
-            None if arguments.len() == generics.len() => 1,
-            None => return None,
+        // struct's arguments, as many as its neighbours leave. The
+        // arguments alone do not split between two packs.
+        let pack = only_pack(generics);
+        let fits = match pack {
+            Some(_) => arguments.len() + 1 >= generics.len(),
+            None => !generics.iter().any(is_pack) && arguments.len() == generics.len(),
         };
-        let taken = |index: usize| match pack {
-            Some(pack) if index == pack => index..index + width,
-            Some(pack) if index > pack => index + width - 1..index + width,
-            _ => index..index + 1,
-        };
+        if !fits {
+            return None;
+        }
+        let count = arguments.len();
         let mut found: Vec<_> = generics
             .iter()
             .enumerate()
             .map(|(index, generic)| {
-                let given = &arguments[taken(index)];
+                let given = &arguments[structure.taken(index, count)];
                 if is_pack(generic) {
                     let types: Vec<_> = given
                         .iter()
@@ -621,7 +627,7 @@ impl<'a> Typer<'a> {
                     types.into_iter().map(Argument::Type).collect()
                 }
                 Some(inferred) => vec![inferred],
-                None => arguments[taken(index)].to_vec(),
+                None => arguments[structure.taken(index, count)].to_vec(),
             })
             .collect();
         Some(ty)
@@ -654,6 +660,7 @@ impl<'a> Typer<'a> {
 
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
+    /// `dependent` is that pack's slot and its function's.
     /// Also return whether a computed spread still has entries to supply
     /// so inference checks the same partial assignment (FN-19).
     pub(super) fn assign_dependent(
@@ -663,8 +670,10 @@ impl<'a> Typer<'a> {
         slots: &[Slot],
         takes: Takes,
         aside: &[&str],
-        dependent: Option<usize>,
+        dependent: Option<(usize, Option<usize>)>,
     ) -> (Vec<Assigned>, bool) {
+        let (dependent, function) = dependent.unzip();
+        let function = function.flatten();
         let what = takes.noun();
         let callee_at = if list.view().keyed() {
             list.list_at()
@@ -688,6 +697,8 @@ impl<'a> Typer<'a> {
         // Which slots have been given a value.
         let mut filled = vec![false; slots.len()];
         let mut named_seen = false;
+        // Whether the parentheses have given the function (FN-18).
+        let mut function_given = false;
         // Whether a constructor was given an argument with no name. Which
         // field it was meant for is not known, so no field is then
         // reported as missing (ERR-9).
@@ -766,9 +777,11 @@ impl<'a> Typer<'a> {
                         ));
                     }
                     // The first positional slot not yet filled, then
-                    // the pack captures what follows (FN-8).
+                    // the pack captures what follows (FN-8), and all that
+                    // follows the function it is for (FN-18).
                     let next = slots.iter().enumerate().find_map(|(index, slot)| {
-                        (!filled[index] && slot.takes_position()).then_some(index)
+                        (!function_given && !filled[index] && slot.takes_position())
+                            .then_some(index)
                     });
                     if next.is_none() && !has_positional_pack && dependent.is_none() {
                         let fixed = slots.iter().filter(|slot| slot.takes_position()).count();
@@ -802,7 +815,9 @@ impl<'a> Typer<'a> {
                                 && slot.configuration == configuration
                         })
                     };
-                    let found = named(brace).or_else(|| named(!brace));
+                    let found = named(brace)
+                        .or_else(|| named(!brace))
+                        .filter(|_| brace || !function_given);
                     let configuration = found.is_some_and(|index| slots[index].configuration);
                     // EXPR-10: configuration names bind first, then
                     // generic value parameters, then ordinary ones.
@@ -869,6 +884,7 @@ impl<'a> Typer<'a> {
                     }
                 }
             };
+            function_given |= !brace && slot.is_some() && slot == function;
             let pack = slot.and_then(|index| {
                 filled[index] = true;
                 slots[index].pack.map(|kind| {
@@ -1298,11 +1314,12 @@ impl<'a> Typer<'a> {
         let lifted = self.lifted_window(&slot.ty, slot.listed, &value, takes)
             || self.lifted_atomic(&slot.ty, slot.listed, &value, takes);
         // TYPE-10: an ordinary list argument keeps its actual size;
-        // an unsized value parameter takes its entries in order.
+        // an unsized parameter of a value function, or one declared
+        // `const`, takes its entries in order.
         let fixed_list_value = takes == Takes::Parameters
-            && slot.listed
+            && (slot.listed || slot.constant)
             && !self.composes(&value)
-            && fixed_list_for_unsized(&slot.ty, &value.ty);
+            && fixed_list_for_parameter(&slot.ty, &value.ty);
         if lifted || fixed_list_value || (!traced && holds_trace(&value.ty)) {
             value
         } else {
@@ -1392,6 +1409,8 @@ pub(super) struct Slot<'a> {
     pub(super) name: &'a str,
     /// True for a parameter that only a call's braces can name (FN-18).
     pub(super) configuration: bool,
+    /// True for a parameter declared `const` (FN-1).
+    pub(super) constant: bool,
     /// Its type; not known when it names a generic parameter that
     /// nothing has given an argument.
     pub(super) ty: Type,
@@ -1441,38 +1460,31 @@ impl Takes {
     }
 }
 
-/// GEN-10d: how many of a struct's `count` arguments stand in the place of
-/// its one type pack: as many as its neighbours leave. `None` where it has
-/// no such pack.
-fn pack_width(generics: &[GenericParameter], count: usize) -> Option<usize> {
-    let packs = generics.iter().filter(|generic| is_pack(generic)).count();
-    (packs == 1).then(|| (count + 1).checked_sub(generics.len()))?
+/// The position of the type pack of `generics`, where there is just one.
+fn only_pack(generics: &[GenericParameter]) -> Option<usize> {
+    let mut packs = (0..generics.len()).filter(|slot| is_pack(&generics[*slot]));
+    packs.next().filter(|_| packs.next().is_none())
 }
 
-/// GEN-10d: those of a struct's `arguments` that its type pack takes.
-fn pack_arguments<'a>(
-    generics: &[GenericParameter],
-    arguments: &'a [Argument],
-) -> Option<&'a [Argument]> {
-    let first = generics.iter().position(is_pack)?;
-    let width = pack_width(generics, arguments.len())?;
-    arguments.get(first..first + width)
-}
-
-/// True when `given` are arguments the generic parameters `generics`
-/// can be given: as many, where there is no type pack, and each a type
-/// or a value as its parameter is (GEN-2, GEN-14).
-fn applies(generics: &[GenericParameter], given: &[Argument]) -> bool {
+/// True when `given` are arguments the generic parameters of `read` can
+/// be given: as many, where there is no type pack, and each a type or a
+/// value as its parameter is (GEN-2, GEN-14).
+fn applies(read: &StructType, given: &[Argument]) -> bool {
+    let generics = &read.generics;
     let packed = generics
         .iter()
         .any(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
     (packed || generics.len() == given.len())
         && generics
             .iter()
-            .zip(given)
-            .all(|(generic, given)| match (&generic.kind, given) {
+            .enumerate()
+            .flat_map(|(slot, generic)| {
+                let taken = &given[read.taken(slot, given.len())];
+                taken.iter().map(move |given| (&generic.kind, given))
+            })
+            .all(|pair| match pair {
                 (GenericKind::Value(_), Argument::Type(ty)) => matches!(ty, Type::Unknown),
-                (GenericKind::Type | GenericKind::Plain, Argument::Constant(_)) => false,
-                _ => true,
+                (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
+                (_, Argument::Constant(_)) => false,
             })
 }

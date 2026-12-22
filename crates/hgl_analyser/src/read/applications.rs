@@ -6,12 +6,13 @@ use crate::body::terms::{CollectionMode, Head, IterationKind, Primitive, Term};
 use crate::body::walk;
 use crate::body::{TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, Scope, Typed};
-use crate::declared::substitute_within;
+use crate::declared::{substitute_with_packs, substitute_within, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, NamedKind, Type, WrittenType};
-use crate::{codes, error};
+use crate::{codes, error, local_error};
 
 use super::declarations::{Form, Kind, generic_forms};
+use super::lengths::{Range as Beside, Stretch, Tries, Undecided, some_lengths_fit};
 use super::scan::{GenericList, generic_list};
 use super::{Holds, Id, Position, Reader, default_of, type_position, written_type};
 
@@ -23,103 +24,233 @@ fn arguments(count: u64) -> String {
     }
 }
 
-/// The parameter a position names (GEN-10): among the fixed
-/// parameters, or, at and past a pack's place, the pack's, which
-/// takes every argument from its place on. `None` where the position
-/// is past the parameters and there is no pack.
-fn parameter_at(
-    parameters: &[(String, Kind)],
-    pack_at: Option<usize>,
-    at: u64,
-) -> Option<&(String, Kind)> {
-    if let Some(pack) = pack_at
-        && at >= pack as u64
-    {
-        return parameters.get(pack);
-    }
-    usize::try_from(at).ok().and_then(|at| parameters.get(at))
+/// The parameters that written arguments are given to, and how the
+/// arguments divide among them (GEN-10).
+struct Slots {
+    /// The name and kind of each.
+    parameters: Vec<(String, Kind)>,
+    /// The place of the pack among them, when there is one.
+    pack: Option<usize>,
+    /// How many parameters after the pack take the last arguments. A
+    /// struct's application writes every argument, so all of them do
+    /// (GEN-10c). In a call's list a pack takes every argument from its
+    /// place on.
+    after: usize,
+    /// How many arguments the pack takes: the fewest and the most.
+    holds: Beside,
 }
 
-/// Where every place a preceding pack may leave for the next
-/// argument is a type slot, the parameter at the fewest place to
-/// name in a report: a type parameter's or the pack's. `None` where
-/// some place is a value parameter or none (GEN-14).
-fn all_type_slots(
-    parameters: &[(String, Kind)],
-    pack_at: Option<usize>,
-    fewest: u64,
-    most: Option<u64>,
-) -> Option<&(String, Kind)> {
-    let named = parameter_at(parameters, pack_at, fewest)?;
-    if !matches!(named.1, Kind::Type | Kind::Pack) {
-        return None;
-    }
-    // The first position that is the pack's or past the parameters.
-    let fixed_end = pack_at.unwrap_or(parameters.len()) as u64;
-    match most {
-        Some(most) => {
-            // A place past the fixed parameters with no pack is none.
-            if most >= fixed_end && pack_at.is_none() {
-                return None;
-            }
-            // The fixed parameters the places cover must all be type
-            // slots too; from the pack on they are.
-            let upto = most.min(fixed_end.saturating_sub(1));
-            let mut at = fewest.saturating_add(1);
-            while at <= upto {
-                let index = usize::try_from(at).unwrap_or(usize::MAX);
-                if !matches!(parameters[index].1, Kind::Type | Kind::Pack) {
-                    return None;
-                }
-                at = at.saturating_add(1);
-            }
-        }
-        // No limit: with no pack, some place past the parameters is
-        // none.
-        None if pack_at.is_none() => return None,
-        // Otherwise every fixed parameter from the fewest on must be
-        // a type slot.
-        None => {
-            let from = usize::try_from(fewest).unwrap_or(usize::MAX);
-            for (_, kind) in parameters.iter().skip(from) {
-                if !matches!(*kind, Kind::Type | Kind::Pack) {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(named)
+/// A written argument: its own kind, unknown where nothing tells it, the
+/// pack it spreads, and how many arguments it stands for.
+type Written = (Kind, Option<Location>, Beside);
+
+/// The packs that a list of arguments spreads (GEN-10d).
+struct Spread {
+    /// How many types each pack may hold.
+    lengths: Vec<Beside>,
+    /// For each argument the place in `lengths` of the pack it spreads, or
+    /// `None` where it is one argument.
+    sources: Vec<Option<usize>>,
 }
 
-/// Where every place a preceding pack may leave for the next
-/// argument is a value parameter, the parameter at the fewest place
-/// to name in a report. `None` where some place is a type slot, the
-/// pack's, or none (GEN-14).
-fn all_value_slots(
-    parameters: &[(String, Kind)],
-    pack_at: Option<usize>,
-    fewest: u64,
-    most: Option<u64>,
-) -> Option<&(String, Kind)> {
-    // A value slot is one of the fixed parameters before the pack.
-    let most = most?;
-    let fixed_end = pack_at.unwrap_or(parameters.len()) as u64;
-    if most >= fixed_end {
-        return None;
+impl Spread {
+    /// Reads each argument's pack, and how many arguments it stands for.
+    fn of(list: impl Iterator<Item = (Option<Location>, Beside)>) -> Spread {
+        let mut packs = Vec::new();
+        let mut lengths = Vec::new();
+        let sources = list
+            .map(|(source, length)| {
+                let source = source?;
+                let known = packs.iter().position(|pack| *pack == source);
+                Some(known.unwrap_or_else(|| {
+                    packs.push(source);
+                    lengths.push(length);
+                    packs.len() - 1
+                }))
+            })
+            .collect();
+        Spread { lengths, sources }
     }
-    let named = parameter_at(parameters, pack_at, fewest)?;
-    if named.1 != Kind::Value {
-        return None;
-    }
-    let mut at = fewest.saturating_add(1);
-    while at <= most {
-        let index = usize::try_from(at).unwrap_or(usize::MAX);
-        if parameters[index].1 != Kind::Value {
-            return None;
+
+    /// The arguments in `places`, which must be `takes` in number.
+    fn stretch(&self, places: std::ops::Range<usize>, takes: Beside) -> Stretch {
+        let mut stretch = Stretch {
+            single: 0,
+            times: vec![0; self.lengths.len()],
+            takes,
+        };
+        for source in &self.sources[places] {
+            match source {
+                Some(pack) => stretch.times[*pack] += 1,
+                None => stretch.single += 1,
+            }
         }
-        at = at.saturating_add(1);
+        stretch
     }
-    Some(named)
+}
+
+impl Slots {
+    /// The place of each parameter an argument may be given to, with
+    /// `before` and `behind` it in the list. Empty where one of them is
+    /// past the parameters.
+    fn places(&self, before: Beside, behind: Beside) -> Vec<usize> {
+        let index = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
+        let (first, last) = (index(before.0), before.1.map_or(usize::MAX, index));
+        let count = self.parameters.len();
+        let Some(pack) = self.pack else {
+            return if last < count {
+                (first..=last).collect()
+            } else {
+                Vec::new()
+            };
+        };
+        let mut found: Vec<usize> = (first..pack).take_while(|at| *at <= last).collect();
+        if last >= pack {
+            let most = behind.1.map_or(usize::MAX, index);
+            if most >= self.after {
+                found.push(pack);
+            }
+            // The parameter next to the pack has the most behind it.
+            found.extend(
+                (index(behind.0)..self.after)
+                    .rev()
+                    .filter(|behind| *behind <= most)
+                    .map(|behind| count - 1 - behind),
+            );
+        }
+        found
+    }
+
+    /// True where some number of types for each pack that `list` spreads
+    /// gives every parameter an argument, one of its kind where `kinds`,
+    /// and the pack a number it takes. A pack spread twice has one length
+    /// (GEN-10d, condition 4). For arguments with parameters after the pack.
+    fn placed(&self, list: &[Written], kinds: bool, tries: &mut Tries) -> Result<bool, Undecided> {
+        let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
+        let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
+        if !kinds {
+            return some_lengths_fit(&spread.lengths, &[whole], tries);
+        }
+        self.matched(list, &spread, (0, 0), &mut vec![whole], tries)
+    }
+
+    /// How many arguments the parameters in `places` take: one each, and
+    /// the pack among them what it holds.
+    fn takes(&self, places: std::ops::Range<usize>) -> Beside {
+        let count = places.len() as u64;
+        if !self.pack.is_some_and(|pack| places.contains(&pack)) {
+            return (count, Some(count));
+        }
+        let fixed = count - 1;
+        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
+        (fixed.saturating_add(self.holds.0), most)
+    }
+
+    /// True where the values of `list` from the first of `next` on can be
+    /// given, in their order, to the value parameters from the second on,
+    /// for lengths that also fit `stretches`.
+    ///
+    /// Every value goes to a value parameter and every value parameter has
+    /// one, so the two match one to one, and the arguments before a value
+    /// and those behind it are as many as the parameters there take. The
+    /// two sides and the whole say the same twice, but each is narrowed by
+    /// itself: only the side of the pack shows that what is spread there
+    /// twice cannot be an odd number.
+    /// An argument or a parameter whose kind nothing tells may be either.
+    /// A match that fails counts in `tries`, and past their limit there is no
+    /// answer.
+    fn matched(
+        &self,
+        list: &[Written],
+        spread: &Spread,
+        (argument, parameter): (usize, usize),
+        stretches: &mut Vec<Stretch>,
+        tries: &mut Tries,
+    ) -> Result<bool, Undecided> {
+        // What the matches so far leave no lengths for needs no more tried.
+        if !some_lengths_fit(&spread.lengths, stretches, tries)? {
+            return Ok(false);
+        }
+        let may_be_value = |kind| matches!(kind, Kind::Value | Kind::Unknown);
+        // Up to the first that must be matched, each may be the next one.
+        let until = |kinds: &mut dyn Iterator<Item = Kind>, from: usize| {
+            let must = kinds.skip(from).position(|kind| kind == Kind::Value);
+            must.map(|at| from + at)
+        };
+        let last_argument = until(&mut list.iter().map(|(kind, ..)| *kind), argument);
+        let last_parameter = until(
+            &mut self.parameters.iter().map(|(_, kind)| *kind),
+            parameter,
+        );
+        if last_argument.is_none() && last_parameter.is_none() {
+            return Ok(true);
+        }
+        let arguments = argument..last_argument.map_or(list.len(), |last| last + 1);
+        let parameters = parameter..last_parameter.map_or(self.parameters.len(), |last| last + 1);
+        for at in arguments {
+            if !may_be_value(list[at].0) {
+                continue;
+            }
+            for to in parameters.clone() {
+                let kind = self.parameters[to].1;
+                // Two of no known kind match anything as they are.
+                if !may_be_value(kind) || (kind, list[at].0) == (Kind::Unknown, Kind::Unknown) {
+                    continue;
+                }
+                let behind = self.takes(to + 1..self.parameters.len());
+                let known = stretches.len();
+                stretches.push(spread.stretch(0..at, self.takes(0..to)));
+                stretches.push(spread.stretch(at + 1..list.len(), behind));
+                let fits = self.matched(list, spread, (at + 1, to + 1), stretches, tries)?;
+                stretches.truncate(known);
+                if fits {
+                    return Ok(true);
+                }
+                tries.fail()?;
+            }
+        }
+        Ok(false)
+    }
+
+    /// The first of `places`, where each is of a kind `is` admits.
+    fn all(&self, places: &[usize], is: impl Fn(Kind) -> bool) -> Option<&(String, Kind)> {
+        let all = places.iter().all(|&at| is(self.parameters[at].1));
+        places
+            .first()
+            .filter(|_| all)
+            .map(|&at| &self.parameters[at])
+    }
+
+    /// The value parameter that an expansion gives one of its types to,
+    /// where that is certain (GEN-14): a type after its first, up to
+    /// `ahead` of them from its start and up to `back` from its end. The
+    /// expansion has at least `count` types, `before` arguments before it
+    /// and `behind` after it.
+    fn covered(
+        &self,
+        (before, behind): (Beside, Beside),
+        count: u64,
+        (ahead, back): (u64, u64),
+    ) -> Option<&(String, Kind)> {
+        let value = |at: usize| Some(&self.parameters[at]).filter(|(_, kind)| *kind == Kind::Value);
+        let until = self.pack.unwrap_or(self.parameters.len()) as u64;
+        let fixed = (before.1 == Some(before.0))
+            .then(|| before.0.saturating_add(1)..before.0.saturating_add(1).saturating_add(ahead));
+        let last = (behind.1 == Some(behind.0)).then_some(0..back.min(self.after as u64));
+        fixed
+            .into_iter()
+            .flat_map(|places| places.start..places.end.min(until))
+            .find_map(|at| value(at as usize))
+            .or_else(|| {
+                last.into_iter().flatten().find_map(|from_end| {
+                    let after = behind.0.saturating_add(from_end);
+                    let reaches = before.0.saturating_add(count - 1 - from_end) >= until;
+                    (reaches && after < self.after as u64)
+                        .then(|| value(self.parameters.len() - 1 - after as usize))
+                        .flatten()
+                })
+            })
+    }
 }
 
 /// True when `ty` mentions `target` as either a type parameter or a
@@ -134,7 +265,16 @@ fn type_mentions_location(ty: &Type, target: Location) -> bool {
 /// Substitutes every already-resolved generic argument in `bound` into a
 /// value parameter's declared type `ty` (GEN-8, GEN-13). Holes (`_`) and
 /// unresolved arguments stay unmapped so open parameters remain open.
-fn substitute_expected(ty: &Type, places: &[Location], bound: &[Option<Argument>]) -> Option<Type> {
+/// `pack` is where an application's type pack is declared and the types
+/// it holds, which its tuple expands (GEN-10d); a type that names a pack
+/// whose types are not known expects nothing.
+fn substitute_expected(
+    ty: &Type,
+    places: &[Location],
+    bound: &[Option<Argument>],
+    pack: Option<&(Location, Option<Vec<Type>>)>,
+) -> Option<Type> {
+    let pack = pack.filter(|(at, _)| type_mentions_location(ty, *at));
     let map: Vec<(Location, &Argument)> = places
         .iter()
         .zip(bound)
@@ -154,7 +294,16 @@ fn substitute_expected(ty: &Type, places: &[Location], bound: &[Option<Argument>
             }
         })
         .collect();
-    let substituted = if map.is_empty() {
+    let substituted = if let Some((at, types)) = pack {
+        let types = types.as_ref()?;
+        substitute_with_packs(
+            ty,
+            &map,
+            &|_, _, _| None,
+            &|named| (named == *at).then(|| types.clone()),
+            types.iter().map(weight).fold(1, usize::saturating_add),
+        )
+    } else if map.is_empty() {
         ty.clone()
     } else {
         substitute_within(ty, &map)
@@ -219,7 +368,14 @@ impl Reader<'_> {
             if let Some(list) = generic_list(body, node) {
                 // TYPE-18 gives Type no parameters. Still read supplied
                 // arguments so their own errors are not hidden (GEN-2).
-                self.arguments(&list, Position::ARGUMENT, None, None, false);
+                self.arguments(
+                    &list,
+                    Position::ARGUMENT,
+                    None,
+                    None,
+                    false,
+                    &mut Tries::default(),
+                );
                 self.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_COUNT,
@@ -268,6 +424,7 @@ impl Reader<'_> {
         // Where an ordinary value type is required, the arguments of a
         // generic type are held to it too: a `Box<atomic<Quote>>` is no
         // more an ordinary value than a `list<atomic<Quote>>` is.
+        let mut tries = Tries::default();
         let arguments = list.as_ref().map_or(Vec::new(), |list| {
             self.arguments(
                 list,
@@ -278,6 +435,7 @@ impl Reader<'_> {
                 target,
                 None,
                 false,
+                &mut tries,
             )
         });
         // No binding: the name is left for the prelude, or the resolver
@@ -330,7 +488,14 @@ impl Reader<'_> {
                 let arguments = match defaults {
                     Some(defaults) => defaults,
                     None => {
-                        self.argument_count(name, (*module, index), list.as_ref(), position);
+                        let of = (*module, index);
+                        if !tries.past() {
+                            self.argument_count(name, of, list.as_ref(), position, &mut tries);
+                        }
+                        // Past the limit neither check has an answer.
+                        if tries.past() {
+                            self.length_limit(name, declaration);
+                        }
                         arguments
                     }
                 };
@@ -491,6 +656,7 @@ impl Reader<'_> {
         target: Id,
         list: Option<&GenericList>,
         position: Position,
+        tries: &mut Tries,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
         // How many the type declares: its fixed parameters, and what a
@@ -540,34 +706,23 @@ impl Reader<'_> {
                 // which is a range until the pack is resolved.
                 let mut given_fewest: u64 = 0;
                 let mut given_most: Option<u64> = Some(0);
-                // GEN-10d, condition 4: expansions of one pack give as many
-                // types each, so `...list<Ts>, ...Ts` gives twice its length.
-                let mut fixed: u64 = 0;
-                let mut spread: Vec<(Location, (u64, Option<u64>), u64)> = Vec::new();
-                for argument in list
+                let sources: Vec<(Option<Location>, Beside)> = list
                     .entries
                     .iter()
-                    .copied()
                     // ERR-9: recovery tokens occupy no GEN-8 slot.
-                    .filter(|argument| self.form(*argument) != WrittenForm::Error)
-                {
-                    let source = self.pack_source(argument);
-                    match source {
-                        Some((pack, bounds)) => {
-                            match spread.iter_mut().find(|(at, ..)| *at == pack) {
-                                Some((_, _, times)) => *times += 1,
-                                None => spread.push((pack, bounds, 1)),
-                            }
-                        }
-                        None => fixed += 1,
-                    }
-                    let (minimum, maximum) = source.map_or((1, Some(1)), |(_, bounds)| bounds);
-                    given_fewest = given_fewest.saturating_add(minimum);
+                    .filter(|argument| self.form(**argument) != WrittenForm::Error)
+                    .map(|&argument| match self.pack_source(argument) {
+                        Some((pack, bounds)) => (Some(pack), bounds),
+                        None => (None, (1, Some(1))),
+                    })
+                    .collect();
+                for (_, (minimum, maximum)) in &sources {
+                    given_fewest = given_fewest.saturating_add(*minimum);
                     // `zip` gives `None`, no limit, when either has
                     // none; a sum past the largest `u64` is no limit
                     // either.
                     given_most = given_most
-                        .zip(maximum)
+                        .zip(*maximum)
                         .and_then(|(most, more)| most.checked_add(more));
                 }
                 // Rejected only when no length the packs may have fits.
@@ -575,21 +730,17 @@ impl Reader<'_> {
                 // the pass that resolves it.
                 let too_many = most.is_some_and(|most| given_fewest > most);
                 let too_few = given_most.is_some_and(|given_most| given_most < fewest);
-                // One pack spread more than once: no length of it may give
-                // a count the struct takes.
-                let unfitting = match spread.as_slice() {
-                    [(_, (least, greatest), times)] if *times > 1 => {
-                        !fits_some_length(fixed, *times, (*least, *greatest), (fewest, most))
-                    }
-                    _ => false,
-                };
-                if unfitting && !too_many && !too_few {
-                    let times = spread[0].2;
-                    let given = if fixed == 0 {
-                        format!("{times} for each type of one pack are")
-                    } else {
-                        format!("{fixed} and {times} for each type of one pack are")
-                    };
+                // GEN-10d, condition 4: expansions of one pack give as many
+                // types each, so `...list<Ts>, ...Ts` gives twice its length,
+                // and a count between the fewest and the most may be none.
+                let spread = Spread::of(sources.iter().copied());
+                let whole = spread.stretch(0..sources.len(), (fewest, most));
+                if !too_many
+                    && !too_few
+                    && some_lengths_fit(&spread.lengths, std::slice::from_ref(&whole), tries)
+                        == Ok(false)
+                {
+                    let given = self.each_given(&whole, &sources);
                     let problem =
                         format!("`{}` takes {takes}, and {given} given", declaration.name);
                     self.diagnostics.emit(
@@ -630,14 +781,61 @@ impl Reader<'_> {
         );
     }
 
-    /// How many types a generic argument passes on when it names a type
-    /// pack of the declaration being read: the fewest and the most
-    /// (GEN-10). `None` for any other argument, which is one.
-    fn pack_bounds(&self, argument: Use) -> Option<(u64, Option<u64>)> {
-        self.pack_source(argument).map(|(_, bounds)| bounds)
+    /// Reports an application whose arguments the compiler stopped trying
+    /// to fit to the parameters. It is a limit of this compiler, and says
+    /// nothing of whether they fit (GEN-10).
+    fn length_limit(&mut self, name: &TokenSite, declaration: &Declaration) {
+        self.diagnostics.emit(
+            local_error(
+                Category::Type,
+                codes::local::LENGTH_LIMIT,
+                self.at(name.span),
+                format!(
+                    "the compiler stopped before it could tell whether these arguments fit \
+                     `{}`: the type packs among them have too many possible lengths",
+                    declaration.name
+                ),
+                "GEN-10",
+            )
+            .with_note("give the type packs exact cardinalities, such as `{2}`")
+            .with_related(declaration.at, "declared here"),
+        );
     }
 
-    /// [`Reader::pack_bounds`], with the pack the argument spreads.
+    /// How many arguments a list gives for each type of the packs it
+    /// spreads: `1 and 2 for each type of one pack are`, and with several
+    /// packs each by its name.
+    fn each_given(&self, whole: &Stretch, sources: &[(Option<Location>, Beside)]) -> String {
+        let mut parts = Vec::new();
+        if whole.single > 0 {
+            parts.push(whole.single.to_string());
+        }
+        if let [times] = whole.times.as_slice() {
+            parts.push(format!("{times} for each type of one pack"));
+        } else {
+            let mut named: Vec<Location> = Vec::new();
+            for pack in sources.iter().filter_map(|(source, _)| *source) {
+                if named.contains(&pack) {
+                    continue;
+                }
+                let times = whole.times[named.len()];
+                named.push(pack);
+                let pack = self.generics.iter().find(|generic| generic.at == pack);
+                let name = pack.map_or("", |pack| pack.name.as_str());
+                parts.push(format!("{times} for each type of `{name}`"));
+            }
+        }
+        let last = parts.pop().unwrap_or_default();
+        if parts.is_empty() {
+            format!("{last} are")
+        } else {
+            format!("{} and {last} are", parts.join(", "))
+        }
+    }
+
+    /// The type pack of the declaration being read that a generic argument
+    /// spreads, and how many types it passes on: the fewest and the most
+    /// (GEN-10). `None` for any other argument, which is one.
     fn pack_source(&self, argument: Use) -> Option<(Location, (u64, Option<u64>))> {
         // GEN-30: a pattern stands for as many as its pack holds.
         let pattern = self
@@ -669,7 +867,10 @@ impl Reader<'_> {
             .iter()
             .find(|generic| generic.at == at)
             .and_then(|generic| match generic.kind {
-                GenericKind::Pack { minimum, maximum } => Some((at, (minimum, maximum))),
+                // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
+                GenericKind::Pack { minimum, maximum } => {
+                    Some((at, (minimum, maximum.map(|most| most.max(minimum)))))
+                }
                 _ => None,
             })
     }
@@ -685,6 +886,10 @@ impl Reader<'_> {
     /// constants among them are read for, where that is not `target`: a
     /// function or an operator the arguments are written after, which is
     /// no type (GEN-8).
+    ///
+    /// `tries` counts the failed tries of the check that the arguments fit
+    /// a struct's parameters. Where it is past its limit afterwards, that
+    /// is not known, and the caller reports it.
     pub(super) fn arguments(
         &mut self,
         list: &GenericList,
@@ -692,38 +897,57 @@ impl Reader<'_> {
         target: Option<Id>,
         values_of: Option<Id>,
         defer_contextual: bool,
+        tries: &mut Tries,
     ) -> Vec<Argument> {
         // The name and kind of each written generic parameter of the target.
         // GEN-8: a callable's named pack (`...{Fields}`) takes no written
         // generic arguments, so it is omitted from the positional parameter list.
-        let (target_name, parameters): (String, Vec<(String, Kind)>) = match target {
-            Some((module, index)) => {
-                let declaration = &self.program.modules[module].declarations[index];
-                let kinds = self.kinds.get(&(module, index));
-                let declared = self.body_of((module, index)).map(|(_, body)| body);
-                let named_packs = declared
-                    .map(super::scan::named_pack_names)
-                    .unwrap_or_default();
-                let parameters = declared
-                    .map(generic_forms)
-                    .unwrap_or_default()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (_, name, form))| {
-                        !(matches!(form, Form::Pack(..))
-                            && named_packs.iter().any(|named| *named == *name.text))
-                    })
-                    .map(|(position, (_, name, _))| {
-                        let kind = kinds
-                            .and_then(|kinds| kinds.get(position))
-                            .copied()
-                            .unwrap_or(Kind::Unknown);
-                        (name.text.to_string(), kind)
-                    })
-                    .collect();
-                (declaration.name.clone(), parameters)
-            }
-            None => (String::new(), Vec::new()),
+        // `slots` is where each of them is declared, for `types`, `places`
+        // and `bound`, which hold every parameter.
+        let declared = target
+            .or(values_of)
+            .and_then(|of| self.body_of(of))
+            .map(|(_, body)| body);
+        let forms = declared.map(generic_forms).unwrap_or_default();
+        let named_packs = declared
+            .map(super::scan::named_pack_names)
+            .unwrap_or_default();
+        let slots = super::scan::written_slots(&forms, &named_packs);
+        let kinds = target.or(values_of).and_then(|of| self.kinds.get(&of));
+        let parameters: Vec<(String, Kind)> = slots
+            .iter()
+            .map(|&slot| {
+                let kind = kinds.and_then(|kinds| kinds.get(slot)).copied();
+                (
+                    forms[slot].1.text.to_string(),
+                    kind.unwrap_or(Kind::Unknown),
+                )
+            })
+            .collect();
+        let declaration =
+            target.map(|(module, index)| &self.program.modules[module].declarations[index]);
+        let target_name = declaration.map_or(String::new(), |target| target.name.clone());
+        let pack = slots
+            .iter()
+            .position(|&slot| matches!(forms[slot].2, Form::Pack(..)));
+        let after = pack
+            .filter(|_| declaration.is_some_and(|target| target.kind == DeclarationKind::Struct))
+            .map_or(0, |pack| parameters.len() - pack - 1);
+        // Among several packs nothing here divides the arguments.
+        let mut packs = slots.iter().filter_map(|&slot| match forms[slot].2 {
+            Form::Pack(fewest, most) => Some((fewest, most)),
+            _ => None,
+        });
+        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
+        let holds = match (packs.next(), packs.next()) {
+            (Some((fewest, most)), None) => (fewest, most.map(|most| most.max(fewest))),
+            _ => (0, None),
+        };
+        let given = Slots {
+            parameters,
+            pack,
+            after,
+            holds,
         };
 
         // The type of each value parameter of what the arguments are
@@ -738,61 +962,85 @@ impl Reader<'_> {
             ),
             None => (Vec::new(), Vec::new(), String::new()),
         };
+        let reported = self.diagnostics.len();
+        let mut written: Vec<Written> = Vec::new();
+        // The first expansion whose length is a range.
+        let mut ranged = None;
         let mut arguments = Vec::new();
         // Bound generic arguments indexed by target parameter position, so
         // dependent value types (`list<T>`, `list<T, N>`, `<const V: T, T>`)
         // can substitute resolved earlier and later arguments (GEN-8, GEN-13).
         let mut bound: Vec<Option<Argument>> = vec![None; places.len()];
         let mut deferred: Vec<DeferredConstant> = Vec::new();
-        // The parameter positions the next argument may land on,
-        // after the packs before it: the fewest and the most, where
-        // `None` most is no limit (GEN-10). A pack argument of an
-        // exact length keeps one place; one whose length is a range
-        // widens the places. A position at or past a pack
-        // parameter's is the pack's, which takes every argument from
-        // its place on.
-        let mut next_fewest: u64 = 0;
-        let mut next_most: Option<u64> = Some(0);
-        // The place of the target's pack parameter, when it has one.
-        let pack_at = parameters.iter().position(|(_, kind)| *kind == Kind::Pack);
-        for &argument in &list.entries {
+        // The types an application gives its pack, unless an expansion of
+        // another pack or an argument that is no type is among them.
+        let mut held = target
+            .and(given.pack)
+            .and_then(|pack| Some((*places.get(slots[pack])?, Some(Vec::new()))));
+        // Each written argument, with how many it stands for: one, or for
+        // the name of a type pack as many as the pack holds, which is at
+        // least a number and at most another, or no limit.
+        let entries: Vec<(Use, Option<Location>, Beside)> = list
+            .entries
+            .iter()
             // ERR-9: recovery tokens occupy no GEN-8 slot.
+            .filter(|argument| self.form(**argument) != WrittenForm::Error)
+            .map(|&argument| match self.pack_source(argument) {
+                Some((pack, bounds)) => (argument, Some(pack), bounds),
+                None => (argument, None, (1, Some(1))),
+            })
+            .collect();
+        // How many arguments there are on each side of the next one, as a
+        // range: an expansion of an exact length advances them by that
+        // many, and one whose length is a range widens them (GEN-10).
+        let add = |(fewest, most): Beside, (least, greatest): Beside| -> Beside {
+            (
+                fewest.saturating_add(least),
+                most.zip(greatest)
+                    .and_then(|(most, count)| most.checked_add(count)),
+            )
+        };
+        let mut before: Beside = (0, Some(0));
+        let mut behinds: Vec<Beside> = entries
+            .iter()
+            .rev()
+            .scan((0, Some(0)), |behind, (.., length)| {
+                let here = *behind;
+                *behind = add(here, *length);
+                Some(here)
+            })
+            .collect();
+        for (argument, source, (at_least, at_most)) in entries {
             let kind = self.form(argument);
-            if kind == WrittenForm::Error {
-                continue;
-            }
-            // How many arguments this one stands for: one, or for the
-            // name of a type pack as many as the pack holds, which is
-            // at least a number and at most another, or no limit.
-            let (at_least, at_most) = match self.pack_bounds(argument) {
-                None => (1, Some(1)),
-                Some((minimum, maximum)) => (minimum, maximum),
-            };
-            // The places this argument itself may land on, kept for
-            // the checks below: after the advance they would be the
-            // next argument's.
-            let fewest = next_fewest;
-            let most = next_most;
-            // The packs before leave one place when their lengths are
-            // all exact.
-            let known_at = next_most.filter(|most| *most == next_fewest);
-            // A pack that may hold nothing is given to no parameter for
-            // certain.
-            let parameter = if at_least > 0 {
-                known_at.and_then(|at| parameter_at(&parameters, pack_at, at))
+            let behind = behinds.pop().unwrap_or((0, None));
+            // The places this argument, or the first type of an expansion,
+            // may land on. A pack that may hold nothing is given to no
+            // parameter for certain.
+            let places_here = if at_least > 0 {
+                let rest = (at_least - 1, at_most.map(|most| most - 1));
+                given.places(before, add(behind, rest))
             } else {
-                None
+                Vec::new()
             };
-            let type_slot = (at_least > 0)
-                .then(|| all_type_slots(&parameters, pack_at, fewest, most))
-                .flatten();
+            // One place: the parameter is known.
+            let known_at = match places_here.as_slice() {
+                [at] => Some(*at),
+                _ => None,
+            };
+            // A call's arguments are held to their kinds once the callee's
+            // role is known (FN-4).
+            let judged: &[usize] = if target.is_some() { &places_here } else { &[] };
+            let parameter = known_at
+                .filter(|_| target.is_some())
+                .map(|at| &given.parameters[at]);
+            let type_slot = given.all(judged, |kind| matches!(kind, Kind::Type | Kind::Pack));
+            let value_slots = given.all(judged, |kind| kind == Kind::Value);
             let mut want = parameter.map_or(Kind::Unknown, |(_, kind)| *kind);
             // GEN-14, TYPE-18: the contextual descriptor spelling follows
             // a callable's declared slot too. Keep ordinary name lookup for
             // value and undetermined slots, including a constant named Type.
             if target.is_none()
-                && known_at.is_some()
-                && at_least > 0
+                && let Some(at) = known_at
                 && self.named_type(argument)
                 && (self.bare_named_type(argument)
                     && self
@@ -802,31 +1050,22 @@ impl Reader<'_> {
                         .program
                         .contextual_type_reports_of(self.owner, argument)
                         .is_some())
-                && let Some(kinds) = values_of.and_then(|id| self.kinds.get(&id))
             {
-                want = kinds
-                    .get(usize::try_from(next_fewest).unwrap_or(usize::MAX))
-                    .or_else(|| kinds.last().filter(|kind| **kind == Kind::Pack))
-                    .copied()
-                    .unwrap_or(Kind::Unknown);
+                want = given.parameters[at].1;
             }
             // Where every place the packs before leave for the
             // argument is of one kind, it is given to that kind of
             // parameter wherever it lands (GEN-14, GEN-10).
-            if want == Kind::Unknown && at_least > 0 {
-                if let Some((_, kind)) = type_slot {
-                    want = *kind;
-                } else if let Some((_, kind)) = all_value_slots(&parameters, pack_at, fewest, most)
-                {
-                    want = *kind;
-                }
+            if want == Kind::Unknown
+                && let Some((_, kind)) = type_slot.or(value_slots)
+            {
+                want = *kind;
             }
             // What a value given to this parameter is a value of
             // (EXPR-5), with what an earlier argument gave a type or value
             // parameter in place: the `T` of `S<T, const v: T>` and the
             // `list<T>` of `width<T, const Factors: list<T>>` (GEN-8, GEN-13).
-            let at = if at_least > 0 { known_at } else { None };
-            let at = at.and_then(|at| usize::try_from(at).ok());
+            let at = known_at.map(|at| slots[at]);
             let raw_expected = at.and_then(|at| types.get(at).cloned().flatten());
             // When `target` is known (a struct application or `instantiate`),
             // defer a value argument whose declared type depends on a later or
@@ -857,7 +1096,7 @@ impl Reader<'_> {
             };
             let expected = raw_expected
                 .as_ref()
-                .and_then(|ty| substitute_expected(ty, &places, &bound));
+                .and_then(|ty| substitute_expected(ty, &places, &bound, held.as_ref()));
             let place = at
                 .and_then(|at| places.get(at))
                 .and_then(|declared| {
@@ -873,34 +1112,26 @@ impl Reader<'_> {
             // at least. Each after the first is a type given to that
             // parameter too, and a value parameter among them takes
             // none (GEN-14).
-            let covered = usize::try_from(at_least).unwrap_or(usize::MAX);
-            let value_slot = parameters
-                .iter()
-                .skip(
-                    usize::try_from(next_fewest)
-                        .unwrap_or(usize::MAX)
-                        .saturating_add(1),
-                )
-                .take(covered.saturating_sub(1))
-                .take_while(|(_, kind)| *kind != Kind::Pack)
-                .find(|(_, kind)| *kind == Kind::Value)
-                .filter(|_| known_at.is_some());
-            if let Some((name, _)) = value_slot {
+            let others = at_least.saturating_sub(1);
+            // Of a length that is a range the last type is not known to be
+            // the first, which is judged below.
+            let from_end = if at_most == Some(at_least) || value_slots.is_some() {
+                others
+            } else {
+                at_least
+            };
+            if target.is_some()
+                && let Some((name, _)) =
+                    given.covered((before, behind), at_least, (others, from_end))
+            {
                 let message = format!(
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
                     self.text(argument)
                 );
                 self.argument_kind(argument, Some(message));
             }
-            // The argument's length advances the places the next
-            // argument may land on (GEN-10): an exact length by that
-            // many, and a range to an interval. A pack parameter
-            // takes every argument from its place on, and the places
-            // at and past it are all the pack's.
-            next_fewest = next_fewest.saturating_add(at_least);
-            next_most = next_most
-                .zip(at_most)
-                .and_then(|(most, count)| most.checked_add(count));
+            let start = before;
+            before = add(before, (at_least, at_most));
 
             let argument_index = arguments.len();
             if defer_contextual
@@ -1047,18 +1278,7 @@ impl Reader<'_> {
                 // Where its place is known, the parameter there takes a
                 // value; where the packs before leave several, every
                 // one of them is a value slot (GEN-14).
-                let value_slot = is_type
-                    .then(|| {
-                        parameter
-                            .filter(|(_, kind)| *kind == Kind::Value)
-                            .or_else(|| {
-                                (at_least > 0)
-                                    .then(|| all_value_slots(&parameters, pack_at, fewest, most))
-                                    .flatten()
-                            })
-                    })
-                    .flatten();
-                if let Some((name, _)) = value_slot {
+                if is_type && let Some((name, _)) = value_slots {
                     self.argument_kind(
                         argument,
                         Some(format!(
@@ -1069,11 +1289,68 @@ impl Reader<'_> {
                 }
                 arguments.push(Argument::Type(ty));
             }
-            if let Some(slot) = at
+            let own_kind = match arguments.get(argument_index) {
+                _ if source.is_some() => Kind::Type,
+                Some(Argument::Constant(_)) => Kind::Value,
+                Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
+                    Kind::Type
+                }
+                Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+                _ => Kind::Unknown,
+            };
+            written.push((own_kind, source, (at_least, at_most)));
+            if at_most != Some(at_least) {
+                ranged.get_or_insert(argument);
+            }
+            // GEN-10d: an expansion of no types gives none to the pack.
+            if at_most == Some(0) {
+                continue;
+            }
+            // An argument that may be the pack's leaves its types unknown
+            // unless it is one type of it. An expansion of several may
+            // begin before the pack, or end after it.
+            let more = at_most.map(|most| most - 1);
+            let reached = given.places(
+                (
+                    start.0,
+                    start
+                        .1
+                        .zip(more)
+                        .and_then(|(at, more)| at.checked_add(more)),
+                ),
+                add(behind, (0, more)),
+            );
+            if given.pack.is_some_and(|pack| reached.contains(&pack)) {
+                if let Some((_, types)) = &mut held {
+                    let one = known_at.is_some() && at_most == Some(1);
+                    match (types.as_mut(), arguments.get(argument_index)) {
+                        (Some(types), Some(Argument::Type(ty))) if one && *ty != Type::Unknown => {
+                            types.push(ty.clone());
+                        }
+                        _ => *types = None,
+                    }
+                }
+            } else if let Some(slot) = at
+                && at_most == Some(1)
                 && slot < bound.len()
             {
                 bound[slot] = arguments.get(argument_index).cloned();
             }
+        }
+        // GEN-10d, GEN-14: with parameters after the pack, the kinds of the
+        // arguments may fit for no number of types that an expansion holds.
+        if given.after > 0
+            && self.diagnostics.len() == reported
+            && let Some(argument) = ranged
+            && given.placed(&written, false, tries) == Ok(true)
+            && given.placed(&written, true, tries) == Ok(false)
+        {
+            let message = format!(
+                "no number of types that `{}` may hold gives each parameter of `{target_name}` \
+                 an argument of its kind",
+                self.text(argument)
+            );
+            self.argument_kind(argument, Some(message));
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
@@ -1096,12 +1373,24 @@ impl Reader<'_> {
                         next.push(item);
                         continue;
                     }
-                    self.evaluate_deferred_constant(item, &places, &mut bound, &mut arguments);
+                    self.evaluate_deferred_constant(
+                        item,
+                        &places,
+                        held.as_ref(),
+                        &mut bound,
+                        &mut arguments,
+                    );
                     progressed = true;
                 }
                 if next.is_empty() || !progressed {
                     for item in next {
-                        self.evaluate_deferred_constant(item, &places, &mut bound, &mut arguments);
+                        self.evaluate_deferred_constant(
+                            item,
+                            &places,
+                            held.as_ref(),
+                            &mut bound,
+                            &mut arguments,
+                        );
                     }
                     break;
                 }
@@ -1117,10 +1406,11 @@ impl Reader<'_> {
         &mut self,
         item: DeferredConstant,
         places: &[Location],
+        held: Option<&(Location, Option<Vec<Type>>)>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
     ) {
-        let expected = substitute_expected(&item.raw_type, places, bound);
+        let expected = substitute_expected(&item.raw_type, places, bound, held);
         let evaluated = match item.value_name {
             Some(text) => {
                 let read = self.typed_constant(item.node, expected.as_ref());
@@ -1298,11 +1588,48 @@ impl Reader<'_> {
     pub(super) fn constant_scope<T>(&self, read: impl FnOnce(&Scope<'_>) -> T) -> T {
         // A closure: a function written in place, which may use what is
         // in scope around it; here, `self`.
-        let parameter = |at: Location| self.value_type(at).cloned();
+        self.scope_with(&|at| self.value_type(at).cloned(), read)
+    }
+
+    /// What the list size `node` reads as. TYPE-10: "A generic value
+    /// parameter declared with a type other than `i64` is no size; one
+    /// declared with none is a size (GEN-13)". So a parameter written
+    /// with no type is an `i64` here, and `N * 2` an `i64` worked out
+    /// from it, as it is for `const N: i64`.
+    pub(super) fn typed_list_size(&self, node: Use) -> Result<Typed, Fault> {
+        let count = Type::Scalar(crate::types::Scalar::I64);
+        let untyped = |at: Location| {
+            self.generics.iter().any(|generic| {
+                generic.at == at
+                    && matches!(
+                        generic.kind,
+                        GenericKind::Plain | GenericKind::Value(Type::Unknown)
+                    )
+            })
+        };
+        let parameter = |at: Location| {
+            if untyped(at) {
+                Some(count.clone())
+            } else {
+                self.value_type(at).cloned()
+            }
+        };
+        self.scope_with(&parameter, |scope| {
+            crate::constant::typed((self.owner, node), Some(&count), scope)
+        })
+    }
+
+    /// Reads a constant whose generic value parameters have the types
+    /// `parameter` gives.
+    fn scope_with<T>(
+        &self,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+        read: impl FnOnce(&Scope<'_>) -> T,
+    ) -> T {
         let scope = Scope {
             program: self.program,
             file: self.file,
-            parameter: &parameter,
+            parameter,
             arguments: &[],
             type_packs: &[],
             constants: &self.constants,
@@ -1584,21 +1911,4 @@ impl Reader<'_> {
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect()
     }
-}
-
-/// GEN-10d, condition 4: whether `fixed` arguments and `times` of each
-/// type of a pack that holds from `least` to `greatest` may be a count
-/// from `fewest` to `most`, for some length of the pack.
-fn fits_some_length(
-    fixed: u64,
-    times: u64,
-    (least, greatest): (u64, Option<u64>),
-    (fewest, most): (u64, Option<u64>),
-) -> bool {
-    // The least length that reaches `fewest`.
-    let needed = fewest.saturating_sub(fixed).div_ceil(times).max(least);
-    if greatest.is_some_and(|greatest| needed > greatest) {
-        return false;
-    }
-    most.is_none_or(|most| fixed.saturating_add(times.saturating_mul(needed)) <= most)
 }

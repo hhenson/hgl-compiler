@@ -1,0 +1,67 @@
+module demo.atomic_fields
+
+# TYPE-9, TIME-1, TIME-7: a struct's field of an atomic struct is one
+# endpoint of the whole struct, read as its value and assigned one.
+
+struct Order { q: i64 }
+struct Deep { o: Order
+    n: i64 }
+struct Held { tag: i64
+    order: atomic<Order> }
+struct Outer { inner: Held
+    deep: atomic<Deep> }
+
+fn assigned(v: i64) -> Held { inject out
+    when { out.order = Order(q: v) } }
+fn entire(v: i64) -> Held { when { return Held(tag: v, order: Order(q: v)) } }
+fn change(v: i64) -> Held { when { return delta<Held>(order: Order(q: v)) } }
+fn relayed(d: Held) -> Held { inject out
+    when valid(d.order) { out.order = d.order } }
+fn outer(v: i64) -> Outer { inject out
+    when { out.inner.order = Order(q: v)
+        out.deep = Deep(o: Order(q: v), n: v + 1) } }
+fn apart(a: i64, b: i64) -> Held { inject out
+    when modified(a) { out.tag = a }
+    when modified(b) { out.order = Order(q: b) } }
+fn listed(v: i64) -> list<Held, 2> { when { return [Held(tag: v, order: Order(q: v)), Held(tag: v, order: Order(q: v + 5))] } }
+fn nested(v: i64) -> dict<str, dict<str, atomic<Order>>> { when { return {"k": {"a": Order(q: v)}} } }
+
+fn member(d: Held) -> i64 { when valid(d.order) { return d.order.q } }
+fn payload(d: Held) -> Order { when valid(d.order) { let o: Order = d.order
+    if d.order == Order(q: 2) { return Order(q: o.q + 100) }
+    return d.order } }
+fn arrival(d: Held) -> Order { when modified(d.order) { return delta_value(d.order) } }
+fn ticks(d: Held) -> i64 { when modified(d.order) { return d.order.q } }
+fn bound(d: Held) -> i64 { when valid(d.order) { let o = d.order
+    return o.q } }
+fn within(d: Outer) -> i64 { when valid(d.inner.order) && valid(d.deep) { let h = d.inner
+    let x = d.deep
+    return h.order.q * 1000 + d.inner.order.q * 100 + x.o.q * 10 + d.deep.n } }
+fn second(d: list<Held, 2>) -> i64 { when valid(d[1].order) { let h = d[1]
+    return d[1].order.q * 10 + h.order.q } }
+fn entry(d: dict<str, dict<str, atomic<Order>>>) -> i64 { when valid(d["k"]["a"]) { let book = d["k"]
+    let o = d["k"]["a"]
+    return book["a"].q * 10 + o.q } }
+
+fn f_assigned(v: i64) -> i64 => member(assigned(v))
+fn f_entire(v: i64) -> i64 => member(entire(v))
+fn f_change(v: i64) -> i64 => member(change(v))
+fn f_relayed(v: i64) -> i64 => member(relayed(assigned(v)))
+fn f_payload(v: i64) -> Order => payload(assigned(v))
+fn f_arrival(v: i64) -> Order => arrival(assigned(v))
+fn f_ticks(a: i64, b: i64) -> i64 => ticks(apart(a, b))
+fn f_bound(v: i64) -> i64 => bound(assigned(v))
+fn f_within(v: i64) -> i64 => within(outer(v))
+fn f_second(v: i64) -> i64 => second(listed(v))
+fn f_entry(v: i64) -> i64 => entry(nested(v))
+test t_assigned { assert eval f_assigned(v: [1, 2]) == [1, 2] }
+test t_entire { assert eval f_entire(v: [1, 2]) == [1, 2] }
+test t_change { assert eval f_change(v: [1, 2]) == [1, 2] }
+test t_relayed { assert eval f_relayed(v: [1, 2]) == [1, 2] }
+test t_payload { assert eval f_payload(v: [1, 2]) == [Order(q: 1), Order(q: 102)] }
+test t_arrival { assert eval f_arrival(v: [1, 2]) == [Order(q: 1), Order(q: 2)] }
+test t_ticks { assert eval f_ticks(a: [1, 2, _], b: [5, _, 6]) == [5, _, 6] }
+test t_bound { assert eval f_bound(v: [1, 2]) == [1, 2] }
+test t_within { assert eval f_within(v: [1, 2]) == [1112, 2223] }
+test t_second { assert eval f_second(v: [1, 2]) == [66, 77] }
+test t_entry { assert eval f_entry(v: [1, 2]) == [11, 22] }

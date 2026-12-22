@@ -18,7 +18,7 @@ doors = []
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 8
-largest_cycle = 92
+largest_cycle = 95
 modes_writers = 14
 program_writers = 23
 results_writers = 12
@@ -61,6 +61,7 @@ results_writers = 12
 "body/selected" = 4
 # 5 Constants
 "constant" = 5
+"constant/parts" = 5
 "constant_terms" = 5
 "laws" = 5
 # 6 Declarations
@@ -89,6 +90,7 @@ results_writers = 12
 "values/typer" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/held" = 8
 "values/forms" = 8
 "values/deltas" = 8
 "values/sizes" = 8
@@ -144,6 +146,7 @@ results_writers = 12
 # 13 Typing: driver
 "values" = 13
 "values/instantiations" = 13
+"values/application_views" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
 "instance" = 14
@@ -307,7 +310,6 @@ results_writers = 12
 
 [exceptions."values/function_arguments"]
 "values/anonymous" = 4
-"values/control" = 1
 "values/readings" = 1
 
 [exceptions."values/inference"]

@@ -11,7 +11,7 @@ use hgl_diagnostics::{Category, Location, Severity};
 use super::arguments::{Assigned, Slot, Takes};
 use super::calls::forwards_caller_pack;
 use super::candidates::typed_by_place;
-use super::dependent_packs::{PackTypes, dependent_slot};
+use super::dependent_packs::{PackTypes, pack_and_callback};
 use super::evals::{publications, trace_input_type, trace_pack_type};
 use super::fit::{field_value_type, is_atomic_field, not_null, open, whole};
 use super::forms::Taken;
@@ -509,20 +509,24 @@ impl<'a> Typer<'a> {
         let Some(written) = written else {
             return Vec::new();
         };
+        // GEN-8b: a named pack takes no written argument, and another pack
+        // takes every one from its place on.
         signature
-            .generics
-            .iter()
+            .written_generics()
+            .into_iter()
+            .take_while(|&slot| !matches!(signature.generics[slot].kind, GenericKind::Pack { .. }))
             .zip(&written.arguments)
             .enumerate()
-            .filter_map(|(index, (generic, (_, argument)))| {
-                let (GenericKind::Value(ty), Argument::Constant(value)) = (&generic.kind, argument)
+            .filter_map(|(index, (slot, (_, argument)))| {
+                let (GenericKind::Value(ty), Argument::Constant(value)) =
+                    (&signature.generics[slot].kind, argument)
                 else {
                     return None;
                 };
                 if !names_parameter(ty) || matches!(value.value, ConstantValue::Unknown) {
                     return None;
                 }
-                sources[index].map(|node| (index, node.retain()))
+                sources[index].map(|node| (slot, node.retain()))
             })
             .collect()
     }
@@ -793,8 +797,7 @@ impl<'a> Typer<'a> {
                 else {
                     return None;
                 };
-                let (map, _) =
-                    crate::key_types::split_generic_arguments(&read.generics, actual_arguments);
+                let map = read.single_arguments(actual_arguments);
                 arguments
                     .iter()
                     .zip(actual_arguments)
@@ -1070,41 +1073,20 @@ impl<'a> Typer<'a> {
             .collect();
         // FN-4/6: call_named has selected the role. Only that signature
         // determines whether a contextual Type argument denotes a type.
-        let contextual =
-            given.and_then(|given| self.contextual_type_arguments(given, signature, &sources));
+        let slots = signature.written_generics();
+        let contextual = given
+            .and_then(|given| self.contextual_type_arguments(given, signature, &slots, &sources));
         let given = contextual.as_ref().or(given);
         let generics = &signature.generics;
-        let first_pack = generics
+        let is_pack = |&index: &usize| matches!(generics[index].kind, GenericKind::Pack { .. });
+        let first_pack = slots.iter().copied().find(is_pack);
+        let fixed_slots: Vec<usize> = slots
             .iter()
-            .position(|generic| matches!(generic.kind, GenericKind::Pack { .. }));
-        let fixed_count = first_pack.unwrap_or(generics.len());
-        let positional = signature
-            .parameters
-            .iter()
-            .find(|parameter| parameter.pack == Some(Pack::Positional))
-            .and_then(|parameter| type_pack(parameter, generics))
-            .or_else(|| {
-                first_pack.filter(|&index| {
-                    signature.parameters.iter().any(|parameter| {
-                        // GEN-30 (proposed): `...Ts`, or a pattern of
-                        // the pack, among a tuple's elements or a
-                        // struct's arguments.
-                        parameter.ty.any_part(
-                            &|part| match part {
-                                Type::Tuple(elements) => elements
-                                    .iter()
-                                    .any(|ty| expanded_pack(ty, generics) == Some(index)),
-                                Type::Named { arguments, .. } => arguments.iter().any(|argument| {
-                                    matches!(argument, Argument::Type(ty)
-                                        if expanded_pack(ty, generics) == Some(index))
-                                }),
-                                _ => false,
-                            },
-                            &|_| false,
-                        )
-                    })
-                })
-            });
+            .copied()
+            .take_while(|index| !is_pack(index))
+            .collect();
+        let fixed_count = fixed_slots.len();
+        let positional = written_pack(signature, first_pack);
         let supplied = given.map(|given| given.arguments.as_slice());
         let prefix = supplied.map(|supplied| {
             if positional.is_some() {
@@ -1113,9 +1095,15 @@ impl<'a> Typer<'a> {
                 supplied
             }
         });
-        let (mut fixed, mut faulty) =
-            self.generic_arguments(name, &generics[..fixed_count], prefix, &sources)?;
-        fixed.resize(generics.len(), None);
+        let written: Vec<GenericParameter> = fixed_slots
+            .iter()
+            .map(|&index| generics[index].clone())
+            .collect();
+        let (read, mut faulty) = self.generic_arguments(name, &written, prefix, &sources)?;
+        let mut fixed = vec![None; generics.len()];
+        for (index, argument) in fixed_slots.into_iter().zip(read) {
+            fixed[index] = argument;
+        }
         let mut pack = None;
         if let Some(index) = positional
             && let Some(types) = supplied.and_then(|supplied| supplied.get(fixed_count..))
@@ -1195,8 +1183,11 @@ impl<'a> Typer<'a> {
         &mut self,
         given: &CallArguments,
         signature: &Signature,
+        slots: &[usize],
         sources: &[Option<Written<'_>>],
     ) -> Option<CallArguments> {
+        // The parameter the written argument at `index` is given to.
+        let generic_at = |index: usize| slots.get(index).map(|&slot| &signature.generics[slot]);
         // Ordinary calls retain the borrowed records. Only a descriptor
         // at a value/undetermined slot can need another interpretation.
         let has_paired = self.env.module.has_paired_default_names();
@@ -1213,17 +1204,16 @@ impl<'a> Typer<'a> {
                             .is_some()
                     }))
                     || *argument == Argument::Type(Type::TypeValue)
-                        && signature.generics.get(index).is_some_and(|generic| {
+                        && generic_at(index).is_some_and(|generic| {
                             !matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. })
                         })
             })
         {
             return None;
         }
-        let map: Vec<_> = signature
-            .generics
+        let map: Vec<_> = slots
             .iter()
-            .map(|generic| generic.at)
+            .map(|&slot| signature.generics[slot].at)
             .zip(given.arguments.iter().map(|(_, argument)| argument))
             .collect();
         let mut given = given.clone();
@@ -1235,7 +1225,7 @@ impl<'a> Typer<'a> {
                     .program
                     .paired_default_name_of(node.owner, node.used)
             {
-                let kind = signature.generics.get(index).or_else(|| {
+                let kind = generic_at(index).or_else(|| {
                     signature
                         .generics
                         .last()
@@ -1268,7 +1258,7 @@ impl<'a> Typer<'a> {
             if *argument != Argument::Type(Type::TypeValue) {
                 continue;
             }
-            let Some(generic) = signature.generics.get(index) else {
+            let Some(generic) = generic_at(index) else {
                 continue;
             };
             if matches!(generic.kind, GenericKind::Type | GenericKind::Pack { .. }) {
@@ -1719,7 +1709,7 @@ impl<'a> Typer<'a> {
         }
 
         let dependent = callable.and_then(|(module, _, signature)| {
-            dependent_slot(&self.env.program.modules[module], signature)
+            pack_and_callback(&self.env.program.modules[module], signature)
         });
         let assigning = self.results.diagnostics.len();
         let (mut assigned, computed) =
@@ -1906,7 +1896,7 @@ impl<'a> Typer<'a> {
                     && this.modes.hook.is_none()
                     && !whole(&value.ty)
                     && this.category(value) == ValueCategory::Unsettled;
-                let actual = this.inferred_from(listed, value, takes);
+                let actual = counted(pattern, value, this.inferred_from(listed, value, takes));
                 let actual = without_later_parts(actual, unsettled, (node, pattern), generics);
                 let field_pattern =
                     (takes == Takes::Fields && !this.composes(value) && is_atomic_field(pattern))
@@ -2113,10 +2103,9 @@ impl<'a> Typer<'a> {
             );
         }
         // GEN-8: "A generic value parameter the call does not give takes
-        // its default, when it has one." Nothing has said what it is,
-        // and it is its default before any argument is held to its
-        // place: `sized([1, 2, 3])` for `sized<const N: i64 = 2>(items:
-        // list<i64, N>)` gives three entries to a list of two.
+        // its default, when it has one", last of all (GEN-8d): the call,
+        // its place and its arguments have not said what it is, and it is
+        // its default before any argument is held to its place.
         let mut defaulted = Vec::new();
         let mut defaultable = Vec::new();
         for (index, default) in defaults.iter().enumerate() {
@@ -2184,7 +2173,7 @@ impl<'a> Typer<'a> {
                 .collect();
             let (packs, rejected, deferred) = self.read_dependent_call(
                 (name, list),
-                (callable, dependent),
+                (callable, dependent.map(|(pack, _)| pack)),
                 (slots, &map, &defaulted),
                 (&mut assigned, &mut values),
             );
@@ -3211,15 +3200,57 @@ pub(super) struct ExplicitGenerics<'a> {
     pub(super) pack: Option<hir::TypePackArgument>,
 }
 
+/// The type pack whose types a call of `signature` writes: a positional
+/// value pack's, or else the first that is no named pack, `first_pack`
+/// (GEN-8b).
+fn written_pack(signature: &Signature, first_pack: Option<usize>) -> Option<usize> {
+    let generics = &signature.generics;
+    signature
+        .parameters
+        .iter()
+        .find(|parameter| parameter.pack == Some(Pack::Positional))
+        .and_then(|parameter| type_pack(parameter, generics))
+        .or_else(|| {
+            first_pack.filter(|&index| {
+                // GEN-8b, GEN-14a: a call writes a pack's types whether
+                // or not a parameter uses it. A function's parameters
+                // give the pack of its keys (GEN-17).
+                let keys = signature.parameters.iter().any(|parameter| {
+                    parameter.ty.any_part(
+                        &|part| {
+                            matches!(part, Type::Function(function)
+                                if function.named_pack.as_ref()
+                                    .is_some_and(|pack| pack.at == generics[index].at))
+                        },
+                        &|_| false,
+                    )
+                });
+                !keys
+                    || signature.parameters.iter().any(|parameter| {
+                        // GEN-30 (proposed): `...Ts`, or a pattern of
+                        // the pack, among a tuple's elements or a
+                        // struct's arguments.
+                        parameter.ty.any_part(
+                            &|part| match part {
+                                Type::Tuple(elements) => elements
+                                    .iter()
+                                    .any(|ty| expanded_pack(ty, generics) == Some(index)),
+                                Type::Named { arguments, .. } => arguments.iter().any(|argument| {
+                                    matches!(argument, Argument::Type(ty)
+                                    if expanded_pack(ty, generics) == Some(index))
+                                }),
+                                _ => false,
+                            },
+                            &|_| false,
+                        )
+                    })
+            })
+        })
+}
+
 /// The generic parameter of a heterogeneous value pack (FN-8).
 pub(super) fn type_pack(parameter: &Parameter, generics: &[GenericParameter]) -> Option<usize> {
-    parameter.pack?;
-    let payload = match &parameter.ty {
-        Type::Endpoint(payload) => payload.as_ref(),
-        ordinary => ordinary,
-    };
-    bare_parameter(payload, generics)
-        .filter(|&index| matches!(generics[index].kind, GenericKind::Pack { .. }))
+    parameter.type_pack(generics)
 }
 
 /// A value pack observes its own bounds, those of its type pack, and
@@ -3698,6 +3729,82 @@ pub(super) fn tuple_pack_bindings(
     packs
 }
 
+/// The number of `entries` written out, as a list's size.
+fn entry_count(entries: &[Expr]) -> Option<Constant> {
+    let count = i64::try_from(entries.len()).ok()?;
+    Some(Constant {
+        text: count.to_string(),
+        value: ConstantValue::Int(count),
+    })
+}
+
+/// `actual`, the type `value` was read with where nothing was expected of
+/// it, with each list written out that `pattern` gives a sized place given
+/// the number of its entries for its size, at any depth of lists and tuples
+/// written out: `[1, 2, 3]` for a `list<T, N>` is a `list<i64, 3>`. TYPE-10
+/// and EXPR-9: "The annotation selects the collection type. So does the
+/// type of a parameter or a field, whether or not its element types are
+/// bound". A list that is not written there, a local's `list<i64>`, has no
+/// count to give, and stays as it is.
+pub(super) fn counted(pattern: &Type, value: &Expr, actual: Type) -> Type {
+    match (pattern, &value.kind, actual) {
+        (Type::Nullable(pattern), _, actual) => counted(pattern, value, actual),
+        (
+            Type::List {
+                element: pattern,
+                size,
+            },
+            hir::ExprKind::Sequence(entries),
+            Type::List {
+                element,
+                size: None,
+            },
+        ) => {
+            // The entries are of one type, which the first that is itself
+            // written out gives its sizes. The others are held to it when
+            // they are read again at the place's type.
+            let element = match entries.iter().find(|entry| {
+                matches!(
+                    entry.kind,
+                    hir::ExprKind::Sequence(_) | hir::ExprKind::Tuple(_)
+                )
+            }) {
+                Some(entry) => counted(pattern, entry, *element),
+                None => *element,
+            };
+            Type::list(element, size.as_ref().and_then(|_| entry_count(entries)))
+        }
+        // Entries that give no one type of their own, `[]` or two structs
+        // of one abstract, are counted all the same.
+        (Type::List { size: Some(_), .. }, hir::ExprKind::Sequence(entries), Type::Unknown) => {
+            Type::list(Type::Unknown, entry_count(entries))
+        }
+        // CTRL-10: a block is its value, and an `if` its branches, each
+        // held to the place when it is read again.
+        (
+            _,
+            hir::ExprKind::Block {
+                value: Some(value), ..
+            },
+            actual,
+        )
+        | (_, hir::ExprKind::If { then: value, .. }, actual) => counted(pattern, value, actual),
+        (Type::Tuple(patterns), hir::ExprKind::Tuple(entries), Type::Tuple(actuals))
+            if patterns.len() == actuals.len() && entries.len() == actuals.len() =>
+        {
+            Type::Tuple(
+                patterns
+                    .iter()
+                    .zip(entries)
+                    .zip(actuals)
+                    .map(|((pattern, entry), actual)| counted(pattern, entry, actual))
+                    .collect(),
+            )
+        }
+        (_, _, actual) => actual,
+    }
+}
+
 /// Finds what generic parameters stand for from a field's type,
 /// `pattern`, and the type of the value the field is given, `actual`:
 /// `T` is `i64` when `list<T>` is given a `list<i64>`, and `N` is 2
@@ -4111,8 +4218,8 @@ pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagn
         at,
         format!(
             "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
-             this call: an operation in it is out of its type's range, divides by zero or names no \
-             member of its enum"
+             this call: an operation in it is out of its type's range, divides by zero, names no \
+             member of its enum, or reads what a list or a dictionary does not hold"
         ),
         "GEN-8",
     )

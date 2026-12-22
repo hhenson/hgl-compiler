@@ -23,6 +23,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::add_one"};
         return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Int>(1));
     }
 };
@@ -54,6 +55,7 @@ struct impl_
 
     static ::hgraph::Port<::hgraph::TS<::hgraph::Float>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Float>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::scaled"};
         return ::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::hgraph::Float>(2.5));
     }
 };
@@ -260,6 +262,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] const ::hglrt::list<::hgraph::Int>& values_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::counted_ticks"};
         const auto port_00_ = ::hgl::demo_hgl::temporal_hgl::m_::w_::ticks_hgl(wiring_, values_hgl);
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> counted_hgl = ::hgl::demo_hgl::temporal_hgl::m_::w_::count_publications_hgl(wiring_, port_00_);
         const auto port_01_ = ::hglrt::constant<::hgraph::Int>(wiring_, 5);
@@ -362,6 +365,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::compose"};
         return ::hgl::demo_hgl::temporal_hgl::m_::w_::name_hgl(wiring_, value_hgl);
     }
 };
@@ -408,6 +412,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> value_hgl)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::chosen"};
         [[maybe_unused]] ::hglrt::list<::hgraph::Bool> flags_hgl = ::hglrt::list<::hgraph::Bool>{false};
         const auto argument_00_ = value_hgl;
         const ::hgraph::Bool argument_01_ = ::hglrt::item(flags_hgl, 0);
@@ -465,6 +470,7 @@ struct impl_
 {
     static ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>> compose(::hgraph::Wiring& wiring_)
     {
+        const ::hglrt::ComposedGraph composed_{"demo.temporal::startup_pair"};
         return ::hglrt::constant<::std::tuple<::hgraph::Int, ::hgraph::Str>, ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Str>>>>(wiring_, ::std::tuple<::hgraph::Int, ::hgraph::Str>{1, ::hgraph::Str{"a"}});
     }
 };

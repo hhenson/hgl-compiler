@@ -1337,7 +1337,7 @@ impl<'t> Proof<'t> {
                 self.trial.operator,
                 self.trial.public,
                 &self.taken_with(arguments),
-                self.trial.place,
+                (self.trial.place, None),
                 self.trial.given,
             ),
         }
@@ -1848,7 +1848,13 @@ impl Typer<'_> {
             ..bound_at_read(self.env.program, trial, read, call.clone())
         };
         let public = |taken: &Signature, place: Option<&Type>| {
-            self.public_bindings(trial.operator, trial.public, taken, place, trial.given)
+            self.public_bindings(
+                trial.operator,
+                trial.public,
+                taken,
+                (place, None),
+                trial.given,
+            )
         };
         // GEN-10: the operator's tuple-captured packs, as its own condition
         // is judged with them. The arrow the reads change binds them as
@@ -2070,6 +2076,7 @@ impl Typer<'_> {
             })
             .collect();
         let wanted = Wanted {
+            said: None,
             place: place.as_ref(),
             among: among.clone(),
             explicit_result: false,

@@ -86,6 +86,50 @@ fn a_struct_application_that_gives_a_list_no_count_is_rejected() {
     );
 }
 
+/// TYPE-10: a generic value parameter "declared with none is a size", so
+/// a size worked out from one, `N * 2`, is the same constant wherever it
+/// is written, as it is for `const N: i64` (GEN-7a).
+#[test]
+fn a_size_worked_out_from_an_unmarked_parameter_is_one_size() {
+    for generic in ["N", "const N: i64"] {
+        let source = [
+            "const fn second<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> list<i64, N * 2> => y\n",
+            "const fn before<@>(y: list<i64, N * 2>, xs: list<i64, N>) -> list<i64, N * 2> => y\n",
+            "fn graph<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> list<i64, N * 2> => y\n",
+            "const fn local<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> i64 {\n",
+            "    let z: list<i64, N * 2> = y\n",
+            "    return z[0]\n",
+            "}\n",
+            "struct S<@> {\n",
+            "    a: list<i64, N>\n",
+            "    b: list<i64, N + 1>\n",
+            "}\n",
+            "const fn field<@>(s: S<N>) -> list<i64, N + 1> => s.b\n",
+            "operator pick<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> i64\n",
+            "impl const fn pick<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> i64 => y[0]\n",
+            "test calls {\n",
+            "    let two: list<i64, 2> = [1, 2]\n",
+            "    let four: list<i64, 4> = [1, 2, 3, 4]\n",
+            "    assert local(two, four) == 1\n",
+            "    assert pick(two, four) == 1\n",
+            "}\n",
+        ]
+        .concat()
+        .replace('@', generic);
+        let checked = module(&source);
+        assert_eq!(checked.summary(), Vec::<String>::new(), "{generic}");
+        let source =
+            "const fn third<@>(xs: list<i64, N>, y: list<i64, N * 2>) -> list<i64, N * 3> => y\n"
+                .replace('@', generic);
+        let checked = module(&source);
+        assert_eq!(checked.summary().len(), 1, "{generic}");
+        assert!(
+            checked.summary()[0].contains("type/type.mismatch"),
+            "{generic}"
+        );
+    }
+}
+
 /// TYPE-11: "Tick sizes are positive; duration maximum is positive and
 /// minimum may be zero ... Minimum cannot exceed maximum", and "A size
 /// that is a generic value parameter has its declared type's kind ...

@@ -571,11 +571,10 @@ impl<'a> Typer<'a> {
             // TIME-9: "The operations on an endpoint are intrinsics of
             // the language". Nothing declares one, so its name is bound
             // to nothing; it is read in a node's hooks.
-            if self.modes.hook.is_some()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
-                && let Some(operation) = EndpointOperation::language_form(name.text.as_ref())
+                && let Some(operation) = self.hook_operation(name.text.as_ref())
             {
                 return self.endpoint(operation, &name, &list);
             }
@@ -583,8 +582,7 @@ impl<'a> Typer<'a> {
             // the node's scheduler or alarm". Core declares no function
             // of the name: where no hook stands it is judged as the
             // selector it is.
-            if self.modes.hook.is_none()
-                && callee.is_name()
+            if callee.is_name()
                 && let Some(name) = callee.name()
                 && self.binding(&callee).is_none()
                 && EndpointOperation::language_form(name.text.as_ref())
@@ -1268,6 +1266,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: Type::Unknown,
                     required: false,
                     pack: parameter.pack,
@@ -1762,6 +1761,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty: taken(parameter, known(&parameter.ty)),
                     required: required(parameter),
                     pack: parameter.pack,
@@ -1869,6 +1869,7 @@ impl<'a> Typer<'a> {
             .map(|parameter| Slot {
                 name: &parameter.name,
                 configuration: parameter.configuration,
+                constant: parameter.constant,
                 ty: match &parameter.ty {
                     Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
                     _ => Type::Unknown,
@@ -2743,6 +2744,7 @@ impl<'a> Typer<'a> {
                 let slot = Slot {
                     name: &parameter.name,
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     ty,
                     required: false,
                     pack: parameter.pack,
@@ -2899,7 +2901,7 @@ impl<'a> Typer<'a> {
             return false;
         };
         if std::mem::take(&mut pending.width) {
-            self.check_settled_pack(*at, &structure.generics, applied);
+            self.check_settled_pack(*at, structure, applied);
         }
         self.index_instance_locals();
         for (source, node) in sources {
@@ -2910,6 +2912,7 @@ impl<'a> Typer<'a> {
             let slot = Slot {
                 name: &structure.members[index].name,
                 configuration: false,
+                constant: false,
                 ty: types[index].clone(),
                 required: false,
                 pack: None,

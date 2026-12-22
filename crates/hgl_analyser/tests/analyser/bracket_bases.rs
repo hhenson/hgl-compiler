@@ -574,10 +574,14 @@ fn explicit_generic_call_produced_bracket_bases_check_concrete_instances() {
 }
 
 /// EXPR-1, EXPR-7, GEN-7: grouping a discarded callback preserves
-/// the bracket check in a concrete instance.
+/// the bracket check in a concrete instance. One that stands alone is
+/// also read as a value (FN-17).
 #[test]
 fn grouped_unused_callback_checks_its_instance() {
-    for binding in ["let f = ", ""] {
+    for (binding, alone) in [
+        ("let f = ", None),
+        ("", Some("m.hgl:3:2 type/function.value FN-17")),
+    ] {
         let checked = module(&format!(
             "const fn grouped_unused<T>(src: T?) -> i64 {{\n\
                  {binding}(fn(i: i64) => src[i])\n\
@@ -587,7 +591,10 @@ fn grouped_unused_callback_checks_its_instance() {
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:8:5 type/type.mismatch EXPR-7"],
+            alone
+                .into_iter()
+                .chain(["m.hgl:8:5 type/type.mismatch EXPR-7"])
+                .collect::<Vec<_>>(),
             "{}",
             checked.report
         );

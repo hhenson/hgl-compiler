@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::module;
+use common::{check_broken, module};
 
 const NONE: [&str; 0] = [];
 
@@ -76,6 +76,130 @@ fn every_value_place_rejects_a_function_name() {
         "{}",
         checked.report,
     );
+}
+
+/// FN-7, FN-17: an anonymous function has "their accepting form" for its
+/// context and "is no value", so each place that takes an ordinary value
+/// rejects one, once, where it is written (#2305).
+#[test]
+fn every_value_place_rejects_an_anonymous_function() {
+    let checked = module(concat!(
+        "struct P { x: i64 }\n",
+        "const fn taken(x: i64) -> i64 => x\n",
+        "const fn same<T>(x: T) -> T => x\n",
+        "const fn returned() -> i64 => fn(z: i64) -> i64 => z\n",
+        "const fn written() -> i64 { return fn(z: i64) -> i64 => z }\n",
+        "fn composed(v: i64) -> i64 => fn(z: i64) -> i64 => z\n",
+        "const fn given() -> i64 => taken(fn(z: i64) -> i64 => z)\n",
+        "const fn generic() -> i64 => same(fn(z: i64) -> i64 => z)\n",
+        "const fn field() -> P => P(x: fn(z: i64) -> i64 => z)\n",
+        "const fn listed() -> list<i64> => [fn(z: i64) -> i64 => z]\n",
+        "const fn paired() -> tuple<i64, i64> => (1, fn(z: i64) -> i64 => z)\n",
+        "const fn summed() -> i64 => (fn(z: i64) -> i64 => z) + 1\n",
+        "const fn compared() -> bool => 1 == (fn(z: i64) -> i64 => z)\n",
+        "const fn chosen() -> i64 { if (fn(z: i64) -> i64 => z) { return 1 }\n return 2 }\n",
+        "const fn annotated() -> i64 {\n",
+        "    let g: i64 = fn(z: i64) -> i64 => z\n",
+        "    return g\n",
+        "}\n",
+        "const fn assigned() -> i64 {\n",
+        "    var g = 1\n",
+        "    g = fn(z: i64) -> i64 => z\n",
+        "    return g\n",
+        "}\n",
+        "const F: i64 = fn(z: i64) -> i64 => z\n",
+        "const fn defaulted(b: i64 = fn(z: i64) -> i64 => z) -> i64 => b\n",
+        "const fn curried() -> i64 => (fn(a: i64) => fn(b: i64) => a + b)(1)(2)\n",
+        "const fn alone() -> i64 {\n",
+        "    fn(z: i64) -> i64 => z\n",
+        "    return 1\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:31 type/function.value FN-17",
+            "m.hgl:6:36 type/function.value FN-17",
+            "m.hgl:7:31 type/function.value FN-17",
+            "m.hgl:8:34 type/function.value FN-17",
+            "m.hgl:9:35 type/function.value FN-17",
+            "m.hgl:10:31 type/function.value FN-17",
+            "m.hgl:11:36 type/function.value FN-17",
+            "m.hgl:12:45 type/function.value FN-17",
+            "m.hgl:13:30 type/function.value FN-17",
+            "m.hgl:14:38 type/function.value FN-17",
+            "m.hgl:15:32 type/function.value FN-17",
+            "m.hgl:18:18 type/function.value FN-17",
+            "m.hgl:23:9 type/function.value FN-17",
+            "m.hgl:26:16 type/function.value FN-17",
+            "m.hgl:27:29 type/function.value FN-17",
+            "m.hgl:28:45 type/function.value FN-17",
+            "m.hgl:30:5 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-10, ERR-9: an operand with no parentheses is the parser's to report,
+/// and the analyser adds nothing. The value of a compound assignment and
+/// an index are whole values, which only the analyser rejects (#2305).
+#[test]
+fn a_bare_anonymous_operand_is_reported_once() {
+    let checked = check_broken(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "const fn right() -> i64 => 1 + fn(x) => x\n",
+            "const fn prefix() -> i64 => -fn(x) => x\n",
+            "const fn left() -> i64 => fn(x) { return x } + 1\n",
+            "const fn member() -> i64 => fn(x) { return x }.y\n",
+            "const fn base() -> i64 => fn(x) { return x }[0]\n",
+            "const fn bound() -> i64 {\n",
+            "    for i in 0..<fn(x) => x { }\n",
+            "    return 1\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(checked.front_end_findings.len(), 6, "{}", checked.report);
+    let checked = module(concat!(
+        "const fn compound() -> i64 {\n",
+        "    var g = 1\n",
+        "    g += fn(z: i64) -> i64 => z\n",
+        "    return g\n",
+        "}\n",
+        "const fn index(xs: list<i64>) -> i64 => xs[fn(z: i64) -> i64 => z]\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:10 type/function.value FN-17",
+            "m.hgl:7:44 type/function.value FN-17",
+        ],
+        "{}",
+        checked.report,
+    );
+}
+
+/// FN-7, FN-17: the forms that accept an anonymous function keep it: an
+/// argument for a parameter of a function type, by position or by name,
+/// a pack that reaches one, and the direct call.
+#[test]
+fn accepting_forms_keep_an_anonymous_function() {
+    let checked = module(concat!(
+        "const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+        "const fn mapped<T, R>(f: const fn(T) -> R, x: T) -> R => f(x)\n",
+        "operator picked<T, R>(f: const fn(T) -> R, x: T) -> R\n",
+        "impl const fn picked<T, R>(f: const fn(T) -> R, x: T) -> R => f(x)\n",
+        "const fn direct() -> i64 => (fn(x: i64) -> i64 => x + 1)(7)\n",
+        "const fn position() -> i64 => apply(fn(x) => x + 1, 7)\n",
+        "const fn name() -> i64 => apply(x: 7, f: (fn(x) => x + 1))\n",
+        "const fn generic() -> i64 => mapped(fn(x) => x + 1, 7)\n",
+        "const fn operated() -> i64 => picked(fn(x) => x + 1, 7)\n",
+        "const fn nested() -> i64 => apply(fn(x) => apply(fn(y) => y + x, 1), 7)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// FN-17: "in a function with a `let g = add_one`, `apply(g, 2)`, since

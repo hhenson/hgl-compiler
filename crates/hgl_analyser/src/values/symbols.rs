@@ -404,6 +404,7 @@ impl<'a> Typer<'a> {
         }
         let mut common = None;
         let wanted = Wanted {
+            said: None,
             place: result,
             among: None,
             explicit_result: false,
@@ -1702,6 +1703,7 @@ impl<'a> Typer<'a> {
             )
         };
         let wanted = Wanted {
+            said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
             among,
             explicit_result: false,

@@ -3,7 +3,7 @@ module demo.graph_inputs
 # ERR-7. Only a direct capture initializer declares a boundary.
 fn id(x: i64) -> i64 => x
 fn wrapped(x: i64) -> i64 {
-    let seen = { capture(id, x) }
+    let seen = capture(id, x)
     return x
 }
 

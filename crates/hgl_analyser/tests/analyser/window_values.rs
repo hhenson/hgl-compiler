@@ -137,3 +137,134 @@ fn a_loop_in_a_hook_binds_what_an_atomic_or_a_window_holds() {
         ["m.hgl:3:91 phase/endpoint.argument TIME-9"]
     );
 }
+
+/// TYPE-9, TYPE-11, TYPE-12, ERR-14: a value read whole in a hook holds
+/// each atomic inside it as its V and each window as its list, at any
+/// depth (#2402).
+#[test]
+fn a_value_read_whole_holds_no_atomic_and_no_window() {
+    let checked = module(concat!(
+        "struct Order { q: i64 }\nstruct Held { tag: i64\n    order: atomic<Order>\n",
+        "    w: rolling_window<i64, 3>\n    book: dict<str, atomic<Order>> }\nstruct Box<T> { v: T }\n",
+        "const fn size(o: Order) -> i64 => o.q\nconst fn sum(xs: list<i64>) -> i64 => xs[0]\n",
+        "fn entry(d: dict<str, atomic<Order>>) -> Order { when { var v = d\n    return v[\"a\"] } }\n",
+        "fn typed(d: dict<str, atomic<Order>>) -> i64 { when { var v = d\n    let o: Order = v[\"a\"]\n    return size(v[\"a\"]) + o.q + v[\"a\"].q } }\n",
+        "fn equal(d: dict<str, atomic<Order>>) -> bool { when { var v = d\n    return v[\"a\"] == Order(q: 1) } }\n",
+        "fn whole(d: dict<str, atomic<Order>>) -> dict<str, Order> { when { return d } }\n",
+        "fn position(d: tuple<i64, atomic<Order>>) -> Order { when all_valid(d) { var v = d\n    return v[1] } }\n",
+        "fn element(d: list<atomic<Order>>) -> Order { when { var v = d\n    return v[0] } }\n",
+        "fn field(d: Held) -> Order { when all_valid(d) { var v = d\n    return v.book[\"a\"] } }\n",
+        "fn optional(d: tuple<i64, atomic<Order?>>) -> Order? { when all_valid(d) { var v = d\n    return v[1] } }\n",
+        "fn deep(d: dict<str, tuple<i64, atomic<Order>>>) -> Order { when { var v = d\n    return v[\"a\"][1] } }\n",
+        "fn item(d: dict<str, tuple<i64, atomic<Order>>>) -> Order { when { for k, v in d { return v[1] } } }\n",
+        "fn child(d: dict<str, dict<str, atomic<Order>>>, k: str) -> Order { when { var v = d[k]\n    return v[\"a\"] } }\n",
+        "fn generic(d: Box<atomic<Order>>) -> Order { when all_valid(d) { var v = d\n    return v.v } }\n",
+        "const fn of(h: Held) -> i64 => h.w[0] + h.book[\"a\"].q\n",
+        "fn w_entry(d: dict<str, rolling_window<i64, 3>>) -> i64 { when { var v = d\n    for x in v[\"a\"] { return x + v[\"a\"][0] + sum(v[\"a\"]) } } }\n",
+        "fn w_list(d: dict<str, rolling_window<i64, 3>>) -> list<i64> { when { var v = d\n    return v[\"a\"] } }\n",
+        "fn w_whole(d: list<rolling_window<i64, 3>>) -> list<list<i64>> { when { return d } }\n",
+        "fn w_position(d: tuple<i64, rolling_window<i64, 3>>) -> i64 { when all_valid(d) { var v = d\n    return v[1][0] } }\n",
+        "fn w_field(d: Held) -> i64 { when all_valid(d) { var v = d\n    return v.w[0] } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+}
+
+/// TYPE-9, TIME-7: a place that holds an atomic takes the value it holds,
+/// and what a node relays is still what its result publishes (#2402).
+#[test]
+fn a_place_that_holds_an_atomic_takes_its_value() {
+    let checked = module(concat!(
+        "struct Order { q: i64 }\nstruct Book { orders: dict<str, atomic<Order>> }\n",
+        "fn same(d: dict<str, atomic<Order>>) -> dict<str, atomic<Order>> { when { return d } }\n",
+        "fn copied(d: dict<str, atomic<Order>>) -> dict<str, atomic<Order>> { when { var v = d\n    v[\"b\"] = Order(q: 1)\n    return v } }\n",
+        "fn written(x: i64) -> dict<str, atomic<Order>> { when { return {\"a\": Order(q: x)} } }\n",
+        "fn assigned(x: i64) -> dict<str, tuple<i64, atomic<Order>>> { inject out\n    when { out[\"a\"] = (x, Order(q: x)) } }\n",
+        "fn built(d: dict<str, atomic<Order>>, x: i64) -> list<Book> { when { return [Book(orders: d), Book(orders: {\"a\": Order(q: x)})] } }\n",
+        "fn noted(d: dict<str, atomic<Order>>) -> Order { when { let v: dict<str, atomic<Order>> = d\n    return v[\"a\"] } }\n",
+        "fn change(d: dict<str, atomic<list<i64>>>) -> list<i64> { when modified(d[\"a\"]) { return delta_value(d[\"a\"]) } }\n",
+        "fn windows(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { return d } }\n",
+        "fn placed(d: tuple<i64, dict<str, rolling_window<i64, 3>>>) -> dict<str, rolling_window<i64, 3>> { when valid(d[1]) { return d[1] } }\n",
+        "fn keyed(d: dict<str, dict<str, rolling_window<i64, 3>>>, k: str) -> dict<str, rolling_window<i64, 3>> { when { return d[k] } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(concat!(
+        "struct Order { q: i64 }\n",
+        "fn listed(d: dict<str, rolling_window<i64, 3>>) -> dict<str, rolling_window<i64, 3>> { when { var v = d\n    return v } }\n",
+        "fn literal(x: i64) -> dict<str, rolling_window<i64, 3>> { when { return {\"a\": [x]} } }\n",
+        "fn named(d: dict<str, atomic<Order>>) -> ref dict<str, Order> { when { return d } }\n",
+        "fn ended(o: Order) -> ref atomic<Order> { when { return o } }\n",
+        "fn graph(d: dict<str, Order>) -> dict<str, atomic<Order>> => d\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:12 type/type.mismatch EXPR-5",
+            "m.hgl:5:79 type/type.mismatch EXPR-5",
+            "m.hgl:6:79 type/type.mismatch EXPR-5",
+            "m.hgl:7:57 type/type.mismatch EXPR-5",
+            "m.hgl:8:62 type/type.mismatch EXPR-5",
+        ]
+    );
+}
+
+/// TYPE-9, TYPE-12, TYPE-3: a generic struct read or written whole in a
+/// hook has each of its type arguments as the value held, so a
+/// `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the
+/// argument of a `delta`, and connections stay distinct (#2402).
+#[test]
+fn a_generic_struct_read_or_written_whole_holds_ordinary_arguments() {
+    let declared = concat!(
+        "struct Order { q: i64 }\nstruct Box<T> { value: T }\nstruct Outer<T> { inner: Box<T>? }\n",
+        "struct Tree<A, B> { a: A\n    next: Tree<B, A>? }\nstruct Two<A, B> { a: A\n    b: delta<B> }\n",
+        "struct Packed<...Ts, U> { xs: tuple<...Ts>\n    u: U }\nstruct Both<T> { value: T\n    change: delta<T> }\n",
+        "struct Wrap<T> { both: Both<T> }\nstruct Swap<A, B> { a: delta<A>\n    b: B\n    next: Swap<B, A>? }\n",
+        "const fn boxed(b: Box<Order>) -> i64 => b.value.q\nconst fn recent(b: Box<list<i64>>) -> i64 => b.value[0]\n",
+        "const fn outer(b: Outer<Order>) -> i64 => 1\nconst fn tree(b: Tree<Order, i64>) -> i64 => b.a.q\n",
+        "const fn two<B>(b: Two<Order, B>) -> i64 => b.a.q\nconst fn packed(b: Packed<i64, Order, Order>) -> i64 => b.u.q\n",
+        "const fn both(b: Both<Order>) -> i64 => b.value.q\nconst fn wrap(b: Wrap<Order>) -> i64 => 1\n",
+        "const fn swap(b: Swap<i64, Order>) -> i64 => b.b.q\n",
+    );
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(b: Box<atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return boxed(v) + boxed(b) + v.value.q } }\n",
+            "fn c(b: Box<rolling_window<i64, 3>>) -> i64 { when all_valid(b) { var v = b\n    return recent(v) } }\n",
+            "fn d(b: Outer<atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return outer(v) } }\n",
+            "fn e(b: Tree<atomic<Order>, i64>) -> i64 { when all_valid(b) { var v = b\n    return tree(v) } }\n",
+            "fn f(b: Two<atomic<Order>, atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return two(v) } }\n",
+            "fn g(b: Packed<i64, atomic<Order>, atomic<Order>>) -> i64 { when all_valid(b) { var v = b\n    return packed(v) } }\n",
+            "fn h(b: Box<atomic<Order>>) -> Box<atomic<Order>> { when all_valid(b) { var v: Box<Order> = b\n    return v } }\n",
+            "fn i(x: i64) -> Box<atomic<Order>> { when { return Box(value: Order(q: x)) } }\n",
+            "fn j(x: i64) -> Box<atomic<Order>> { inject out\n    when { out = Box<atomic<Order>>(value: Order(q: x)) } }\n",
+            "fn k(x: i64) -> i64 { when { var v: Box<atomic<Order>> = Box<atomic<Order>>(value: Order(q: x))\n    return boxed(v) } }\n",
+            "fn l(b: dict<str, Box<atomic<Order>>>) -> i64 { when { for k, v in b { return boxed(v) } } }\n",
+            "fn m(b: Both<atomic<Order>>) -> Both<atomic<Order>> { when all_valid(b) { var v = b\n    return v } }\n",
+            "fn n(b: Both<atomic<Order>>) -> Order { when all_valid(b) { var v = b\n    return v.value } }\n",
+            "fn o(b: Box<rolling_window<i64, 3>>) -> Box<rolling_window<i64, 3>> { when all_valid(b) { return b } }\n",
+            "test t { assert eval i(x: [1]) == [Box<atomic<Order>>(value: Order(q: 1))] }\n",
+        )
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+    let checked = module(&format!(
+        "{declared}{}",
+        concat!(
+            "fn a(b: Both<atomic<Order>>) -> i64 { when all_valid(b) { return both(b) } }\n",
+            "fn c(b: Wrap<atomic<Order>>) -> i64 { when all_valid(b) { return wrap(b) } }\n",
+            "fn d(b: Swap<i64, atomic<Order>>) -> i64 { when all_valid(b) { return swap(b) } }\n",
+            "fn e(b: Box<rolling_window<i64, 3>>) -> Box<rolling_window<i64, 3>> { when all_valid(b) { var v = b\n    return v } }\n",
+            "fn f(b: Box<atomic<Order>>) -> ref Box<Order> { when all_valid(b) { return b } }\n",
+            "fn g(b: Box<atomic<Order>>) -> Box<Order> => b\n",
+        )
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:26:71 type/type.mismatch EXPR-5",
+            "m.hgl:27:71 type/type.mismatch EXPR-5",
+            "m.hgl:28:76 type/type.mismatch EXPR-5",
+            "m.hgl:30:12 type/type.mismatch EXPR-5",
+            "m.hgl:31:76 type/type.mismatch EXPR-5",
+            "m.hgl:32:46 type/type.mismatch EXPR-5",
+        ]
+    );
+}

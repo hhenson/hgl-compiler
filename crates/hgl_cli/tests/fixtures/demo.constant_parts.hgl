@@ -1,0 +1,76 @@
+# FN-1, GEN-3: a field or an entry of a constant, and a membership of
+# constants, each in a place that needs a compile-time constant.
+module demo.constant_parts
+
+struct Settings {
+    width: i64
+    name: str = "z"
+}
+
+struct Outer {
+    inner: Settings
+    xs: list<i64>
+}
+
+const XS: list<i64> = [1, 0, 3]
+const PAIR: tuple<i64, str> = (2, "a")
+const TABLE: dict<str, i64> = {"a": 4, "b": 0}
+const outer: Outer = Outer(inner: {width: 3}, xs: [4, 5])
+const NAMED: i64 = outer.xs[1]
+const KEY: str = "v"
+
+const fn sized<T, const n: i64>(x: T) -> i64 => n
+const fn named<const n: str>() -> str => n
+const fn total(row: list<i64, outer.inner.width>) -> i64 => row[0] + row[1] + row[2]
+const fn second(t: tuple<i64, str>) -> str => t[XS[0]]
+
+const fn labelled(x: i64) -> str {
+    switch x {
+        case XS[2]: return "three"
+        case PAIR[0]: return "two"
+        default: return "other"
+    }
+}
+
+const fn holds<...Ps, const w: str>(args: ...{Ps}) -> i64
+    requires any k in arg_keys(Ps) { w in {k} } => 1
+const fn constant<...Ps>(args: ...{Ps}) -> i64
+    requires any k in arg_keys(Ps) { KEY in {k} } => 2
+
+operator chosen<...Ps>(args: ...{Ps}) -> str
+impl const fn chosen<...Ps>(args: ...{Ps}) -> str
+    requires any k in arg_keys(Ps) { KEY in {k} } => "has v"
+impl const fn chosen<...Ps>(args: ...{Ps}) -> str
+    requires each k in arg_keys(Ps) { !(KEY in {k}) } => "has no v"
+
+fn scaled(x: i64) -> i64 {
+    when { return x * sized<f64, TABLE["a"]>(1.0) + NAMED }
+}
+
+test parts {
+    assert sized<f64, XS[2]>(1.0) == 3
+    assert sized<f64, XS[-3]>(1.0) == 1
+    assert sized<f64, PAIR[0]>(1.0) == 2
+    assert sized<f64, TABLE["a"]>(1.0) == 4
+    assert sized<f64, NAMED>(1.0) == 5
+    assert named<outer.inner.name>() == "z"
+    assert total([1, 2, 3]) == 6
+    assert second((7, "b")) == "b"
+}
+
+test labels {
+    assert labelled(3) == "three"
+    assert labelled(2) == "two"
+    assert labelled(1) == "other"
+}
+
+test keys {
+    assert holds{w: "v"}(a: 1, v: 2) == 1
+    assert constant(v: 1) == 2
+    assert chosen(a: 1, v: 2) == "has v"
+    assert chosen(a: 1) == "has no v"
+}
+
+test in_a_node {
+    assert eval scaled(x: [1, 2]) == [9, 13]
+}

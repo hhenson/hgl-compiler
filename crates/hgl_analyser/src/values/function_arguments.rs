@@ -13,7 +13,7 @@ use super::candidates::{
     CallbackOption, CallbackOptionSource, CallbackRequest, Chosen, Given, Key, Wanted, in_instance,
 };
 use super::dependent_packs::PackTypes;
-use super::fit::{accepts_float, is_integer_literal, open, whole};
+use super::fit::{open, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{ExplicitGenerics, infer, mentions, tuple_pack_bindings, type_pack, unsaid};
 use super::law_calls::CallbackLawInput;
@@ -22,7 +22,7 @@ use super::{Candidate, Typer};
 use crate::declared::{agree, same_type, substitute_within};
 use crate::hir::{
     AnonymousFunction, AnonymousSpecialization, Answer, BinaryOperator, Callee, Expr, ExprKind,
-    Form, LocalId, Node, Stmt, TypePackArgument, Value, ValueCategory, walk_statement_nodes,
+    Form, LocalId, TypePackArgument, Value, ValueCategory,
 };
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Phase, REQUEST_TIMEOUT, Role};
 use crate::types::{
@@ -1190,6 +1190,7 @@ impl<'a> Typer<'a> {
                 .map(|parameter| parameter.at)
                 .zip(&explicit.generics)
                 .collect();
+            let slots = public.written_generics();
             for (index, (parameter, argument)) in
                 public.generics.iter().zip(&explicit.generics).enumerate()
             {
@@ -1198,7 +1199,9 @@ impl<'a> Typer<'a> {
                 else {
                     continue;
                 };
-                let source = if let Some(node) = explicit.sources.get(index).copied().flatten() {
+                let written = slots.iter().position(|&slot| slot == index);
+                let written = written.and_then(|at| explicit.sources.get(at).copied().flatten());
+                let source = if let Some(node) = written {
                     CallbackOptionSource::Written(node.retain())
                 } else if explicit.defaulted.contains(&index)
                     && let Some(node) = generic_default(self.env.program, declared, parameter)
@@ -1219,7 +1222,17 @@ impl<'a> Typer<'a> {
                 });
             }
         }
+        // What the reference settles, for the operator's own requirement
+        // (GEN-3).
+        let said_public: Option<Vec<_>> = explicit.map(|operator| {
+            let known = |argument: &Argument| !matches!(argument, Argument::Type(ty) if !whole(ty));
+            let generics = operator.generics.iter();
+            generics
+                .map(|argument| known(argument).then(|| argument.clone()))
+                .collect()
+        });
         let wanted = Wanted {
+            said: said_public.as_deref(),
             place: inputs.requested_result(node, request, result_shapes),
             among: explicit.and_then(|operator| operator.among.clone()),
             explicit_result: explicit.is_some(),
@@ -1309,15 +1322,26 @@ impl<'a> Typer<'a> {
             return None;
         }
         let ReferenceArguments {
-            generics,
+            mut generics,
             defaulted,
-            ..
+            type_packs,
         } = self.reference_arguments(
             (node, name),
             (&module.declarations[operator.declaration], public),
             bindings,
             (template, Some(given)),
         )?;
+        // GEN-8b: nothing else in the signature shows the types of a pack
+        // that only the reference writes, so its slot keeps them.
+        for pack in type_packs {
+            let own = [public.generics[pack.parameter].at];
+            let mut types = public.parameters.iter().map(|taken| &taken.ty);
+            if !types.any(|ty| mentions(ty, &own))
+                && !public.result.as_ref().is_some_and(|ty| mentions(ty, &own))
+            {
+                generics[pack.parameter] = Argument::Type(Type::Tuple(pack.types));
+            }
+        }
         if generics
             .iter()
             .zip(&public.generics)
@@ -1431,6 +1455,13 @@ impl<'a> Typer<'a> {
             &mut found,
         );
         if self.results.diagnostics.len() != reported {
+            return None;
+        }
+        // GEN-10c: the bounds hold of the types written, whether or not a
+        // value pack takes them.
+        if let Some(pack) = &bindings.explicit.pack
+            && !self.check_tuple_pack(node.at(), &signature.generics[pack.parameter], pack)
+        {
             return None;
         }
         let mut type_packs: Vec<_> = bindings.explicit.pack.iter().cloned().collect();
@@ -1810,42 +1841,19 @@ impl<'a> Typer<'a> {
         );
         self.modes.value_code = value_code;
         self.modes.graph = graph;
-        let super::anonymous::AnonymousDefinition {
-            mut body,
-            captures,
-            pack_captures,
-            ..
-        } = definition?;
+        // FN-17 and GEN-2: known inputs can settle the body's result, even
+        // if the enclosing call still needs that type.
+        let (
+            super::anonymous::AnonymousDefinition {
+                mut body,
+                captures,
+                pack_captures,
+                ..
+            },
+            settled,
+        ) = definition?;
+        actual.result = settled;
         super::record(self.env.program, &mut body, !template.value);
-        if result.as_ref().is_some_and(|ty| !whole(ty)) {
-            // FN-17 and GEN-2: known inputs can settle the body's
-            // result, even if the enclosing call still needs that type.
-            let mut inferred: Option<Expr> = None;
-            walk_statement_nodes(&body.statements, &mut |node| {
-                if let Node::Statement(Stmt::Return {
-                    value: Some(value), ..
-                }) = node
-                {
-                    if let Some(earlier) = &mut inferred {
-                        let mut value = value.clone();
-                        if is_integer_literal(&value) && accepts_float(&earlier.ty) {
-                            value = self.fit(value, &earlier.ty, "the function's result");
-                        } else if is_integer_literal(earlier) && accepts_float(&value.ty) {
-                            *earlier =
-                                self.fit(earlier.clone(), &value.ty, "the function's result");
-                        }
-                        earlier.ty = self.one_type(earlier, &mut value);
-                    } else {
-                        inferred = Some(value.clone());
-                    }
-                }
-            });
-            if let Some(inferred) = inferred {
-                actual.result = Some(inferred.ty);
-            } else if infer_result {
-                actual.result = None;
-            }
-        }
         let callee = Callee::Anonymous(Box::new(AnonymousFunction {
             at: node.at(),
             template: actual.clone(),
@@ -1905,6 +1913,7 @@ impl<'a> Typer<'a> {
             .iter()
             .map(|input| Slot {
                 configuration: false,
+                constant: false,
                 name: input.name().unwrap_or(""),
                 ty: input.ty().clone(),
                 required: !matches!(input.ty(), Type::Nullable(_)),
@@ -2077,6 +2086,7 @@ impl<'a> Typer<'a> {
                 };
                 Slot {
                     configuration: parameter.configuration,
+                    constant: parameter.constant,
                     name,
                     ty: project(&parameter.ty),
                     required: parameter.var
@@ -2592,6 +2602,7 @@ fn reflected_arguments<'a>(
                 return typer.take_back(mark, false) && possible;
             }
             let wanted = Wanted {
+                said: None,
                 place: inputs.requested_result(node, template, &shapes),
                 among: None,
                 explicit_result: false,

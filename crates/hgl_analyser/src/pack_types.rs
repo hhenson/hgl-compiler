@@ -189,6 +189,8 @@ impl<'p> PackTypes<'p> {
                 | ConstantValue::Parameter { .. }
                 | ConstantValue::Named { .. }
                 | ConstantValue::Constructed { .. }
+                | ConstantValue::Field(..)
+                | ConstantValue::Entry(..)
                 | ConstantValue::Unary(..)
                 | ConstantValue::Binary(..) => return None,
                 _ => MemberFault::KeyKind { key: key.clone() },

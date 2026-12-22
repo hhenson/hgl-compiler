@@ -344,6 +344,69 @@ const fn mutated() {
     );
 }
 
+/// GEN-5d: a fixed-size list fits `list<T>`, and is then widened to a
+/// `list<T>?` (TYPE-14): for a value function, a graph's `const`
+/// parameter, an operator's candidate and a configuration parameter.
+#[test]
+fn a_nullable_unsized_parameter_takes_a_fixed_list() {
+    let checked = module(
+        "const fn maybe(xs: list<i64>?) -> i64 => 1
+const fn first<T>(other: T, xs: list<T>?) -> T => other
+const fn braced{xs: list<i64>?}(a: i64) -> i64 => a
+fn composed(a: i64, const xs: list<i64>?) -> i64 => a
+operator choose(xs: list<i64>?) -> i64
+impl const fn choose(xs: list<i64>?) -> i64 => 1
+const fn called(v: list<i64, 2>) -> i64 => maybe(v)
+const fn generic(v: list<i64, 2>) -> i64 => first(1, v)
+const fn configured(v: list<i64, 2>) -> i64 => braced{xs: v}(1)
+const fn candidate(v: list<i64, 2>) -> i64 => choose(v)
+fn graph(a: i64, const v: list<i64, 2>) -> i64 => composed(a, v)",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(selected(&checked, "candidate"), ["choose(list<i64>?)"]);
+}
+
+/// TYPE-14: the widening costs a candidate its exact match, so one over
+/// `list<T>` is preferred to one over `list<T>?` in either order.
+#[test]
+fn an_unsized_candidate_outranks_a_nullable_one_for_a_fixed_list() {
+    let plain = "impl const fn choose(xs: list<i64>) -> i64 => 1\n";
+    let nullable = "impl const fn choose(xs: list<i64>?) -> str => \"\"\n";
+    for (first, second) in [(plain, nullable), (nullable, plain)] {
+        let checked = module(&format!(
+            "operator choose<T, R>(xs: T) -> R\n{first}{second}\
+             const fn chosen(v: list<i64, 2>) -> i64 => choose(v)\n",
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+    }
+}
+
+/// TYPE-10 names parameters, and the elements stay as they are: another
+/// element type, a nested list and a declared size are still refused.
+#[test]
+fn a_nullable_list_parameter_still_rejects_other_lists() {
+    let checked = module(
+        "const fn maybe(xs: list<i64>?) -> i64 => 1
+const fn rows(xs: list<list<i64>>?) -> i64 => 1
+const fn three(xs: list<i64, 3>?) -> i64 => 1
+const fn element(v: list<str, 2>) -> i64 => maybe(v)
+const fn nested(v: list<list<i64, 2>, 2>) -> i64 => rows(v)
+const fn sized(v: list<i64, 2>) -> i64 => three(v)
+const fn answer(v: list<i64, 2>) -> list<i64>? => v",
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:51 type/type.mismatch EXPR-5",
+            "m.hgl:6:58 type/type.mismatch EXPR-5",
+            "m.hgl:7:49 type/type.mismatch EXPR-5",
+            "m.hgl:8:51 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-5, FN-17, TYPE-10: beside a callback, a fixed-size list is admitted
 /// as a growing one is: the call selects the candidate, and a callback
 /// that does not type reports its own error.
@@ -586,4 +649,66 @@ fn named_unbounded_list_sizes_render_numerically_on_both_sides() {
         checked.findings[2].message,
         "this is `list<list<i64, 2>>`, and the parameter `xs` is `list<list<i64, 2>, 3>`"
     );
+}
+
+/// EXPR-9: "The annotation selects the collection type. So does the type of
+/// a parameter or a field, whether or not its element types are bound", and
+/// GEN-2: a list written in a call gives `N` the number of its entries, in a
+/// plain function as in a candidate, at any depth of lists and tuples
+/// written out (#2281). GEN-8d: a default is "the last thing tried".
+#[test]
+fn a_list_written_in_a_call_gives_its_size() {
+    let checked = module(concat!(
+        "const fn width<T, const N: i64>(items: list<T, N>) -> i64 => N\n",
+        "const fn whole<const N: i64>(items: list<i64, N>) -> i64 => N\n",
+        "const fn inside<T, const N: i64>(items: tuple<list<T, N>, i64>) -> i64 => N\n",
+        "const fn deep<T, const N: i64, const M: i64>(items: list<list<T, N>, M>) -> i64 => N * 10 + M\n",
+        "const fn maybe<T, const N: i64>(items: list<T, N>?) -> i64 => N\n",
+        "const fn sized<const N: i64 = 2>(items: list<i64, N>) -> i64 => N\n",
+        "const fn twice<const N: i64>(a: list<i64, N>, b: list<i64, N * 2>) -> i64 => N\n",
+        "const fn keep<T, const N: i64>(a: list<T, N>) -> list<T, N> => a\n",
+        "const fn floats() -> list<f64, 2> => keep([1, 2])\n",
+        "const fn either(c: bool) -> i64 => whole(if c { [1, 2] } else { [3, 4] })\n",
+        "const fn generic<U>(z: U) -> i64 => width([z, z])\n",
+        "operator picked<T, const N: i64>(items: tuple<list<T, N>, i64>) -> i64\n",
+        "impl const fn picked<T, const N: i64>(items: tuple<list<T, N>, i64>) -> i64 => N\n",
+        "const fn all() -> i64 =>\n",
+        "    width([1, 2, 3]) + width<i64>([1, 2, 3]) + whole([1, 2, 3]) + whole([]) + inside(([1, 2, 3], 1))\n",
+        "    + deep([[1, 2], [3, 4], [5, 6]]) + maybe([1, 2]) + sized([1, 2, 3]) + twice([1], [1, 2])\n",
+        "    + picked(([1, 2, 3], 1)) + generic(1)\n",
+        "fn first<T, const N: i64>(items: list<T, N>) -> T => items[0]\n",
+        "fn graph(p: f64) -> f64 => first([p, p])\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-10: "Size participates in identity." What the first list says of `N`
+/// holds for the others, and a list that is not written in the call, a
+/// `list<i64>`, says nothing of it.
+#[test]
+fn a_list_of_another_size_is_no_argument() {
+    let shared = concat!(
+        "const fn width<T, const N: i64>(items: list<T, N>) -> i64 => N\n",
+        "const fn pair<const N: i64>(a: list<i64, N>, b: list<i64, N>) -> i64 => N\n",
+        "const fn deep<T, const N: i64, const M: i64>(items: list<list<T, N>, M>) -> i64 => N\n",
+    );
+    for body in [
+        "{\n    let xs = [1, 2, 3]\n    return width(xs)\n}\n",
+        "=> pair([1, 2], [1, 2, 3])\n",
+        "=> deep([[1, 2], [3, 4, 5]])\n",
+    ] {
+        let checked = module(&format!("{shared}const fn f() -> i64 {body}"));
+        let summary = checked.summary();
+        assert_eq!(summary.len(), 1, "{body}: {}", checked.report);
+        assert!(
+            summary[0].contains("type/type.mismatch"),
+            "{body}: {}",
+            checked.report
+        );
+    }
 }

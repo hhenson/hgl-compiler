@@ -18,8 +18,8 @@ use super::candidates::{
     typed_by_place,
 };
 use super::dependent_packs::{
-    MemberFault, PackTypes, dependent_slot, named_packs, operator_packs, pack_exclusions, reflects,
-    specialize_named_pack,
+    MemberFault, PackTypes, callback_slot, dependent_slot, named_packs, operator_packs,
+    pack_exclusions, reflects, specialize_named_pack,
 };
 use super::fit::{fitted_input_pattern, is_integer_literal, negated, open, whole};
 use super::function_arguments::CallbackInputs;
@@ -33,12 +33,12 @@ use super::operands::ungrouped;
 use super::reports::ResultOrigins;
 use super::requirements::{cycle_reported, result_sets};
 use super::{Candidate, Typer};
-use crate::declared::{agree, names_parameter, substitute_within};
+use crate::declared::{agree, names_parameter, substitute_with_packs, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Declaration, DeclarationKind, DependentPack, OperatorRef, Program, Role};
 use crate::types::{
-    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, NamedKind, Pack, Scalar,
-    Signature, Type,
+    Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
+    NamedKind, Pack, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -313,6 +313,7 @@ impl<'a> Typer<'a> {
         }
         // The output requested, as far as it is known: a `list<T, 3>`
         // with `T` not yet said is a list of three of anything.
+        let written_packs = written_packs(&public.generics, &requested_types);
         let output_arguments: Vec<_> = public
             .generics
             .iter()
@@ -337,7 +338,10 @@ impl<'a> Typer<'a> {
                 public
                     .result
                     .as_ref()
-                    .map(|result| placed(substitute_within(result, &output_map), &own_generics))
+                    .map(|result| {
+                        let result = with_written_packs(result, &output_map, &written_packs);
+                        placed(result, &own_generics)
+                    })
                     .filter(|requested| !matches!(requested, Type::Unknown))
             })
             .flatten();
@@ -544,7 +548,10 @@ impl<'a> Typer<'a> {
         let written = self.operator_arguments(
             name,
             list,
-            (public, dependent),
+            (
+                public,
+                dependent.map(|pack| (pack, callback_slot(unit, public, pack))),
+            ),
             &options,
             pack.as_ref(),
             before_spread,
@@ -593,6 +600,24 @@ impl<'a> Typer<'a> {
             expected
         };
         let mut found = explicit.clone();
+        // GEN-8b: the types written for a pack no value pack takes say
+        // what the result asks for, ahead of the place. A pack's types are
+        // held as a tuple until `tuple_pack_bindings` moves them.
+        if let Some(pack) = pack.as_ref().filter(|pack| {
+            !public
+                .parameters
+                .iter()
+                .any(|parameter| parameter.type_pack(&public.generics) == Some(pack.parameter))
+        }) {
+            // GEN-10c: no value pack is there to hold them to its bounds.
+            let at = Location::new(self.env.file, name.span);
+            if !self.check_tuple_pack(at, &public.generics[pack.parameter], pack) {
+                return self.unread_call(list);
+            }
+            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
+        }
+        // What the call writes, for the operator's own requirement (GEN-3).
+        let said_public = found.clone();
         from_place(public, expected, &mut found);
         let mut context = None;
         if public
@@ -943,6 +968,7 @@ impl<'a> Typer<'a> {
                 .or(expected.filter(|expected| !open(expected))),
             among,
             explicit_result: result_written,
+            said: Some(&said_public),
             callback: None,
         };
         // GEN-8: a directly supplied result takes precedence over the
@@ -956,6 +982,7 @@ impl<'a> Typer<'a> {
             )
         });
         let report = Wanted {
+            said: None,
             place: destination.or(wanted.place),
             explicit_result: destination.is_some(),
             among: None,
@@ -1355,6 +1382,7 @@ impl<'a> Typer<'a> {
                 return Err(Vec::new());
             }
             let wanted = super::candidates::Wanted {
+                said: None,
                 place: None,
                 among: None,
                 explicit_result: false,
@@ -1707,9 +1735,12 @@ impl<'a> Typer<'a> {
             "GEN-8",
         );
         self.infer_operator_inputs(public, &mut found, &public_inputs(public, given));
-        let prefix: Option<Vec<_>> = found[..index]
+        // GEN-8b: a named pack takes no written argument.
+        let mut before = public.written_generics();
+        before.retain(|&slot| slot < index);
+        let prefix: Option<Vec<_>> = before
             .iter()
-            .map(|argument| match argument.as_ref()? {
+            .map(|&slot| match found[slot].as_ref()? {
                 Argument::Type(ty) if !whole(ty) => None,
                 Argument::Constant(value) if matches!(value.value, ConstantValue::Unknown) => None,
                 argument => Some(argument.to_string()),
@@ -1718,12 +1749,12 @@ impl<'a> Typer<'a> {
         let Some(mut arguments) = prefix else {
             return diagnostic.with_note(format!(
                 "write `{parameter}` as generic argument {} of `{name}`",
-                index + 1
+                before.len() + 1
             ));
         };
         arguments.push(payload.to_string());
         let plain = arguments.join(", ");
-        arguments[index] = Type::Nullable(Box::new(payload.clone())).to_string();
+        arguments[before.len()] = Type::Nullable(Box::new(payload.clone())).to_string();
         let optional = arguments.join(", ");
         diagnostic.with_note(format!(
             "write the type argument, `{name}<{optional}>(...)` or `{name}<{plain}>(...)`"
@@ -1919,6 +1950,7 @@ impl<'a> Typer<'a> {
                     Key::Position(position) => *position >= fixed && !positional_pack,
                     Key::ForwardedPosition(None) => !positional_pack,
                     Key::Name(_) => key.public_parameter(public).is_none(),
+                    Key::Callback(_) => true,
                     _ => false,
                 };
                 (dependent.is_some() && captured).then_some(index)
@@ -2545,8 +2577,13 @@ impl<'a> Typer<'a> {
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
         let all = self.modes.graph || self.modes.value_code;
-        self.selection
-            .candidates(self.env.program, operator, all, self.env.test_candidates)
+        self.selection.candidates(
+            self.env.program,
+            self.env.declaration,
+            operator,
+            all,
+            self.env.test_candidates,
+        )
     }
 
     /// One argument of an operator's call, read with nothing expected
@@ -2746,11 +2783,15 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: &TokenSite,
         list: &SourceUse,
-        (public, dependent): (&Signature, Option<usize>),
+        (public, dependent): (&Signature, Option<(usize, Option<usize>)>),
         options: &OperatorOptions<'_>,
         written_pack: Option<&hir::TypePackArgument>,
         before_spread: bool,
     ) -> Vec<(Key, super::SourceUse, Option<Expr>)> {
+        let (dependent, function) = dependent.unzip();
+        let function = function.flatten();
+        // Whether the parentheses have given the function (FN-18).
+        let mut function_given = false;
         let mut named_seen = false;
         let mut position = 0;
         let mut names = HashSet::new();
@@ -2787,7 +2828,9 @@ impl<'a> Typer<'a> {
             );
             let key = match (&forwarded, name) {
                 (Some((hir::PackKey::Name(name), ..)), _) => {
-                    if dependent.is_some() {
+                    if function_given {
+                        Key::Callback(name.clone())
+                    } else if dependent.is_some() {
                         Key::Name(name.clone())
                     } else {
                         options.name_key(name, false)
@@ -2796,7 +2839,7 @@ impl<'a> Typer<'a> {
                 (Some((hir::PackKey::Position(_), ..)), _) => {
                     let slot = public
                         .positional_parameters()
-                        .find(|(index, _)| !filled.contains(index))
+                        .find(|(index, _)| !function_given && !filled.contains(index))
                         .map(|(index, _)| index);
                     if slot.is_none() {
                         if dependent.is_none()
@@ -2850,6 +2893,11 @@ impl<'a> Typer<'a> {
                             "FN-18",
                         ));
                     }
+                    // FN-18: after the function no position is one of the
+                    // operator's parameters.
+                    if function_given {
+                        position = position.max(fixed);
+                    }
                     if position >= fixed {
                         positional.push(at);
                     }
@@ -2860,7 +2908,9 @@ impl<'a> Typer<'a> {
                     // A named brace entry does not put the parentheses
                     // into their named-argument portion (EXPR-2, EXPR-10).
                     named_seen |= !brace;
-                    if !brace && dependent.is_some() {
+                    if !brace && function_given {
+                        Key::Callback(name.text.as_ref().to_string())
+                    } else if !brace && dependent.is_some() {
                         Key::Name(name.text.as_ref().to_string())
                     } else {
                         options.name_key(name.text.as_ref(), brace)
@@ -2868,6 +2918,7 @@ impl<'a> Typer<'a> {
                 }
             };
             let own = key.public_parameter(public);
+            function_given |= !brace && own.is_some() && own == function;
             let mut duplicate = own.is_some_and(|index| !filled.insert(index));
             if let Some(text) = key.name() {
                 let known = own.is_some() || options.accepts_name(&key);
@@ -3356,8 +3407,10 @@ impl OperatorOptions<'_> {
 
     /// Whether the name belongs to an option in the argument's section.
     pub(super) fn accepts_name(&self, key: &Key) -> bool {
-        key.name().is_some_and(|name| {
-            matches!(key, Key::Configuration(_) | Key::Generic(_)) || self.ordinary.contains(name)
+        key.name().is_some_and(|name| match key {
+            Key::Configuration(_) | Key::Generic(_) => true,
+            Key::Callback(_) => false,
+            _ => self.ordinary.contains(name),
         })
     }
 }
@@ -3522,6 +3575,53 @@ pub(super) fn from_place(
     {
         let _ = infer_from_place(result, expected, false, &public.generics, found);
     }
+}
+
+/// The type packs that `requested` gives, each with its types. A pack the
+/// call writes, or its place gives, is held as a tuple of them (GEN-8b).
+fn written_packs(
+    generics: &[GenericParameter],
+    requested: &[Option<Argument>],
+) -> Vec<(Location, Vec<Type>)> {
+    generics
+        .iter()
+        .zip(requested)
+        .filter_map(|(generic, requested)| match requested {
+            Some(Argument::Type(Type::Tuple(types)))
+                if matches!(generic.kind, GenericKind::Pack { .. }) =>
+            {
+                Some((generic.at, types.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// An operator's `result` with the arguments of `map` in place, and each
+/// of `packs` expanded where a tuple or a struct names it (GEN-10d).
+fn with_written_packs(
+    result: &Type,
+    map: &[(Location, &Argument)],
+    packs: &[(Location, Vec<Type>)],
+) -> Type {
+    if packs.is_empty() {
+        return substitute_within(result, map);
+    }
+    let weight = packs
+        .iter()
+        .flat_map(|(_, types)| types)
+        .map(crate::declared::weight)
+        .fold(1, usize::saturating_add);
+    substitute_with_packs(
+        result,
+        map,
+        &|_, _, _| None,
+        &|at| {
+            let (_, types) = packs.iter().find(|(pack, _)| *pack == at)?;
+            Some(types.clone())
+        },
+        weight,
+    )
 }
 
 /// The public generic named by a bare result or bare fallible success.

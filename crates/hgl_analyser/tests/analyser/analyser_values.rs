@@ -5,6 +5,7 @@ mod common;
 mod atomic_field_constructors;
 mod comparison_struct_literals;
 mod constant_identity;
+mod constant_parts;
 mod constant_values;
 mod constants;
 mod empty_tuples;

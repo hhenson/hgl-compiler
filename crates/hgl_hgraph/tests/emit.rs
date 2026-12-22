@@ -27,10 +27,14 @@ use hgl_source::SourceMap;
 
 #[path = "emit/any_values.rs"]
 mod any_values;
+#[path = "emit/application_candidates.rs"]
+mod application_candidates;
 #[path = "emit/application_output.rs"]
 mod application_output;
 #[path = "emit/expectations.rs"]
 mod expectations;
+#[path = "emit/fixed_lists.rs"]
+mod fixed_lists;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
 #[path = "emit/private_natives.rs"]
@@ -41,6 +45,10 @@ mod providers;
 mod ref_start;
 #[path = "emit/same_state.rs"]
 mod same_state;
+
+// Whole atomics as a struct's fields (#2433).
+#[path = "emit/atomic_fields.rs"]
+mod atomic_fields;
 
 /// What the target makes of a program.
 struct Emitted {

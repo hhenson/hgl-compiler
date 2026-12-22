@@ -9,7 +9,7 @@ use hgl_source::FileId;
 use super::dependent_packs::MemberFault;
 use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
-use crate::hir::{Callee, Expr};
+use crate::hir::{Callee, EndpointOperation, Expr};
 use crate::program::{Declaration, Module, Program};
 use crate::types::{Argument, CallArguments, Signature, Type};
 
@@ -75,7 +75,7 @@ pub(super) struct Env<'a> {
     pub(super) annotations: &'a HashMap<TermKey, &'a Type>,
     /// Generic arguments by their owning application (GEN-8).
     pub(super) applications: &'a HashMap<TermKey, &'a CallArguments>,
-    /// The test-only candidates visible in this read (TST-1).
+    /// The view of the program's candidates in this read (TST-1, UNIT-14).
     pub(super) test_candidates: Option<crate::TestCandidateScope>,
     /// What the concrete instance or an independent read supplies.
     pub(super) inputs: InstanceInputs<'a>,
@@ -150,15 +150,13 @@ impl<'a> Env<'a> {
             anonymous: None,
             annotations: tables.annotations,
             applications: tables.applications,
-            test_candidates: declaration
-                .test_only
-                .then(|| crate::TestCandidateScope::of(program, module))
-                .flatten(),
+            test_candidates: crate::TestCandidateScope::of(program, module, declaration.test_only),
             inputs: InstanceInputs::default(),
         }
     }
 
-    /// Uses the calling test's candidates where supplied (TST-1).
+    /// Uses the view of the calling test or application where supplied
+    /// (TST-1, UNIT-14).
     pub(super) fn with_test_candidates(
         self,
         candidates: Option<crate::TestCandidateScope>,
@@ -273,6 +271,16 @@ impl Drop for EnvGuard<'_, '_> {
 }
 
 impl<'a> Typer<'a> {
+    /// The endpoint operation `name` is where it is read, in a hook
+    /// (TIME-9). `scheduled()` asks the node the hook is of, and an
+    /// anonymous function is none, wherever it is written.
+    pub(super) fn hook_operation(&self, name: &str) -> Option<EndpointOperation> {
+        self.modes.hook?;
+        EndpointOperation::language_form(name).filter(|operation| {
+            *operation != EndpointOperation::Scheduled || self.env.anonymous.is_none()
+        })
+    }
+
     /// Reads with a separate environment while retaining the surrounding flow.
     pub(super) fn with_env<R>(&mut self, env: Env<'a>, read: impl FnOnce(&mut Self) -> R) -> R {
         let saved = std::mem::replace(&mut self.env, Rc::new(env));
