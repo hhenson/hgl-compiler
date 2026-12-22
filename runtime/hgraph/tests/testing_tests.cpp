@@ -54,6 +54,17 @@ struct PerUnit {
     }
 };
 
+/// `fn passed(value: i64) -> i64 { when { return value } stop { ... } }`:
+/// its `stop` alone fails, with a code of its own.
+struct Unstoppable {
+    static constexpr auto name = "test::unstoppable";
+
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Out<hgraph::TS<i64>> out) {
+        out.set(value.value());
+    }
+    static void stop() { hglrt::fail("value.index_out_of_range", "an index in stop"); }
+};
+
 } // namespace
 
 /// Fails as generated graph-building code on an HGL source line does.
@@ -242,6 +253,29 @@ TEST_CASE("assert raises refuses its failure where a stop then fails (TST-10)") 
     // A cleanup that succeeds leaves the failure as it is, after one that failed too.
     raises("numeric.division_by_zero",
            [] { (void)evaluate<i64>(entry_of<PerUnit<false>>(Dense<i64>{0})); });
+}
+
+TEST_CASE("assert raises refuses the failure of a stop where another stop then fails (TST-10)") {
+    using hglrt::testing::raises;
+    // One that fails by itself is the run's failure.
+    raises("numeric.division_by_zero", [] {
+        (void)hglrt::testing::evaluate<i64>(hglrt_test::entry_of<PerUnit<true>>(Dense<i64>{1}));
+    });
+    // The nodes stop from the last to the first.
+    const hglrt::testing::Entry both = [](hgraph::Wiring& wiring, datetime) {
+        auto value = hglrt_test::replayed(wiring, Dense<i64>{1});
+        auto result = hgraph::wire<PerUnit<true>>(wiring, hgraph::wire<Unstoppable>(wiring, value));
+        hgraph::wire<hglrt_test::Record>(wiring, result, hglrt::str{hglrt::testing::run_output});
+    };
+    try {
+        raises("numeric.division_by_zero", [&] { (void)hglrt::testing::run(both); });
+        FAIL("the assertion passed");
+    } catch (const hglrt::testing::AssertionFailed& failure) {
+        const std::string said = failure.what();
+        INFO(said);
+        CHECK(said.starts_with("the block raised numeric.division_by_zero: a division by zero in stop"));
+        CHECK(said.contains(", and the `stop` of test::unstoppable"));
+    }
 }
 
 TEST_CASE("a construction failure keeps its code, phase and HGL raise site (RUN-4, CRUN-6)") {
