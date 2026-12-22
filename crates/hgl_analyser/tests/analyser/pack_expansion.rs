@@ -1086,3 +1086,28 @@ fn struct_arguments_after_a_pack_are_the_last_ones() {
         checked.report
     );
 }
+
+/// GEN-10c and GEN-14a: a field that names a struct's second pack is typed by
+/// that pack's argument, so a value of another type does not fit it.
+#[test]
+fn a_field_of_a_second_pack_has_its_argument() {
+    let two = "struct S<...As, ...Ps> {\n a: tuple<...As>\n p: tuple<...Ps>\n}\n";
+    for text in [
+        "const fn f(s: S<i64, str>) -> tuple<str> => s.p\n",
+        "const fn f() -> S<i64, str> => S<i64, str>(a: (1,), p: (\"x\",))\n",
+    ] {
+        assert_eq!(faults(&format!("{two}{text}")), NONE, "{text}");
+    }
+    for (text, found) in [
+        (
+            "const fn f(s: S<i64, str>) -> tuple<bool> => s.p\n",
+            "type/type.mismatch s.p",
+        ),
+        (
+            "const fn f() -> S<i64, str> => S<i64, str>(a: (1,), p: (true,))\n",
+            "type/type.mismatch true",
+        ),
+    ] {
+        assert_eq!(faults(&format!("{two}{text}")), [found], "{text}");
+    }
+}

@@ -1005,7 +1005,20 @@ impl<'a> MemberBinding<'a> {
                 Argument::Constant(_) | Argument::NoResult => None,
             })
             .collect::<Option<_>>()?;
-        let map = read.single_arguments(arguments);
+        let mut map = read.single_arguments(arguments);
+        // The arguments alone do not split between several packs: each after
+        // the first stands for the one argument `taken` gives it.
+        map.extend(
+            generics
+                .iter()
+                .enumerate()
+                .skip(pack + 1)
+                .filter(|(_, generic)| matches!(generic.kind, GenericKind::Pack { .. }))
+                .filter_map(|(slot, generic)| {
+                    let argument = arguments[read.taken(slot, arguments.len())].first()?;
+                    Some((generic.at, argument))
+                }),
+        );
         // An argument the struct's construction has not settled stands
         // for a pack whose arity is not known: it is no one type, and a
         // member that names the pack is not known either
