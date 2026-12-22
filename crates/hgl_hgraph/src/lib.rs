@@ -41,7 +41,9 @@ pub mod runtime;
 
 /// The header and the first source of a module's provider (NATIVE-7).
 pub mod provider {
-    pub use crate::emit::provider::{FORMAT, Function, Provider, marked, providers};
+    pub use crate::emit::provider::{
+        FORMAT, Function, Provider, ProviderRoot, marked, no_provider, providers,
+    };
 }
 
 use std::time::Duration;
@@ -49,6 +51,7 @@ use std::time::Duration;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::CallableLimits;
+use provider::{Provider, ProviderRoot, no_provider};
 
 /// First line of each generated C++ source and header, also used to identify older build outputs.
 pub const GENERATED_HEADER: &str =
@@ -102,6 +105,38 @@ pub struct Output {
     /// The applications of the program (UNIT-14), in the order its
     /// units are in.
     pub applications: Vec<Application>,
+    /// The provider of each module that has one, in the order of the
+    /// program's modules, whether or not a test or application calls it.
+    pub providers: Vec<Native>,
+}
+
+/// A module's provider, as a build needs it (NATIVE-7): the author's header
+/// and source, and the files that tie them to the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Native {
+    /// What the header has to hold, and what it declares.
+    pub provider: Provider,
+    /// The directory [`Provider::header`] and [`Provider::source`] start
+    /// from.
+    pub root: String,
+    /// The stem of the build artifacts of this provider.
+    pub stem: String,
+    /// The unit that takes the address of each function the header
+    /// declares, one of [`Output::files`]. Its object names what the
+    /// provider has to define.
+    pub check: String,
+}
+
+impl Native {
+    /// The path of the author's header.
+    pub fn header(&self) -> String {
+        format!("{}/{}", self.root, self.provider.header)
+    }
+
+    /// The path of the author's source.
+    pub fn source(&self) -> String {
+        format!("{}/{}", self.root, self.provider.source)
+    }
 }
 
 /// A translation unit owned by a module.
@@ -132,6 +167,9 @@ pub struct Executable {
     /// units and their transitive dependencies. A unit is linked whole,
     /// so every function it holds needs what it calls.
     pub units: Vec<usize>,
+    /// The providers it links, as positions in [`Output::providers`]: its
+    /// units' modules' own, and those its units call.
+    pub providers: Vec<usize>,
 }
 
 /// A named test as the target wrote it.
@@ -213,6 +251,8 @@ pub struct Application {
     /// [`Output::units`]: its own module's, and each that one calls into,
     /// through those, as an [`Executable`]'s.
     pub units: Vec<usize>,
+    /// The providers it links, as an [`Executable`]'s.
+    pub providers: Vec<usize>,
 }
 
 /// The header name relative to the modules directory.
@@ -223,6 +263,17 @@ fn header_name(module: &str) -> String {
 /// The types header name relative to the modules directory.
 fn types_header_name(module: &str) -> String {
     format!("{}.h", path_stem("type-", module))
+}
+
+/// The stem of what a build makes of module `module`'s provider.
+fn provider_stem(module: &str) -> String {
+    path_stem("prov-", module)
+}
+
+/// The unit that checks the provider of module `module` against its
+/// header: `modules/check-demo-calc.cpp`.
+fn provider_check_path(module: &str) -> String {
+    format!("modules/{}.cpp", path_stem("check-", module))
 }
 
 /// The header of module `module`, such as `modules/mod-demo-calc.h`.
@@ -296,8 +347,15 @@ pub fn application_path(path: &str) -> String {
 /// files are then no whole program; each test says whether it can still
 /// be run. Core is written as any module is; what core holds that the
 /// target does not write is reported only where the program reaches it.
-pub fn transpile(lowered: &Lowered, file_name: FileName, diagnostics: &mut Diagnostics) -> Output {
-    transpile_for(lowered, &runtime::provides, Some(file_name), diagnostics)
+/// `root` says where the providers of the program's own natives are.
+pub fn transpile(
+    lowered: &Lowered,
+    file_name: FileName,
+    root: ProviderRoot,
+    diagnostics: &mut Diagnostics,
+) -> Output {
+    let position = |at, line| Some((file_name(at), line));
+    transpile_with_positions(lowered, &position, root, diagnostics)
 }
 
 /// The name of the file a place of the program is in, as the driver
@@ -315,11 +373,13 @@ pub type SourcePosition<'a> = &'a dyn Fn(Location, usize) -> Option<(String, usi
 pub fn transpile_with_positions(
     lowered: &Lowered,
     position: SourcePosition,
+    root: ProviderRoot,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
+        root,
         Positions {
             source: Some(position),
             debugger: false,
@@ -334,11 +394,13 @@ pub fn transpile_with_positions(
 pub fn transpile_for_debugger(
     lowered: &Lowered,
     position: SourcePosition,
+    root: ProviderRoot,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
+        root,
         Positions {
             source: Some(position),
             debugger: true,
@@ -354,11 +416,13 @@ pub fn transpile_production(
     lowered: &Lowered,
     position: SourcePosition,
     debugger: bool,
+    root: ProviderRoot,
     diagnostics: &mut Diagnostics,
 ) -> Output {
     transpile_with(
         lowered,
         &runtime::provides,
+        root,
         Positions {
             source: Some(position),
             debugger,
@@ -376,7 +440,8 @@ pub fn transpile_production(
 /// emitter names its own, so that what it checks does not hang on the
 /// library's progress. Where `file_name` is given, each statement the
 /// target writes outside a test is preceded by a `#line` directive of its
-/// HGL file and line; with none, by nothing.
+/// HGL file and line; with none, by nothing. The program's own natives
+/// have no provider.
 pub fn transpile_for(
     lowered: &Lowered,
     provides: &dyn Fn(&str) -> bool,
@@ -387,6 +452,7 @@ pub fn transpile_for(
     transpile_with(
         lowered,
         provides,
+        &no_provider,
         Positions {
             source: file_name.map(|_| &position as SourcePosition),
             debugger: false,
@@ -405,6 +471,7 @@ struct Positions<'a> {
 fn transpile_with(
     lowered: &Lowered,
     provides: &dyn Fn(&str) -> bool,
+    root: ProviderRoot,
     positions: Positions<'_>,
     include_tests: bool,
     diagnostics: &mut Diagnostics,
@@ -412,16 +479,24 @@ fn transpile_with(
     let program = lowered.program;
     let core = program.core();
     let mut unwritten_in_core = Diagnostics::new();
+    let natives = emit::provider::Natives::of(program, root);
     let written: Vec<emit::Written> = (0..program.modules.len())
         .map(|index| {
             if Some(index) == core {
-                emit::module(lowered, index, provides, positions, &mut unwritten_in_core)
+                emit::module(
+                    lowered,
+                    index,
+                    provides,
+                    &natives,
+                    positions,
+                    &mut unwritten_in_core,
+                )
             } else {
-                emit::module(lowered, index, provides, positions, diagnostics)
+                emit::module(lowered, index, provides, &natives, positions, diagnostics)
             }
         })
         .collect();
-    let (output, blocking) = assemble::output(program, &written, include_tests);
+    let (output, blocking) = assemble::output(program, &written, natives, include_tests);
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {

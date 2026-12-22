@@ -6,7 +6,7 @@
 //! texts is a new `provider::FORMAT`, never an edit of the test alone.
 
 use hgl_diagnostics::Diagnostics;
-use hgl_hgraph::provider::{FORMAT, Provider, marked, providers};
+use hgl_hgraph::provider::{FORMAT, Provider, marked, no_provider, providers};
 
 use super::analysed;
 
@@ -267,4 +267,112 @@ fn only_a_whole_first_line_is_the_mark() {
         assert_eq!(marked(text.as_bytes()), None, "{text:?}");
     }
     assert_eq!(marked(b"\xff\n"), None);
+}
+
+/// NATIVE-7, FN-6: a call, plain or lifted, is of the provider's function.
+/// Its unit includes the author's header, and the executables that need the
+/// provider link it.
+#[test]
+fn a_call_is_of_the_providers_function() {
+    let (_, program, mut diagnostics) = analysed(&[
+        (
+            "words.hgl",
+            "module demo.words\n\
+             export native const fn trim(value: str, by: i64 = 1) -> str\n\
+             native fn later(value: i64) -> i64\n\
+             native const fn many(values: ...i64) -> i64\n",
+        ),
+        (
+            "app.hgl",
+            "module demo.app\n\
+             use demo.words::{trim}\n\
+             fn trimmed(value: str) -> str { return trim(value) }\n\
+             test calls { assert trim(\"a\") == \"a\" }\n\
+             test lifts { assert eval trimmed(value: [\"a\"]) == [\"a\"] }\n",
+        ),
+        (
+            "alone.hgl",
+            "module demo.alone\ntest nothing { assert true }\n",
+        ),
+    ]);
+    let before = diagnostics.as_slice().len();
+    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let name = |_| "m.hgl".to_string();
+    let root = |_| Ok("/lib/native/hgraph".to_string());
+    let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+    assert_eq!(diagnostics.as_slice().len(), before, "{diagnostics:?}");
+
+    let [native] = output.providers.as_slice() else {
+        panic!("one module has a provider: {:?}", output.providers);
+    };
+    assert_eq!(native.header(), "/lib/native/hgraph/demo/words.hpp");
+    assert_eq!(native.source(), "/lib/native/hgraph/demo/words.cpp");
+    let [function] = native.provider.functions.as_slice() else {
+        panic!("only `trim` is written: {native:?}");
+    };
+    assert_eq!(
+        function.symbol,
+        "_ZN10hgl_native8demo_hgl9words_hgl2n_8trim_hgl"
+    );
+    let file = |path: &str| {
+        let found = output.files.iter().find(|file| file.path == path);
+        &found.unwrap_or_else(|| panic!("{path} is written")).text
+    };
+    let unit = file("modules/mod-demo-app.cpp");
+    // LIB-15f: the author's own header, and none written in its place.
+    let included = format!(
+        "//   {}\n#include \"/lib/native/hgraph/demo/words.hpp\"\n",
+        function.prototype
+    );
+    assert!(unit.contains(&included), "{unit}");
+    assert!(output.files.iter().all(|file| !file.path.contains("prov-")));
+    let call = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl(";
+    assert!(unit.matches(call).count() >= 2, "{unit}");
+    assert!(file(&native.check).contains(&included));
+    assert!(file(&native.check).contains(&format!("= &{};\n", call.trim_end_matches('('))));
+    let linked: Vec<_> = output
+        .executables
+        .iter()
+        .map(|executable| (executable.module.as_str(), executable.providers.as_slice()))
+        .collect();
+    assert_eq!(linked, [("demo.alone", &[][..]), ("demo.app", &[0])]);
+}
+
+/// NATIVE-7, LIB-12: a call of a native with no provider is not written,
+/// and says why. Its declaration alone is no reason to report.
+#[test]
+fn a_call_with_no_provider_says_why() {
+    let source = "module demo.words\n\
+         native const fn trim(value: str) -> str\n\
+         native const fn flags(value: set<i64>) -> i64\n\
+         test calls { assert trim(\"a\") == \"a\" }\n\
+         test other { assert flags([1]) == 1 }\n";
+    for (given, wanted) in [
+        (
+            true,
+            "`trim` (a source root given has no hgl.toml to keep its provider beside) yet",
+        ),
+        (false, "`flags` (a value of `set<i64>`) yet"),
+    ] {
+        let (_, program, mut diagnostics) = analysed(&[("m.hgl", source)]);
+        let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+        let root = |at| {
+            if given {
+                no_provider(at)
+            } else {
+                Ok("/lib".to_string())
+            }
+        };
+        let name = |_| "m.hgl".to_string();
+        let output = hgl_hgraph::transpile(&lowered, &name, &root, &mut diagnostics);
+        assert!(
+            diagnostics
+                .as_slice()
+                .iter()
+                .any(|diagnostic| diagnostic.message.ends_with(wanted)),
+            "{wanted}: {diagnostics:?}"
+        );
+        let runs = output.tests.iter().filter(|test| test.blocked.is_none());
+        assert_eq!(runs.count(), usize::from(!given));
+    }
 }

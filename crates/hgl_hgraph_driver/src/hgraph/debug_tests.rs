@@ -227,7 +227,7 @@ fn prepare(
         }
     }
 
-    let (output, program, _) = request.prepare(&inputs, TestFailure::DiagnosticsOnly)?;
+    let (written, program, _) = request.prepare(&inputs, TestFailure::DiagnosticsOnly)?;
     let selected = Selected::from_cases(program.tests.as_deref().unwrap_or_default(), selection)?;
     if selected.modules.is_empty() {
         interrupt.finish().map_err(build_error)?;
@@ -238,7 +238,13 @@ fn prepare(
         .map_err(build_error)?;
     session.begin().map_err(build_error)?;
     let description = session
-        .finish_native(&key, &output, &program, &interrupt, Some(&selected.stems()))
+        .finish_native(
+            &key,
+            &written,
+            &program,
+            &interrupt,
+            Some(&selected.stems()),
+        )
         .map_err(build_error)?;
     selected
         .describe(&session, &description)

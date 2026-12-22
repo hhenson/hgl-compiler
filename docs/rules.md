@@ -22,7 +22,12 @@ The library rules belong to `hgl-project`. The driver implements the
 [project root and compiler checks](architecture/cli.md#project-roots)
 and [release selection for add and update](architecture/cli.md#fetching-libraries)
 of LIB-12 and LIB-13. LIB-12 remains partial pending import visibility
-checks (#1936) and `hgl libraries` (#1926).
+checks (#1936) and `hgl libraries` (#1926). LIB-15 is partial: `hgl prepare`
+writes [a provider's header](architecture/cli.md#preparing-providers)
+(LIB-15e), and a build validates, compiles and links
+[the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
+LIB-15g), for value functions. External packages (LIB-15c, #2355) and the
+digest in `hgl.lock` (LIB-15d, #2356) are left.
 
 ## Stages
 

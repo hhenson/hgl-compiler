@@ -20,14 +20,15 @@ use hgl_analyser::Program;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::pieces::{Found, Reach, Used, blocked};
 
+use crate::emit::provider::{Natives, Provider};
 use crate::emit::{
     APPLICATION, Piece, RESTORE, Written, module_namespace, restore_after, test_identifier,
     test_namespace,
 };
 use crate::{
-    Application, Executable, File, GENERATED_HEADER, Output, Test, Unit, application_path,
-    entry_path, header_name, header_path, path_stem, runtime, test_stem, types_header_name,
-    types_header_path,
+    Application, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit, application_path,
+    entry_path, header_name, header_path, path_stem, provider_check_path, provider_stem, runtime,
+    test_stem, types_header_name, types_header_path,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -51,6 +52,7 @@ struct Blocks {
 pub(crate) fn output(
     program: &Program,
     written: &[Written],
+    natives: Natives,
     include_tests: bool,
 ) -> (Output, Vec<Diagnostic>) {
     let core = program.core();
@@ -164,6 +166,19 @@ pub(crate) fn output(
     let mut units = Vec::new();
     let mut units_of = BTreeMap::new();
     let mut dependencies = BTreeMap::new();
+    let mut providers = Vec::new();
+    let mut provider_of = BTreeMap::new();
+    for (module, placed) in natives.providers {
+        provider_of.insert(module, providers.len());
+        providers.push(Native {
+            stem: provider_stem(&placed.provider.module),
+            check: provider_check_path(&placed.provider.module),
+            root: placed.root,
+            provider: placed.provider,
+        });
+    }
+    // NATIVE-7: the modules whose providers each object calls.
+    let mut called: BTreeMap<UnitOwner, BTreeSet<usize>> = BTreeMap::new();
     // For each test of each module, where its statements start in the
     // unit that holds the test.
     let mut test_lines: Vec<Vec<Vec<(usize, Location)>>> = written
@@ -301,6 +316,17 @@ pub(crate) fn output(
                 tests_only,
             };
             let headers = header_only.remove(&tests_only).unwrap_or_default();
+            let own: BTreeSet<usize> = content
+                .pieces()
+                .chain(headers.iter().copied())
+                .flat_map(|piece| piece.natives.iter().copied())
+                .collect();
+            called.entry(owner).or_default().extend(own.iter().copied());
+            let own: Vec<&Native> = own
+                .iter()
+                .filter_map(|module| provider_of.get(module))
+                .map(|&provider| &providers[provider])
+                .collect();
             let calls: BTreeSet<_> = content
                 .pieces()
                 .chain(headers.iter().copied())
@@ -345,6 +371,7 @@ pub(crate) fn output(
                     chunk,
                     &headers,
                     &included,
+                    &own,
                     &mut test_lines[index],
                 )
             };
@@ -363,6 +390,23 @@ pub(crate) fn output(
             }
         }
     }
+
+    files.extend(providers.iter().map(provider_check));
+    // The providers an executable links: its units' modules' own, and those
+    // the units call.
+    let linked = |owners: &BTreeSet<UnitOwner>| -> Vec<usize> {
+        let modules: BTreeSet<usize> = owners
+            .iter()
+            .flat_map(|owner| {
+                let calls = called.get(owner).into_iter().flatten().copied();
+                calls.chain([owner.module])
+            })
+            .collect();
+        modules
+            .iter()
+            .filter_map(|module| provider_of.get(module).copied())
+            .collect()
+    };
 
     // One executable for each module with a runnable test, linked from
     // its module's units and their transitive dependencies. The linker takes
@@ -406,7 +450,7 @@ pub(crate) fn output(
                 tests_only: split_tests,
             },
         ];
-        let links = link_units(roots.to_vec(), &dependencies, &units_of);
+        let owners = link_owners(roots.to_vec(), &dependencies);
         let source = entry_path(&declared.path);
         files.push(File {
             path: source.clone(),
@@ -416,7 +460,8 @@ pub(crate) fn output(
             module: declared.path.clone(),
             source,
             stem: test_stem(&declared.path),
-            units: links,
+            units: link_units(&owners, &units_of),
+            providers: linked(&owners),
         });
     }
 
@@ -436,6 +481,7 @@ pub(crate) fn output(
             blocked,
             source: None,
             units: Vec::new(),
+            providers: Vec::new(),
         };
         if application.blocked.is_none() {
             files.push(File {
@@ -443,14 +489,15 @@ pub(crate) fn output(
                 text: application_entry(program, index),
             });
             application.source = Some(application_path(&declared.path));
-            application.units = link_units(
+            let owners = link_owners(
                 vec![UnitOwner {
                     module: index,
                     tests_only: false,
                 }],
                 &dependencies,
-                &units_of,
             );
+            application.units = link_units(&owners, &units_of);
+            application.providers = linked(&owners);
         }
         applications.push(application);
     }
@@ -494,6 +541,7 @@ pub(crate) fn output(
         executables,
         tests,
         applications,
+        providers,
     };
     (output, blocking)
 }
@@ -584,12 +632,11 @@ fn follow_uses<'a>(
     }
 }
 
-/// Follow the whole objects an executable links, in stable module order.
-fn link_units(
+/// Follow the whole objects an executable links.
+fn link_owners(
     mut pending: Vec<UnitOwner>,
     dependencies: &BTreeMap<UnitOwner, BTreeSet<UnitOwner>>,
-    units_of: &BTreeMap<UnitOwner, Vec<usize>>,
-) -> Vec<usize> {
+) -> BTreeSet<UnitOwner> {
     let mut reached = BTreeSet::new();
     while let Some(unit) = pending.pop() {
         if reached.insert(unit)
@@ -599,11 +646,60 @@ fn link_units(
         }
     }
     reached
+}
+
+/// The units of `owners`, in stable module order.
+fn link_units(
+    owners: &BTreeSet<UnitOwner>,
+    units_of: &BTreeMap<UnitOwner, Vec<usize>>,
+) -> Vec<usize> {
+    owners
         .iter()
         .filter_map(|unit| units_of.get(unit))
         .flatten()
         .copied()
         .collect()
+}
+
+/// Includes the author's own header of a provider (LIB-15f). What it
+/// declares is repeated, so a unit that includes it is compiled again when a
+/// declaration changes, whatever the times of the files are.
+fn provider_include(native: &Native) -> String {
+    let Provider {
+        module, functions, ..
+    } = &native.provider;
+    let mut text = format!("// The provider of module {module}, which declares:\n");
+    for function in functions {
+        text.push_str(&format!("//   {}\n", function.prototype));
+    }
+    text.push_str(&format!("#include \"{}\"\n", native.header()));
+    text
+}
+
+/// The generated unit that checks a provider's source.
+fn provider_check(native: &Native) -> File {
+    let Provider {
+        module,
+        namespace,
+        functions,
+        ..
+    } = &native.provider;
+    let mut text = format!(
+        "{GENERATED_HEADER}\n// The address of each function the provider of module {module} \
+         declares: this\n// object needs what the provider's has to define.\n{}\nnamespace\n{{\n",
+        provider_include(native)
+    );
+    for (index, function) in functions.iter().enumerate() {
+        text.push_str(&format!(
+            "[[gnu::used]] auto* const needed_{index}_ = &::{namespace}::{};\n",
+            function.identifier
+        ));
+    }
+    text.push_str("}\n");
+    File {
+        path: native.check.clone(),
+        text,
+    }
 }
 
 /// Write definitions and keep statement offsets relative to the object
@@ -614,6 +710,7 @@ fn unit_text(
     content: &UnitPieces<'_>,
     headers: &[&Piece],
     included: &BTreeSet<usize>,
+    natives: &[&Native],
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
     let path = &program.modules[index].path;
@@ -630,6 +727,9 @@ fn unit_text(
             "#include \"{}\"\n",
             header_name(&program.modules[used].path)
         ));
+    }
+    for native in natives {
+        unit.push_str(&provider_include(native));
     }
     if !content.definitions.is_empty() || !headers.is_empty() {
         let namespace = module_namespace(path);
