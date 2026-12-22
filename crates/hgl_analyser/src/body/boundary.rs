@@ -214,7 +214,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("read/forms.rs", 2),
     ("read/lengths.rs", 0),
     ("read/packs.rs", 1),
-    ("read/scan.rs", 6),
+    ("read/scan.rs", 5),
     ("types.rs", 0),
     ("constant.rs", 49),
     ("constant/parts.rs", 18),

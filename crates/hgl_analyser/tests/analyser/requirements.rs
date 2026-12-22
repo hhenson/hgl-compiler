@@ -6398,3 +6398,39 @@ fn a_requires_of_a_constant_not_worked_out_is_refused() {
         assert!(checked.findings[0].message.contains("not known to hold"));
     }
 }
+
+/// GEN-3: a `requires` "reads no value a program computes as it runs": a
+/// parameter inside an expression is rejected as one named alone is. A
+/// generic value parameter, a constant and `type(x)` stand (GEN-13).
+#[test]
+fn a_requires_that_reads_a_parameter_in_an_expression_is_rejected() {
+    let checked = module(concat!(
+        "struct Quote { size: i64 }\n",
+        "const K: i64 = 1\n",
+        "const fn a(quote: Quote) -> i64 requires quote.size == 1 => 1\n",
+        "const fn b(x: i64) -> i64 requires 1 == x + 1 => 1\n",
+        "fn c(x: i64) -> i64 requires x + 1 == 1 => x\n",
+        "const fn d(xs: list<i64>) -> i64 requires xs[0] == 1 => 1\n",
+        "const fn e(x: i64) -> i64 requires (x) in {1} => 1\n",
+        "const fn g(x: i64) -> i64 requires 1 in {x + 1} => 1\n",
+        "const fn h<const n: i64>() -> i64 requires strip_null(n) == i64 => 1\n",
+        "const fn i(x: i64) -> i64 requires x == 1 => 1\n",
+        "const fn j<const n: i64>() -> i64 requires n + K == 3 => 1\n",
+        "const fn k<T>(x: T) -> i64 requires strip_null(T) == i64 && type(x) == i64 => 1\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:42 type/type.not_a_type GEN-3",
+            "m.hgl:5:41 type/type.not_a_type GEN-3",
+            "m.hgl:6:30 type/type.not_a_type GEN-3",
+            "m.hgl:7:43 type/type.not_a_type GEN-3",
+            "m.hgl:8:37 type/type.not_a_type GEN-3",
+            "m.hgl:9:42 type/type.not_a_type GEN-3",
+            "m.hgl:10:55 type/type.not_a_type GEN-13",
+            "m.hgl:11:36 type/type.not_a_type UNIT-10",
+        ],
+        "{}",
+        checked.report
+    );
+}

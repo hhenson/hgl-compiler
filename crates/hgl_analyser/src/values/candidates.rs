@@ -2945,6 +2945,14 @@ impl<'a> Typer<'a> {
                 Some(false) if option_guard || quantified => Admits::Guarded,
                 Some(false) => Admits::No,
                 None => {
+                    // One rejected where it is written is not reported again
+                    // at a call (ERR-9).
+                    if super::requirements::rejected_where_written(
+                        typer.borrow().results.diagnostics,
+                        &condition,
+                    ) {
+                        return Admits::Unknown(below);
+                    }
                     let constant = unvalued == Some(Unvalued::Constant);
                     let known = || {
                         // A pack's own argument says nothing of it: the
@@ -6612,10 +6620,9 @@ mod tests {
             )
             .unwrap();
         let program = crate::body::tests::analyse_files(&sources, &[file], &mut diagnostics);
-        assert!(
-            diagnostics.is_empty(),
-            "unexpected diagnostics: {diagnostics:?}"
-        );
+        // GEN-3: the ordinary parameter rejects where the `requires`
+        // names it. It still tells which candidate a call is for.
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let module = program.module("m").unwrap();
         let index = module
             .declarations

@@ -3828,7 +3828,7 @@ fn untold(
 /// True where `condition` has been rejected where it is written, as one
 /// that reads a parameter is (GEN-3): a call it is then not told for is
 /// not reported beside it (ERR-9).
-fn rejected_where_written(diagnostics: &Diagnostics, condition: &SourceUse) -> bool {
+pub(super) fn rejected_where_written(diagnostics: &Diagnostics, condition: &SourceUse) -> bool {
     let written = condition.at();
     diagnostics.as_slice().iter().any(|earlier| {
         earlier.severity == Severity::Error

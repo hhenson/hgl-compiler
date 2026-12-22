@@ -302,9 +302,9 @@ fn a_call_in_a_generic_body_is_judged_by_its_stated_requirements() {
 fn an_option_a_generic_parameter_gives_is_judged_by_its_requirements() {
     let checked = module(concat!(
         "enum Mode { slow, fast, medium }\n",
-        "operator step(value: i64, const mode: Mode = .slow) -> i64\n",
-        "impl const fn step(value: i64, const mode: Mode) -> i64 requires mode == .slow => value + 1\n",
-        "impl const fn step(value: i64, const mode: Mode) -> i64 requires mode == .fast => value + 10\n",
+        "operator step(value: i64) -> i64\n",
+        "impl const fn step<const mode: Mode = .slow>(value: i64) -> i64 requires mode == .slow => value + 1\n",
+        "impl const fn step<const mode: Mode>(value: i64) -> i64 requires mode == .fast => value + 10\n",
         "const fn go<const M: Mode>(v: i64) -> i64 => step(v, mode: M)\n",
         "const fn later<const M: Mode = .slow>(v: i64) -> i64 => step(v, mode: M)\n",
         "const fn among<const M: Mode>(v: i64) -> i64 requires M in {.slow, .fast} => step(v, mode: M)\n",
@@ -332,10 +332,7 @@ fn an_option_a_generic_parameter_gives_is_judged_by_its_requirements() {
         checked.report
     );
     // Selected where the body is read, with the value bound.
-    assert_eq!(
-        called(&checked, body(&checked, "bound")),
-        ["step(i64, Mode)"]
-    );
+    assert_eq!(called(&checked, body(&checked, "bound")), ["step(i64) <M>"]);
     assert_eq!(
         called(&checked, body(&checked, "quiet")),
         ["div_(f64, f64) <Z>"]
@@ -347,7 +344,7 @@ fn an_option_a_generic_parameter_gives_is_judged_by_its_requirements() {
             &checked,
             &instance_called_by(&checked, body(&checked, "quick"))
         ),
-        ["step(i64, Mode)"]
+        ["step(i64) <M>"]
     );
     let lacking = checked
         .findings
@@ -449,9 +446,9 @@ fn a_constant_in_a_requires_is_read_by_its_name() {
         "const fn named_eq<const N: i64>(v: i64) -> i64 requires N == C => v + N\n",
         "const fn named_left<const N: i64>(v: i64) -> i64 requires C == N => v + N\n",
         "const fn named_in<const N: i64>(v: i64) -> i64 requires N in {C, 5} => v + N\n",
-        "operator step(value: i64, const mode: Mode = .slow) -> i64\n",
-        "impl const fn step(value: i64, const mode: Mode) -> i64 requires mode == FAST => value + 10\n",
-        "impl const fn step(value: i64, const mode: Mode) -> i64 requires mode == .slow => value + 1\n",
+        "operator step(value: i64) -> i64\n",
+        "impl const fn step<const mode: Mode>(value: i64) -> i64 requires mode == FAST => value + 10\n",
+        "impl const fn step<const mode: Mode = .slow>(value: i64) -> i64 requires mode == .slow => value + 1\n",
         "const fn typed<T>(v: T) -> i64 requires T == C => 1\n",
         "const fn pass<const M: i64>(v: i64) -> i64 requires M == C => named_eq<M>(v)\n",
         "const fn a() -> i64 => named_eq<3>(1)\n",
@@ -474,10 +471,10 @@ fn a_constant_in_a_requires_is_read_by_its_name() {
         checked.report
     );
     // The candidate for `FAST` is selected by `.fast`, and the other by
-    // the operator's default.
+    // its default.
     assert_eq!(
         called(&checked, body(&checked, "e")),
-        ["add_(i64, i64)", "step(i64, Mode)", "step(i64, Mode)"]
+        ["add_(i64, i64)", "step(i64) <.fast>", "step(i64) <.slow>"]
     );
 }
 
