@@ -7,11 +7,12 @@ A compiler for HGL, written from the
 against the [core conformance cases](https://github.com/hhenson/hgl_core).
 The specification is the authority; this project owns no language rule.
 
-[Release 2026.12.6](docs/releases/2026.12.6.md) uses hgraph 0.9.36.
-A function's `expect` lines are checked as guards while the program runs.
-A graph with no result can return early from a branch, and a graph can
-return from inside a call's argument. A type pack is written as an
-expansion, `...Ts`, and a call can hand its pack on whole.
+[Release 2026.12.8](docs/releases/2026.12.8.md) uses hgraph 0.9.36.
+A project's `hgl.toml` names its sources and libraries. `hgl fetch`,
+`hgl add` and `hgl update` cache the libraries and lock them in
+`hgl.lock`. On hgraph, `is_ok` and `is_err` lift onto a result connection,
+and value code can hold `any` and `any?`. The parser reads four of the five
+service interface kinds; the checker still reports services as unsupported.
 The [trading desk](examples/trading-desk/README.md) example runs one desk
 as a backtest and live.
 
@@ -58,11 +59,11 @@ install one, check it, unpack it where you choose and put its `bin` on
 `PATH`; to upgrade, install the new release the same way and take the old
 one off `PATH`.
 
-The commands below install the published 2026.12.6 bundle. For another
+The commands below install the published 2026.12.8 bundle. For another
 version, set `VERSION` to its published tag.
 
 ```text
-VERSION=2026.12.6
+VERSION=2026.12.8
 case "$(uname -s)" in
   Darwin) PLATFORM=macos-arm64; sha() { shasum -a 256 "$@"; } ;;
   *) PLATFORM=linux-x86_64; sha() { sha256sum "$@"; } ;;
