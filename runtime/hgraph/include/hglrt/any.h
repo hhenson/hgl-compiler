@@ -96,8 +96,8 @@ struct trait_node {
     std::span<const trait_node* const> (*children)();
 };
 
-template <bool Target>
-consteval bool trait_reach(const trait_node* start) {
+template <bool Target, class Test = decltype(&trait_node::base)>
+consteval bool trait_reach(const trait_node* start, Test test = &trait_node::base) {
     std::vector<const trait_node*> stack;
     std::vector<const trait_node*> visited;
     stack.push_back(start);
@@ -115,7 +115,7 @@ consteval bool trait_reach(const trait_node* start) {
             continue;
         }
         visited.push_back(current);
-        if (current->base == Target) {
+        if (std::invoke(test, *current) == Target) {
             return Target;
         }
         for (const trait_node* child : current->children()) {
@@ -384,26 +384,67 @@ constexpr std::span<const trait_node* const> trait_children() {
     return trait_children_spec<Tag, T>::value();
 }
 
-// TYPE-3, TYPE-6, TYPE-8: a defaulted comparison is deleted if its
-// member has no usable equality, including an explicitly deleted one.
-// Give the probe its own exception specification so checking it does
-// not need the noexcept of T, which can depend on another field in a cycle.
-template <class T>
-struct equality_probe {
-    T member;
-
-    friend bool operator==(const equality_probe&, const equality_probe&) noexcept(false) = default;
-};
-
+// TYPE-3, TYPE-6, TYPE-8: an operator on a class template can require
+// a stored argument in its exception specification, even through
+// recursive<T>. A parameter used only in the name needs no comparison.
 struct eq_member_tag {};
+struct eq_inline_tag {};
 struct eq_operator_tag {};
 
-template <class T>
-struct trait_base<eq_member_tag, T> : std::true_type {};
+template <class Owner, class Arg>
+struct equality_argument {
+    static constexpr bool value = [] {
+        using T = std::remove_cvref_t<Arg>;
+        constexpr auto stored = [](const trait_node& node) { return node.id == trait_type_id<T>(); };
+        if constexpr (!trait_reach<true>(&trait_node_holder<eq_tag, Owner>::value, stored)) {
+            return true;
+        } else if constexpr (trait_base<eq_member_tag, T>::value) {
+            return std::equality_comparable<T>;
+        } else {
+            return false;
+        }
+    }();
+};
 
 template <class T>
-    requires(!is_trait_compound<T>::value && requires { fields<T>::members; })
-struct trait_base<eq_member_tag, T> : std::bool_constant<std::equality_comparable<equality_probe<T>>> {};
+struct equality_arguments : std::true_type {};
+
+template <template <class...> class F, class... Args>
+struct equality_arguments<F<Args...>> : std::conjunction<equality_argument<F<Args...>, Args>...> {};
+
+template <class T>
+struct trait_node_holder<eq_inline_tag, T> {
+    static constexpr trait_node value{trait_base<eq_member_tag, T>::value, trait_type_id<T>(), nullptr};
+};
+
+// A defaulted operator can also instantiate comparisons through inline
+// fields. Indirect containers have their own declarations and may close
+// a cycle, so leave their payloads to the graph walk (TYPE-6).
+template <class T>
+struct trait_base<eq_member_tag, T> {
+    static constexpr bool value = [] {
+        constexpr bool reflected = !is_trait_compound<T>::value && requires { fields<T>::members; };
+        if constexpr (reflected) {
+            if constexpr (!equality_arguments<T>::value) {
+                return false;
+            }
+        }
+        if constexpr (is_fixed_list<T>::value) {
+            if constexpr (std::tuple_size_v<T> == 0) {
+                return true;
+            }
+        }
+        if constexpr (reflected || is_tuple<T>::value || is_optional<T>::value ||
+                      is_fixed_list<T>::value || is_nullable_delta<T>::value || is_expected<T>::value) {
+            for (const auto* child : trait_children<eq_inline_tag, T>()) {
+                if (!child->base) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }();
+};
 
 template <class T>
 struct trait_base<eq_operator_tag, T> : std::bool_constant<std::equality_comparable<T>> {};
@@ -413,8 +454,8 @@ template <class Tag, class T>
 struct equality_walk
     : std::bool_constant<trait_reach<false>(&trait_node_holder<Tag, std::remove_cvref_t<T>>::value)> {};
 
-/// TYPE-1, TYPE-8: check leaves and key hashes, then all reflected
-/// members, before forming any enclosing equality expression.
+/// TYPE-1, TYPE-8: check leaves and key hashes, then stored template
+/// arguments, before forming any enclosing equality expression.
 template <class T>
 struct can_equal : std::conjunction<equality_walk<eq_tag, T>, equality_walk<eq_member_tag, T>,
                                     equality_walk<eq_operator_tag, T>> {};

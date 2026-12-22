@@ -87,6 +87,12 @@ struct Checked {
     }
 };
 
+struct CheckedField {
+    Checked<ReflectedNoEqual> field;
+
+    friend bool operator==(const CheckedField&, const CheckedField&) = default;
+};
+
 template <class T>
 struct IndirectChecked {
     hglrt::recursive<T> value;
@@ -382,6 +388,11 @@ struct hglrt::fields<RecursiveNoEqual> {
 template <class T>
 struct hglrt::fields<Checked<T>> {
     static constexpr auto members = std::tuple{&Checked<T>::value};
+};
+
+template <>
+struct hglrt::fields<CheckedField> {
+    static constexpr auto members = std::tuple{&CheckedField::field};
 };
 
 template <class T>
@@ -752,7 +763,11 @@ TEST_CASE("TYPE-1, TYPE-3, TYPE-6, TYPE-8: boxed structs check fields before def
 
     // TYPE-8: probing Checked's exception specification needs its child's operator.
     check_missing_equality(Wrap<Checked<ReflectedNoEqual>>{{{1}}});
+    check_missing_equality(Wrap<CheckedField>{{{{1}}}});
     CHECK(any{Wrap<Checked<i64>>{{1}}} == any{Wrap<Checked<i64>>{{1}}});
+
+    // TYPE-3, TYPE-8: Label stores only its id, so its argument needs no equality.
+    CHECK(any{Label<ReflectedNoEqual>{1}} == any{Label<ReflectedNoEqual>{1}});
 
     // TYPE-6, TYPE-8: indirection alone does not imply a cycle.
     check_missing_equality(IndirectChecked<ReflectedNoEqual>{ReflectedNoEqual{1}});
