@@ -4102,7 +4102,8 @@ impl<'a> Typer<'a> {
             }
             let why = if crate::constant::fails_when_given(&value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, divides by zero or names no member of its enum"
+                 type's range, divides by zero, names no member of its enum, or reads what a \
+                 list or a dictionary does not hold"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -5709,22 +5710,8 @@ fn candidate_bindings(
             // from the number of entries in the written sequence.
             let fixed;
             let held;
-            let input = if given.by_place
-                && matches!(parameter.ty, Type::List { size: Some(_), .. })
-                && let ExprKind::Sequence(entries) = &given.value.kind
-                && let Type::List {
-                    element,
-                    size: None,
-                } = actual
-            {
-                let len = i64::try_from(entries.len()).ok()?;
-                fixed = Type::list(
-                    element.as_ref().clone(),
-                    Some(Constant {
-                        text: len.to_string(),
-                        value: ConstantValue::Int(len),
-                    }),
-                );
+            let input = if given.by_place {
+                fixed = super::inference::counted(&parameter.ty, &given.value, actual.clone());
                 &fixed
             } else if value_candidate && matches!(actual, Type::RollingWindow { .. }) {
                 // TYPE-11, FN-12: a value candidate's parameter binds a

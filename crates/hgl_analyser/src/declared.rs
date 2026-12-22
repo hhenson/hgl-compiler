@@ -875,10 +875,12 @@ fn constant_weight(value: &ConstantValue) -> usize {
         ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
             sum(&mut parts.iter().map(constant_weight))
         }
-        ConstantValue::Constructed { from: part, .. } | ConstantValue::Unary(_, part) => {
-            sum(&mut std::iter::once(constant_weight(part)))
-        }
-        ConstantValue::Binary(_, first, second) | ConstantValue::RangeLength(first, second) => {
+        ConstantValue::Constructed { from: part, .. }
+        | ConstantValue::Field(part, _)
+        | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
+        ConstantValue::Binary(_, first, second)
+        | ConstantValue::Entry(first, second)
+        | ConstantValue::RangeLength(first, second) => {
             sum(&mut [constant_weight(first), constant_weight(second)].into_iter())
         }
         _ => 1,

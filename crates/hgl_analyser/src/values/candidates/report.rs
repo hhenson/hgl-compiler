@@ -46,9 +46,13 @@ impl<'a> Typer<'a> {
         }
         // GEN-5 A1 and FN-17: include visible declarations filtered out
         // by phase or callback shape before the remaining admission steps.
-        let visible =
-            self.selection
-                .candidates(self.env.program, operator, true, self.env.test_candidates);
+        let visible = self.selection.candidates(
+            self.env.program,
+            self.env.declaration,
+            operator,
+            true,
+            self.env.test_candidates,
+        );
         (selection, visible.len() - admitted.into_inner().len())
     }
 

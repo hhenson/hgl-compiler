@@ -359,7 +359,8 @@ fn a_return_is_of_the_result_type() {
 
 /// FN-7 checks a body's result and the use of its parameters against
 /// their annotations or the context of a direct call. CTRL-5 targets
-/// the anonymous function for a return inside it.
+/// the anonymous function for a return inside it. A function given as a
+/// result is no value (FN-17), and its body is checked all the same.
 #[test]
 fn an_anonymous_body_is_checked_with_its_own_types() {
     let checked = module(concat!(
@@ -385,6 +386,7 @@ fn an_anonymous_body_is_checked_with_its_own_types() {
             "m.hgl:4:50 type/type.mismatch CTRL-10",
             "m.hgl:5:60 type/type.mismatch EXPR-5",
             "m.hgl:8:34 type/type.mismatch EXPR-5",
+            "m.hgl:12:21 type/function.value FN-17",
             "m.hgl:12:36 type/type.mismatch EXPR-5",
         ]
     );
@@ -3326,7 +3328,8 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
         // What `fallback` is given says `T` is an `i64`, before the
         // argument is held to it: a `null` is no `i64`.
         "    let absent = hold(null, fallback: 1)\n",
-        // The default says what `N` is before the entries are counted.
+        // GEN-8d: a default is "the last thing tried", after the
+        // arguments, and the entries say what `N` is.
         "    let pair = sized([1, 2])\n",
         "    let triple = sized([1, 2, 3])\n",
         "}\n",
@@ -3341,7 +3344,6 @@ fn a_functions_generic_value_parameter_is_given_a_constant_of_its_type() {
             "m.hgl:10:28 name/argument.unknown EXPR-2",
             "m.hgl:12:16 type/type.mismatch GEN-13",
             "m.hgl:13:23 type/type.mismatch TYPE-14",
-            "m.hgl:15:24 type/type.mismatch TYPE-10",
         ]
     );
     assert_eq!(

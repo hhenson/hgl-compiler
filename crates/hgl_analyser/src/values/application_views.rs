@@ -1,0 +1,372 @@
+//! Judges the modules' declarations as each application sees them
+//! (UNIT-14, GEN-5).
+//!
+//! Each application is a program of its own: the modules and that
+//! application. The driver pass reads a module's body once, in the ordinary
+//! view, which has the first application's candidates
+//! ([`TestCandidateScope`]). Where another application has other candidates
+//! for an operator the body calls, the body is read here again as that
+//! application sees it, so that what is reported does not depend on which
+//! application comes first.
+//!
+//! What an application's run calls is made as an instance of its view and
+//! needs nothing more. A module's constant or default has one typed value for
+//! the whole program, so one that would select otherwise in another
+//! application is reported: it is a limit of this compiler.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
+
+use crate::body::OwnerId;
+use crate::hir::{Answer, Body, Callee, DefaultExpr};
+use crate::program::{Module, Program};
+use crate::types::{Argument, Detail, Signature};
+use crate::{InstanceInputs, TestCandidateScope, codes};
+
+use super::fit::whole;
+use super::requirements::called_or_referenced;
+use super::{Env, Tables, Typer, lifting, tables, walk_body_calls};
+
+/// Reads each module's declarations in the view of every application but
+/// the first, whose candidates the driver pass had.
+pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+    let views: Vec<_> = TestCandidateScope::applications(program).collect();
+    if views.is_empty() {
+        return;
+    }
+    // The declarations that call an operator an application, or a test,
+    // has a candidate of: only these can select otherwise in another view.
+    let selecting = program.private_operator_uses.borrow().clone();
+    let mut limited = HashSet::new();
+    for view in views {
+        for (index, module) in program.modules.iter().enumerate() {
+            if module.application {
+                continue;
+            }
+            for (position, declaration) in module.declarations.iter().enumerate() {
+                if declaration.test_only {
+                    continue;
+                }
+                if selecting.contains(&declaration.typing_owner()) {
+                    let reports = body_reports(program, (index, position), view);
+                    report_in_view(program, view, &reports, diagnostics);
+                }
+                let values = Values::of(module, position);
+                if !values.kept().any(|value| {
+                    selecting.contains(&declaration.typing_owner())
+                        || reaches(program, &selecting, value)
+                }) {
+                    continue;
+                }
+                let mut reports = Diagnostics::new();
+                let read = values.read_in(program, module, position, view, &mut reports);
+                report_in_view(program, view, &reports, diagnostics);
+                for (kept, read) in values.0.iter().zip(read) {
+                    let (Some(kept), Some(read)) = (kept, read) else {
+                        continue;
+                    };
+                    let at = kept.value.at;
+                    let read = read.into_body();
+                    let kept = (*kept).clone().into_body();
+                    if !same_selections(program, view, (kept, read)) && limited.insert(at) {
+                        diagnostics.emit(limit(program, view, at));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The value a constant is written with, or the defaults a declaration
+/// writes, each at its place in the declaration.
+struct Values<'a>(Vec<Option<&'a DefaultExpr>>);
+
+impl<'a> Values<'a> {
+    fn of(module: &'a Module, position: usize) -> Self {
+        if let Some(constant) = &module.constants[position] {
+            return Self(vec![Some(constant)]);
+        }
+        // GEN-6: a default a candidate takes from its operator is read
+        // with the operator.
+        let declaration = &module.declarations[position];
+        Self(
+            module.defaults[position]
+                .iter()
+                .map(|default| {
+                    default
+                        .as_ref()
+                        .filter(|default| declaration.declares_default(default))
+                })
+                .collect(),
+        )
+    }
+
+    fn kept(&self) -> impl Iterator<Item = &'a DefaultExpr> + '_ {
+        self.0.iter().copied().flatten()
+    }
+
+    /// The same values, read in `view`.
+    fn read_in(
+        &self,
+        program: &Program,
+        module: &Module,
+        position: usize,
+        view: TestCandidateScope,
+        diagnostics: &mut Diagnostics,
+    ) -> Vec<Option<DefaultExpr>> {
+        let (written, calls) = tables(module);
+        let selecting = RefCell::new(Vec::new());
+        let found = Tables {
+            annotations: &written,
+            applications: &calls,
+            selecting: &selecting,
+        };
+        let declaration = &module.declarations[position];
+        let of_struct;
+        let empty;
+        let signature = match &module.details[position] {
+            Detail::Callable(signature) => signature,
+            Detail::Struct(read) => {
+                of_struct = Signature::of_struct(read);
+                &of_struct
+            }
+            _ => {
+                empty = Signature {
+                    generics: Vec::new(),
+                    parameters: Vec::new(),
+                    result: None,
+                    reference: false,
+                };
+                &empty
+            }
+        };
+        let env = Env::new(program, module, declaration, signature, found)
+            .with_test_candidates(Some(view));
+        let typer = Typer::read(env, found.selecting, diagnostics);
+        let read = match &module.details[position] {
+            Detail::Constant(ty) => vec![typer.constant(ty)],
+            Detail::Callable(_) => typer.defaults(),
+            Detail::Struct(read) => typer.field_defaults(read),
+            _ => Vec::new(),
+        };
+        read.into_iter()
+            .map(|value| {
+                let mut body = value?.into_body();
+                lifting::record(program, &mut body, false);
+                Some(DefaultExpr::from_body(body))
+            })
+            .collect()
+    }
+}
+
+/// What reading the body of a declaration reports in `view`. A generic body
+/// is judged there for each instance the application makes (GEN-7).
+fn body_reports(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    view: TestCandidateScope,
+) -> Diagnostics {
+    let generic = matches!(
+        &program.modules[module].details[declaration],
+        Detail::Callable(signature) if !signature.generics.is_empty()
+    );
+    let inputs = InstanceInputs {
+        test_candidates: Some(view),
+        ..InstanceInputs::default()
+    };
+    (!generic)
+        .then(|| program.make_instance((module, declaration), &[], &[], inputs))
+        .flatten()
+        .map(|id| program.instance(id).faults().body.clone())
+        .unwrap_or_default()
+}
+
+/// Emits the errors of `reports` that are not reported yet, where they are
+/// written or at a call of the application that reaches them (ERR-9).
+fn report_in_view(
+    program: &Program,
+    view: TestCandidateScope,
+    reports: &Diagnostics,
+    diagnostics: &mut Diagnostics,
+) {
+    for report in reports.as_slice() {
+        let told = diagnostics.as_slice().iter().any(|earlier| {
+            earlier.severity == Severity::Error
+                && (earlier.primary == report.primary
+                    || earlier.code == report.code
+                        && earlier
+                            .related
+                            .iter()
+                            .any(|label| label.location == report.primary))
+        });
+        if report.severity == Severity::Error && !told {
+            diagnostics.emit(report.clone().with_note(format!(
+                "with the candidates that application `{}` sees",
+                program.modules[view.module()].path
+            )));
+        }
+    }
+}
+
+/// Whether evaluating `value` can reach one of the declarations `selecting`.
+fn reaches(program: &Program, selecting: &HashSet<OwnerId>, value: &DefaultExpr) -> bool {
+    let mut seen = HashSet::new();
+    let mut waiting = called(&value.clone().into_body());
+    while let Some((_, callee)) = waiting.pop() {
+        let Some((module, declaration)) = callee.declaration() else {
+            continue;
+        };
+        if !seen.insert((module, declaration)) {
+            continue;
+        }
+        let unit = &program.modules[module];
+        if selecting.contains(&unit.declarations[declaration].typing_owner()) {
+            return true;
+        }
+        if let Some(body) = &unit.bodies[declaration] {
+            waiting.extend(called(body));
+        }
+    }
+    false
+}
+
+/// Each function a body calls or names, in order, with where it does.
+fn called(body: &Body) -> Vec<(Location, Callee)> {
+    let mut found = Vec::new();
+    walk_body_calls(body, &mut |value| {
+        if let Some(callee) = called_or_referenced(value) {
+            found.push((value.at, callee.clone()));
+        }
+    });
+    found
+}
+
+/// Whether two readings of one value, the ordinary one and the one in
+/// `view`, select the same declarations, at any depth of what they call.
+fn same_selections(program: &Program, view: TestCandidateScope, readings: (Body, Body)) -> bool {
+    let mut seen = HashSet::new();
+    let mut waiting = vec![readings];
+    while let Some((ordinary, viewed)) = waiting.pop() {
+        let (ordinary, viewed) = (called(&ordinary), called(&viewed));
+        if ordinary.len() != viewed.len() {
+            return false;
+        }
+        for ((at, ordinary), (_, viewed)) in ordinary.iter().zip(&viewed) {
+            if ordinary.declaration() != viewed.declaration()
+                || !same_answers(requirements(ordinary), requirements(viewed))
+                || !same_equalities(program, view, viewed, *at)
+            {
+                return false;
+            }
+            let Some(declaration) = viewed.declaration() else {
+                continue;
+            };
+            // An open type is judged where an instance decides it.
+            if viewed
+                .generics()
+                .iter()
+                .any(|argument| matches!(argument, Argument::Type(ty) if !whole(ty)))
+            {
+                continue;
+            }
+            let instance = |callee: &Callee, scope| {
+                let inputs = InstanceInputs {
+                    type_packs: callee.type_packs(),
+                    test_candidates: scope,
+                    ..InstanceInputs::default()
+                };
+                program.make_instance(declaration, callee.generics(), requirements(callee), inputs)
+            };
+            if let (Some(ordinary), Some(viewed)) =
+                (instance(ordinary, None), instance(viewed, Some(view)))
+                && seen.insert(viewed)
+            {
+                waiting.push((
+                    program.instance(ordinary).body().clone(),
+                    program.instance(viewed).body().clone(),
+                ));
+            }
+        }
+    }
+    true
+}
+
+/// What answers the requirements of the declaration `callee` selects.
+fn requirements(callee: &Callee) -> &[Answer] {
+    match callee {
+        Callee::Function { requirements, .. } | Callee::Candidate { requirements, .. } => {
+            requirements
+        }
+        _ => &[],
+    }
+}
+
+/// Whether two answers name the same candidates (GEN-16).
+fn same_answers(ordinary: &[Answer], viewed: &[Answer]) -> bool {
+    ordinary.len() == viewed.len()
+        && ordinary
+            .iter()
+            .zip(viewed)
+            .all(|(ordinary, viewed)| match (ordinary, viewed) {
+                (
+                    Answer::Candidate {
+                        module,
+                        declaration,
+                        requirements,
+                        ..
+                    },
+                    Answer::Candidate {
+                        module: in_module,
+                        declaration: viewed,
+                        requirements: inner,
+                        ..
+                    },
+                ) => {
+                    (module, declaration) == (in_module, viewed)
+                        && same_answers(requirements, inner)
+                }
+                (ordinary, viewed) => ordinary == viewed,
+            })
+}
+
+/// OPS-2: whether core's structural `==`, where `callee` is it, compares
+/// the parts of its operands by the same candidates in both views.
+fn same_equalities(
+    program: &Program,
+    view: TestCandidateScope,
+    callee: &Callee,
+    at: Location,
+) -> bool {
+    if callee.declaration() != program.structural_equality() {
+        return true;
+    }
+    let [Argument::Type(ty)] = callee.generics() else {
+        return true;
+    };
+    let parts = |scope| -> Vec<_> {
+        program
+            .part_calls(ty, scope, at)
+            .iter()
+            .map(|call| called_or_referenced(call).and_then(Callee::declaration))
+            .collect()
+    };
+    parts(None) == parts(Some(view))
+}
+
+/// The report of a constant or a default that `view` gives another value.
+fn limit(program: &Program, view: TestCandidateScope, at: Location) -> Diagnostic {
+    Diagnostic::error(
+        Category::Module,
+        Code::Local(codes::local::APPLICATION_VALUE),
+        at,
+        format!(
+            "this value selects another candidate in application `{}` than in the program's \
+             first application, and this compiler keeps one value of it",
+            program.modules[view.module()].path
+        ),
+    )
+    .with_rule("UNIT-14")
+    .with_note("check and build the applications one at a time")
+}

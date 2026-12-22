@@ -1298,11 +1298,48 @@ impl Reader<'_> {
     pub(super) fn constant_scope<T>(&self, read: impl FnOnce(&Scope<'_>) -> T) -> T {
         // A closure: a function written in place, which may use what is
         // in scope around it; here, `self`.
-        let parameter = |at: Location| self.value_type(at).cloned();
+        self.scope_with(&|at| self.value_type(at).cloned(), read)
+    }
+
+    /// What the list size `node` reads as. TYPE-10: "A generic value
+    /// parameter declared with a type other than `i64` is no size; one
+    /// declared with none is a size (GEN-13)". So a parameter written
+    /// with no type is an `i64` here, and `N * 2` an `i64` worked out
+    /// from it, as it is for `const N: i64`.
+    pub(super) fn typed_list_size(&self, node: Use) -> Result<Typed, Fault> {
+        let count = Type::Scalar(crate::types::Scalar::I64);
+        let untyped = |at: Location| {
+            self.generics.iter().any(|generic| {
+                generic.at == at
+                    && matches!(
+                        generic.kind,
+                        GenericKind::Plain | GenericKind::Value(Type::Unknown)
+                    )
+            })
+        };
+        let parameter = |at: Location| {
+            if untyped(at) {
+                Some(count.clone())
+            } else {
+                self.value_type(at).cloned()
+            }
+        };
+        self.scope_with(&parameter, |scope| {
+            crate::constant::typed((self.owner, node), Some(&count), scope)
+        })
+    }
+
+    /// Reads a constant whose generic value parameters have the types
+    /// `parameter` gives.
+    fn scope_with<T>(
+        &self,
+        parameter: &dyn Fn(Location) -> Option<Type>,
+        read: impl FnOnce(&Scope<'_>) -> T,
+    ) -> T {
         let scope = Scope {
             program: self.program,
             file: self.file,
-            parameter: &parameter,
+            parameter,
             arguments: &[],
             type_packs: &[],
             constants: &self.constants,

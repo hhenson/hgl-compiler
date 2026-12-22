@@ -2545,8 +2545,13 @@ impl<'a> Typer<'a> {
     /// "Library membership and registration order grant no priority."
     pub(super) fn value_candidates(&mut self, operator: OperatorRef) -> Vec<Candidate<'a>> {
         let all = self.modes.graph || self.modes.value_code;
-        self.selection
-            .candidates(self.env.program, operator, all, self.env.test_candidates)
+        self.selection.candidates(
+            self.env.program,
+            self.env.declaration,
+            operator,
+            all,
+            self.env.test_candidates,
+        )
     }
 
     /// One argument of an operator's call, read with nothing expected

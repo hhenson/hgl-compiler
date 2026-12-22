@@ -1,0 +1,162 @@
+//! Which candidates a program of several applications selects among
+//! (UNIT-14, GEN-5, GEN-6, TST-1; hgl-compiler#2372). UNIT-14: "Its
+//! declarations are private: an application exports nothing, and no `use`
+//! names one", so each application is a program of its own, made of the
+//! modules and that application.
+//!
+//! A finding is written `file:line:column category/code rule`.
+
+use crate::common::check;
+use hgl_analyser::hir::{Callee, ExprKind, Stmt};
+
+/// No lines.
+const NONE: [&str; 0] = [];
+
+/// An operator with no candidate in its module.
+const LIB: &str = "module lib\nexport operator o(x: i64) -> i64\n";
+
+/// An application named `name`: `items`, from the second line, and an
+/// entry that calls none of them.
+fn application(name: &str, items: &str) -> String {
+    format!("application {name}\n{items}\nfn g() -> i64 => 1\neval g()\n")
+}
+
+/// What `lib`, and applications `p` and `q` with these items, report.
+fn found(lib: &str, p: &str, q: &str) -> Vec<String> {
+    let (p, q) = (application("p", p), application("q", q));
+    check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]).summary()
+}
+
+/// A candidate that multiplies, and a function that calls the operator.
+fn times(by: i64) -> String {
+    format!(
+        "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nconst fn f(x: i64) -> i64 => o(x)"
+    )
+}
+
+/// GEN-5, UNIT-14: equal candidates in two applications are no tie, and
+/// each application's call selects its own.
+#[test]
+fn each_application_selects_its_own_candidate() {
+    let (p, q) = (application("p", &times(1)), application("q", &times(7)));
+    let checked = check(&[("lib.hgl", LIB), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE);
+    for name in ["p", "q"] {
+        let modules = &checked.program.modules;
+        let at = modules.iter().position(|unit| unit.path == name).unwrap();
+        let unit = &modules[at];
+        let f = unit.declarations.iter().position(|item| item.name == "f");
+        let body = unit.bodies[f.unwrap()].as_ref().unwrap();
+        let Some(
+            Stmt::Return {
+                value: Some(call), ..
+            }
+            | Stmt::Expr(call),
+        ) = body.statements.last()
+        else {
+            panic!("{:?}", body.statements);
+        };
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            panic!("{call:?}");
+        };
+        assert!(
+            matches!(callee, Callee::Candidate { module, .. } if *module == at),
+            "{name}: {callee:?}"
+        );
+    }
+}
+
+/// GEN-5: a module's function selects for each application that sees it.
+#[test]
+fn a_modules_function_selects_for_each_application() {
+    let lib =
+        format!("{LIB}export const fn h(x: i64) -> i64 => o(x)\nfn w(x: i64) -> i64 => o(x)\n");
+    assert_eq!(found(&lib, &times(1), &times(7)), NONE);
+}
+
+/// GEN-5, GEN-6: two candidates of one application still tie.
+#[test]
+fn candidates_of_one_application_tie() {
+    let twice = "use lib::{o}\nimpl const fn o(x: i64) -> i64 => x\nimpl const fn o(x: i64) -> i64 => x + 1\nconst fn f(x: i64) -> i64 => o(x)";
+    let expected = |file: &str| {
+        [
+            format!("{file}:3:15 warning/operator.candidates_tie GEN-6"),
+            format!("{file}:4:15 warning/operator.candidates_tie GEN-6"),
+            format!("{file}:5:30 operator/operator.ambiguous GEN-5"),
+        ]
+    };
+    // Whichever application comes first.
+    assert_eq!(found(LIB, &times(1), twice), expected("q.hgl"));
+    assert_eq!(found(LIB, twice, &times(1)), expected("p.hgl"));
+}
+
+/// UNIT-14, GEN-7: a module's body is judged as each application sees it,
+/// whichever comes first and whether or not its run reaches the body.
+#[test]
+fn a_modules_body_is_judged_for_each_application() {
+    let lib = format!("{LIB}export const fn h(x: i64) -> i64 => o(x)\n");
+    let missing = ["lib.hgl:3:37 operator/operator.no_candidate GEN-5"];
+    assert_eq!(found(&lib, &times(1), ""), missing);
+    assert_eq!(found(&lib, "", &times(1)), missing);
+    // A run that reaches it has the one report, at its call (ERR-9).
+    assert_eq!(
+        found(
+            &lib,
+            &times(1),
+            "use lib::{h}\nconst fn f(x: i64) -> i64 => h(x)"
+        ),
+        ["q.hgl:3:30 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-6: an option may differ in kind between two applications.
+#[test]
+fn option_kinds_are_held_within_one_application() {
+    let lib = "module lib\nexport operator pick<T>(value: T) -> i64\n";
+    let used = |items: &str| format!("use lib::{{pick}}\n{items}");
+    let generic = "impl const fn pick<const n: i64>(value: list<i64, n>) -> i64 => n";
+    let option = "impl const fn pick{n: i64 = 2}(value: i64) -> i64 => value + n";
+    assert_eq!(found(lib, &used(generic), &used(option)), NONE);
+    let both = found(lib, &used(&format!("{generic}\n{option}")), "");
+    assert_eq!(both, ["p.hgl:4:20 operator/impl.option_kind GEN-6"]);
+}
+
+/// UNIT-13, UNIT-8: a module's constant or default has one value for the
+/// program here, so one that differs between applications is reported.
+#[test]
+fn a_modules_value_that_differs_between_applications_is_reported() {
+    let lib = format!(
+        "{LIB}const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\nconst plain: i64 = 3 + 4\nexport const fn h(x: i64 = o(4)) -> i64 => x + base\n"
+    );
+    assert_eq!(
+        found(&lib, &times(1), &times(7)),
+        [
+            "lib.hgl:4:19 local:module/application.value UNIT-14",
+            "lib.hgl:6:28 local:module/application.value UNIT-14",
+        ]
+    );
+}
+
+/// The same operator with a candidate for a module's own type leaves the
+/// module's and core's own values as they are.
+#[test]
+fn an_unrelated_candidate_changes_no_value() {
+    let lib = "module lib\nexport struct Price {\n    v: i64\n}\nexport const fn twice(x: i64, by: i64 = 1 + 1) -> i64 => x * by\nexport const two: i64 = 1 + 1\n";
+    let sum = "use lib::{Price, twice, two}\nimpl const fn add_(lhs: Price, rhs: Price) -> Price => Price(v: lhs.v + rhs.v)\nconst fn f() -> i64 => (Price(v: 1) + Price(v: 2)).v + twice(two)";
+    assert_eq!(found(lib, sum, sum), NONE);
+}
+
+/// TST-1, UNIT-14: a module's tests see no application's candidate.
+#[test]
+fn a_modules_tests_see_no_applications_candidate() {
+    let lib = format!(
+        "{LIB}test own {{\n    impl const fn o(x: i64) -> i64 => x\n    assert o(1) == 1\n}}\n"
+    );
+    let p = application("p", &times(3));
+    assert_eq!(check(&[("lib.hgl", &lib), ("p.hgl", &p)]).summary(), NONE);
+    let lib = format!("{LIB}test none {{\n    assert o(1) == 3\n}}\n");
+    assert_eq!(
+        check(&[("lib.hgl", &lib), ("p.hgl", &p)]).summary(),
+        ["lib.hgl:4:12 operator/operator.no_candidate GEN-5"]
+    );
+}

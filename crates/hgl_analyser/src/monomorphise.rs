@@ -535,7 +535,7 @@ impl Monomorphised {
                         constants: Vec::new(),
                         captures: Captures::default(),
                         requirements: request.requirements.clone(),
-                        test_candidates: None,
+                        test_candidates: request.test_candidates,
                         functions: Vec::new(),
                         depths: Vec::new(),
                         materialized: true,

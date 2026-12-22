@@ -761,6 +761,14 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// A field of a struct that has no value here: of a generic value
+    /// parameter, `N.width`, or of a constant that a call computes
+    /// (FN-1). It is one constant with the same field of the same.
+    Field(Box<ConstantValue>, String),
+    /// An entry at a constant index or key, `N[0]`, of what has no value
+    /// here or at one that has none (FN-1). It is worked out once a
+    /// parameter in it is given a value.
+    Entry(Box<ConstantValue>, Box<ConstantValue>),
     /// The number of passes of a range with generic value bounds (EXPR-17).
     RangeLength(Box<ConstantValue>, Box<ConstantValue>),
     /// A constant expression whose value depends on a `type(...)` query
@@ -1036,6 +1044,9 @@ pub struct InstantiationRequest {
     pub type_packs: Vec<crate::hir::TypePackArgument>,
     /// Answers to `target`'s `requires` clauses (GEN-16).
     pub requirements: Vec<crate::hir::Answer>,
+    /// The view of the program's candidates its body is read in, that of
+    /// the application the request is written in (UNIT-14).
+    pub test_candidates: Option<crate::TestCandidateScope>,
 }
 
 /// The generic arguments a call writes after its callee's name,

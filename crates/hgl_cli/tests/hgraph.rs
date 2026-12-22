@@ -10,6 +10,8 @@
 
 #[path = "hgraph/any_values.rs"]
 mod any_values;
+#[path = "hgraph/application_candidates.rs"]
+mod application_candidates;
 #[path = "hgraph/application_output.rs"]
 mod application_output;
 #[path = "hgraph/atomic_collection_fields.rs"]
@@ -21,11 +23,15 @@ mod atomic_struct_dict;
 #[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
+#[path = "hgraph/captured_functions.rs"]
+mod captured_functions;
 #[path = "hgraph/captured_lists.rs"]
 mod captured_lists;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
+#[path = "hgraph/constant_parts.rs"]
+mod constant_parts;
 #[path = "hgraph/debug_tests.rs"]
 mod debug_tests;
 #[path = "hgraph/dict_runtime_keys.rs"]
@@ -76,6 +82,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/own_validity.rs"]
+mod own_validity;
 #[path = "hgraph/parent_order.rs"]
 mod parent_order;
 #[path = "hgraph/part_equality.rs"]

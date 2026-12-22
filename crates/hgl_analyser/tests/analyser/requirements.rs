@@ -2973,7 +2973,8 @@ fn a_positive_type_equality_checks_the_declaration_body() {
 }
 
 /// GEN-2: positive equalities propagate fallback values and decide a generic
-/// before a contextual argument is checked against its default.
+/// before a default does. GEN-8d: a default is "the last thing tried", so
+/// what the entries of a written list say of `N` stands before it.
 #[test]
 fn positive_value_equalities_resolve_default_interactions() {
     let checked = module(concat!(
@@ -2985,7 +2986,7 @@ fn positive_value_equalities_resolve_default_interactions() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:30 type/type.mismatch TYPE-10"],
+        ["m.hgl:6:24 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );
@@ -3038,53 +3039,36 @@ fn positive_value_equalities_recompute_dependent_defaults() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: a dependent default uses the equality-resolved size
-/// when the argument is checked.
+/// GEN-8d, EXPR-9: a written list says what `M` is, and the dependent
+/// default the equality resolves is not taken.
 #[test]
-fn equality_resolved_dependent_list_rejects_a_short_input() {
+fn a_written_list_decides_a_dependent_size_before_its_default() {
     let checked = module(concat!(
         "const fn sized<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M\n",
-        "test rejected { assert sized([1, 2]) == 2 }\n",
+        "test shorter { assert sized([1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:30 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: a dependent default follows an equality chain before
-/// the argument is checked.
+/// GEN-8d, EXPR-9: the same where the default follows an equality chain.
 #[test]
-fn equality_chained_dependent_list_checks_the_final_size() {
+fn a_written_list_decides_a_chained_size_before_its_default() {
     let checked = module(concat!(
         "const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M\n",
         "test accepted { assert chained([1, 2, 3]) == 3 }\n",
-        "test rejected { assert chained([1, 2]) == 2 }\n",
+        "test shorter { assert chained([1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:4:32 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// GEN-2 and TYPE-10: an argument already checked against N does not allow a
-/// sibling argument to retain the provisional dependent default for M.
+/// GEN-8d, EXPR-9: each of two written lists says what its own size is.
 #[test]
-fn equality_resolved_dependent_pair_rejects_a_short_second_input() {
+fn each_written_list_decides_its_own_size_before_a_default() {
     let checked = module(concat!(
         "const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M\n",
-        "test rejected { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
+        "test shorter { assert pair([1, 2, 3], [1, 2]) == 2 }\n",
     ));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:3:40 type/type.mismatch TYPE-10"],
-        "{}",
-        checked.report
-    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-3: "A call of a function whose `requires` does not hold with
@@ -5556,6 +5540,74 @@ fn recovered_disjunction_can_accept_a_resolved_pack() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-3, GEN-17a: a key a quantifier binds is a constant, so a set that
+/// holds one is a set of constants, whatever constant is sought in it. A
+/// function's call and an operator's are each judged by the membership.
+#[test]
+fn a_constants_membership_in_a_set_of_pack_keys_is_judged() {
+    // The quantifier and its test, the value parameter and what a call
+    // gives it, a call the condition holds for, and one it does not.
+    let named = [
+        ("any", "w in {k}", "str = \"v\"", "v: 1", "a: 1"),
+        ("any", "C in {k}", "", "v: 1", "a: 1"),
+        ("any", "\"a\" in {k, \"zz\"}", "", "a: 1", "b: 1"),
+        ("each", "!(w in {k})", "str = \"v\"", "a: 1", "a: 1, v: 1"),
+        ("any", "\"a\" in {k, w}", "str = \"b\"", "a: 1", "c: 1"),
+        ("any", "w in {k, C}", "str = \"q\"", "q: 1", "a: 1"),
+        (
+            "any",
+            "w in {k} && Ps[k] in {i64}",
+            "str = \"v\"",
+            "v: 1",
+            "v: \"s\"",
+        ),
+    ];
+    let positional = [
+        ("any", "w in {k}", "i64 = 1", "1, 2", "1"),
+        ("any", "P in {k}", "", "1, 2", "1"),
+        ("any", "1 in {k, 7}", "", "1, 2", "1"),
+        ("each", "!(w in {k})", "i64 = 1", "1", "1, 2"),
+    ];
+    let cases = (named.iter().map(|case| ("...{Ps}", case)))
+        .chain(positional.iter().map(|case| ("...Ps", case)));
+    for (pack, &(quantifier, test, value, holds, fails)) in cases {
+        let (parameter, given) = match value.split_once(" = ") {
+            Some((ty, given)) => (format!(", const w: {ty}"), format!("{{w: {given}}}")),
+            None => (String::new(), String::new()),
+        };
+        let head = format!("f<...Ps{parameter}>(args: {pack}) -> i64");
+        let body = format!("requires {quantifier} k in arg_keys(Ps) {{ {test} }} => 1");
+        let function = format!("const fn {head} {body}");
+        let operator = format!("operator {head}\nimpl const fn {head} {body}");
+        for (declared, code) in [
+            (&function, "constraint/requires.unmet"),
+            (&operator, "operator/operator.no_candidate"),
+        ] {
+            let call = |args: &str| {
+                module(&format!(
+                    "const C: str = \"v\"\nconst P: i64 = 1\n{declared}\n\
+                     const fn caller() -> i64 => f{given}({args})\n"
+                ))
+            };
+            let accepted = call(holds);
+            assert_eq!(
+                accepted.summary(),
+                NONE,
+                "{declared}: {holds}\n{}",
+                accepted.report
+            );
+            let refused = call(fails);
+            let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+            assert_eq!(codes, [code], "{declared}: {fails}\n{}", refused.report);
+            assert!(
+                !refused.report.contains("not known to hold"),
+                "{declared}: {fails}\n{}",
+                refused.report
+            );
+        }
+    }
+}
+
 /// GEN-3: a false surviving operand settles a recovered conjunction.
 #[test]
 fn recovered_conjunction_can_reject_a_call() {
@@ -5592,5 +5644,62 @@ fn pack_view_requires_one_written_entry() {
         let checked = common::check_broken(&[("m.hgl", &text)]);
         assert_eq!(checked.front_end_errors, 1, "{view}");
         assert_eq!(checked.summary(), expected, "{view}: {}", checked.report);
+    }
+}
+
+/// GEN-7, D1: a body is judged with "each generic parameter standing for
+/// what the `requires` says of it". A parameter the `requires` equates with
+/// a constant, or with another parameter, is that one in every type the
+/// body fits, in a function, a candidate, a graph and a node.
+#[test]
+fn a_size_the_requires_equates_is_that_size_in_the_body() {
+    let checked = module(concat!(
+        "const K: i64 = 3\n",
+        "struct W<const n: i64> { v: list<i64, n> }\n",
+        "const fn left<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<n: x]\n",
+        "const fn right<const n: i64>(x: i64) -> list<i64, n> requires 3 == n => [for i in 0..<n: x]\n",
+        "const fn named<const n: i64>(x: i64) -> list<i64, n> requires n == K => [for i in 0..<n: x]\n",
+        "const fn more<const n: i64>(x: i64) -> list<i64, n + 1> requires n == 3 => [for i in 0..<(n + 1): x]\n",
+        "const fn two<const n: i64, const m: i64>(x: i64) -> list<i64, n> requires n == m => [for i in 0..<m: x]\n",
+        "const fn chain<const n: i64, const m: i64, const k: i64>(v: list<i64, k>) -> list<i64, n> requires n == m && m == k && k == n => v\n",
+        "const fn given<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n == 3 => v\n",
+        "const fn single<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3} => v\n",
+        "const fn narrowed<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3, 4} && n in {2, 3} => v\n",
+        "const fn back<const n: i64>(v: list<i64, n>) -> list<i64, 3> requires n == 3 => v\n",
+        "const fn local<const n: i64>(x: i64) -> i64 requires n == 3 {\n",
+        "    let b: list<i64, n> = [for i in 0..<n: x]\n",
+        "    return b[0]\n",
+        "}\n",
+        "const fn field<const n: i64>(x: i64) -> W<n> requires n == 3 => W<3>(v: [for i in 0..<n: x])\n",
+        "fn graph<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<n: x]\n",
+        "fn node<const n: i64>(x: i64) -> list<i64, n> requires n == 3 { when { return [for i in 0..<n: x] } }\n",
+        "operator ladder<const n: i64>(price: f64) -> list<f64, n>\n",
+        "impl const fn ladder<const n: i64>(price: f64) -> list<f64, n> requires n == 1 => [for i in 0..<n: price]\n",
+        "impl const fn ladder<const n: i64>(price: f64) -> list<f64, n> requires n != 1 => [for i in 0..<n: price + i]\n",
+        "test calls { assert left<3>(1)[2] == 1 && two<2, 2>(1)[1] == 1 && ladder<1>(2.0)[0] == 2.0 }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3, condition 2: what stands under `||` or `!=` says nothing of a
+/// parameter's value, and condition 4: `k == 0.0` holds of the two zeros,
+/// which are two constants (UNIT-13). Another size is still another size.
+#[test]
+fn a_size_the_requires_does_not_equate_is_no_other_size() {
+    for source in [
+        "const fn f<const n: i64>(x: i64) -> list<i64, n> requires n == 3 => [for i in 0..<4: x]\n",
+        "const fn f<const n: i64>(v: list<i64, 4>) -> list<i64, n> requires n == 3 => v\n",
+        "const fn f<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n == 3 || n == 4 => v\n",
+        "const fn f<const n: i64>(v: list<i64, 3>) -> list<i64, n> requires n in {3, 4} => v\n",
+        "const fn f<const n: i64, const m: i64>(v: list<i64, m>) -> list<i64, n> requires n != m => v\n",
+        "struct Z<const k: f64> { v: i64 }\nconst fn f<const k: f64>(x: i64) -> Z<k> requires k == 0.0 => Z<0.0>(v: x)\n",
+    ] {
+        let checked = module(source);
+        assert_eq!(checked.summary().len(), 1, "{source}: {}", checked.report);
+        assert!(
+            checked.summary()[0].contains("type/type.mismatch"),
+            "{source}: {}",
+            checked.report
+        );
     }
 }

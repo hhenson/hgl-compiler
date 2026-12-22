@@ -464,7 +464,7 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 Location::new(file, expression.span),
                 format!(
                     "evaluating `{}` fails: an operation in it is out of its type's range, \
-                     or divides by zero",
+                     divides by zero, or reads what a list or a dictionary does not hold",
                     declaration.name
                 ),
                 "UNIT-13",
@@ -774,10 +774,13 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
                     .filter_map(move |(position, declaration)| {
                         let (_, operator) = declaration.kind.candidate()?;
                         let operator = operator?;
-                        let scope = declaration.test_owner.map(|_| index);
-                        if scope.is_some() && !tests {
+                        if declaration.test_owner.is_some() && !tests {
                             return None;
                         }
+                        // UNIT-14: an application's candidate is private
+                        // to it, as a test's is to its module's tests.
+                        let private = declaration.test_owner.is_some() || module.application;
+                        let scope = private.then_some(index);
                         match module.details.get(position) {
                             Some(Detail::Callable(signature)) => {
                                 Some(((operator.module, operator.declaration), scope, signature))
@@ -788,12 +791,14 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
             })
     };
     struct OptionDeclaration {
-        /// The module whose tests see this candidate, when private to testing.
+        /// The module whose tests see this candidate, when private to
+        /// testing, or the application that declares it.
         scope: Option<usize>,
         at: Location,
     }
     // For each operator: the options declared as generic value parameters
-    // and the scopes where their candidates are visible (GEN-6, TST-1).
+    // and the scopes where their candidates are visible (GEN-6, TST-1,
+    // UNIT-14).
     let mut selecting: HashMap<(usize, usize), HashMap<&str, Vec<OptionDeclaration>>> =
         HashMap::new();
     for (operator, scope, signature) in candidates() {

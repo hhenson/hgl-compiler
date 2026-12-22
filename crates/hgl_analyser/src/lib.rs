@@ -700,6 +700,17 @@ pub mod codes {
         /// SVC-30): read, and not checked yet. See issue #1996.
         pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
 
+        /// A module's constant or default selects another candidate in one
+        /// application of the program than in another (UNIT-14, GEN-5).
+        /// This compiler keeps one value of it.
+        pub const APPLICATION_VALUE: &str = "application.value";
+
+        /// A graph always calls itself, directly or through other graphs:
+        /// no ordinary `if`, `switch` or loop decides a call on the way
+        /// round (FN-3). Settled in hgl_spec#551; the pinned catalogue has
+        /// no row for it yet.
+        pub const GRAPH_RECURSIVE: &str = "graph.recursive";
+
         /// An interface declared in a form its kind does not have
         /// (SVC-2, SVC-3, SVC-7).
         pub const INTERFACE_FORM: &str = "interface.form";
@@ -747,11 +758,13 @@ pub mod codes {
         pub const ADAPTOR_MEMBER: &str = "adaptor.member";
 
         /// Every local code of this stage.
-        pub const ALL: [&str; 16] = [
+        pub const ALL: [&str; 18] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             SERVICES_UNSUPPORTED,
+            APPLICATION_VALUE,
+            GRAPH_RECURSIVE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
             SERVICE_PATH,

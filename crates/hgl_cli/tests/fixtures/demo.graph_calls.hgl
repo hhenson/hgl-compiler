@@ -14,12 +14,3 @@ fn take(x: i64) -> i64 { when { return x } }
 fn relay<const K: i64>(x: i64) -> i64 => take(maybe<K>(x))
 fn first(x: i64) -> i64 => relay<1>(x)
 fn second(x: i64) -> i64 => relay<2>(x)
-
-# ERR-7, CTRL-14. Exercise the declaration and assignment paths in
-# the emitter while the analyser still accepts a mutable capture.
-fn id(x: i64) -> i64 => x
-fn rebind(x: i64) -> i64 {
-    var seen = capture(id, x)
-    seen = capture(id, x)
-    return x
-}

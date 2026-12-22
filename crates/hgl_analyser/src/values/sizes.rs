@@ -27,7 +27,8 @@ use crate::constant::Fault as ConstantFault;
 use crate::declared::substitute_within;
 use crate::hir::ValueCategory;
 use crate::program::Program;
-use crate::type_parts::{symbolic, too_large};
+use crate::type_facts::symbolic;
+use crate::type_parts::too_large;
 
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Type, WrittenType,

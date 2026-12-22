@@ -310,6 +310,23 @@ pub(crate) fn statements_need_pack_inputs(statements: &[crate::hir::Stmt]) -> bo
     pending
 }
 
+/// ERR-7, FN-17: whether a graph's body captures the call of a function
+/// parameter whose category waits for the function it is given (FN-6).
+pub(crate) fn captures_function_parameter(body: &Body) -> bool {
+    let mut found = false;
+    walk_statements(&body.statements, &mut |value| {
+        found |= matches!(
+            &value.kind,
+            ExprKind::Capture(call) if call.category == crate::hir::ValueCategory::Unsettled
+                && matches!(&call.kind, ExprKind::Call {
+                    callee: Callee::Parameter { .. },
+                    ..
+                })
+        );
+    });
+    found
+}
+
 /// Include anonymous bodies, which have their own local tables and
 /// are separate from an ordinary HIR expression walk (FN-14).
 pub(crate) fn visit_anonymous_bodies(value: &Expr, visit: &mut dyn FnMut(&Expr)) {
@@ -568,7 +585,7 @@ pub enum FunctionKey {
         /// What answers each requirement it states.
         answers: Vec<AnswerKey>,
         /// The test module whose candidates it sees (TST-1).
-        scope: Option<usize>,
+        scope: Option<crate::TestCandidateScope>,
     },
     /// An anonymous function: where it is written, its types, how its
     /// enclosing declaration's instance specialises it, and what it
@@ -624,7 +641,7 @@ impl FunctionKey {
                     .collect::<Option<Vec<_>>>()?;
                 let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
-                    key.push_str(&format!(":test candidates[{scope}]"));
+                    key.push_str(&format!(":{}", scope.text()));
                 }
                 Some((key, false))
             }
@@ -658,9 +675,7 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
             .iter()
             .map(|answer| AnswerKey::of(program, answer))
             .collect(),
-        scope: target
-            .test_candidates()
-            .map(crate::TestCandidateScope::module),
+        scope: target.test_candidates(),
     }
 }
 
@@ -792,8 +807,8 @@ pub struct InstanceKey {
     pub constants: Vec<ConstEntry>,
     /// GEN-16: what answers each requirement it states.
     pub answers: Vec<AnswerKey>,
-    /// TST-1: the test module whose candidates the instance sees.
-    pub scope: Option<usize>,
+    /// TST-1, UNIT-14: the view of the program's candidates it is read in.
+    pub scope: Option<crate::TestCandidateScope>,
     /// Every part is whole and each generic and function parameter has
     /// its argument: a target can write the instance. Read from the
     /// parts above, so it does not tell two keys apart.
@@ -952,10 +967,7 @@ impl Request<'_> {
             pack_entries,
             constants,
             answers,
-            scope: self
-                .inputs
-                .test_candidates
-                .map(crate::TestCandidateScope::module),
+            scope: self.inputs.test_candidates,
             whole,
         }
     }
