@@ -2,7 +2,8 @@
 //! a candidate (GEN-2d, GEN-6g), and the call one of them rejects.
 
 use super::*;
-use crate::values::inference::failing_default;
+use crate::body::terms::{Operand, Predicate};
+use crate::values::inference::{failing_default, generic_value_place};
 
 /// What is known of the defaults a call takes with one candidate.
 #[derive(Default)]
@@ -15,6 +16,31 @@ pub(in crate::values) struct TakenDefault {
     /// whether the candidate's admission reads such a one.
     left: bool,
     left_required: bool,
+}
+
+/// A generic value parameter's default as a call reads it.
+pub(in crate::values) struct ReadDefault {
+    /// The value it comes to, of the parameters it names.
+    pub(in crate::values) constant: Constant,
+    /// Whether it fails whatever those are, read in the type the call
+    /// resolves: `9223372036854775807 + 1` is an `f64`, and no `i64`.
+    fails: bool,
+}
+
+/// A default a call takes, and what is known of it there.
+pub(in crate::values) struct JudgedDefault {
+    /// The parameter left to it.
+    name: String,
+    /// The default as it is written.
+    text: String,
+    /// Whether it comes to a known value for the call.
+    settled: bool,
+    /// Whether it fails when it is evaluated for the call.
+    fails: bool,
+    /// Whether an instance of the enclosing declaration may fail it.
+    left: bool,
+    /// The parameters it names.
+    reads: Vec<String>,
 }
 
 /// A default a call takes that fails when it is evaluated for that call.
@@ -55,95 +81,173 @@ impl Typer<'_> {
         })
     }
 
+    /// GEN-2d, EXPR-5: `default`, of the generic value parameter declared
+    /// of type `declared` among those at `own`, as a call reads it that has
+    /// `found` for them: as a value of the type the parameter then has.
+    pub(in crate::values) fn read_default(
+        &self,
+        default: &SourceUse,
+        declared: &Type,
+        (own, found): (&[Location], &[Option<Argument>]),
+    ) -> ReadDefault {
+        let program = self.env.program;
+        let dependent = names_parameter(declared);
+        let place = generic_value_place(declared, own, found);
+        let expected = if !dependent {
+            Some(declared)
+        } else {
+            whole(&place).then_some(&place)
+        };
+        // One that is not of that type is reported as such, not here.
+        let read = |expected: Option<&Type>| {
+            let read = self.typed_value(default.view(), expected).ok()?;
+            // Where the type is the declaration's, it is reported there.
+            let fails = dependent && expected.is_some() && read.evaluation_failed();
+            let value = crate::constant::fit(read, expected, program).ok()?;
+            Some((value, fails))
+        };
+        let (value, fails) = read(expected)
+            .or_else(|| read(None).filter(|_| dependent))
+            .unwrap_or((ConstantValue::Unknown, false));
+        ReadDefault {
+            constant: Constant {
+                text: constant_text(default),
+                value,
+            },
+            fails,
+        }
+    }
+
     /// The constant [`Typer::candidate_default`] comes to, of the
-    /// candidate's generic parameters. `None` where the operator's is no
-    /// value of the candidate's parameter, which then has none (GEN-6g).
+    /// candidate's generic parameters, with what the call has `found` for
+    /// them. `None` where the operator's is no value of the candidate's
+    /// parameter, which then has none (GEN-6g).
+    ///
+    /// An operator's default may name a parameter the candidate does not
+    /// declare. That is then what the call gives the operator, `asked`.
     pub(in crate::values) fn candidate_default_constant(
         &self,
         implementation: Implementation<'_>,
         generic: &GenericParameter,
-    ) -> Option<Constant> {
+        found: &[Option<Argument>],
+        asked: &dyn Fn() -> Vec<Argument>,
+    ) -> Option<ReadDefault> {
         let ((candidate, signature), (_, public)) = implementation;
-        if generic_default(self.env.program, candidate, generic).is_some() {
-            return self.default_constant(candidate, generic);
-        }
-        let default = self.candidate_default(implementation, generic)?;
         let GenericKind::Value(ty) = &generic.kind else {
             return None;
         };
-        let expected = (!names_parameter(ty)).then_some(ty);
+        let default = self.candidate_default(implementation, generic)?;
+        let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
+        let mut read = self.read_default(&default, ty, (&own, found));
+        if generic_default(self.env.program, candidate, generic).is_some() {
+            return Some(read);
+        }
         // The operator's names its own parameters: the candidate's of the
         // same names stand for them.
-        let value = self
-            .source_constant(&default, expected)
-            .ok()?
-            .substituted(&|at| {
-                let theirs = public.generics.iter().find(|theirs| theirs.at == at)?;
-                let own = signature
-                    .generics
-                    .iter()
-                    .find(|own| own.name == theirs.name)?;
-                Some(ConstantValue::Parameter {
+        let theirs: Vec<_> = public.generics.iter().map(|theirs| theirs.at).collect();
+        let own_name = |at: Location| {
+            let index = theirs.iter().position(|theirs| *theirs == at)?;
+            let name = &public.generics[index].name;
+            signature.generics.iter().find(|own| own.name == *name)
+        };
+        let public_only = theirs
+            .iter()
+            .any(|&at| own_name(at).is_none() && read.constant.value.names_one_of(&[at]));
+        let asked = if public_only { asked() } else { Vec::new() };
+        let given = |at: Location| {
+            if let Some(own) = own_name(at) {
+                return Some(ConstantValue::Parameter {
                     name: own.name.clone(),
                     at: own.at,
-                })
-            });
-        let theirs: Vec<_> = public.generics.iter().map(|theirs| theirs.at).collect();
-        (!value.names_one_of(&theirs)).then(|| Constant {
-            text: constant_text(&default),
-            value,
-        })
+                });
+            }
+            let index = theirs.iter().position(|theirs| *theirs == at)?;
+            match asked.get(index)? {
+                Argument::Constant(given)
+                    if !matches!(given.value, ConstantValue::Unknown)
+                        && crate::constant::worked_out(&given.value) =>
+                {
+                    Some(given.value.clone())
+                }
+                _ => None,
+            }
+        };
+        read.fails |= crate::constant::fails_when_given(&read.constant.value, &given);
+        read.constant.value = read.constant.value.substituted(&given);
+        (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
 
-    /// GEN-2d, GEN-8c: what is known of the defaults of a call that admits
-    /// the candidate with `generics`: those the candidate takes for the
-    /// parameters at `defaulted`, and the operator's for each parameter the
-    /// candidate does not declare, with the operator's arguments as `asked`
-    /// gives them. `required` says whether admission reads the parameter of
-    /// a name.
-    pub(in crate::values) fn taken_default(
+    /// GEN-2d: what an equality of the `requires` of `declaration` gives its
+    /// parameter at `index`, from what is `found` for the others. It comes
+    /// before a default, so one that fails is not taken where there is such
+    /// a value. An option's default that does not fail still decides
+    /// whether the candidate is for the call (GEN-6).
+    pub(in crate::values) fn bound_for_default(
+        &self,
+        declaration: &Declaration,
+        generics: &[GenericParameter],
+        index: usize,
+        found: &[Option<Argument>],
+    ) -> Option<Argument> {
+        let mut bound = found.to_vec();
+        let mut provisional = vec![false; generics.len()];
+        self.generic_value_equalities(declaration, generics, &mut bound, &mut provisional);
+        bound.swap_remove(index)
+    }
+
+    /// GEN-2d, GEN-8c: each default of a call that admits the candidate
+    /// with `generics`: those the candidate takes for the parameters at
+    /// `defaulted`, and the operator's for each parameter the candidate
+    /// does not declare, with the operator's arguments as `asked` gives
+    /// them.
+    pub(in crate::values) fn judged_defaults(
         &self,
         implementation: Implementation<'_>,
         (generics, defaulted): (&[Argument], &[usize]),
-        asked: impl FnOnce() -> Vec<Argument>,
-        required: &dyn Fn(&str) -> bool,
-    ) -> TakenDefault {
-        let ((candidate, signature), (operator, public)) = implementation;
-        let mut taken = TakenDefault::default();
-        let judge = |taken: &mut TakenDefault,
-                     generic: &GenericParameter,
+        asked: &dyn Fn() -> Vec<Argument>,
+    ) -> Vec<JudgedDefault> {
+        let program = self.env.program;
+        let ((_, signature), (operator, public)) = implementation;
+        let mut judged = Vec::new();
+        let named = |default: Option<SourceUse>| -> Vec<String> {
+            let both = signature.generics.iter().chain(&public.generics);
+            let reads: Vec<_> = (default.iter())
+                .flat_map(|default| default.generic_reads(program))
+                .collect();
+            both.filter(|generic| reads.contains(&generic.at))
+                .map(|generic| generic.name.clone())
+                .collect()
+        };
+        let judge = |generic: &GenericParameter,
                      all: &Signature,
                      found: &[Option<Argument>],
-                     default: Constant| {
+                     read: ReadDefault,
+                     reads: Vec<String>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
-            if !default_fails(&default, &own, found) {
-                let given: Vec<_> = (own.iter().copied().zip(found))
-                    .filter_map(|(at, given)| Some((at, given.as_ref()?)))
-                    .collect();
-                let program = self.env.program;
-                let value = program.specialize_constant(&default.value, &given);
-                taken.leave(self.may_fail_in_an_instance(&value), || {
-                    required(&generic.name)
-                });
-                return;
-            }
-            // One admission reads rejects the call whichever is selected.
-            let required = required(&generic.name);
-            if taken.failed.is_none() || required && !taken.required {
-                taken.required = required;
-                taken.failed = Some(FailedDefault {
-                    name: generic.name.clone(),
-                    text: default.text,
-                    candidate: (operator.name.clone(), candidate.at),
-                });
+            let fails = read.fails(&own, found);
+            let given: Vec<_> = (own.iter().copied().zip(found))
+                .filter_map(|(at, given)| Some((at, given.as_ref()?)))
+                .collect();
+            let value = program.specialize_constant(&read.constant.value, &given);
+            JudgedDefault {
+                name: generic.name.clone(),
+                text: read.constant.text,
+                settled: !fails
+                    && !matches!(value, ConstantValue::Unknown)
+                    && crate::constant::worked_out(&value),
+                fails,
+                left: !fails && self.may_fail_in_an_instance(&value),
+                reads,
             }
         };
         if !defaulted.is_empty() {
             let found: Vec<_> = generics.iter().cloned().map(Some).collect();
             for &index in defaulted {
                 let generic = &signature.generics[index];
-                if let Some(default) = self.candidate_default_constant(implementation, generic) {
-                    judge(&mut taken, generic, signature, &found, default);
+                let read = self.candidate_default_constant(implementation, generic, &found, asked);
+                if let Some(read) = read {
+                    let reads = named(self.candidate_default(implementation, generic));
+                    judged.push(judge(generic, signature, &found, read, reads));
                 }
             }
         }
@@ -151,47 +255,117 @@ impl Typer<'_> {
             .generics
             .iter()
             .enumerate()
-            .filter(|(_, theirs)| {
-                matches!(theirs.kind, GenericKind::Value(_))
-                    && signature.generics.iter().all(|own| own.name != theirs.name)
-                    && generic_default(self.env.program, operator, theirs).is_some()
+            .filter_map(|(index, theirs)| {
+                let GenericKind::Value(ty) = &theirs.kind else {
+                    return None;
+                };
+                (signature.generics.iter().all(|own| own.name != theirs.name)).then_some(())?;
+                Some((
+                    index,
+                    theirs,
+                    ty,
+                    generic_default(program, operator, theirs)?,
+                ))
             })
             .collect();
         if theirs.is_empty() {
-            return taken;
+            return judged;
         }
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
         let found: Vec<_> = asked().into_iter().map(Some).collect();
-        for (index, generic) in theirs {
+        for (index, generic, ty, default) in theirs {
             // What the call gives, or its types decide, leaves no default.
             if let Some(Some(Argument::Constant(given))) = found.get(index)
+                && !matches!(given.value, ConstantValue::Unknown)
                 && crate::constant::worked_out(&given.value)
             {
                 // The default may be in it already, of the enclosing body's
                 // own parameters.
-                taken.leave(self.may_fail_in_an_instance(&given.value), || {
-                    required(&generic.name)
+                judged.push(JudgedDefault {
+                    name: generic.name.clone(),
+                    text: given.text.clone(),
+                    settled: true,
+                    fails: false,
+                    left: self.may_fail_in_an_instance(&given.value),
+                    reads: Vec::new(),
                 });
-            } else if let Some(default) = self.default_constant(operator, generic) {
-                judge(&mut taken, generic, public, &found, default);
+            } else {
+                let read = self.read_default(&default, ty, (&own, &found));
+                judged.push(judge(generic, public, &found, read, named(Some(default))));
             }
         }
-        taken
+        judged
     }
 
-    /// Whether the `requires` of `declaration` reads its generic value
-    /// parameter `name`.
-    pub(super) fn requirement_reads(
-        &self,
-        (declaration, signature): (&Declaration, &Signature),
-        name: &str,
-    ) -> bool {
+    /// GEN-2d: where the generic parameters are declared that the
+    /// candidate's `requires` and the operator's read at `trial`'s call.
+    pub(super) fn read_by_admission(&mut self, trial: &CandidateTrial<'_>) -> Vec<Location> {
         let program = self.env.program;
-        let Some(parameter) = signature.generics.iter().find(|own| own.name == name) else {
-            return false;
+        let declared = |(module, declaration): (usize, usize)| {
+            &program.modules[module].declarations[declaration]
         };
-        (declaration.requirement(program)).is_some_and(|condition| {
-            (condition.generic_reads(program)).any(|at| at == parameter.at)
-        })
+        let mut read = Vec::new();
+        if let Some(condition) = declared(trial.candidate).requirement(program) {
+            let (laws, options) = self.candidate_condition_facts(trial, &condition);
+            read = self.read_by_requirement(
+                trial.candidate,
+                (trial.generics, trial.type_packs),
+                (&laws, &options),
+                &condition,
+            );
+        }
+        let operator = (trial.operator.module, trial.operator.declaration);
+        if let Some(condition) = declared(operator).requirement(program) {
+            let (arguments, packs) = self.public_bindings(
+                trial.operator,
+                trial.public,
+                trial.taken,
+                trial.place,
+                trial.given,
+            );
+            read.extend(self.read_by_requirement(
+                operator,
+                (&arguments, &packs),
+                (&[], &[]),
+                &condition,
+            ));
+        }
+        read
+    }
+
+    /// GEN-2d, EXPR-6: where the generic parameters are declared that
+    /// `part`, a part of the `requires` of `callee`, reads for a call that
+    /// gives it `generics`: a side that `&&` or `||` skips reads none.
+    pub(in crate::values) fn read_by_requirement(
+        &mut self,
+        callee: (usize, usize),
+        generics: (&[Argument], &[hir::TypePackArgument]),
+        facts: (
+            &[(crate::body::Site, Option<bool>)],
+            &[crate::values::requirements::CandidateOption],
+        ),
+        part: &SourceUse,
+    ) -> Vec<Location> {
+        let part = part.condition_term();
+        let connective = part.predicate();
+        if matches!(connective, Some(Predicate::And | Predicate::Or))
+            && let Some((left, right)) = part.predicate_pair()
+        {
+            let mut read = self.read_by_requirement(callee, generics, facts, &left);
+            let mark = self.mark();
+            let held = self.condition_part_holds(callee, generics, facts, &left);
+            self.take_back(mark, false);
+            if held != Some(connective == Some(Predicate::Or)) {
+                read.extend(self.read_by_requirement(callee, generics, facts, &right));
+            }
+            return read;
+        }
+        if connective == Some(Predicate::Not)
+            && let Some(operand) = part.operand(Operand::Sole)
+        {
+            return self.read_by_requirement(callee, generics, facts, &operand);
+        }
+        part.generic_reads(self.env.program).collect()
     }
 
     /// Whether an instance of the enclosing declaration may fail `value`,
@@ -235,17 +409,60 @@ pub(super) fn fitted_type_reads(
 }
 
 impl TakenDefault {
-    /// Notes a default that an instance `may_fail`.
-    fn leave(&mut self, may_fail: bool, required: impl FnOnce() -> bool) {
-        if may_fail {
-            self.left = true;
-            self.left_required |= required();
+    /// GEN-2d: what is known of the defaults a call takes, `judged`, with a
+    /// candidate of `candidate`. `required` says whether admission reads
+    /// the parameter of a name. It then reads what the parameter's default
+    /// does, unless that comes to a value without it (EXPR-6).
+    pub(in crate::values) fn new(
+        judged: Vec<JudgedDefault>,
+        candidate: (&str, Location),
+        required: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let mut read: Vec<bool> = (judged.iter())
+            .map(|default| required(&default.name))
+            .collect();
+        for _ in 0..judged.len() {
+            for index in 0..judged.len() {
+                read[index] |= judged.iter().zip(&read).any(|(reader, &read)| {
+                    read && !reader.settled && reader.reads.contains(&judged[index].name)
+                });
+            }
         }
+        let mut taken = Self::default();
+        for (default, required) in judged.into_iter().zip(read) {
+            taken.left |= default.left;
+            taken.left_required |= default.left && required;
+            // One admission reads rejects the call whichever is selected.
+            if default.fails && (taken.failed.is_none() || required && !taken.required) {
+                taken.required = required;
+                taken.failed = Some(FailedDefault {
+                    name: default.name,
+                    text: default.text,
+                    candidate: (candidate.0.to_string(), candidate.1),
+                });
+            }
+        }
+        taken
     }
 
     /// The default that fails, where admission reads it.
     pub(in crate::values) fn required_failure(self) -> Option<FailedDefault> {
         self.failed.filter(|_| self.required)
+    }
+}
+
+impl JudgedDefault {
+    /// Whether it fails, or may in an instance of the enclosing declaration.
+    pub(in crate::values) fn in_doubt(&self) -> bool {
+        self.fails || self.left
+    }
+}
+
+impl ReadDefault {
+    /// GEN-2d: whether it fails for a call that has `found` for the
+    /// parameters at `own` it may name.
+    pub(in crate::values) fn fails(&self, own: &[Location], found: &[Option<Argument>]) -> bool {
+        self.fails || default_fails(&self.constant, own, found)
     }
 }
 
@@ -263,6 +480,12 @@ impl FailedDefault {
 }
 
 impl Chosen<'_> {
+    /// GEN-2d, GEN-16: whether a default this call takes with the candidate
+    /// fails, so that there is no instance for it to call.
+    pub(in crate::values) fn default_fails(&self) -> bool {
+        self.default.failed.is_some()
+    }
+
     /// [`FailedDefault::report`] of the default this call takes with the
     /// candidate, where it fails.
     pub(in crate::values) fn default_fault(&self, at: Location) -> Option<Diagnostic> {

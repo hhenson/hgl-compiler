@@ -1524,8 +1524,8 @@ impl Reader<'_> {
                     self.location(node),
                     format!(
                         "this leaves `{}` to its default, `{}`, which fails when it is evaluated \
-                         for this type: an operation in it is out of its type's range, or \
-                         divides by zero",
+                         for this type: an operation in it is out of its type's range, divides \
+                         by zero or names no member of its enum",
                         forms[position].1.text,
                         walk::text(body, default)
                     ),

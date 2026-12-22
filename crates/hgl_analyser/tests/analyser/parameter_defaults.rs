@@ -779,16 +779,80 @@ fn a_generic_default_that_always_fails_is_rejected_where_it_is_declared() {
 }
 
 /// EXPR-6: an operand that `||` skips for what the call gives does not
-/// fail its default.
+/// fail its default. Where the enclosing function's parameter decides
+/// whether it is skipped, each instance judges it (GEN-7l).
 #[test]
 fn a_generic_default_may_skip_an_operand_that_fails() {
     let checked = module(concat!(
         "const fn guarded<const a: i64, const safe: bool = a == 0 || (10 // a) == 5>() -> i64 => a\n",
         "const fn used() -> i64 => guarded<0>()\n",
+        "const fn inner<const s: bool, const a: i64, const b: bool = s || (10 // a) == 5>() -> bool => b\n",
+        "const fn outer<const s: bool>() -> bool => inner<s, 0>()\n",
+        "const fn skips() -> bool => outer<true>()\n",
+        "const fn fails() -> bool => outer<false>()\n",
+        "operator op<const s: bool, const a: i64>(x: i64) -> i64\n",
+        "impl const fn op<const s: bool, const a: i64, const b: bool = !s && (10 // a) == 5>(x: i64) -> i64 => x\n",
+        "const fn on<const s: bool>() -> i64 => op(1, s: s, a: 0)\n",
+        "const fn skips_too() -> i64 => on<true>()\n",
+        "const fn fails_too() -> i64 => on<false>()\n",
     ));
     assert_eq!(
         checked.summary(),
-        Vec::<String>::new(),
+        [
+            "m.hgl:7:29 type/generic.argument_constant GEN-8",
+            "m.hgl:12:32 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-7, GEN-2d: a default that constructs an enum from what the call
+/// gives fails where that names no member.
+#[test]
+fn a_generic_default_that_names_no_member_is_rejected() {
+    let checked = module(concat!(
+        "enum Side { buy = 1 }\n",
+        "const fn pick<const n: i64, const s: Side = Side(n)>() -> Side => s\n",
+        "const fn named<const n: str, const s: Side = Side(n)>() -> Side => s\n",
+        "const fn u1() -> Side => pick<7>()\n",
+        "const fn u2() -> Side => named<\"sell\">()\n",
+        "const fn good() -> tuple<Side, Side> => (pick<1>(), named<\"buy\">())\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:26 type/generic.argument_constant GEN-8",
+            "m.hgl:6:26 type/generic.argument_constant GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-5, UNIT-8: the arithmetic of a default whose type the call decides
+/// is that type's: `9223372036854775807 + 1` is an `f64` and no `i64`. So
+/// the call that takes it judges it.
+#[test]
+fn a_default_of_a_dependent_type_is_judged_in_that_type() {
+    let checked = module(concat!(
+        "const fn f<T, const b: T = 9223372036854775807 + 1>() -> T => b\n",
+        "operator own<T>(x: T) -> T\n",
+        "impl const fn own<T, const b: T = 9223372036854775807 + 1>(x: T) -> T => b\n",
+        "operator theirs<T, const b: T = 9223372036854775807 + 1>(x: T) -> T\n",
+        "impl const fn theirs<T, const b: T>(x: T) -> T => b\n",
+        "const fn good() -> f64 => f<f64>() + own(1.0) + theirs(1.0)\n",
+        "const fn u1() -> i64 => f<i64>()\n",
+        "const fn u2() -> i64 => own(1)\n",
+        "const fn u3() -> i64 => theirs(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:8:25 type/generic.argument_constant GEN-8",
+            "m.hgl:9:25 type/generic.argument_constant GEN-8",
+            "m.hgl:10:25 type/generic.argument_constant GEN-8",
+        ],
         "{}",
         checked.report
     );
@@ -870,6 +934,109 @@ fn a_failing_default_of_a_losing_candidate_does_not_reject() {
             checked.report
         );
     }
+}
+
+/// GEN-2d, EXPR-6: a candidate that loses rejects the call for a default
+/// its admission reads, or one that such a default needs, and for no other:
+/// a side that `||` skips reads nothing.
+#[test]
+fn a_losing_candidate_rejects_for_what_its_admission_reads() {
+    let rejects = Some("m.hgl:5:24 type/generic.argument_constant GEN-8");
+    let plain = "operator wide<T, const a: i64>(x: T) -> i64\n";
+    let public = |requires: &str| {
+        format!(
+            "operator wide<T, const a: i64, const b: i64 = 10 // a>(x: T) -> i64 requires {requires}\n"
+        )
+    };
+    let candidate = |more: &str, requires: &str| {
+        format!(
+            "impl const fn wide<T, const a: i64, const b: i64 = 10 // a{more}>(x: T) -> i64 requires {requires} => 1\n"
+        )
+    };
+    let simple = "impl const fn wide<T, const a: i64>(x: T) -> i64 => 1\n".to_string();
+    for (operator, candidate, expected) in [
+        (
+            plain.to_string(),
+            candidate(", const c: i64 = b", "c != 1"),
+            rejects,
+        ),
+        (
+            plain.to_string(),
+            candidate(", const c: bool = a == 0 || b == 1", "c"),
+            None,
+        ),
+        (
+            plain.to_string(),
+            candidate("", "b != 1 || a == 0"),
+            rejects,
+        ),
+        (plain.to_string(), candidate("", "a == 0 || b != 1"), None),
+        (
+            plain.to_string(),
+            candidate("", "!(a != 0 && b == 1)"),
+            None,
+        ),
+        (plain.to_string(), candidate("", "a == 0"), None),
+        (public("b != 1 || a == 0"), simple.clone(), rejects),
+        (public("a == 0 || b != 1"), simple.clone(), None),
+    ] {
+        let checked = module(&format!(
+            "{operator}{candidate}{}{}",
+            "impl const fn wide<const a: i64, const b: i64 = 3>(x: i64) -> i64 => x + a\n",
+            "const fn u() -> i64 => wide(1, a: 0)\n",
+        ));
+        assert_eq!(
+            checked.summary(),
+            Vec::from_iter(expected),
+            "{operator}{candidate}{}",
+            checked.report
+        );
+    }
+}
+
+/// FN-17, GEN-16, GEN-2d: a candidate whose default fails is no instance,
+/// so an operator given as a function rejects there, and a requirement of
+/// the operator is not met by it.
+#[test]
+fn a_candidate_whose_default_fails_is_no_callback_or_witness() {
+    let checked = module(concat!(
+        "operator op(x: i64) -> i64\n",
+        "impl const fn op<const a: i64 = 0, const b: i64 = 10 // a>(x: i64) -> i64 => b\n",
+        "operator fine(x: i64) -> i64\n",
+        "impl const fn fine<const a: i64 = 5, const b: i64 = 10 // a>(x: i64) -> i64 => b\n",
+        "const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n",
+        "const fn asks_op<T>(x: T) -> i64 requires op(T) -> i64 => 1\n",
+        "const fn asks_fine<T>(x: T) -> i64 requires fine(T) -> i64 => 1\n",
+        "const fn u1() -> i64 => apply(op)\n",
+        "const fn u2() -> i64 => asks_op(1)\n",
+        "const fn good() -> i64 => apply(fine) + asks_fine(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:31 type/generic.argument_constant GEN-8",
+            "m.hgl:10:25 constraint/requires.unmet GEN-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2d: what an equality of the candidate's `requires` gives a parameter
+/// comes before a default, so one that fails is not taken.
+#[test]
+fn an_equality_comes_before_a_default_that_fails() {
+    let checked = module(concat!(
+        "operator op<const a: i64>(x: i64) -> i64\n",
+        "impl const fn op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires b == a => x + b\n",
+        "const fn used() -> i64 => op(1, a: 0)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-2d, GEN-5: a type the call is fitted against reads the default it
@@ -985,10 +1152,17 @@ fn a_candidate_takes_the_operators_generic_default() {
         "const fn plain() -> i64 => os(1, a: 5)\n",
         "const fn worked() -> i64 => oq(1, a: 5)\n",
         "const fn given() -> i64 => oq(1, a: 0, b: 2)\n",
+        // One that names a parameter the candidate does not declare is of
+        // what the call gives the operator for it.
+        "operator left<T, const a: i64 = 2, const b: i64 = 10 // a>(x: T) -> i64\n",
+        "impl const fn left<T, const b: i64>(x: T) -> i64 => b\n",
+        "const fn omitted() -> i64 => left(1)\n",
+        "const fn named() -> i64 => left(1, a: 5)\n",
+        "const fn fails() -> i64 => left(1, a: 0)\n",
     ));
     assert_eq!(
         checked.summary(),
-        Vec::<String>::new(),
+        ["m.hgl:13:28 type/generic.argument_constant GEN-8"],
         "{}",
         checked.report
     );

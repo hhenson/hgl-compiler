@@ -777,7 +777,7 @@ impl<'a> Typer<'a> {
                     // no body: the call that takes it judges it.
                     let default =
                         self.modes.default || self.env.declaration.kind == DeclarationKind::Struct;
-                    if generic.kind == GenericKind::Plain && given.is_none() && !default {
+                    if given.is_none() && !default && self.nothing_types(generic) {
                         Type::Parameter {
                             name: generic.name.clone(),
                             at: *declared,

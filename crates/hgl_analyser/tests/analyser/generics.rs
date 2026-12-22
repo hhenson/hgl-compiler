@@ -855,6 +855,80 @@ fn a_parameter_nothing_types_is_judged_where_it_is_declared() {
     );
 }
 
+/// GEN-13a, GEN-7a: a default says that a parameter is a value and not
+/// what it is a value of, so the body is still judged where it is declared.
+/// What another place in the signature says of it is no such default.
+#[test]
+fn a_parameter_only_a_default_reads_is_judged_where_it_is_declared() {
+    let checked = module(concat!(
+        "const fn text<X>(d: i64 = X) -> str => X\n",
+        "const fn unread<X>(d: i64 = X) -> i64 => d\n",
+        "const fn sized<N>(v: list<i64, N>, d: i64 = N) -> i64 => N + d\n",
+        "const fn extent<N>(v: list<i64, N + 1>, d: i64 = N) -> i64 => N + d\n",
+        "const fn stated<N>(d: i64 = N) -> i64 requires type(N) == i64 => N\n",
+        "const fn compared<N>(d: i64 = N) -> i64 requires N == 3 => N\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:40 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7d, GEN-3b: a binding inferred from a parameter whose `requires`
+/// lists its types is of each of them, as the parameter is.
+#[test]
+fn a_binding_of_a_listed_parameter_keeps_its_types() {
+    let checked = module(concat!(
+        "const fn one<N>() -> i64 requires type(N) in {i64, str} {\n    let y = N\n    return y\n}\n",
+        "const fn two<N>() -> i64 requires type(N) in {i64, str} {\n    let y = N\n    let z = y\n    return z\n}\n",
+        "const fn boxed<N>() -> any requires type(N) in {i64, str} {\n    let y = N\n    return y\n}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:12 type/type.mismatch EXPR-5",
+            "m.hgl:9:12 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13b, EXPR-5: a list, a tuple and a `Type` given for a parameter
+/// nothing types keep their types where a default reads it. A list is one of
+/// its length where the place asks for that (TYPE-10).
+#[test]
+fn an_untyped_parameter_keeps_the_type_of_an_aggregate() {
+    let checked = module(concat!(
+        "const XS: list<i64> = [1, 2]\n",
+        "const fn left<N>(d: i64 = N) -> i64 => d\n",
+        "const fn list_of<N>(d: list<i64> = N) -> i64 => 1\n",
+        "const fn one<N>(d: list<i64, 1> = N) -> i64 => 1\n",
+        "const fn pair<N>(d: tuple<i64, str> = N) -> i64 => 1\n",
+        "const fn b1() -> i64 => left<[1]>()\n",
+        "const fn b2() -> i64 => left<(1, 2)>()\n",
+        "const fn b3() -> i64 => left<type(1)>()\n",
+        "const fn b4() -> i64 => left<XS>()\n",
+        "const fn b5() -> i64 => one<[1, 2]>()\n",
+        "const fn good() -> i64 => list_of<[1]>() + list_of<XS>() + one<[1]>() + pair<(1, \"a\")>()\n",
+        "const fn given() -> i64 => left<[1]>(2)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:25 type/type.mismatch EXPR-5",
+            "m.hgl:8:25 type/type.mismatch EXPR-5",
+            "m.hgl:9:25 type/type.mismatch EXPR-5",
+            "m.hgl:10:25 type/type.mismatch EXPR-5",
+            "m.hgl:11:25 type/type.mismatch TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-13a, GEN-7: a declaration that hands the parameter on to a `v: T`
 /// is accepted, and reads it as a value: a type given for it rejects at
 /// the call.

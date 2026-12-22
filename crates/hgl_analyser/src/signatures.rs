@@ -567,10 +567,12 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 }
                 // UNIT-8, ERR-9: a default is a required constant. One that
                 // fails whatever a call gives, `10 // 0`, is reported here,
-                // and one that fails for what a call gives, at the call.
-                let expected = (!names_parameter(ty)).then_some(ty);
-                if crate::constant::typed((owner, default), expected, &scope)
-                    .is_ok_and(|read| read.evaluation_failed())
+                // and one that fails for what a call gives, at the call. A
+                // call decides the type of a `const b: T`, and with it what
+                // the arithmetic of its default comes to (EXPR-5).
+                if !names_parameter(ty)
+                    && crate::constant::typed((owner, default), Some(ty), &scope)
+                        .is_ok_and(|read| read.evaluation_failed())
                 {
                     diagnostics.emit(error(
                         Category::Type,

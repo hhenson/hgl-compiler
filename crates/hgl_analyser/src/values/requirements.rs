@@ -4824,7 +4824,7 @@ fn argument_fails(
             );
             let why = if crate::constant::fails_when_given(&constant.value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, or divides by zero"
+                 type's range, divides by zero or names no member of its enum"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"

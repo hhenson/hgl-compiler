@@ -700,7 +700,12 @@ impl<'a> Typer<'a> {
                         text: constant_text(&default),
                         value,
                     };
-                    if default_fails(&constant, &own, found) {
+                    // UNIT-8: a default of a type the call decides was not
+                    // judged where it is declared.
+                    let dependent = names_parameter(declared)
+                        && (self.typed_value(default.view(), Some(&expected)))
+                            .is_ok_and(|read| read.evaluation_failed());
+                    if dependent || default_fails(&constant, &own, found) {
                         self.results.diagnostics.emit(failing_default(
                             &generic.name,
                             &constant.text,
@@ -3750,7 +3755,8 @@ pub(super) fn failing_default(name: &str, text: &str, at: Location) -> hgl_diagn
         at,
         format!(
             "this leaves `{name}` to its default, `{text}`, which fails when it is evaluated for \
-             this call: an operation in it is out of its type's range, or divides by zero"
+             this call: an operation in it is out of its type's range, divides by zero or names no \
+             member of its enum"
         ),
         "GEN-8",
     )

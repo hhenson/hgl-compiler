@@ -59,6 +59,10 @@ fn requested_values(checked: &Checked) -> Vec<Vec<Option<i64>>> {
             value: ConstantValue::Int(value),
             ..
         }) => Some(*value),
+        Argument::Constant(Constant {
+            value: ConstantValue::Bool(value),
+            ..
+        }) => Some(i64::from(*value)),
         _ => None,
     };
     checked.modules()[0]
@@ -109,7 +113,62 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<T, const size: i64 = 3>(x: T) -> i64\n",
         "impl const fn op<T, const size: i64 = 5>(x: T) -> i64 => size\n",
     );
+    // EXPR-6: `||` skips its right operand.
+    let skipped =
+        "const fn op<const a: i64, const b: bool = a == 0 || (10 // a) == 5>() -> bool => b\n";
+    // GEN-2d: the operator's `requires` binds before any default is taken.
+    let bound_public = concat!(
+        "operator op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires b == a\n",
+        "impl const fn op<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
+    );
+    let bound_own = concat!(
+        "operator op<const a: i64>(x: i64) -> i64\n",
+        "impl const fn op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 requires b == a => x + b\n",
+    );
+    // GEN-5, GEN-8d: the output requested binds before the inputs.
+    let input = concat!(
+        "operator op<T, const size: i64 = 3>(x: list<T, size>) -> list<T, size>\n",
+        "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
+    );
+    let nullable = concat!(
+        "operator op<T, const n: i64 = 3>(x: T, y: T) -> T?\n",
+        "impl const fn op<U, const n: i64>(x: U, y: U?) -> U requires U in {i64} => x\n",
+    );
+    // GEN-15: the operator's `requires` reads a parameter the candidate
+    // does not declare, and drops a candidate whose default would fail.
+    let undeclared = concat!(
+        "operator op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b\n",
+        "impl const fn op<const a: i64>(x: i64) -> i64 => x\n",
+    );
+    let guarded = concat!(
+        "operator op<const a: i64, const c: i64 = 1>(x: i64) -> i64 requires a != 0\n",
+        "impl const fn op<const a: i64, const b: i64 = 10 // a>(x: i64) -> i64 => b\n",
+    );
+    // GEN-6g: a default of the operator's own parameters.
+    let inherited = concat!(
+        "operator op<T, const a: i64 = 2, const b: i64 = 10 // a>(x: T) -> i64\n",
+        "impl const fn op<T, const b: i64>(x: T) -> i64 => b\n",
+    );
     for (definition, request, expected) in [
+        (skipped, "op<0>", one(&[0, 1])),
+        (skipped, "op<2>", one(&[2, 1])),
+        (skipped, "op<5>", one(&[5, 0])),
+        (bound_public, "op<0>", one(&[0, 0])),
+        (bound_public, "op<4>", one(&[4, 4])),
+        (bound_public, "op<4, 5>", vec![]),
+        (bound_public, "op<4, _>", vec![]),
+        (bound_own, "op<0>", one(&[0, 0])),
+        (input, "op<f64>", vec![vec![None, Some(3)]]),
+        (input, "op<f64, 4>", vec![vec![None, Some(4)]]),
+        (input, "op<f64, _>", vec![]),
+        (nullable, "op<i64>", vec![vec![None, Some(3)]]),
+        (undeclared, "op<1>", one(&[1])),
+        (undeclared, "op<3>", vec![]),
+        (undeclared, "op<3, 4>", one(&[3])),
+        (guarded, "op<0>", vec![]),
+        (guarded, "op<5>", one(&[5, 2])),
+        (inherited, "op<i64>", vec![vec![None, Some(5)]]),
+        (inherited, "op<i64, 5>", vec![vec![None, Some(2)]]),
         (output, "op<f64>", vec![vec![None, Some(3)]]),
         (output, "op<f64, 5>", vec![vec![None, Some(5)]]),
         (output, "op<f64, _>", vec![]),
@@ -170,6 +229,15 @@ fn a_request_whose_default_fails_is_rejected() {
         "operator asks<const a: i64, const b: i64 = 10 // a>(x: i64) -> list<i64, b>\n",
         "impl const fn asks<const a: i64, const b: i64 = 5>(x: i64) -> list<i64, b> => [for i in 0..<b: x]\n",
         "instantiate asks<0>, asks<5>\n",
+        "enum Side { buy = 1 }\n",
+        "const fn pick<const n: i64, const s: Side = Side(n)>() -> Side => s\n",
+        "instantiate pick<7>, pick<1>\n",
+        "operator fits<T, const b: T = 2>(x: T) -> T\n",
+        "impl const fn fits<T, const b: T>(x: T) -> T => b\n",
+        "instantiate fits<str>, fits<f64>\n",
+        "operator unread<T, const a: i64 = 0, const b: i64 = 10 // a>(x: T) -> T\n",
+        "impl const fn unread<T>(x: T) -> T => x\n",
+        "instantiate unread<i64>, unread<i64, 5>\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -181,13 +249,16 @@ fn a_request_whose_default_fails_is_rejected() {
             "m.hgl:18:13 type/generic.argument_constant GEN-8",
             "m.hgl:19:13 type/type.mismatch GEN-13",
             "m.hgl:22:13 type/generic.argument_constant GEN-8",
+            "m.hgl:25:13 type/generic.argument_constant GEN-8",
+            "m.hgl:28:13 type/type.mismatch GEN-13",
+            "m.hgl:31:13 type/generic.argument_constant GEN-8",
         ],
         "{}",
         checked.report
     );
     assert_eq!(
         checked.report.matches("takes the default").count(),
-        3,
+        4,
         "{}",
         checked.report
     );

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::program::Program;
 mod defaults;
-pub(super) use defaults::FailedDefault;
+pub(super) use defaults::{FailedDefault, Implementation, TakenDefault};
 mod report;
 mod sequence_readings;
 use super::nullable_ties::{CandidateTrial, TieFrame};
@@ -853,7 +853,20 @@ impl<'a> Typer<'a> {
                 // parameters resolved (GEN-2).
                 let widens = |decided: &Type, later: &Type| self.widens(decided, later);
                 let implementation = ((candidate, signature), (operator_declaration, public));
-                let defaults = |generic: &GenericParameter| {
+                // What the call gives the operator, with what is known of the
+                // candidate's own parameters.
+                let asked = |found: &[Option<Argument>]| {
+                    let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
+                    let map: Vec<_> = (own.iter().copied().zip(found))
+                        .filter_map(|(at, found)| Some((at, found.as_ref()?)))
+                        .collect();
+                    let mut partly = signature.clone();
+                    for parameter in &mut partly.parameters {
+                        parameter.ty = placed(substitute_within(&parameter.ty, &map), &own);
+                    }
+                    self.public_arguments(operator, public, &partly, wanted.place, given)
+                };
+                let defaults = |generic: &GenericParameter, found: &[Option<Argument>]| {
                     if let Some(default) = generic_default(self.env.program, candidate, generic)
                         && let Some(value) = self.law_call(
                             (module, declaration),
@@ -868,12 +881,21 @@ impl<'a> Typer<'a> {
                         )
                     {
                         let value = value.map_or(ConstantValue::Unknown, ConstantValue::Bool);
-                        return Some(Constant {
-                            text: constant_text(&default),
-                            value,
-                        });
+                        return Some((
+                            Constant {
+                                text: constant_text(&default),
+                                value,
+                            },
+                            false,
+                        ));
                     }
-                    self.candidate_default_constant(implementation, generic)
+                    let own: Vec<_> = signature.generics.iter().map(|own| own.at).collect();
+                    let read =
+                        self.candidate_default_constant(implementation, generic, found, &|| {
+                            asked(found)
+                        })?;
+                    let fails = read.fails(&own, found);
+                    Some((read.constant, fails))
                 };
                 let Some((
                     mut taken,
@@ -1125,16 +1147,35 @@ impl<'a> Typer<'a> {
                     }
                     continue;
                 }
-                let default = self.taken_default(
-                    implementation,
-                    (&generics, &defaulted),
-                    || self.public_arguments(operator, public, &taken, wanted.place, given),
+                let judged = self.judged_defaults(implementation, (&generics, &defaulted), &|| {
+                    self.public_arguments(operator, public, &taken, wanted.place, given)
+                });
+                let mut read = Vec::new();
+                if judged.iter().any(defaults::JudgedDefault::in_doubt) {
+                    let trial = CandidateTrial {
+                        operator,
+                        public,
+                        candidate: (module, declaration),
+                        declared: signature,
+                        taken: &taken,
+                        generics: &generics,
+                        type_packs: &type_packs,
+                        given,
+                        bound: &bound,
+                        place: wanted.place,
+                        fit: (widening, converting),
+                        success,
+                    };
+                    read = self.read_by_admission(&trial);
+                }
+                let default = defaults::TakenDefault::new(
+                    judged,
+                    (&operator_declaration.name, candidate.at),
                     &|name| {
-                        let guarded = admits == Admits::Unknown
-                            && self.requirement_reads(implementation.0, name)
-                            || public_holds.is_none()
-                                && self.requirement_reads(implementation.1, name);
-                        guarded
+                        let declared = signature.generics.iter().chain(&public.generics);
+                        declared
+                            .filter(|generic| generic.name == name)
+                            .any(|generic| read.contains(&generic.at))
                             || admits == Admits::Yes
                                 && defaults::fitted_type_reads(
                                     signature,
@@ -4037,7 +4078,7 @@ impl<'a> Typer<'a> {
             }
             let why = if crate::constant::fails_when_given(&value, &given) {
                 "fails when it is evaluated for this call: an operation in it is out of its \
-                 type's range, or divides by zero"
+                 type's range, divides by zero or names no member of its enum"
             } else {
                 "is no compile-time constant for this call: this compiler does not work out its \
                  value"
@@ -5256,7 +5297,8 @@ impl Chosen<'_> {
 /// all the way down, `null`, `.member` or `[]`, says nothing.
 ///
 /// `defaults` gives the constant a generic value parameter's default
-/// comes to (GEN-2). The typer reads the constants the call supplies
+/// comes to, with what is found for the others, and whether it fails for
+/// the call (GEN-2). The typer reads the constants the call supplies
 /// or takes from an operator default (GEN-8).
 /// `converting` supplies the typer in the pass that tries the forms a
 /// parameter can take of an argument (ERR-12, ERR-15).
@@ -5269,7 +5311,7 @@ fn instance<'s>(
     wanted: &Wanted,
     (widens, defaults, converting): (
         &dyn Fn(&Type, &Type) -> bool,
-        &dyn Fn(&GenericParameter) -> Option<Constant>,
+        &dyn Fn(&GenericParameter, &[Option<Argument>]) -> Option<(Constant, bool)>,
         Option<(
             &Typer<'_>,
             ArgumentForms,
@@ -5310,10 +5352,16 @@ fn instance<'s>(
         if found[index].is_some() || !matches!(generic.kind, GenericKind::Value(_)) {
             continue;
         }
-        if let Some(default) = defaults(generic) {
+        if let Some((default, fails)) = defaults(generic, &found) {
+            if fails
+                && let Some(bound) = typer.bound_for_default(declaration, generics, index, &found)
+            {
+                found[index] = Some(bound);
+                continue;
+            }
             // GEN-2d: a type fitted against one that fails has no size to
             // miss, so the candidate is not passed over for it.
-            found[index] = Some(if default_fails(&default, &own, &found) {
+            found[index] = Some(if fails {
                 Argument::Constant(unsaid())
             } else {
                 defaulted_argument(typer.env.program, default, index, &own, &found)?
