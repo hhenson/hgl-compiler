@@ -2564,9 +2564,9 @@ fn a_pack_requirement_beside_a_quantified_conjunct_is_tested() {
 /// position in the pack.
 #[test]
 fn a_nullable_tie_holds_below_a_requirement_with_a_variadic_pack() {
-    let check = |first: &str, read: &str, supplied: &str, argument: &str| {
+    let check = |public: &str, first: &str, read: &str, supplied: &str, argument: &str| {
         module(&format!(
-            "{}operator via<...Us>(items: ...Us) -> bool\n\
+            "{}operator via<...Us>(items: ...Us) -> bool{public}\n\
              impl const fn via<...Us>(items: ...Us) -> bool\n    \
                  requires marked(Grade, tuple<...Us>) => true\n\
              operator describe<A>(a: A) -> i64\n\
@@ -2579,10 +2579,13 @@ fn a_nullable_tie_holds_below_a_requirement_with_a_variadic_pack() {
         ("str?, i64, bool", "str, i64, bool", "A, i64, bool"),
         ("i64, bool, str?", "i64, bool, str", "i64, bool, A"),
     ] {
-        let tied = check(first, read, supplied, "str?");
-        assert!(no_candidate(&tied), "{supplied}: {}", tied.report);
-        let plain = check(first, read, supplied, "str");
-        assert!(!plain.rejected, "{supplied}: {}", plain.report);
+        // The operator may state the same condition of its own pack.
+        for public in ["", " requires marked(Grade, tuple<...Us>)"] {
+            let tied = check(public, first, read, supplied, "str?");
+            assert!(no_candidate(&tied), "{supplied}{public}: {}", tied.report);
+            let plain = check(public, first, read, supplied, "str");
+            assert!(!plain.rejected, "{supplied}{public}: {}", plain.report);
+        }
     }
 }
 

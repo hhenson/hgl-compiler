@@ -1076,6 +1076,7 @@ impl<'a> Typer<'a> {
                         value: value.clone(),
                         explicit: None,
                         retried: false,
+                        spelled: None,
                     },
                     None => self.give(key, node),
                 })
@@ -1491,6 +1492,7 @@ impl<'a> Typer<'a> {
             dependent_callback: None,
             value,
             explicit: None,
+            spelled: None,
             retried,
             node: Some(node.clone()),
         }
