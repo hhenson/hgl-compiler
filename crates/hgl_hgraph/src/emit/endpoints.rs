@@ -172,6 +172,15 @@ impl Emitter<'_> {
 
 /// True where a child is a previously bound endpoint, or derives from
 /// one through another projection. Existing direct reads use their families.
+/// The local that the row `local`, bound in the body `scope` is writing, was
+/// taken from, or `None` where `local` is not such a row (END-8).
+fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
+    hgl_lower::nodes::bound_roots(scope.body)
+        .into_iter()
+        .find(|&(held, _)| held == local)
+        .map(|(_, root)| root)
+}
+
 fn bound_child(value: &Expr) -> bool {
     matches!(value.place_root().kind, ExprKind::BoundChild(_))
 }
@@ -221,12 +230,31 @@ impl Family for Endpoints {
                 if *operation == EndpointOperation::DeltaValue {
                     let at = emitter.source_location(value.at);
                     if bound_child(child) {
-                        Some(format!(
-                            "::{lib}::read_bound_child(::{lib}::fn_delta_value_checked({view}), {at})"
-                        ))
+                        // A bound child reads with the designation of the
+                        // list it was taken from (TIME-10, END-8).
+                        let checked = emitter.checked_delta(scope, child, &view);
+                        Some(format!("::{lib}::read_bound_child({checked}, {at})"))
+                    } else if let Some(observed) = emitter.observation_of(child) {
+                        // TIME-10: a position of an observed list is read
+                        // with the designation of the list.
+                        Some(format!("::{lib}::fn_delta_value({view}, {observed}, {at})"))
                     } else {
                         Some(format!("::{lib}::fn_delta_value({view}, {at})"))
                     }
+                } else if *operation == EndpointOperation::Modified
+                    && let Some(observed) = emitter.observation_of(child)
+                {
+                    // TIME-10: a valid position of a list given to the reader
+                    // is modified for it, quiet as it may be.
+                    Some(format!("::{lib}::fn_modified({view}, {observed})"))
+                } else if *operation == EndpointOperation::Modified
+                    && let Some(taking) = emitter.helper_taking(scope, child)
+                {
+                    // FN-14, TIME-10: a helper reads a bound row with the
+                    // standing its caller took at the capture.
+                    Some(format!(
+                        "::{lib}::fn_modified_sampled({view}, {taking} != ::{lib}::detail::taking::kept)"
+                    ))
                 } else {
                     Some(format!("::{lib}::fn_{native}({view})"))
                 }
@@ -322,7 +350,7 @@ impl Family for Endpoints {
                 ExprKind::ChildEndpoint { child, .. } => {
                     let view = emitter.read_endpoint_view(scope, child)?;
                     scope.acted = true;
-                    Some(format!("::{lib}::fn_delta_value_checked({view})"))
+                    Some(emitter.checked_delta(scope, child, &view))
                 }
                 ExprKind::Endpoint {
                     operation: EndpointOperation::DeltaValue,
@@ -479,18 +507,18 @@ fn endpoint(
         // END-2, TIME-3: "`modified(a, b)` ... requires a publication on
         // at least one of them". `modified([])` read as a value is the
         // timers' work (TIME-3).
-        EndpointOperation::Modified => match views.as_slice() {
-            [] => emitter.missing(value.at, "`modified([])` as a value"),
-            [one] => native("fn_modified", one),
-            several => format!(
-                "({})",
-                several
-                    .iter()
-                    .map(|view| native("fn_modified", view))
-                    .collect::<Vec<_>>()
-                    .join(" || ")
-            ),
-        },
+        EndpointOperation::Modified => {
+            let tests: Vec<String> = named
+                .iter()
+                .zip(&views)
+                .map(|(&local, view)| emitter.modified_test(local, view))
+                .collect();
+            match tests.as_slice() {
+                [] => emitter.missing(value.at, "`modified([])` as a value"),
+                [one] => one.clone(),
+                several => format!("({})", several.join(" || ")),
+            }
+        }
         EndpointOperation::DeltaValue if named.len() == 1 => {
             scope.acted = true;
             emitter.delta_value(locals, named[0], false, value.at)
@@ -511,6 +539,93 @@ fn endpoint(
 }
 
 impl Emitter<'_> {
+    /// The arguments that give a read the designation of the observed list
+    /// `local` (TIME-10, TYPE-16e.1): its observer, and whether the node held a
+    /// designation before this evaluation. `None` where the list is not observed.
+    fn observation(&self, local: usize) -> Option<String> {
+        self.temporal
+            .as_ref()
+            .is_some_and(|context| context.observed.contains(&local))
+            .then(|| {
+                format!(
+                    "{}, {}",
+                    super::names::input_observer(local),
+                    super::names::input_held(local)
+                )
+            })
+    }
+
+    /// `modified` of the whole input `local`, read through `view`: a list
+    /// the node observes is modified too where it was given another one that
+    /// has something valid (TIME-3, TIME-10, END-10).
+    pub(super) fn modified_test(&self, local: usize, view: &str) -> String {
+        let lib = runtime::NAMESPACE;
+        match self.observation(local) {
+            Some(observed) => format!("::{lib}::fn_modified({view}, {observed})"),
+            None => format!("::{lib}::fn_modified({view})"),
+        }
+    }
+
+    /// The standing, as a C++ expression, that a value helper was given for
+    /// the list of the bound row `child` it reads (`list.taking()`, TIME-10,
+    /// END-8), or `None` where the read is a node's own (it has its observer,
+    /// or reads the plain view) and not a helper's. A row the helper binds
+    /// itself (`let item = q[0]`) reads with the standing of the parameter it
+    /// was taken from.
+    pub(super) fn helper_taking(&self, scope: &Scope, child: &Expr) -> Option<String> {
+        if self.temporal.is_some() {
+            return None;
+        }
+        let ExprKind::BoundChild(local) = child.place_root().kind else {
+            return None;
+        };
+        let parameter = bound_root(scope, local).unwrap_or(local);
+        Some(format!("{}.taking()", scope.local(parameter)))
+    }
+
+    /// `fn_delta_value_checked` of the view `view` of the child `child` (ERR-14),
+    /// with the designation of its list where the node observes it, or the
+    /// standing a helper was given (TIME-10, END-3, END-8), or plain.
+    pub(super) fn checked_delta(&self, scope: &Scope, child: &Expr, view: &str) -> String {
+        let lib = runtime::NAMESPACE;
+        if let Some(observed) = self.observation_of(child) {
+            format!("::{lib}::fn_delta_value_checked({view}, {observed})")
+        } else if let Some(taking) = self.helper_taking(scope, child) {
+            format!("::{lib}::fn_delta_value_checked_as({view}, {taking})")
+        } else {
+            format!("::{lib}::fn_delta_value_checked({view})")
+        }
+    }
+
+    /// The standing, as a C++ expression, to give a value helper with `local`,
+    /// a row (`let row = q[0]`) or a list it is given the endpoint of, or
+    /// `None` where `local` carries its standing already or has none
+    /// (TIME-10, FN-14, END-8). A node says it of a list it observes; a helper
+    /// says it of a row it bound itself, whose selector does not hold it.
+    pub(super) fn taking_for(&self, scope: &Scope, local: usize) -> Option<String> {
+        let Some(context) = self.temporal.as_ref() else {
+            let parameter = bound_root(scope, local)?;
+            return Some(format!("{}.taking()", scope.local(parameter)));
+        };
+        let root = context
+            .bound_roots
+            .iter()
+            .find(|(held, _)| *held == local)
+            .map_or(local, |&(_, root)| root);
+        let observed = self.observation(root)?;
+        Some(format!("::{}::fn_taking({observed})", runtime::NAMESPACE))
+    }
+
+    /// [`Self::observation`] of the list a child path `child` (`q[0]`) is
+    /// rooted at.
+    pub(super) fn observation_of(&self, child: &Expr) -> Option<String> {
+        let bound = self
+            .temporal
+            .as_ref()
+            .map_or(&[][..], |context| context.bound_roots.as_slice());
+        self.observation(hgl_lower::nodes::child_root(child, bound)?)
+    }
+
     /// `delta_value` of `local`, of `locals` (END-3), in the form its
     /// place takes: the plain read, or, where `checked`, the read whose
     /// place takes `result<delta<T>, error>` (ERR-14), as the analyser
@@ -558,6 +673,13 @@ impl Emitter<'_> {
                 )
             };
         }
+        // TIME-10, TYPE-16e.1: a fixed list's delta is read with the
+        // observer of the list it designates.
+        let view = if let Some(observed) = self.observation(local) {
+            format!("{view}, {observed}")
+        } else {
+            view
+        };
         self.temporal_delta(&ty, &view, checked, at)
     }
 }

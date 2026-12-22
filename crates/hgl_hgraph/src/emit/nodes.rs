@@ -136,6 +136,14 @@ pub(super) struct Context {
     /// True in a graph's `*_refs_` form that returns its result's value and
     /// designation as a pair (FN-16).
     pub(super) routes_return: bool,
+    /// The fixed-list inputs whose delta the node reads, each with a second
+    /// `REF` input on the same port that reports a change of list
+    /// (TIME-10, TYPE-16e.1, END-3).
+    pub(super) observed: Vec<usize>,
+    /// Each local that holds the endpoint of a child of a temporal input
+    /// (`let row = q[0]`), with the input: a read of the child takes the
+    /// designation of the input's list (`observed`).
+    pub(super) bound_roots: Vec<(usize, usize)>,
 }
 
 impl Context {
@@ -158,6 +166,8 @@ impl Context {
             owns_result: false,
             selection_branch: false,
             routes_return: false,
+            observed: Vec::new(),
+            bound_roots: Vec::new(),
         }
     }
 }
@@ -530,6 +540,15 @@ impl Emitter<'_> {
                 }
             }
         }
+        // TIME-10, TYPE-16e.1: a fixed list whose delta is read is observed
+        // for the list it designates, so a list taken whole reports no
+        // removal it never had. A reader variant keeps its own physical form.
+        let observed: Vec<usize> = hgl_lower::nodes::observed_inputs(signature, body)
+            .into_iter()
+            .filter(|local| {
+                !readers.is_some_and(|(_, reads)| reads.iter().any(|read| read.parameter == *local))
+            })
+            .collect();
         let mut inputs = Vec::new();
         for (local, role) in context.roles.iter_mut().enumerate() {
             if is_input(&body.locals, Some(signature), local) {
@@ -693,6 +712,36 @@ impl Emitter<'_> {
             ));
             checks.push_str(&self.check_read_tick(form, &view, &indent));
         }
+        // The observers `start` subscribes, those of the lists a handler
+        // subscribes to.
+        let mut subscribed: Vec<(usize, String)> = Vec::new();
+        for &local in &observed {
+            let parameter = &physical.parameters[local];
+            let Some(schema) = self.temporal_schema(&parameter.ty, parameter.at) else {
+                return;
+            };
+            // Passive and unchecked: a quiet or invalid list does not hold the
+            // node back, and hgraph schedules no node at start for an active
+            // `REF` input (`static_node_core.h`), where nothing may be
+            // designated yet.
+            let declared = format!(
+                "::hgraph::In<\"hgl.designation.input.{local}\", ::hgraph::REF<{schema}>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> {}",
+                names::input_observer(local)
+            );
+            parameters.push(declared.clone());
+            if active.contains(&local) {
+                subscribed.push((local, declared));
+            }
+        }
+        for &local in &observed {
+            // The count of designations, from a node of the runtime's that
+            // counts each (`DesignationCount`): the list's designation keeps no
+            // history, and this node may first evaluate after it was made.
+            parameters.push(format!(
+                "::hgraph::In<\"hgl.designation.count.{local}\", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> {}",
+                names::input_count(local)
+            ));
+        }
         let output = if let Some(forms) = &forms {
             Some(forms.output_parameter())
         } else {
@@ -775,13 +824,23 @@ impl Emitter<'_> {
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
-        if held || start.is_some() || !starting.is_empty() {
+        if held || start.is_some() || !starting.is_empty() || !subscribed.is_empty() {
             let (statements, at) = start.unwrap_or((&[], placed_at));
             let mut hook = configs;
             let mut written = String::new();
             if held {
                 hook.push(state_parameter.clone());
                 written.push_str(&format!("{INDENT}{INDENT}{STATE}.set(state_type_{{}});\n"));
+            }
+            // TIME-3, TIME-10: subscribed here, a later designation wakes the
+            // node, though nothing under the list publishes.
+            for (local, declared) in &subscribed {
+                hook.push(declared.clone());
+                written.push_str(&format!(
+                    "{INDENT}{INDENT}::{}::fn_activate({});\n",
+                    runtime::NAMESPACE,
+                    names::input_observer(*local)
+                ));
             }
             written.push_str(&prologue(body, &local_names, &states));
             if filters_ref_start {
@@ -931,6 +990,15 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
+        written.push_str(&held_declarations(&observed, &indent));
+        written.push_str(&observer_wake_filter(
+            &observed,
+            &inputs,
+            &active,
+            &also_woken,
+            body,
+            &local_names,
+        ));
         if !watched.is_empty() {
             let library = runtime::NAMESPACE;
             let mut wakes = also_woken.clone();
@@ -942,6 +1010,9 @@ impl Emitter<'_> {
             }
             written.push_str(&format!("{indent}if (!({})) return;\n", wakes.join(" || ")));
         }
+        // The observers are the evaluation's: `stop` holds none.
+        context.observed = observed.clone();
+        context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
         // FN-20: "A line that reads an input is checked each time the
         // node evaluates, before its first `when` condition (TIME-3) ...
@@ -1105,6 +1176,13 @@ impl Emitter<'_> {
                 }
             }
             context.kind = Kind::Hook(Hook::Stop);
+            // TIME-5, TIME-10: a stop reads the delta as the last evaluation
+            // did, with the observers it is given. A stop the compiler makes
+            // (to finish the drop log) is given no input parameters, so no
+            // observers either.
+            if stop.is_some() {
+                written.push_str(&held_declarations(&observed, &indent));
+            }
             let mut scope = Scope::with_names(program, body, local_names.clone());
             self.in_context(&mut context, |emitter| {
                 emitter.statements(&mut scope, statements, 2, &mut written);
@@ -1131,9 +1209,14 @@ impl Emitter<'_> {
             ));
         }
         let watched: Vec<usize> = watched.iter().map(|&(local, _)| local).collect();
-        let Some((prototype, wiring)) =
-            self.node_wiring(&physical, &placed, shown, body, forms.as_ref(), &watched)
-        else {
+        let Some((prototype, wiring)) = self.node_wiring(
+            &physical,
+            &placed,
+            shown,
+            body,
+            forms.as_ref(),
+            (&watched, &observed),
+        ) else {
             return;
         };
         whole.push_str(&wiring);
@@ -1178,6 +1261,8 @@ impl Emitter<'_> {
             }
         }
         guarded.signature = context.signature.clone();
+        guarded.observed = context.observed.clone();
+        guarded.bound_roots = context.bound_roots.clone();
         // A bound input's reader has run where it was bound.
         guarded.input_reads = context
             .input_reads
@@ -1345,8 +1430,8 @@ impl Emitter<'_> {
                     let named: Vec<usize> = selected.clone().unwrap_or_else(|| inputs.to_vec());
                     let publications: Vec<String> = named
                         .iter()
-                        .filter_map(|&local| emitter.view(&body.locals, local))
-                        .map(|view| format!("::{}::fn_modified({view})", runtime::NAMESPACE))
+                        .filter_map(|&local| Some((local, emitter.view(&body.locals, local)?)))
+                        .map(|(local, view)| emitter.modified_test(local, &view))
                         .collect();
                     guards.push(match publications.as_slice() {
                         [] => "false".to_string(),
@@ -1429,7 +1514,7 @@ impl Emitter<'_> {
         wired: &str,
         body: &Body,
     ) -> Option<(String, String)> {
-        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), &[])
+        self.wiring_function_in_form(signature, placed, shown, body, (wired, None), (&[], &[]))
     }
 
     /// Write the ordinary wiring function and the available result
@@ -1441,7 +1526,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         forms: Option<&ResultForms>,
-        watched: &[usize],
+        extra: (&[usize], &[usize]),
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
         let wired = format!("::hgraph::wire<{qualified}>");
@@ -1451,7 +1536,7 @@ impl Emitter<'_> {
             shown,
             body,
             (&wired, forms.map(|forms| (forms, ResultForm::Whole))),
-            watched,
+            extra,
         )?;
         if let Some(forms) = forms {
             for (form, ty) in [
@@ -1473,7 +1558,7 @@ impl Emitter<'_> {
                     shown,
                     body,
                     (&wired, Some((forms, form))),
-                    watched,
+                    extra,
                 )?;
                 declarations.push_str(&declaration);
                 definitions.push_str(&definition);
@@ -1491,7 +1576,7 @@ impl Emitter<'_> {
         shown: &str,
         body: &Body,
         (wired, form): (&str, Option<(&ResultForms, ResultForm)>),
-        watched: &[usize],
+        (watched, observed): (&[usize], &[usize]),
     ) -> Option<(String, String)> {
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
@@ -1568,6 +1653,49 @@ impl Emitter<'_> {
             if !split_params.is_empty() {
                 split_wired_arguments.push((None, port.clone()));
                 split_given.push(port);
+            }
+        }
+        // TIME-10, TYPE-16e.1: each list whose delta the node reads is given
+        // again to its observer, from the original `REF` port where the
+        // wrapper takes one.
+        for &local in observed {
+            let port = local_names.local(&body.locals, local);
+            wired_arguments.push((None, port.clone()));
+            given.push(port.clone());
+            if !split_params.is_empty() {
+                let split_port = if split_params.contains(&local) {
+                    names::temporary("ref", local)
+                } else {
+                    port
+                };
+                split_wired_arguments.push((None, split_port.clone()));
+                split_given.push(split_port);
+            }
+        }
+        // TIME-10: and the count of its designations (`DesignationCount`).
+        for &local in observed {
+            let port = local_names.local(&body.locals, local);
+            let schema = self.temporal_schema(
+                &signature.parameters[local].ty,
+                signature.parameters[local].at,
+            )?;
+            let counted = |port: &str| {
+                format!(
+                    "::{}::DesignationCount<{schema}>::wire({}, {port})",
+                    runtime::NAMESPACE,
+                    super::graphs::WIRING
+                )
+            };
+            wired_arguments.push((None, counted(&port)));
+            given.push(counted(&port));
+            if !split_params.is_empty() {
+                let split_port = if split_params.contains(&local) {
+                    names::temporary("ref", local)
+                } else {
+                    port
+                };
+                split_wired_arguments.push((None, counted(&split_port)));
+                split_given.push(counted(&split_port));
             }
         }
         if let Some((_, form)) = form {
@@ -1940,6 +2068,67 @@ fn ref_start_filter(
 
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
 /// read every one hgraph gives it.
+/// Leaves an evaluation that only an observer of `observed` woke and that no
+/// active input or `also_woken` event accounts for: the list was given
+/// another designation that it has nothing valid to sample from (TIME-3,
+/// TIME-9). Empty where no observer is active.
+fn observer_wake_filter(
+    observed: &[usize],
+    inputs: &[usize],
+    active: &[usize],
+    also_woken: &[String],
+    body: &Body,
+    local_names: &names::LocalNames,
+) -> String {
+    let library = runtime::NAMESPACE;
+    let observers: Vec<String> = observed
+        .iter()
+        .filter(|local| active.contains(local))
+        .map(|&local| format!("{}.modified()", names::input_observer(local)))
+        .collect();
+    if observers.is_empty() {
+        return String::new();
+    }
+    let mut wakes = also_woken.to_vec();
+    for &local in inputs.iter().filter(|local| active.contains(local)) {
+        let name = local_names.local(&body.locals, local);
+        let woke = if observed.contains(&local) {
+            format!(
+                "::{library}::fn_modified({name}, {}, {})",
+                names::input_observer(local),
+                names::input_held(local)
+            )
+        } else {
+            format!("::{library}::ticked({name})")
+        };
+        wakes.push(format!("(::{library}::fn_is_active({name}) && {woke})"));
+    }
+    let indent = INDENT.repeat(2);
+    format!(
+        "{indent}if (({}) && !({})) return;\n",
+        observers.join(" || "),
+        wakes.join(" || ")
+    )
+}
+
+/// The declarations of each observed list's `held` local (TIME-10): true where
+/// the designation the observer reports was made after an earlier one, as the
+/// count of designations, which includes this cycle's, is above the one this
+/// cycle made.
+fn held_declarations(observed: &[usize], indent: &str) -> String {
+    let mut text = String::new();
+    for &local in observed {
+        text.push_str(&format!(
+            "{indent}[[maybe_unused]] const bool {} = (({}.valid() ? static_cast<::hgraph::Int>({}.value()) : ::hgraph::Int{{0}}) - ({}.modified() ? 1 : 0)) > 0;\n",
+            names::input_held(local),
+            names::input_count(local),
+            names::input_count(local),
+            names::input_observer(local)
+        ));
+    }
+    text
+}
+
 fn maybe_unused(parameters: &[String]) -> String {
     parameters
         .iter()

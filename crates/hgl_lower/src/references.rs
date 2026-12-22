@@ -358,6 +358,8 @@ pub fn node_split_ref_params(signature: &Signature, body: &Body) -> BTreeSet<usi
             whole.insert(index);
         }
     }
+    // TIME-10, TYPE-16e.1: a list whose delta is read is observed whole.
+    whole.extend(crate::nodes::observed_inputs(signature, body));
     for (local, how, _) in designations(&body.locals, Some(signature), &body.statements) {
         if local < signature.parameters.len() {
             if how == Designated::Whole {
@@ -1234,6 +1236,15 @@ impl<'a> RefUseAnalysis<'a> {
             if !param.constant && param.reference {
                 summary.ref_params.insert(index);
             }
+        }
+        // TIME-10, TYPE-16e.1: a node that reads the delta of a fixed list
+        // takes the list's designation as a reference input too.
+        if phase == Some(Phase::Node)
+            && let Some(body) = body
+        {
+            summary
+                .ref_params
+                .extend(crate::nodes::observed_inputs(signature, body));
         }
         if signature.reference
             && let Some(body) = body
