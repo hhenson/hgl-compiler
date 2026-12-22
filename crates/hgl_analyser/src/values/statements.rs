@@ -946,6 +946,31 @@ impl<'a> Typer<'a> {
         if is_out {
             root_as_declared(&mut target, &self.flow.locals);
         }
+        // TYPE-11: "A node publishes a V to a window, an arrival, and
+        // nothing else", so no value a window in `out` holds is assigned.
+        // `stop` writes no `out` at all, which is reported above.
+        if is_out && self.modes.hook == Some(Hook::When) && self.inside_a_window(&target) {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::BINDING_IMMUTABLE,
+                    place.at(),
+                    "this is inside a window of `out`, which takes a value that arrives and \
+                     nothing else: no value it holds is assigned"
+                        .to_string(),
+                    "TYPE-11",
+                )
+                .with_note("assign the value that arrives to the window itself"),
+            );
+            // The value is still read, for what it reports itself.
+            let value = self.expression(value, Some(&target.ty));
+            return Stmt::AssignPlace {
+                place: target,
+                operator,
+                value,
+                at,
+            };
+        }
         // NATIVE-6: "None is assigned." TYPE-16: a delta that is a type
         // of its own "has properties, none is assigned". Each is
         // read-only wherever the value is reached from:
@@ -1114,6 +1139,19 @@ impl<'a> Typer<'a> {
             ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => Some(result),
             _ => None,
         }
+    }
+
+    /// True where `place` is a part of what a window holds, at any depth:
+    /// `out.prices[0]`, and not `out.prices`, for a window `prices`.
+    fn inside_a_window(&self, place: &Expr) -> bool {
+        let mut at = place;
+        while let Some(base) = Self::place_base(at) {
+            if self.window_read(base) {
+                return true;
+            }
+            at = base;
+        }
+        false
     }
 
     /// The root of a place, read through the parts of an error, the

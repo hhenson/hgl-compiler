@@ -579,3 +579,42 @@ fn an_assignment_to_a_window_in_out_takes_an_arrival() {
         ]
     );
 }
+
+/// TIME-7, TYPE-11: a window in `out` takes an arrival "and nothing
+/// else", so nothing it holds is assigned. A list copied from it is.
+#[test]
+fn a_value_held_by_a_window_in_out_is_not_assigned() {
+    let checked = module(concat!(
+        "struct Bid { price: f64 }\nstruct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1>\n",
+        "    bids: rolling_window<Bid, 3, 1> }\n",
+        "fn whole(x: f64) -> rolling_window<f64, 3us> { inject out\n    when { out[0] = x } }\n",
+        "fn field(x: f64) -> Quote { inject out\n    when { out.prices[0] = x } }\n",
+        "fn compound(x: f64) -> Quote { inject out\n    when { out.prices[0] += x } }\n",
+        "fn deeper(x: f64) -> Quote { inject out\n    when { out.bids[0].price = x } }\n",
+        "fn entry(x: f64) -> dict<str, rolling_window<f64, 3>> { inject out\n    when { out[\"a\"][0] = x } }\n",
+        "fn position(x: f64) -> tuple<i64, rolling_window<f64, 3>> { inject out\n    when { out[1][0] = x } }\n",
+        "fn generic<V>(x: V) -> rolling_window<V, 3> { inject out\n    when { out[0] = x } }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:12 name/binding.immutable TYPE-11",
+            "m.hgl:9:12 name/binding.immutable TYPE-11",
+            "m.hgl:11:12 name/binding.immutable TYPE-11",
+            "m.hgl:13:12 name/binding.immutable TYPE-11",
+            "m.hgl:15:12 name/binding.immutable TYPE-11",
+            "m.hgl:17:12 name/binding.immutable TYPE-11",
+            "m.hgl:19:12 name/binding.immutable TYPE-11",
+        ]
+    );
+    let checked = module(concat!(
+        "struct Quote { tag: i64\n    prices: rolling_window<f64, 3, 1> }\n",
+        "fn copied(x: f64) -> list<f64> { when { var held = [0.0]\n    held[0] = x\n    return held } }\n",
+        "fn read(x: f64) -> rolling_window<f64, 3, 1> { inject out\n",
+        "    when { if all_valid(out) { var held = out\n        held[0] = x }\n        out = x } }\n",
+        "fn index(x: i64) -> tuple<list<i64>, rolling_window<i64, 3, 1>> { inject out\n",
+        "    when { out[0][out[1][0]] = x } }\n",
+        "fn element(x: f64) -> list<rolling_window<f64, 3, 1>> { inject out\n    when { out[0] = x } }\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0]);
+}
