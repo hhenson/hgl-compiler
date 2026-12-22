@@ -32,8 +32,8 @@ use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
 use super::shared_packs::{
-    bind_packs, contextual_inputs, is_pack, spreads_two_packs, supplies_pack, waiting_for_part,
-    without_packs,
+    bind_packs, captured_pack, contextual_inputs, is_pack, spreads_two_packs, supplies_pack,
+    waiting_for_part, without_packs,
 };
 use super::sizes;
 use super::{CapturedOutput, Fact, Read, Typer};
@@ -3855,6 +3855,25 @@ fn deciding_arguments<'t, 'a>(
         let supply = supplies_pack(ty, offer, at, generics);
         supply.whole || supply.alone
     };
+    // GEN-2b.1: each pattern with the packs an argument of an earlier
+    // parameter captures written out, so that the split it leaves is known.
+    let bound: Vec<_> = (arguments.iter())
+        .map(|argument| {
+            let (slot, ty) = pattern(argument)?;
+            let earlier = |index: usize| {
+                arguments.iter().enumerate().find_map(|(position, given)| {
+                    let (_, earlier) = pattern(given).filter(|(other, _)| *other < slot)?;
+                    captured_pack(
+                        earlier,
+                        offer(position, given),
+                        generics[index].at,
+                        generics,
+                    )
+                })
+            };
+            Some(bind_packs(ty, generics, &earlier))
+        })
+        .collect();
     arguments
         .iter()
         .enumerate()
@@ -3865,7 +3884,8 @@ fn deciding_arguments<'t, 'a>(
             let partial = !whole(offer(position, argument));
             let decided = |at: Location| {
                 arguments.iter().enumerate().any(|(position, given)| {
-                    pattern(given).is_some_and(|(other, ty)| {
+                    let ty = bound[position].as_ref();
+                    pattern(given).zip(ty).is_some_and(|((other, _), ty)| {
                         (other < slot || partial && other != slot)
                             && mentions(ty, &[at])
                             && supplies(ty, offer(position, given), at)

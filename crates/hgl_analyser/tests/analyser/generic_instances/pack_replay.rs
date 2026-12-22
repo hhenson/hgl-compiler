@@ -1500,6 +1500,14 @@ fn a_pack_settled_beside_a_hole_places_the_list_that_spreads_it() {
             "(true, null, (chosen,))",
         ),
     ];
+    // GEN-2b.1: a width an earlier argument settles splits the tuple, so it
+    // decides the other pack; the list is held to it.
+    let split = "const fn f<...As, ...Ps>(left: tuple<...As>, joined: tuple<...As, ...Ps>, a: list<tuple<...Ps>>) -> bool => true";
+    for (last, codes) in [("1", &[][..]), ("\"x\"", &[MISMATCH])] {
+        let call =
+            format!("f((chosen,), (chosen, chosen, 1.5), [(chosen, 1.5), (chosen, {last})])");
+        assert_eq!(late_codes(split, "1", &call), codes, "{call}");
+    }
     // GEN-2b: a tuple that spreads two packs binds neither, so the list
     // decides its own (proposed GEN-31.3).
     let joined = "const fn f<...As, ...Bs>(joined: tuple<i64?, ...As, ...Bs>, a: list<tuple<...As>>) -> bool => true";
@@ -1563,6 +1571,36 @@ fn a_field_of_two_spread_packs_keeps_its_fixed_places() {
         assert_eq!(late_codes(&written, "1", &built), codes, "{built}");
         let call = format!("f([(chosen, 1, chosen), (chosen, 1.5, {last})])");
         assert_eq!(late_codes(twice, "1", &call), codes, "{call}");
+    }
+    // GEN-10d: a pack spread twice in another field has one width, and a
+    // position it fixes holds each entry to its type.
+    let twice =
+        "struct S<...As, ...Ps> { left: tuple<...As, ...As>\n a: list<tuple<i64?, ...As, ...Ps>> }";
+    for (entries, codes) in [
+        (
+            "(true, true), a: [(null, true, chosen), (null, true, \"x\")]",
+            &[MISMATCH][..],
+        ),
+        (
+            "(true, true), a: [(null, true, chosen), (null, true, chosen)]",
+            &[],
+        ),
+        (
+            "(true,), a: [(null, true, chosen), (null, \"x\", chosen)]",
+            &[MISMATCH],
+        ),
+        (
+            "(true,), a: [(null, true, chosen), (null, false, chosen)]",
+            &[],
+        ),
+    ] {
+        let declaration = if entries.starts_with("(true, true)") {
+            twice
+        } else {
+            before.as_str()
+        };
+        let built = constructed(&format!("left: {entries}"));
+        assert_eq!(late_codes(declaration, "1", &built), codes, "{built}");
     }
     // EXPR-9: entries of two types between the spreads still reject.
     for (other, codes) in [("\"x\"", &[MISMATCH][..]), ("chosen", &[])] {

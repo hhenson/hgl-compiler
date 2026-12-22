@@ -31,8 +31,8 @@ use crate::declared::mentions;
 use crate::hir::{Expr, ExprKind, IfInference, PackKey, TypePackArgument, Value, ValueCategory};
 use crate::program::{Program, Role};
 use crate::types::{
-    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Signature,
-    Type,
+    Argument, Detail, FunctionParameter, FunctionType, GenericKind, GenericParameter, Scalar,
+    Signature, Type,
 };
 use crate::{codes, error};
 
@@ -1508,8 +1508,18 @@ fn pack_parts(
                     pack_parts(pattern, offer, given, parts);
                 }
                 if types.iter().any(own) {
-                    let captured = captured.into_iter().map(|(_, offer)| offer.clone());
-                    parts.push((Type::Tuple(captured.collect()), true));
+                    // GEN-10d: one capture of a pack spread more than once;
+                    // the others are held to it.
+                    let mut spreads =
+                        captured.chunk_by(|(one, _), (other, _)| std::ptr::eq(*one, *other));
+                    let types = |spread: &[(&Type, &Type)]| -> Vec<Type> {
+                        spread.iter().map(|(_, offer)| (*offer).clone()).collect()
+                    };
+                    let first = spreads.next().map(types).unwrap_or_default();
+                    if spreads.any(|spread| types(spread) != first) {
+                        parts.push((Type::Unknown, false));
+                    }
+                    parts.push((Type::Tuple(first), true));
                 }
                 return;
             }
@@ -2772,6 +2782,26 @@ impl Typer<'_> {
             .extend(entries[before..tail].iter().map(|entry| entry.at));
     }
 
+    /// EXPR-9, EXPR-5: whether two entries of a tuple differ at one position.
+    /// A position whose type is written or bound holds each to it, a literal
+    /// integer fitting an `f64` (EXPR-8).
+    fn differs_at(
+        &self,
+        place: &Type,
+        (first, later): (&Type, &Type),
+        given: (&[GenericParameter], &[Location]),
+    ) -> bool {
+        if mentions(place, given.1) || !whole(place) {
+            return self.two_types(place, (first, later), given);
+        }
+        let fits = |ty: &Type| {
+            !whole(ty)
+                || self.admits(place, ty)
+                || accepts_float(place) && matches!(ty, Type::Scalar(Scalar::I64))
+        };
+        !fits(first) || !fits(later)
+    }
+
     /// EXPR-9: whether two entries of a list of `element` differ where that
     /// names an open pack. A type that `element` writes is the place of both.
     fn two_types(
@@ -2797,7 +2827,7 @@ impl Typer<'_> {
                 first.len() != later.len()
                     || match places {
                         Some(places) => (places.iter().zip(pairs()))
-                            .any(|(place, pair)| self.two_types(place, pair, given)),
+                            .any(|(place, pair)| self.differs_at(place, pair, given)),
                         // GEN-30: two spreads; the types written around them
                         // are places, and the range between is the packs'
                         // where nothing is written there.
