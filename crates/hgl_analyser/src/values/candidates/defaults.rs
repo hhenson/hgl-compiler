@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::body::terms::{Operand, Predicate};
-use crate::constant::surely_reads;
 use crate::values::inference::{failing_default, generic_value_place};
 
 /// What is known of the defaults a call takes with one candidate.
@@ -225,42 +224,37 @@ impl Typer<'_> {
         let program = self.env.program;
         let ((_, signature), (operator, public)) = implementation;
         let mut judged = Vec::new();
-        let named = |default: Option<SourceUse>| -> Vec<String> {
-            let both = signature.generics.iter().chain(&public.generics);
-            let reads: Vec<_> = (default.iter())
-                .flat_map(|default| default.generic_reads(program))
-                .collect();
-            both.filter(|generic| reads.contains(&generic.at))
-                .map(|generic| generic.name.clone())
-                .collect()
-        };
+        let asked = std::cell::LazyCell::new(asked);
         let judge = |generic: &GenericParameter,
                      all: &Signature,
                      found: &[Option<Argument>],
                      read: ReadDefault,
-                     reads: Vec<String>| {
+                     default: Option<SourceUse>| {
             let own: Vec<_> = all.generics.iter().map(|generic| generic.at).collect();
             let fails = read.fails(&own, found);
-            let given: Vec<_> = (own.iter().copied().zip(found))
+            let mut given: Vec<_> = (own.iter().copied().zip(found))
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
             let value = program.specialize_constant(&read.constant.value, &given);
-            let constant = |at: Location| match given.iter().find(|(own, _)| *own == at)?.1 {
-                Argument::Constant(given) => Some(given.value.clone()),
-                Argument::Type(_) | Argument::NoResult => None,
-            };
-            // What an instance decides may skip the read (EXPR-6).
-            let waits = |name: &str| {
-                let own = all.generics.iter().find(|own| own.name == *name);
-                own.is_some_and(|own| {
-                    read.constant.value.names_one_of(&[own.at])
-                        && !surely_reads(&read.constant.value, &constant, own.at)
-                })
-            };
-            let reads = (reads.into_iter())
-                .map(|name| match waits(&name) {
-                    true => (name, Read::InSomeInstance),
-                    false => (name, Read::Yes),
+            // The operator's default names its own parameters: the
+            // candidate's of the same names stand for them, and what the
+            // call gives the operator for the others.
+            for (index, theirs) in public.generics.iter().enumerate() {
+                if default.is_some() && !own.contains(&theirs.at) {
+                    let same = all.generics.iter().position(|own| own.name == theirs.name);
+                    let stands = match same {
+                        Some(same) => found[same].as_ref(),
+                        None => asked.get(index),
+                    };
+                    given.extend(stands.map(|stands| (theirs.at, stands)));
+                }
+            }
+            let both = || signature.generics.iter().chain(&public.generics);
+            let reads = (default.iter())
+                .flat_map(|default| self.read_by_value(default, &given))
+                .filter_map(|(at, read)| {
+                    let named = both().find(|generic| generic.at == at)?;
+                    Some((named.name.clone(), read))
                 })
                 .collect();
             JudgedDefault {
@@ -278,10 +272,13 @@ impl Typer<'_> {
             let found: Vec<_> = generics.iter().cloned().map(Some).collect();
             for &index in defaulted {
                 let generic = &signature.generics[index];
-                let read = self.candidate_default_constant(implementation, generic, &found, asked);
+                let read =
+                    self.candidate_default_constant(implementation, generic, &found, &|| {
+                        asked.to_vec()
+                    });
                 if let Some(read) = read {
-                    let reads = named(self.candidate_default(implementation, generic));
-                    judged.push(judge(generic, signature, &found, read, reads));
+                    let default = self.candidate_default(implementation, generic);
+                    judged.push(judge(generic, signature, &found, read, default));
                 }
             }
         }
@@ -306,7 +303,7 @@ impl Typer<'_> {
             return judged;
         }
         let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
-        let found: Vec<_> = asked().into_iter().map(Some).collect();
+        let found: Vec<_> = asked.iter().cloned().map(Some).collect();
         for (index, generic, ty, default) in theirs {
             // What the call gives, or its types decide, leaves no default.
             if let Some(Some(Argument::Constant(given))) = found.get(index)
@@ -325,7 +322,7 @@ impl Typer<'_> {
                 });
             } else {
                 let read = self.read_default(&default, ty, (&own, &found));
-                judged.push(judge(generic, public, &found, read, named(Some(default))));
+                judged.push(judge(generic, public, &found, read, Some(default)));
             }
         }
         judged
@@ -405,9 +402,67 @@ impl Typer<'_> {
         {
             return self.read_by_requirement(callee, generics, facts, &operand);
         }
-        part.generic_reads(self.env.program)
-            .map(|at| (at, Read::Yes))
-            .collect()
+        let program = self.env.program;
+        let own = match program.modules[callee.0].details.get(callee.1) {
+            Some(Detail::Callable(signature)) => signature.generics.as_slice(),
+            _ => &[],
+        };
+        let given: Vec<_> = (own.iter().map(|own| own.at)).zip(generics.0).collect();
+        let mut read = Vec::new();
+        let mut conditions = Vec::new();
+        // What the body of a quantifier joins is judged as here.
+        part.visit(|node| {
+            let joined = matches!(node.predicate(), Some(Predicate::And | Predicate::Or))
+                && node.predicate_pair().is_some();
+            let value = !joined && node.value_connective().is_some();
+            if joined {
+                conditions.push(node.clone());
+            } else if value || matches!(node.term(), crate::body::Term::Ref(_)) {
+                read.extend(self.read_by_value(node, &given));
+            }
+            !joined && !value
+        });
+        for condition in conditions {
+            read.extend(self.read_by_requirement(callee, generics, facts, &condition));
+        }
+        read
+    }
+
+    /// GEN-2d, EXPR-6: where the generic parameters are declared that
+    /// working `part` out reads, with what is `given` for them. It is read
+    /// as it is written, for a constant no longer names what a known left
+    /// operand skips: that side reads none, and one that `&&` or `||` may
+    /// skip in an instance reads there.
+    fn read_by_value(
+        &self,
+        part: &SourceUse,
+        given: &[(Location, &Argument)],
+    ) -> Vec<(Location, Read)> {
+        let program = self.env.program;
+        let mut read = Vec::new();
+        let mut connectives = Vec::new();
+        part.visit(|node| {
+            let connective = node.value_connective();
+            let descends = connective.is_none();
+            connectives.extend(connective);
+            if matches!(node.term(), crate::body::Term::Ref(_)) {
+                read.extend(node.generic_reads(program).map(|at| (at, Read::Yes)));
+            }
+            descends
+        });
+        for (skips, left, right) in connectives {
+            read.extend(self.read_by_value(&left, given));
+            let left = (self.source_constant(&left, None))
+                .map(|left| program.specialize_constant(&left, given));
+            let most = match left {
+                Ok(ConstantValue::Bool(left)) if left == skips => continue,
+                Ok(ConstantValue::Bool(_)) => Read::Yes,
+                _ => Read::InSomeInstance,
+            };
+            let right = self.read_by_value(&right, given);
+            read.extend(right.into_iter().map(|(at, read)| (at, read.min(most))));
+        }
+        read
     }
 
     /// Whether an instance of the enclosing declaration may fail `value`,

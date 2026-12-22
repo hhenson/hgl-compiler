@@ -1006,6 +1006,11 @@ fn a_losing_candidates_default_waits_for_what_skips_it() {
         (", const c: bool = s || b == 1", "c || a == 0"),
         (", const c: i64 = b", "s || c != 1"),
         (", const c: bool = !(!s && b == 1)", "c || a == 0"),
+        ("", "s == (s || b == 1) || a == 0"),
+        (
+            ", const d: bool = (20 // a) == 1, const c: bool = (true || d) && (s || b == 1)",
+            "c || a == 0",
+        ),
     ] {
         for (skips, expected) in [
             ("true", None),
@@ -1025,6 +1030,35 @@ fn a_losing_candidates_default_waits_for_what_skips_it() {
                 checked.summary(),
                 Vec::from_iter(expected),
                 "{more} {requires} {skips}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// EXPR-6, GEN-10: a side that `||` skips in the body of a quantifier
+/// waits for the instance too.
+#[test]
+fn a_losing_candidates_default_waits_for_what_skips_it_in_a_quantifier() {
+    for quantifier in ["each", "any"] {
+        for (skips, expected) in [
+            ("true", None),
+            (
+                "false",
+                Some("m.hgl:6:27 type/generic.argument_constant GEN-8"),
+            ),
+        ] {
+            let checked = module(&format!(
+                "operator wide<T, const s: bool, const a: i64, ...Us>(x: T, r: ...Us) -> i64\n\
+                 impl const fn wide<T, const s: bool, const a: i64, ...Us, const b: i64 = 10 // a>(x: T, r: ...Us) -> i64 requires {quantifier} U in types(Us) {{ s || b == 1 }} || a == 0 => b\n\
+                 impl const fn wide<const s: bool, const a: i64, ...Us>(x: i64, r: ...Us) -> i64 => x\n\
+                 const fn outer<const S: bool>() -> i64 => wide(1, 2, s: S, a: 0)\n\
+                 const fn used() -> i64 => outer<{skips}>()\n",
+            ));
+            assert_eq!(
+                checked.summary(),
+                Vec::from_iter(expected),
+                "{quantifier} {skips}: {}",
                 checked.report
             );
         }
