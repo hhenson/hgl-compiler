@@ -24,7 +24,7 @@ use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
     Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceState, ServedInstance,
 };
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table};
 use super::{
@@ -83,6 +83,9 @@ pub(super) struct Admission {
     failures: Vec<Diagnostic>,
     /// It fails on what is reported elsewhere.
     failed: bool,
+    /// Where that is the body of an instance that a generic binding makes
+    /// (GEN-7), its report.
+    rejected: Option<Diagnostic>,
     /// The graph to join next.
     next: usize,
     /// Of a graph of a generic binding, the use that asks for its body
@@ -123,6 +126,7 @@ impl Admission {
             },
             failures: Vec::new(),
             failed: false,
+            rejected: None,
             next: 0,
             uses: BTreeMap::new(),
             callers: BTreeMap::new(),
@@ -156,14 +160,23 @@ impl Admission {
         step.join();
     }
 
-    /// The plan, once every round is over. `None` where there is nothing
-    /// to plan, and where the run fails, which is put in `diagnostics` once
-    /// however many runs fail alike.
-    pub(super) fn end(self, diagnostics: &mut Diagnostics) -> Option<ServicePlan> {
+    /// The plan, once every round is over: `None` where there is nothing to
+    /// plan. What a run fails on is put in `diagnostics`, once however many
+    /// runs fail alike, and the first of it is the error given here. That
+    /// has no report only where the analyser rejected the program. (It is
+    /// boxed as a `Diagnostic` is large beside a plan that is not there.)
+    pub(super) fn end(
+        self,
+        diagnostics: &mut Diagnostics,
+    ) -> Result<Option<ServicePlan>, Option<Box<Diagnostic>>> {
         // One that still waits had a request that the pass rejected.
         let failed = self.failed || !self.finished || !self.failures.is_empty();
+        let report = self.failures.first().cloned().or(self.rejected);
         tell(self.failures, diagnostics);
-        (!failed && !self.idle).then_some(self.plan)
+        if failed {
+            return Err(report.map(Box::new));
+        }
+        Ok((!self.idle).then_some(self.plan))
     }
 }
 
@@ -448,9 +461,33 @@ impl Step<'_, '_, '_> {
         let BodyId::Instance(made) = body else {
             return;
         };
-        let made = &self.shared.bodies.made.instances()[made];
-        // GEN-7: the pass reports a body that rejects, at the `bind`.
-        self.state.failed |= program.instance(made.id).state() == InstanceState::Rejected;
+        // GEN-7: the pass reports a body that rejects, at the `bind`: the
+        // adaptor's, or one that its graph makes.
+        let instances = self.shared.bodies.made.instances();
+        let mut seen = BTreeSet::from([made]);
+        let mut waiting = VecDeque::from([made]);
+        while let Some(position) = waiting.pop_front() {
+            let one = &instances[position];
+            let makes = one.makes.iter().map(|&(_, next)| next);
+            waiting.extend(makes.filter(|&next| seen.insert(next)));
+            let instance = program.instance(one.id);
+            if instance.state() != InstanceState::Rejected {
+                continue;
+            }
+            self.state.failed = true;
+            let mut errors = instance
+                .reports()
+                .filter(|report| report.severity == Severity::Error);
+            if let (None, Some(report)) = (&self.state.rejected, errors.next()) {
+                let mut report = report
+                    .clone()
+                    .with_related(report.primary, "the instance's body rejects here");
+                let applied = self.state.plan.graphs[graph].applied.as_ref();
+                report.primary = applied.map_or(binding.at, |bind| bind.call.at);
+                self.state.rejected = Some(report);
+            }
+        }
+        let made = &instances[made];
         let mut found = Diagnostics::new();
         program.check_channel_sites(binding.adaptor, &made.body, &mut found);
         for report in found.as_slice() {

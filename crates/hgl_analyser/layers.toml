@@ -17,8 +17,8 @@ doors = []
 [counts]
 flow_writers = 16
 functions_over_150 = 91
-functions_over_400 = 8
-largest_cycle = 100
+functions_over_400 = 7
+largest_cycle = 84
 modes_writers = 14
 program_writers = 23
 results_writers = 12
@@ -116,6 +116,7 @@ results_writers = 12
 "values/operator_defaults" = 9
 "values/reports" = 9
 "values/law_calls" = 9
+"values/instance_requests" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10
@@ -183,9 +184,6 @@ results_writers = 12
 
 [exceptions."declared"]
 "values/type_queries" = 2
-
-[exceptions."instance_set"]
-"instance" = 1
 
 [exceptions."laws"]
 "declared" = 2
@@ -330,6 +328,9 @@ results_writers = 12
 "values/function_arguments" = 3
 "values/members" = 1
 
+[exceptions."values/instance_requests"]
+"instance" = 1
+
 [exceptions."values/law_calls"]
 "values/function_arguments" = 1
 
@@ -392,9 +393,6 @@ results_writers = 12
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
-
-[exceptions."values/services"]
-"values/expressions" = 2
 
 [exceptions."values/sizes"]
 "values/expressions" = 2

@@ -97,6 +97,19 @@ hgraph::Port<S> whole_input(hgraph::Wiring& wiring, const hgraph::Port<S>& input
     return hgraph::wire<detail::WholeInput<S>>(wiring, input).template as<S>();
 }
 
+namespace detail {
+/// TIME-10: the source of a child's input of the schema `Input` given `port`,
+/// which a child that takes a `REF` is given as `designated` has it.
+template <class Input, class S>
+hgraph::WiringPortRef child_source(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+    if constexpr (referenced<Input>::value) {
+        return designated(wiring, port).erased();
+    } else {
+        return port.erased();
+    }
+}
+} // namespace detail
+
 /// A child graph and the connections it is given, in the order of its inputs.
 struct ShapedChild {
     hgraph::CompiledSubGraph graph;
@@ -123,7 +136,8 @@ ShapedChild compile_shaped_child(hgraph::Wiring& wiring, const Args&... args) {
                               "hglrt::compile_shaped_child: a port for each connection, a value for each scalar");
                 if constexpr (detail::is_port<P>) {
                     inputs.push_back(hgraph::graph_wiring_detail::adapt_source_for_input(
-                        wiring, hgraph::schema_descriptor<typename P::schema>::ts_meta(), args.erased()));
+                        wiring, hgraph::schema_descriptor<typename P::schema>::ts_meta(),
+                        detail::child_source<typename P::schema>(wiring, args)));
                     shapes.push_back(
                         hgraph::subgraph_wiring_detail::boundary_shape(inputs.back(), shapes.size(), {}));
                 }

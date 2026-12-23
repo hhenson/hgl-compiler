@@ -34,8 +34,8 @@ use crate::codes;
 use crate::instances::Instances;
 
 /// Gives each plan of `services` its timing. One that fails is taken out,
-/// and `diagnostics` says why. The report of one that is only not written
-/// yet is kept for the target too ([`Services::unwritten`]).
+/// and `diagnostics` says why. The first report of it is kept for the
+/// target too ([`Services::refused`]): one of admission, where it has one.
 pub(super) fn settle(
     services: &mut Services,
     program: &Program,
@@ -50,16 +50,18 @@ pub(super) fn settle(
         flows: Flows::new(program, instances, Children::Followed),
         whole: Flows::new(program, instances, Children::Whole),
     };
-    let unwritten = &mut services.unwritten;
+    let refused = &mut services.refused;
     let runs = runs(program);
     let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
         let mut runs = runs.iter();
         let run = runs.find(|run| (run.module, run.test, run.at) == (module, test, plan.at));
         let reports = run.map_or_else(Vec::new, |run| timing.plan(module, run.call, plan));
         let passed = reports.is_empty();
-        let left = reports.iter().all(|one| one.category == Category::Build);
-        if let Some(report) = reports.first().filter(|_| left) {
-            unwritten.push((plan.at, report.clone()));
+        // What is only not written yet is a report of the build.
+        let mut failures = reports.iter();
+        let failure = failures.find(|one| one.category != Category::Build);
+        if let Some(report) = failure.or(reports.first()) {
+            refused.push((plan.at, report.clone()));
         }
         tell(reports, diagnostics);
         passed

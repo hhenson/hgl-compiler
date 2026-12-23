@@ -268,6 +268,28 @@ std::optional<hgraph::WiringPortRef> selected_child(hgraph::Wiring& wiring, cons
                            child(std::move(result)), node.builder.scalars().view().checked_as<hgraph::Int>());
 }
 
+bool is_within_reference(const hgraph::WiringPortRef& result) {
+    if (!result.is_peered_source() || result.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return false;
+    }
+    const auto* schema = output_schema(result);
+    for (const std::size_t child : result.peered_path()) {
+        switch (schema->kind) {
+        case hgraph::TSTypeKind::REF:
+            return true;
+        case hgraph::TSTypeKind::TSB:
+            schema = schema->fields()[child].type;
+            break;
+        case hgraph::TSTypeKind::TSL:
+            schema = schema->element_ts();
+            break;
+        default:
+            return false;
+        }
+    }
+    return false;
+}
+
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index) {
     if (!is_selected_result(result) || !hgraph::TypeRegistry::contains_ref(output_schema(result))) {
         // hgraph forwards to an output that is no reference, with its samples.
