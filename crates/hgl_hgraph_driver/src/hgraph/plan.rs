@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use hgl_diagnostics::Category;
 use hgl_hgraph::Output;
 use hgl_runner::{Case, CaseKind, CaseSelection, Report, Selection};
 use hgl_source::SourceMap;
@@ -24,6 +25,10 @@ pub(super) struct Application {
     pub(super) path: String,
     pub(super) real_time: bool,
     pub(super) blocked: Option<String>,
+    /// It is blocked as its run fails admission (RUN-2), and not by a form
+    /// the target does not write yet.
+    #[serde(default)]
+    pub(super) rejected: bool,
 }
 
 /// A checked rejection, a blocked test, or an executable case (TST-15).
@@ -84,6 +89,11 @@ impl Program {
                             diagnostic.message
                         )
                     }),
+                    // What is not written yet is a report of the build.
+                    rejected: app
+                        .blocked
+                        .as_ref()
+                        .is_some_and(|diagnostic| diagnostic.category != Category::Build),
                 })
                 .collect(),
             tests: report.map(|report| {

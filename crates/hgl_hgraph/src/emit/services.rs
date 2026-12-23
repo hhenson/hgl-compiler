@@ -367,8 +367,9 @@ impl<'a> Emitter<'a> {
         plan: Option<&ServicePlan>,
     ) -> Option<RunServices> {
         let Some(plan) = plan else {
-            // One that lowering does not time yet is reported there (#2592, #2601).
-            if let Some(report) = self.services.unwritten(at) {
+            // RUN-2, SVC-11: one that fails admission is not run. Lowering
+            // reports it, and one that it does not time yet (#2592, #2601).
+            if let Some(report) = self.services.refused(at) {
                 self.piece.reach.broken.get_or_insert(report.clone());
                 return None;
             }

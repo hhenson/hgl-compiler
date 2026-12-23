@@ -130,6 +130,9 @@ pub(super) struct Context {
     /// True where a deferred temporal child's result must terminate at a
     /// child-owned output rather than pass a boundary port through (FN-9).
     pub(super) owns_result: bool,
+    /// Set once a deferred branch gives what a selection in it gives, whose
+    /// terminal may forward to another output (CTRL-13, FN-9).
+    pub(super) forwards_result: bool,
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
@@ -164,6 +167,7 @@ impl Context {
             selected_empty: false,
             run_recorder: false,
             owns_result: false,
+            forwards_result: false,
             selection_branch: false,
             routes_return: false,
             observed: Vec::new(),
@@ -1621,15 +1625,24 @@ impl Emitter<'_> {
             } else {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("::hgraph::Port<{schema}> {name}"));
-                wired_arguments.push((None, name.clone()));
-                given.push(name.clone());
+                // TIME-10: only a node's own `ref` input takes a designation.
+                let mut taken = |port: String| {
+                    if node && parameter.reference {
+                        self.designated_port(&parameter.ty, port)
+                    } else {
+                        port
+                    }
+                };
+                let port = taken(name.clone());
+                wired_arguments.push((None, port.clone()));
+                given.push(port);
                 if !split_params.is_empty() {
                     let input_port = if split_params.contains(&local) {
                         let ref_name = names::temporary("ref", local);
                         split_parameters.push(format!("::hgraph::Port<{schema}> {ref_name}"));
-                        ref_name
+                        taken(ref_name)
                     } else {
-                        name
+                        taken(name)
                     };
                     split_wired_arguments.push((None, input_port.clone()));
                     split_given.push(input_port);

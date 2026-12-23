@@ -150,7 +150,8 @@ class Served final : public End<R, S> {
     [[nodiscard]] list<typename Base::result_delta> take_burst() override {
         list<typename Base::result_delta> all;
         if constexpr (!std::is_void_v<R>) {
-            for (auto& taken : channel_.take_burst()) {
+            // Of a `list<bool>` each is a reference to a bit, made as it is read.
+            for (auto&& taken : channel_.take_burst()) {
                 all.push_back(received_(std::move(taken)));
             }
         }

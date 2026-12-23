@@ -1,0 +1,197 @@
+module review.made_references
+
+# TIME-10, EXPR-9, EXPR-15, FN-16, END-10 (#2618): a struct, tuple or fixed list
+# made of separate connections, given to a `ref` reader, is a designation from
+# the first cycle, as one with a single source is, whatever its parts hold.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+struct Nest {
+    pair: Pair
+    extra: i64
+}
+
+fn pick(sel: i64, a: i64, b: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { return b }
+        if sel == 3 { invalidate(out) }
+    }
+}
+
+fn present(probe: i64, ref whole: list<i64, 2>) -> bool {
+    when modified(probe) { return valid(whole) }
+}
+
+fn present_pair(probe: i64, ref whole: Pair) -> bool {
+    when modified(probe) { return valid(whole) }
+}
+
+fn present_nest(probe: i64, ref whole: Nest) -> bool {
+    when modified(probe) { return valid(whole) }
+}
+
+fn present_tuple(probe: i64, ref whole: tuple<i64, i64>) -> bool {
+    when modified(probe) { return valid(whole) }
+}
+
+fn present_rows(probe: i64, ref whole: list<list<i64, 2>, 2>) -> bool {
+    when modified(probe) { return valid(whole) }
+}
+
+fn changed(probe: i64, ref whole: list<i64, 2>) -> bool {
+    when modified(probe) || modified(whole) { return modified(whole) }
+}
+
+fn sample(probe: i64, ref whole: list<i64, 2>) -> ref list<i64, 2> {
+    when modified(probe) { return whole }
+}
+
+fn sample_nest(probe: i64, ref whole: Nest) -> ref Nest {
+    when modified(probe) { return whole }
+}
+
+fn follow(probe: i64, whole: list<i64, 2>) -> ref list<i64, 2> {
+    when modified(probe) && valid([]) { return whole }
+}
+
+fn follow_pair(probe: i64, nest: Nest) -> ref Pair {
+    when modified(probe) && valid([]) { return nest.pair }
+}
+
+fn total(whole: list<i64, 2>) -> i64 {
+    when valid(whole[0]) && valid(whole[1]) { return whole[0] + whole[1] }
+}
+
+fn first(whole: list<i64, 2>) -> bool {
+    when { return valid(whole[0]) }
+}
+
+fn nested_left(nest: Nest) -> i64 {
+    when valid(nest.pair.left) { return nest.pair.left }
+}
+
+# Each way a made connection reaches a `ref` reader.
+
+fn literal(probe: i64, a: i64, b: i64) -> bool => present(probe, [a, b])
+
+fn single(probe: i64, whole: list<i64, 2>) -> bool => present(probe, whole)
+
+fn field(probe: i64, raw: Pair, a: i64) -> bool {
+    var p = raw
+    p.left = a
+    return present_pair(probe, p)
+}
+
+fn nested_field(probe: i64, raw: Nest, a: i64) -> bool {
+    var p = raw
+    p.pair.left = a
+    return present_nest(probe, p)
+}
+
+fn position(probe: i64, raw: tuple<i64, i64>, a: i64) -> bool {
+    var p = raw
+    p[0] = a
+    return present_tuple(probe, p)
+}
+
+fn rows(probe: i64, a: i64, b: i64) -> bool => present_rows(probe, [[a, b], [b, a]])
+
+fn mapped_capture(probes: list<i64>, a: i64, b: i64) -> list<bool> {
+    let whole: list<i64, 2> = [a, b]
+    return map(fn(p: i64) => present(p, whole), probes)
+}
+
+fn mapped_whole(probes: list<i64>, a: i64, b: i64) -> list<bool> => map(present, probes, [a, b])
+
+fn both(probe: i64, whole: list<i64, 2>) -> bool => present(probe, whole) && first(whole)
+
+fn mapped_both(probes: list<i64>, a: i64, b: i64) -> list<bool> => map(both, probes, [a, b])
+
+fn in_branch(open: bool, probe: i64, a: i64, b: i64) -> bool {
+    let whole: list<i64, 2> = [a, b]
+    if open { return present(probe, whole) } else { return false }
+}
+
+fn within_branch(open: bool, probe: i64, a: i64, b: i64) -> bool {
+    if open { return present(probe, [a, b]) } else { return false }
+}
+
+fn caught(probe: i64, a: i64, b: i64) -> bool => capture(present, probe, [a, b]).value
+
+fn followed(probe: i64, a: i64, b: i64) -> bool => present(probe, follow(probe, [a, b]))
+
+fn followed_field(probe: i64, raw: Nest, a: i64) -> bool {
+    var p = raw
+    p.pair.left = a
+    return present_pair(probe, follow_pair(probe, p))
+}
+
+test literal_at_start { assert eval literal([1, 2], [_, 7], [_, 8]) == [true, true] }
+test single_at_start { assert eval single([1, 2], [_, [7, 8]]) == [true, true] }
+test field_at_start { assert eval field([1, 2], [_, Pair(left: 1, right: 2)], [_, 8]) == [true, true] }
+test nested_field_at_start {
+    assert eval nested_field([1, 2], [_, Nest(pair: Pair(left: 1, right: 2), extra: 3)], [_, 8]) == [true, true]
+}
+test position_at_start { assert eval position([1, 2], [_, (1, 2)], [_, 8]) == [true, true] }
+test rows_at_start { assert eval rows([1, 2], [_, 7], [_, 8]) == [true, true] }
+test mapped_capture_at_start { assert eval mapped_capture([[1], [2]], [_, 7], [_, 8]) == [[true], [true]] }
+test mapped_whole_at_start { assert eval mapped_whole([[1], [2]], [_, 7], [_, 8]) == [[true], [true]] }
+test mapped_both_after_a_tick { assert eval mapped_both([[1], [2]], [_, 7], [_, 8]) == [_, [true]] }
+test in_branch_at_start { assert eval in_branch([true, _], [1, 2], [_, 7], [_, 8]) == [true, true] }
+test within_branch_at_start { assert eval within_branch([true, _], [1, 2], [_, 7], [_, 8]) == [true, true] }
+test caught_at_start { assert eval caught([1, 2], [_, 7], [_, 8]) == [true, true] }
+test followed_at_start { assert eval followed([1, 2], [_, 7], [_, 8]) == [true, true] }
+test followed_field_at_start {
+    assert eval followed_field([1, 2], [_, Nest(pair: Pair(left: 1, right: 2), extra: 3)], [_, 8]) == [true, true]
+}
+
+# TIME-3, TIME-10: the designation is made once. A part that is itself a `ref`
+# result is the same connection when it comes to designate another endpoint.
+
+fn of_references(probe: i64, sel: i64, a: i64, b: i64) -> bool {
+    return present(probe, [pick(sel, a, b), pick(sel, b, a)])
+}
+
+fn moved(probe: i64, sel: i64, a: i64, b: i64) -> bool => changed(probe, [pick(sel, a, b), b])
+
+fn kept(probe: i64, a: i64, b: i64) -> bool => changed(probe, [a, b])
+
+fn kept_single(probe: i64, whole: list<i64, 2>) -> bool => changed(probe, whole)
+
+fn removed(probe: i64, book: dict<str, i64>, b: i64) -> bool => changed(probe, [book["x"], b])
+
+test parts_that_designate_nothing {
+    assert eval of_references([1, 2, 3], [_, 1, _], [_, _, 7], [_, _, 8]) == [true, true, true]
+}
+test a_part_moves { assert eval moved([1, _, _, 2], [1, _, 2, _], [_, 7, _, 9], [_, 8, _, _]) == [true, _, _, false] }
+test a_part_with_a_value_moves { assert eval moved([1, _, 2], [1, 2, _], [7], [8]) == [true, _, false] }
+test a_part_ticks { assert eval kept([1, _, 2], [_, 7, _], [_, 8, 9]) == [true, _, false] }
+test a_single_source_ticks { assert eval kept_single([1, _, 2], [_, [7, 8], [7, 9]]) == [true, _, false] }
+test a_part_is_removed {
+    assert eval removed([1, _, _, 2], [["x": 1], _, delta<dict<str, i64>>(removed: ["x"]), _], [5]) == [true, _, true, false]
+}
+
+# END-10: an ordinary reader observes the parts through the designation.
+
+fn read_back(probe: i64, a: i64, b: i64) -> i64 => total(sample(probe, [a, b]))
+
+fn read_moved(probe: i64, sel: i64, a: i64, b: i64) -> i64 => total(sample(probe, [pick(sel, a, b), b]))
+
+fn read_nested(probe: i64, raw: Nest, a: i64) -> i64 {
+    var p = raw
+    p.pair.left = a
+    return nested_left(sample_nest(probe, p))
+}
+
+test the_parts_are_read { assert eval read_back([1, _, _, _], [_, 7, _, 9], [_, _, 8, _]) == [_, _, 15, 17] }
+test a_moved_part_is_read {
+    assert eval read_moved([1, _, 2, 3], [1, _, 2, 3], [_, 7, _, _], [_, 8, _, _]) == [_, 15, 16, _]
+}
+test a_nested_part_is_read {
+    assert eval read_nested([1, _, _], [_, Nest(pair: Pair(left: 1, right: 2), extra: 3), _], [_, _, 8]) == [_, _, 8]
+}

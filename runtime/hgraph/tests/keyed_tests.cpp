@@ -925,7 +925,7 @@ TEST_CASE("KeyedEvaluation commit matches staged_delta() after invalidate(out) w
           });
 }
 
-// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.39 (TIME-7, END-3) -----
+// ---- Direct replay vs KeyedEvaluation on hgraph 0.9.41 (TIME-7, END-3) -----
 
 using IntBook = hglrt::dict<i64, i64>;
 using IntBookDelta = hglrt::dict_delta<i64, i64>;
@@ -1196,7 +1196,7 @@ TEST_CASE("direct replay and KeyedEvaluation both stay silent on scalar dictiona
     }
 }
 
-// ---- Nested and atomic dictionaries on hgraph 0.9.39 (#1812) --------------
+// ---- Nested and atomic dictionaries on hgraph 0.9.41 (#1812) --------------
 
 /// As in generated code, the atomic endpoint carries the native bundle whole.
 /// Its entry delta is Fill, not the field-by-field delta of a struct (TYPE-16).

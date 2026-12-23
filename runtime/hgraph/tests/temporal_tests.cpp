@@ -404,21 +404,40 @@ TEST_CASE("a zoned datetime with no offset takes its zone's (LEX-12)") {
           "@2011-12-31T12:00:00+14:00[Pacific/Apia]");
 }
 
-TEST_CASE("a zoned datetime with no offset fails for its zone, its instant and a year after 2037 (LEX-12)") {
+TEST_CASE("a zone's yearly changes go on after 2037 (LEX-12)") {
+    const auto london = [](int y, unsigned month, unsigned day, int hour, int minute) {
+        return text_of(from_local(clock_at(y, month, day, hour, minute), "Europe/London"));
+    };
+    CHECK(london(2037, 7, 1, 0, 0) == "@2037-07-01T00:00:00+01:00[Europe/London]");
+    CHECK(london(2038, 7, 1, 0, 0) == "@2038-07-01T00:00:00+01:00[Europe/London]");
+    const auto summer = hglrt::zoned_datetime_literal(sys_days{year{2050} / 7 / 1} + 8h + 30min, 3600,
+                                                      "Europe/London");
+    CHECK(from_local(clock_at(2050, 7, 1, 9, 30), "Europe/London") == summer);
+    CHECK(from_local(clock_at(2050, 1, 1, 9, 30), "Europe/London") ==
+          hglrt::zoned_datetime_literal(sys_days{year{2050} / 1 / 1} + 9h + 30min, 0, "Europe/London"));
+    // The clocks go forward on 27 March and back on 30 October, at 01:00 UTC.
+    CHECK(london(2050, 3, 27, 0, 59) == "@2050-03-27T00:59:00+00:00[Europe/London]");
+    CHECK(london(2050, 3, 27, 1, 30) == "@2050-03-27T02:30:00+01:00[Europe/London]");
+    CHECK(london(2050, 10, 30, 1, 30) == "@2050-10-30T01:30:00+01:00[Europe/London]");
+    CHECK(london(2050, 10, 30, 2, 0) == "@2050-10-30T02:00:00+00:00[Europe/London]");
+    // The south: its summer runs over the new year.
+    CHECK(text_of(from_local(clock_at(2050, 1, 1, 0, 0), "Australia/Lord_Howe")) ==
+          "@2050-01-01T00:00:00+11:00[Australia/Lord_Howe]");
+    CHECK(text_of(from_local(clock_at(9999, 7, 1, 0, 0), "Europe/London")) ==
+          "@9999-07-01T00:00:00+01:00[Europe/London]");
+    CHECK(text_of(from_local(clock_at(9999, 12, 31, 23, 59), "UTC")) == "@9999-12-31T23:59:00+00:00[UTC]");
+}
+
+TEST_CASE("a zoned datetime with no offset fails for its zone and its instant (LEX-12)") {
     CHECK(unresolved_zone([] { (void)from_local(clock_at(2026, 9, 3, 9, 30), "Nowhere/Atlantis"); }) ==
           "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue");
     // Midnight in Tokyo is the day before in UTC, in the year 0.
     CHECK(unresolved_zone([] { (void)from_local(clock_at(1, 1, 1, 0, 0), "Asia/Tokyo"); }) ==
           "the instant of `0001-01-01T00:00` in the zone `Asia/Tokyo` is outside the years 1 to 9999");
     CHECK(text_of(from_local(clock_at(1, 1, 1, 0, 0), "UTC")) == "@0001-01-01T00:00:00+00:00[UTC]");
-    // hgl-compiler#2559.
-    CHECK(text_of(from_local(clock_at(2037, 7, 1, 0, 0), "Europe/London")) ==
-          "@2037-07-01T00:00:00+01:00[Europe/London]");
-    const std::string ends = "the zone data ends in 2037, so `";
-    CHECK(unresolved_zone([] { (void)from_local(clock_at(2038, 7, 1, 0, 0), "Europe/London"); }) ==
-          ends + "2038-07-01T00:00` in the zone `Europe/London` needs its offset written");
-    CHECK(unresolved_zone([] { (void)from_local(clock_at(9999, 12, 31, 23, 59), "UTC"); }) ==
-          ends + "9999-12-31T23:59` in the zone `UTC` needs its offset written");
+    // Late on the last day in New York is the year 10000 in UTC.
+    CHECK(unresolved_zone([] { (void)from_local(clock_at(9999, 12, 31, 23, 59), "America/New_York"); }) ==
+          "the instant of `9999-12-31T23:59` in the zone `America/New_York` is outside the years 1 to 9999");
 }
 
 TEST_CASE("a repeated or skipped local time is warned of once for each literal (LEX-12, ERR-10)") {
@@ -447,6 +466,17 @@ TEST_CASE("a repeated or skipped local time is warned of once for each literal (
               (void)from_local(clock_at(2026, 10, 25, 2, 0), "Europe/London", 14, OffsetChoice::warned);
               (void)from_local(clock_at(2026, 3, 29, 2, 0), "Europe/London", 15, OffsetChoice::warned);
           }).empty());
+    // The same of a year after 2037.
+    CHECK(warned([] {
+              (void)from_local(clock_at(2050, 10, 30, 1, 30), "Europe/London", 17, OffsetChoice::warned);
+              (void)from_local(clock_at(2050, 3, 27, 1, 30), "Europe/London", 18, OffsetChoice::warned);
+              (void)from_local(clock_at(2050, 7, 1, 9, 30), "Europe/London", 19, OffsetChoice::warned);
+          }) ==
+          "warning date_time.offset_chosen: offset_tests.hgl:7:17: `2050-10-30T01:30` occurs twice in "
+          "`Europe/London`. The first is taken, `+01:00`. Write `+01:00` or `+00:00` after the time to say "
+          "which\n"
+          "warning date_time.offset_chosen: offset_tests.hgl:7:18: `2050-03-27T01:30` does not occur in "
+          "`Europe/London`: the clocks go forward. `2050-03-27T02:30+01:00` is taken\n");
     // An offset with seconds is one that no literal can write (LEX-19).
     CHECK(warned([] {
               (void)from_local(clock_at(1883, 11, 18, 12, 1), "America/New_York", 16, OffsetChoice::warned);
