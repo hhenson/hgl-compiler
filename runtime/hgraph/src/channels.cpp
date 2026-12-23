@@ -465,6 +465,17 @@ services::detail::ChannelSite& site_of(std::string_view name) {
 }
 } // namespace
 
+bool served_in_hgl(std::string_view name) {
+    const auto set = services::detail::composing();
+    return set && !set->channels.contains(name) && set->instances.contains(name);
+}
+
+void no_delta(std::string_view name) {
+    fail_uncoded(std::format("the channel {} has a native adaptor, and a result whose delta is no value of it, which "
+                             "is not written yet (hgl-compiler#2483)",
+                             name));
+}
+
 void opened(std::string_view name, std::type_index types, void* end, Instance& instance) {
     const auto set = services::detail::composing();
     if (!set) {
@@ -503,6 +514,13 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
 } // namespace detail
 
 void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
+    if (detail::served_in_hgl(name)) {
+        if (max_burst.has_value()) {
+            services::detail::check_max_burst(*max_burst);
+        }
+        services::detail::composing()->instances.find(name)->second.max_burst = max_burst;
+        return;
+    }
     services::detail::ChannelSite& site = detail::site_of(name);
     site.instance->judge(max_burst);
     site.called = [instance = site.instance, form, max_burst] { instance->receives(form, max_burst); };

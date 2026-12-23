@@ -45,7 +45,8 @@
 // A `name` tells the instances of a run apart: the interface, its generic
 // arguments and the path (SVC-3). A graph so composed is run once.
 //
-// Only units that use a service include this header: hglrt.h does not.
+// Only units that use a service include this header: hglrt.h does not. The
+// channels an adaptor of HGL serves stand on it too (service_channels.h).
 #pragma once
 
 #include <hglrt/capture.h>
@@ -351,8 +352,9 @@ struct Shared {
     friend bool operator==(const Shared&, const Shared&) = default;
 };
 
-/// The kinds of service (SVC-4 to SVC-6).
-enum class Kind { feed, subscribe, request };
+/// The kinds of service (SVC-4 to SVC-6), and a channel that an adaptor of HGL
+/// serves (SVC-12).
+enum class Kind { feed, subscribe, request, channel };
 
 /// An instance as a run is composed: the objects its nodes hold, and the nodes
 /// that `close` ranks.
@@ -364,6 +366,10 @@ struct Instance {
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
+    /// The `ChannelBook` of a channel's types (service_channels.h), and the
+    /// `max_burst` its call says (SVC-16).
+    std::shared_ptr<void> channel{};
+    std::optional<i64> max_burst{};
     std::shared_ptr<OutputBook> output{};
     /// The adaptor's output, from `serve` to `close`.
     std::optional<hgraph::WiringPortRef> served{};
@@ -376,13 +382,16 @@ struct Instance {
     std::vector<const hgraph::WiringInstance*> senders{};
     std::vector<const hgraph::WiringInstance*> receivers{};
     std::vector<const hgraph::WiringInstance*> children{};
+    /// Of a channel, what sends beside the child its call stands in.
+    std::vector<const hgraph::WiringInstance*> beside{};
     /// Whether a child composed so far holds a client, and one was named.
     bool client_in_child = false;
     bool child_named = false;
     bool closed = false;
 };
 
-/// A channel instance as the graph that calls it finds it (channel_calls.h).
+/// A channel instance that a native adaptor serves, as the graph that calls it
+/// finds it (channel_calls.h).
 struct ChannelSite {
     /// The type of `end`, a `channels::End`, which outlives the run.
     std::type_index types;
@@ -412,7 +421,12 @@ struct Set {
 /// The set of the run being composed on this thread; none outside one.
 [[nodiscard]] std::shared_ptr<Set> composing() noexcept;
 
-/// Has `set` be the thread's while it lives.
+/// How often each channel instance is called in each graph that one
+/// composition builds, by the graph's wiring (SVC-13, item 2).
+using Counts = std::map<std::pair<const hgraph::Wiring*, std::string>, std::size_t>;
+
+/// Has `set` be the thread's while it lives: one composition, of the run or of
+/// a child of it that is composed later.
 class Within {
   public:
     explicit Within(std::shared_ptr<Set> set) noexcept;
@@ -422,7 +436,14 @@ class Within {
 
   private:
     std::shared_ptr<Set> before_;
+    Counts counts_{};
+    Counts* counts_before_;
 };
+
+/// Notes that `wiring` composes a call of the channel instance `name`, or a
+/// child that holds one. A second fails the construction of the graph (SVC-13,
+/// item 2; RUN-4). A child counts once, however often it starts (SVC-40).
+void count_call(const hgraph::Wiring& wiring, std::string_view name);
 
 /// The C++ types of an instance as one type, for `typeid`. It is complete: the
 /// `type_info` of a pointer to an incomplete type is another in each object file.
@@ -935,10 +956,15 @@ struct Request {
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
            std::initializer_list<std::string_view> names);
 
+/// Counts the child that `wiring` composes as a call of each channel among
+/// `names` that an adaptor of HGL serves (`detail::count_call`).
+void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names);
+
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
 /// graph: a child of a child is within one that is named. Gives `result`.
 template <class P>
 P holding(hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+    counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
         holds(wiring, result.node(), names);
     }

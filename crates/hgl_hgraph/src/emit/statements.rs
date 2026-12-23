@@ -841,8 +841,11 @@ impl Emitter<'_> {
     /// A contextual read or an ordered index expression yields a value.
     pub(super) fn refers(&self, value: &Expr) -> bool {
         match &value.kind {
+            // TIME-1: a hook's read of a temporal input is a copy, of which
+            // a part does not outlive the read.
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
                 self.input_reader(*local).is_none()
+                    && self.role(*local) != super::nodes::Role::Input
             }
             ExprKind::Constant { .. } => true,
             ExprKind::Index { base, index } => !self.held_read(base, index) && self.refers(base),

@@ -646,8 +646,8 @@ struct impl_
         // when, line 135 (TIME-3)
         if (::hglrt::fn_all_valid(parts_hgl))
         {
-            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int>& whole_hgl = ::hglrt::whole_value(parts_hgl);
-            out_.set([&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int> whole_hgl = ::hglrt::whole_value(parts_hgl);
+            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }

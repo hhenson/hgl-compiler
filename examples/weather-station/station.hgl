@@ -1,0 +1,104 @@
+module examples.weather_station
+
+# A display that shows what a weather station sends while someone is there to
+# look, and says when the line to the station is down. The line is a channel,
+# so a test puts a recorded station at its other end.
+
+# The line to the station: commands go out, and degrees come back.
+export channel station(command: str) -> f64
+
+# What the display shows: the temperature, and the state of the line.
+export feed temperature() -> f64
+export feed line() -> str
+
+# Whether someone is looking.
+export feed awake() -> bool
+
+# ---- The display ---------------------------------------------------------------
+
+fn told(status: channel_status) -> str {
+    when modified(status) { return format("{}", status) }
+}
+
+# Asks the station for its readings whenever someone comes to look, and shows
+# the newest alone.
+export adaptor display serves temperature, line {
+    let looking = awake()
+    temperature = if looking { conflate(station("subscribe")) }
+    line = told(station.status)
+}
+
+export fn shown() -> f64 => temperature()
+export fn state_of_the_line() -> str => line()
+
+# ---- A recorded station ----------------------------------------------------------
+
+# Once it is asked, one reading each `every`. Later commands change nothing.
+fn readings(command: str, const degrees: list<f64>, const every: duration) -> f64 {
+    inject scheduler
+    state asked: bool = false
+    state at: i64 = 0
+    cache many: i64 = 0
+    start { for degree in degrees { many += 1 } }
+    when modified(command) {
+        if !asked {
+            asked = true
+            schedule(scheduler, every)
+        }
+    }
+    when scheduled() {
+        let reading = degrees[at]
+        at += 1
+        if at < many { schedule(scheduler, every) }
+        return reading
+    }
+}
+
+# The line fails with the reading that is out of the instrument's range.
+fn failures(degrees: f64) -> result<channel_status, error> {
+    when modified(degrees) {
+        if degrees > 60.0 { return err(error(message: "the sensor is broken")) }
+    }
+}
+
+export adaptor recorded{degrees: list<f64>, every: duration = 1s} serves station {
+    let sent = readings(station.command, degrees, every)
+    station = sent
+    station.status = failures(sent)
+}
+
+# ---- Someone who looks -------------------------------------------------------------
+
+# There from the start, away after 2 seconds, and back at 6.
+fn comes_and_goes() -> bool {
+    yield 0s: true
+    yield 2s: false
+    yield 4s: true
+}
+
+export adaptor visitor serves awake { awake = comes_and_goes() }
+export adaptor watchful serves awake { awake = true }
+
+# ---- Tests -----------------------------------------------------------------------
+
+test each_reading_is_shown {
+    bind display
+    bind watchful
+    bind recorded{degrees: [18.5, 19.0]}
+    # A reading reaches the display one smallest step after it is sent.
+    assert eval shown() == [1.000001s: 18.5, 2.000001s: 19.0]
+}
+
+test the_newest_is_shown_to_who_comes_back {
+    bind display
+    bind visitor
+    bind recorded{degrees: [18.0, 19.0, 20.0, 21.0]}
+    assert eval shown() == [1.000001s: 18.0, 6s: 21.0]
+}
+
+test a_broken_sensor {
+    bind display
+    bind watchful
+    bind recorded{degrees: [18.0, 99.0]}
+    assert eval state_of_the_line() == [0s: "connected", 2.000001s: "failed"]
+}

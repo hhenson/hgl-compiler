@@ -14,14 +14,22 @@
 //! | `bind desk{level: 1}` (SVC-11) | in each run of the test or the application, before its bounds: `const T option_00_ = 1;` |
 //! | A run whose plan has services | in its entry: `const ::hglrt::services::Composing services_;`, each instance opened, each adaptor's graph composed, the entry's call, and each instance closed |
 //!
-//! The code is the same in simulation and in real time (SVC-27, CSVC-8), and
+//! The code is the same in simulation and in real time (SVC-27, SVC-28, CSVC-8), and
 //! a response is delivered by the client's own node (SVC-8, CSVC-17). An
 //! instance is closed after every client is made, so that its adaptor ranks
 //! before them (SVC-22).
 //!
+//! A channel that an adaptor of HGL serves is written in the same way
+//! (`hglrt/service_channels.h`):
+//!
+//! | HGL | C++ |
+//! | --- | --- |
+//! | `adaptor echo serves wire { wire = f(wire.send) }` (SVC-9) | a graph given the name of the instance, and what is sent as a port; `serve_channel<S, R>(wiring_, wire_instance, wire)` ends its body |
+//! | `wire.status = link` (SVC-49) | `const ::hgraph::Port<...> wire_set_status = ...;` and, at the end of the body, `set_status<S, R>(wiring_, wire_instance, wire_set_status)` |
+//!
 //! `channels` writes the calls of channels and the native adaptors a run
-//! binds. An adaptor of HGL that serves a channel is not written yet
-//! (#2000), and is reported once for a program. So is a `publish` (#2012).
+//! binds. A `publish` is not written yet (#2012), and is reported once for a
+//! program.
 
 use std::collections::BTreeMap;
 
@@ -164,20 +172,10 @@ impl<'a> Emitter<'a> {
         });
         let Some(adaptor) = adaptor else {
             // A program that binds it is told so where it does.
-            let mut served = program
-                .served_instances((self.module, index), services.adaptor_generics(id))
-                .into_iter();
-            let reason = served
-                .find_map(|served| {
-                    let (module, declaration) = served.interface;
-                    let declaration = &program.modules[module].declarations[declaration];
-                    unwritten_stub(declaration.kind.interface()?)
-                })
-                .unwrap_or(&reasons::CHANNEL_STUB);
             self.piece
                 .reach
                 .broken
-                .get_or_insert_with(|| interface_unwritten(at, reason));
+                .get_or_insert_with(|| interface_unwritten(at, &lowering::PUBLISHES));
             return;
         };
         let suffix = instance.map(|instance| instance.suffix.as_str());
@@ -210,12 +208,19 @@ impl<'a> Emitter<'a> {
         for served in &adaptor.serves {
             let written = self.service_types(&served.types, at)?;
             let kind = served.types.kind.as_str();
-            lines.push(format!(
-                "{LIBRARY}::serve_{kind}<{}>({WIRING}, {}, {});",
-                written.opened,
-                names.local(&body.locals, served.name),
-                names.local(&body.locals, served.output)
-            ));
+            let given = [
+                (format!("serve_{kind}"), served.output),
+                ("set_status".to_string(), served.status),
+            ];
+            for (gives, bound) in given {
+                let Some(bound) = bound else { continue };
+                lines.push(format!(
+                    "{LIBRARY}::{gives}<{}>({WIRING}, {}, {});",
+                    written.opened,
+                    names.local(&body.locals, served.name),
+                    names.local(&body.locals, bound)
+                ));
+            }
         }
         Some(lines)
     }
@@ -223,7 +228,22 @@ impl<'a> Emitter<'a> {
     /// The C++ of `types`, the types of an instance.
     fn service_types(&mut self, types: &ServiceTypes, at: Location) -> Option<Written> {
         self.piece.services = true;
-        let result = self.temporal_schema(&types.result, at)?;
+        let result = match &types.result {
+            Some(result) => self.temporal_schema(result, at)?,
+            None => "void".to_string(),
+        };
+        if types.kind == InterfaceKind::Channel {
+            self.piece.channels = true;
+            let sent = match &types.value {
+                Some(sent) => self.temporal_schema(sent, at)?,
+                None => "void".to_string(),
+            };
+            let both = format!("{sent}, {result}");
+            return Some(Written {
+                opened: both.clone(),
+                called: both,
+            });
+        }
         let value = match &types.value {
             Some(value) => Some(self.written_type(value, at)?),
             None => None,
@@ -356,16 +376,12 @@ impl<'a> Emitter<'a> {
         };
         let program = self.program;
         let services = self.services;
-        // #2000: an adaptor of HGL that serves a channel. #2012: a `publish`
-        // served.
+        // #2012: a `publish` served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let own = plan.graphs.iter().filter(|graph| graph.binding == number);
-            let unwritten = own.flat_map(|graph| &graph.serves).find_map(|served| {
-                match services.instances()[served.instance].kind {
-                    InterfaceKind::Channel if binding.native => None,
-                    kind => unwritten_stub(kind),
-                }
-            });
+            let mut serves = own.flat_map(|graph| &graph.serves);
+            let unwritten = serves
+                .find_map(|served| unwritten_interface(services.instances()[served.instance].kind));
             if let Some(reason) = unwritten {
                 self.refuse_interface(binding.at, reason);
                 return None;
@@ -376,8 +392,9 @@ impl<'a> Emitter<'a> {
         let mut given: Vec<Vec<String>> = vec![Vec::new(); plan.graphs.len()];
         run.opening
             .push(format!("const {LIBRARY}::Composing services_;"));
-        // SVC-30: each instance that a native adaptor serves, by its number.
-        // They start in the order bound (core's CSVC-18).
+        // What was opened for each instance of a channel, by its number.
+        // SVC-30: the native adaptors start in the order bound (core's
+        // CSVC-18).
         let mut channels = BTreeMap::new();
         for (number, binding) in plan.bindings.iter().enumerate() {
             for (graph, composed) in plan.graphs.iter().enumerate() {
@@ -433,7 +450,22 @@ impl<'a> Emitter<'a> {
                         ));
                         given[graph].push(port);
                     }
-                    InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => {
+                    InterfaceKind::Channel => {
+                        let port = names::temporary("channel", self.temporary());
+                        // CSVC-39: with no call, nothing takes what is offered.
+                        let serving = plan.serving.get(&served.instance);
+                        let called = !served.displaced && serving.is_some_and(|s| s.called);
+                        run.opening.push(format!(
+                            "[[maybe_unused]] const auto {port} = {open}({WIRING}, {name}, {called});"
+                        ));
+                        if types.value.is_some() {
+                            given[graph].push(format!("{port}.sent"));
+                        }
+                        if !served.displaced {
+                            channels.insert(served.instance, port);
+                        }
+                    }
+                    InterfaceKind::Feed | InterfaceKind::Publish => {
                         run.opening.push(format!("{open}({name});"));
                     }
                 }
@@ -562,10 +594,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Refuses the piece being written, which at `at` reaches what `reason`
-    /// says is not written: an adaptor of HGL that serves a channel (SVC-32)
-    /// or a `publish` (SVC-50). The program is told so once for each, at the
-    /// first place found: every other piece that reaches one is left out
-    /// with that report.
+    /// says is not written: a `publish` (SVC-50). The program is told so
+    /// once, at the first place found: every other piece that reaches one is
+    /// left out with that report.
     pub(super) fn refuse_interface(&mut self, at: Location, reason: &'static lowering::Reason) {
         let report = interface_unwritten(at, reason);
         let first = self
@@ -599,13 +630,4 @@ fn interface_unwritten(
     reason: &'static lowering::Reason,
 ) -> hgl_diagnostics::Diagnostic {
     super::unsupported(at, reasons::with(reason, &[]))
-}
-
-/// Why an adaptor of HGL that serves an interface of `kind` is not written,
-/// where it is not.
-fn unwritten_stub(kind: InterfaceKind) -> Option<&'static lowering::Reason> {
-    match kind {
-        InterfaceKind::Channel => Some(&reasons::CHANNEL_STUB),
-        _ => unwritten_interface(kind),
-    }
 }

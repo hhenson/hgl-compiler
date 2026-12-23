@@ -527,7 +527,7 @@ struct impl_
         // when, line 190 (TIME-3)
         if (::hglrt::fn_all_valid(outer_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(outer_hgl)))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl& whole_hgl = ::hglrt::whole_value(outer_hgl);
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Outer_hgl whole_hgl = ::hglrt::whole_value(outer_hgl);
             if (::hglrt::fn_modified(::hglrt::child<1>(::hglrt::child<0>(outer_hgl))))
             {
                 out_.set(::hglrt::add__i64_i64(((whole_hgl).inner_hgl).high_hgl, ::hglrt::checked_value(::hglrt::child<1>(outer_hgl))));
@@ -962,7 +962,7 @@ struct impl_
         // when, line 319 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl))
         {
-            out_.set([&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(pair_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(pair_hgl)); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -1042,7 +1042,7 @@ struct impl_
         // when, line 340 (TIME-3)
         if (::hglrt::fn_all_valid(wrapped_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(wrapped_hgl)))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl& whole_hgl = ::hglrt::whole_value(wrapped_hgl);
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Wrapped_hgl whole_hgl = ::hglrt::whole_value(wrapped_hgl);
             out_.set(::hglrt::add__i64_i64(((whole_hgl).noted_hgl).bid_hgl, (whole_hgl).count_hgl));
             return;
         }
@@ -1198,7 +1198,7 @@ struct impl_
     {
         // when, line 400 (TIME-3)
         {
-            [[maybe_unused]] const ::std::optional<::hgraph::Str>& note_hgl = (::hglrt::checked_value(quote_hgl)).note_hgl;
+            [[maybe_unused]] const ::std::optional<::hgraph::Str> note_hgl = (::hglrt::checked_value(quote_hgl)).note_hgl;
             if ((!note_hgl.has_value()))
             {
                 out_.set(::hgraph::Str{"none"});
@@ -1311,7 +1311,7 @@ struct impl_
         // when, line 425 (TIME-3)
         if (::hglrt::fn_all_valid(holding_hgl))
         {
-            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Holding_hgl& whole_hgl = ::hglrt::whole_value(holding_hgl);
+            [[maybe_unused]] const ::hgl::demo_hgl::structs_hgl::m_::Holding_hgl whole_hgl = ::hglrt::whole_value(holding_hgl);
             out_.set((whole_hgl).count_hgl);
             return;
         }
@@ -1339,7 +1339,7 @@ struct impl_
         // when, line 450 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
-            out_.set([&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int& argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -1366,7 +1366,7 @@ struct impl_
         // when, line 454 (TIME-3)
         if (::hglrt::fn_all_valid(pair_hgl) && ::hglrt::fn_all_valid(::hglrt::child<0>(pair_hgl)))
         {
-            out_.set([&] { const ::hgraph::Int argument_02_ = [&] { const ::hgraph::Int& argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int& argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(::hglrt::child<0>(pair_hgl))); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }(); const ::hgraph::Int& argument_03_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }());
+            out_.set([&] { const ::hgraph::Int argument_02_ = [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<0>(::hglrt::child<0>(pair_hgl))); const ::hgraph::Int argument_01_ = ::hglrt::checked_value(::hglrt::child<1>(::hglrt::child<0>(pair_hgl))); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }(); const ::hgraph::Int argument_03_ = ::hglrt::checked_value(::hglrt::child<1>(pair_hgl)); return ::hglrt::add__i64_i64(argument_02_, argument_03_); }());
             return;
         }
     }
