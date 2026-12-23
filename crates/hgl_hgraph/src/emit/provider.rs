@@ -16,6 +16,8 @@
 
 mod adaptors;
 
+pub(super) use adaptors::declared_type;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::{Declaration, DeclarationKind, Detail, Program, Role, Scalar, Signature, Type};

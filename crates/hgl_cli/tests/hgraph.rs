@@ -27,6 +27,8 @@ mod build_reuse;
 mod captured_functions;
 #[path = "hgraph/captured_lists.rs"]
 mod captured_lists;
+#[path = "hgraph/channels.rs"]
+mod channels;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;

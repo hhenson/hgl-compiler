@@ -238,6 +238,7 @@ hgraph: partial
 - Gives concrete struct applications with supported type and value arguments (`i64`,
   `bool`, finite `f64`, enum, and `Type`) their own nominal schemas and maps their
   substituted fields to child endpoints.
+- Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
   entry's struct whole (TYPE-16), and its writes in one evaluation are one change

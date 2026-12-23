@@ -16,20 +16,35 @@
 //! interface is a binding of it, which a target gives to the instance once
 //! the body is composed: SVC-38 has each assigned once, in the body itself.
 //!
-//! No target knowledge is here. An adaptor that calls or serves a channel
-//! has no such form yet.
+//! A channel that the body calls is given in the same way (SVC-12, SVC-17):
+//!
+//! ```text
+//! adaptor listener serves heard { heard = wire(7) }
+//!   --[AdaptorBody::of]-->
+//! fn listener(heard_instance: const str, wire_called: const str, wire_wake: i64) {
+//!     let heard = wire{called: wire_called, wake: wire_wake}(7)
+//! }
+//! ```
+//!
+//! `wire_wake` ticks where the call may have something to take, and its value
+//! means nothing. It is a connection of the body as any other is, so a
+//! temporal child that holds the call reads it from outside (SVC-40).
+//!
+//! No target knowledge is here. An adaptor that serves a channel has no such
+//! form yet (#2000).
 
 use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt, ValueCategory,
-    remap_locals, walk_statement_nodes_mut,
+    Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
+    ValueCategory, remap_locals, walk_statement_nodes_mut,
 };
 use hgl_analyser::{
-    Argument, InterfaceKind, LocalKind, Parameter, Program, Scalar, Signature, Type,
+    Argument, Detail, InterfaceKind, LocalKind, Parameter, Program, Scalar, Signature, Type,
     interface_signature, interface_value, response_reply,
 };
 use hgl_diagnostics::Location;
 
-use super::Id;
+use super::beside;
+use super::{ChannelCall, Id, Received, Sites};
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -86,31 +101,94 @@ pub struct ServedBody {
     pub output: LocalId,
 }
 
+/// A channel as the body of an adaptor calls it (SVC-13).
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CalledBody {
+    /// The call, by its place in [`Sites::channels`].
+    pub call: usize,
+    /// The parameter that names the instance called: a `const` `str`.
+    pub name: LocalId,
+    /// The members of the instance that the body reads, `status` before
+    /// `error` (SVC-17, SVC-33): each is a parameter after those of the
+    /// name and the wake.
+    pub members: Vec<ServiceMember>,
+    /// How the arrivals are received (SVC-16). A `max_burst` reads the
+    /// adaptor's options alone, wherever the call stands.
+    pub received: Received,
+}
+
+/// What the call of a channel in the body of an [`AdaptorBody`] is given
+/// after the parameters of the channel's own signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelInput {
+    /// The name of the instance.
+    Called,
+    /// Its wake. A call with none takes nothing and is not the call
+    /// itself: it sends beside the temporal child that the call stands in.
+    Wake,
+}
+
+impl ChannelInput {
+    /// Both, in order.
+    pub const ALL: [ChannelInput; 2] = [ChannelInput::Called, ChannelInput::Wake];
+
+    /// The type of its connection, or of its `const` value.
+    pub fn ty(self) -> Type {
+        Type::Scalar(match self {
+            ChannelInput::Called => Scalar::Str,
+            ChannelInput::Wake => Scalar::I64,
+        })
+    }
+
+    /// The name of its parameter.
+    fn word(self) -> &'static str {
+        match self {
+            ChannelInput::Called => "called",
+            ChannelInput::Wake => "wake",
+        }
+    }
+
+    /// True where it is a `const` value.
+    fn constant(self) -> bool {
+        self == ChannelInput::Called
+    }
+
+    /// Its parameter, of a call at `at`.
+    pub(crate) fn parameter(self, at: Location) -> Parameter {
+        parameter(self.word().to_string(), self.ty(), self.constant(), at)
+    }
+}
+
 /// The body of an adaptor as a graph with no result.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct AdaptorBody {
-    /// The adaptor's options, and then what each graph of it is given.
+    /// The adaptor's options, and then what each graph of it is given:
+    /// for each of `serves` and then for each of `calls`.
     pub signature: Signature,
     /// The body, which assigns no output and reads no member.
     pub body: Body,
     /// Each interface it serves, in the order of its `serves`.
     pub serves: Vec<ServedBody>,
+    /// Each channel it calls, in the order of [`Sites::channels`].
+    pub calls: Vec<CalledBody>,
 }
 
 /// A member an adaptor reads, and the parameter that is it.
 type Member = ((Id, ServiceMember), LocalId, Type);
 
 impl AdaptorBody {
-    /// The body `body` of `adaptor`, whose signature is `signature`: those
-    /// of an instance of it where it is generic, and `generics` are its
-    /// arguments then. `None` where it serves a channel.
+    /// The body `body` of `adaptor`, whose signature is `signature` and
+    /// whose calls are `sites`: those of an instance of it where it is
+    /// generic, and `generics` are its arguments then. `None` where it
+    /// serves a channel.
     pub fn of(
         program: &Program,
         adaptor: Id,
         generics: &[Argument],
-        signature: &Signature,
-        body: &Body,
+        (signature, body): (&Signature, &Body),
+        sites: &Sites,
     ) -> Option<Self> {
         let at = program.modules[adaptor.0].declarations[adaptor.1].at;
         let options = signature.parameters.len();
@@ -145,6 +223,32 @@ impl AdaptorBody {
             });
             serves.push((served, types, name, input));
         }
+        let mut calls = Vec::new();
+        for (place, call) in sites.channels.iter().enumerate() {
+            let channel = &program.modules[call.channel.0].declarations[call.channel.1].name;
+            let name = options + given.len();
+            for input in ChannelInput::ALL {
+                let named = format!("{channel}_{}", input.word());
+                given.push((named, input.ty(), input.constant()));
+            }
+            let mut read = Vec::new();
+            for member in [ServiceMember::Status, ServiceMember::Error] {
+                if !sites.reads(call.channel, member) {
+                    continue;
+                }
+                let ty = member_type(&body.statements, (call.channel, member))?;
+                let local = options + given.len();
+                given.push((format!("{channel}_{}", member.as_str()), ty.clone(), false));
+                members.push(((call.channel, member), local, ty));
+                read.push(member);
+            }
+            calls.push(CalledBody {
+                call: place,
+                name,
+                members: read,
+                received: call.received.clone(),
+            });
+        }
         let mut signature = signature.clone();
         let mut body = body.clone();
         // What is given stands after the options, so each other local moves.
@@ -175,6 +279,20 @@ impl AdaptorBody {
             );
         }
         read_parameters(&mut body.statements, &members);
+        for called in &calls {
+            let call = &sites.channels[called.call];
+            let (module, declaration) = call.channel;
+            let Detail::Callable(signature) = program.modules[module].details.get(declaration)?
+            else {
+                return None;
+            };
+            let inputs = signature.parameters.len();
+            name_instance(&mut body.statements, call, called.name, inputs);
+            let sends = signature.parameters.first();
+            if sends.is_some_and(|sent| !sent.configuration) {
+                beside::hoist(&mut body.statements, call, sites, inputs);
+            }
+        }
         let serves = serves
             .into_iter()
             .map(|(served, types, name, input)| {
@@ -191,6 +309,7 @@ impl AdaptorBody {
             signature,
             body,
             serves,
+            calls,
         })
     }
 }
@@ -277,7 +396,7 @@ fn capture_members(callee: &mut Callee, members: &[Member]) {
     };
     let mut captured = Vec::new();
     for (read, outer, ty) in members {
-        if !reads_member(&function.body.statements, *read) {
+        if member_type(&function.body.statements, *read).is_none() {
             continue;
         }
         let place = function.template.parameters.len() + function.captures.len();
@@ -303,21 +422,65 @@ fn capture_members(callee: &mut Callee, members: &[Member]) {
     }
 }
 
-/// True where `statements` read the member `read`, at any depth.
-fn reads_member(statements: &[Stmt], read: (Id, ServiceMember)) -> bool {
-    let mut found = false;
+/// Gives the channel call `call` in `statements` the name of its instance,
+/// the parameter `name`, and its wake, the one after it, as the parameters
+/// of the channel from `inputs` on. How it receives is the body's to say
+/// ([`CalledBody::received`]).
+fn name_instance(statements: &mut [Stmt], call: &ChannelCall, name: LocalId, inputs: usize) {
+    walk_statement_nodes_mut(statements, &mut |node| {
+        let NodeMut::Expression(expression) = node else {
+            return;
+        };
+        match &mut expression.kind {
+            ExprKind::Receive {
+                max_burst,
+                call: received,
+                ..
+            } if received.at == call.at => *max_burst = None,
+            ExprKind::Call {
+                callee, arguments, ..
+            } if expression.at == call.at && callee.declaration() == Some(call.channel) => {
+                for (place, input) in ChannelInput::ALL.into_iter().enumerate() {
+                    let category = match input.constant() {
+                        true => ValueCategory::Value,
+                        false => ValueCategory::Connection,
+                    };
+                    arguments.push(Given {
+                        parameter: Some(inputs + place),
+                        pack: None,
+                        value: Expr {
+                            kind: ExprKind::Local(name + place),
+                            ty: input.ty(),
+                            at: call.at,
+                            category,
+                            widened: false,
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+/// The type of the member `read`, where `statements` read it at any depth.
+fn member_type(statements: &[Stmt], read: (Id, ServiceMember)) -> Option<Type> {
+    let mut found = None;
     let inner = |callee: &Callee| match callee {
-        Callee::Anonymous(function) => reads_member(&function.body.statements, read),
-        _ => false,
+        Callee::Anonymous(function) => member_type(&function.body.statements, read),
+        _ => None,
     };
     hgl_analyser::hir::walk_statements(statements, &mut |value: &Expr| {
-        found |= match &value.kind {
+        if found.is_some() {
+            return;
+        }
+        found = match &value.kind {
             ExprKind::ServiceMember {
                 interface, member, ..
-            } => (*interface, *member) == read,
+            } => ((*interface, *member) == read).then(|| value.ty.clone()),
             ExprKind::Call { callee, .. } => inner(callee),
             ExprKind::StaticCallable(callee) => inner(callee),
-            _ => false,
+            _ => None,
         };
     });
     found

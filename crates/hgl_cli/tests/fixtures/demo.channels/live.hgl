@@ -1,0 +1,10 @@
+application demo.channels.live
+
+use demo.channels as channels
+
+inject run_config{length: 300ms}
+
+bind channels::listener
+bind{max_pending: 3} channels::socket{count: 2}
+
+run channels::listened()

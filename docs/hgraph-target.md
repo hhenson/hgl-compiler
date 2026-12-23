@@ -265,6 +265,9 @@ struct file_reader_hgl
   another module is in `m_::` and that module's path inside the namespace.
   The generated call converts at the boundary.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
+- A `make` that gives no object fails the run, naming the adaptor. An
+  application or an integration test that binds the adaptor runs it
+  ([example](../examples/venue-link/README.md)).
 
 **The format number.** The same declarations give the same bytes in every
 release and on every platform. A change to what is written for an unchanged

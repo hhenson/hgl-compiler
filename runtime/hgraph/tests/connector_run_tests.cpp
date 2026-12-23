@@ -4,6 +4,7 @@
 // program of their own, `hglrt_integration_tests`, and wait on events: a node
 // stops the run once it has seen what the test is about, and the `length` of a
 // run only ends one that hangs. connector_tests.cpp has the connector alone.
+#include <hglrt/channel_calls.h>
 #include <hglrt/channels.h>
 #include <hglrt/hglrt.h>
 
@@ -536,7 +537,8 @@ TEST_CASE("SVC-40, CSVC-19: a call in a child sends as the child starts, and tak
         } else {
             // It ticks once more while the call is not live, which sends nothing.
             const auto value = plan(wiring, start, {{0us, 7}, {2us, 7}});
-            channels::give_beside(wiring, value, open, branch<Calling>(wiring, open, wake, again), wire.channel);
+            const auto* beside = channels::give_beside(wiring, value, wire.channel);
+            wiring.add_rank_dependency(beside, branch<Calling>(wiring, open, wake, again).peered_node());
         }
     });
     // What the first send brought waits for the child's second start.
@@ -640,6 +642,88 @@ TEST_CASE("SVC-47: `reset` ticks as the connection it is given does, whatever it
                                            "error error(message: \"ended 2\")",
                                            "error error(message: \"ended 3\")"});
     CHECK(starts == 3);
+}
+
+// ---- A call by the name of its instance (channel_calls.h) ----------------------
+
+/// Composes `entry` with the instance `m::wire`, which `wire_hgl` serves: it is
+/// given ten times what is sent, and offers a tenth of what is received.
+void named_run(channels::Settings settings,
+               const std::function<void(hgraph::Wiring&, datetime, const channels::Opened&)>& entry) {
+    Adaptors adaptors;
+    settings.names = {"wire_client", "wire", ""};
+    run([&](hgraph::Wiring& wiring, datetime start) {
+        const hglrt::services::Composing composing;
+        const auto opened = channels::serve<wire_hgl, TS<i64>, TS<i64>>(
+            wiring, adaptors, "m::wire", {}, settings, [](const i64& value) { return value / 10; },
+            [](const i64& value) { return value * 10; });
+        entry(wiring, start, opened);
+    });
+}
+
+template <Form F, bool Sends>
+using Named = channels::Call<F, TS<i64>, TS<i64>, Sends, false>;
+
+TEST_CASE("SVC-12, SVC-30: a graph calls an instance by its name, and values cross at the provider") {
+    Wire wire;
+    wire.saw.last = "received 8";
+    wire_hgl::on_start = [](auto& out) { CHECK(out.try_send(70)); };
+    wire_hgl::on_value = [](auto& out, i64 value) { CHECK(out.try_send(value)); };
+    named_run({}, [](hgraph::Wiring& wiring, datetime start, const channels::Opened& opened) {
+        channels::receives("m::wire", Form::plain);
+        const auto sent = plan(wiring, start, {{0us, 8}});
+        see(wiring, "received", Named<Form::plain, true>{}(wiring, sent, str{"m::wire"}, opened.wake));
+    });
+    CHECK(wire.saw.texts("received") == Texts{"received 7", "received 8"});
+    CHECK(wire.saw.texts("adaptor given") == Texts{"adaptor given 80"});
+}
+
+TEST_CASE("SVC-13, item 2: a second call in one graph fails its construction") {
+    Wire wire;
+    const error failure = failure_of([&](hgraph::Wiring& wiring, datetime) {
+        const hglrt::services::Composing composing;
+        const auto opened =
+            channels::serve<wire_hgl, TS<i64>, TS<i64>>(wiring, wire.adaptors, "m::wire", {}, {});
+        channels::receives("m::wire", Form::plain);
+        for (int call = 0; call < 2; ++call) {
+            (void)Named<Form::plain, false>{}(wiring, str{"m::wire"}, opened.wake);
+        }
+    });
+    CHECK(failure.message == "a graph has a second call of the channel m::wire");
+}
+
+TEST_CASE("SVC-16, items 2 and 4: `max_burst` is judged where no call is composed") {
+    const auto told = [](std::optional<i64> pending, i64 most) {
+        Wire wire;
+        return failure_of([&](hgraph::Wiring& wiring, datetime) {
+                   const hglrt::services::Composing composing;
+                   (void)channels::serve<wire_hgl, TS<i64>, TS<i64>>(
+                       wiring, wire.adaptors, "m::wire", {},
+                       {.names = {"wire_client", "wire", ""}, .max_pending = pending});
+                   channels::receives("m::wire", Form::burst, most);
+               })
+            .message;
+    };
+    CHECK(told(5, 6) == "`max_burst` is 6, above the `max_pending` of 5 that wire is bound with");
+    CHECK(told({}, 0) == "`max_burst` is more than zero, and this is 0");
+}
+
+TEST_CASE("NATIVE-7: what a value holds crosses, an enum by its members") {
+    enum class Theirs { red, green };
+    enum class Ours { green = 7, red = 9 };
+    const auto crossed = [](const Theirs& value) {
+        return channels::member<Theirs, Ours>(value,
+                                              {{Theirs::red, Ours::red}, {Theirs::green, Ours::green}});
+    };
+    CHECK(crossed(Theirs::red) == Ours::red);
+    CHECK(channels::within(std::optional{Theirs::green}, crossed) == Ours::green);
+    CHECK(!channels::within(std::optional<Theirs>{}, crossed).has_value());
+    CHECK(channels::within(list<Theirs>{Theirs::red, Theirs::green}, crossed) ==
+          list<Ours>{Ours::red, Ours::green});
+    const hglrt::result<Theirs> failed = std::unexpected(hglrt::make_error("no", "c"));
+    CHECK(channels::within(failed, crossed).error().code == "c");
+    CHECK(channels::within(hglrt::result<Theirs>{Theirs::red}, crossed) == Ours::red);
+    CHECK_THROWS(crossed(static_cast<Theirs>(5)));
 }
 
 } // TEST_SUITE

@@ -1,0 +1,309 @@
+module demo.channels
+
+use demo.channels.kinds as kinds
+
+# Channels that native adaptors serve, in real time (SVC-12 to SVC-20, SVC-30,
+# SVC-33, SVC-40, SVC-47, hgl-compiler#2001). Each provider is in
+# `channels.cpp`: it makes what it offers in `start` and in `on_input`.
+
+export feed heard() -> str
+export fn listened() -> str => heard()
+fn ticks<T>(const values: list<T>, const every: duration = 1ms) -> T {
+    for value in values { yield every: value }
+}
+const fn texts(trace: list<tuple<datetime, str>>) -> list<str> => [for cell in trace: cell[1]]
+
+# SVC-12, SVC-14, SVC-16: a link that gives back what it is sent, and first
+# `count` numbers from its `start`.
+export channel wire(send: i64) -> i64
+export native adaptor socket{count: i64 = 0, first: i64 = 1, absent: bool? = null} serves wire
+export fn shown(value: i64) -> str { when { return convert<str>(value) } }
+fn listed(values: atomic<list<i64>>) -> str { when { return convert<str>(values) } }
+
+export adaptor listener serves heard { heard = shown(wire(7)) }
+adaptor bursts{most: i64} serves heard { heard = listed(burst{max_burst: most + 1}(wire(7))) }
+adaptor all_at_once serves heard { heard = listed(burst(wire(7))) }
+adaptor latest serves heard { heard = shown(conflate(wire(7))) }
+
+integration_test one_in_a_cycle {
+    bind listener
+    bind socket{count: 3}
+    assert texts(run{length: 300ms} listened()) == ["1", "2", "3", "7"]
+}
+integration_test some_in_a_cycle {
+    bind bursts{most: 1}
+    bind{max_status_pending: 5, max_pending: 5} socket{count: 5}
+    let seen = texts(run{length: 300ms} listened())
+    assert seen[0] == "[1, 2]"
+    assert seen[1] == "[3, 4]"
+}
+integration_test the_last_alone {
+    bind latest
+    bind socket{count: 5}
+    assert texts(run{length: 300ms} listened())[0] == "5"
+}
+# SVC-20: the queue has room for two, and `try_send` refuses the others.
+integration_test a_full_queue {
+    bind all_at_once
+    bind{max_pending: 2} socket{count: 5}
+    assert texts(run{length: 300ms} listened())[0] == "[1, 2]"
+}
+
+# SVC-3, SVC-12: one adaptor bound at two paths calls the channel at each.
+fn both() -> str => paired(heard{path: "a"}(), heard{path: "b"}())
+fn paired(a: str, b: str) -> str { when { return a + " " + b } }
+integration_test two_paths {
+    bind listener at "a"
+    bind listener at "b"
+    bind socket{first: 20, count: 1} at "b"
+    bind socket{first: 10, count: 1} at "a"
+    let seen = texts(run{length: 300ms} both())
+    assert seen[0] == "10 20"
+    assert seen[-1] == "7 7"
+}
+
+# SVC-17, SVC-33: the status and its error, tick for tick.
+channel link(send: i64)
+export native adaptor flaky serves link
+fn told(status: channel_status, failure: error) -> str {
+    when {
+        if modified(failure) {
+            let code = failure.code
+            return convert<str>(status) + " " + (if code == null { "no code" } else { code })
+        }
+        return convert<str>(status)
+    }
+    when valid(status) && !valid(failure) { return convert<str>(status) }
+}
+adaptor watcher serves heard {
+    link(1)
+    heard = told(link.status, link.error)
+}
+integration_test a_link_that_fails {
+    bind watcher
+    bind flaky
+    assert texts(run{length: 300ms} listened()) == [
+        "not_connected", "connecting", "connected", "failed e1", "connecting", "connected", "failed e2", "failed e3",
+    ]
+}
+
+# SVC-17 item 6, SVC-47: a terminal `failed` ends the adaptor, which a reset
+# starts again. What is sent while it is stopped is dropped.
+channel lines(send: i64) -> result<i64?, error>
+export native adaptor mortal serves lines
+fn line(value: result<i64?, error>) -> str {
+    when {
+        if is_err(value) {
+            let code = value.error.code
+            return if code == null { "no code" } else { code }
+        }
+        let read = value.value
+        return if read == null { "null" } else { convert<str>(read) }
+    }
+}
+adaptor reader serves heard { heard = line(lines{reset: lines.error}(ticks([1, -1, 0, 5], 50ms))) }
+adaptor dropping serves heard {
+    let sent = ticks([1, -1, 0, 5], 50ms)
+    heard = line(lines{reset: sent}(sent))
+}
+integration_test a_reset_drops_what_is_sent_with_it {
+    bind dropping
+    bind mortal
+    assert texts(run{length: 600ms} listened()) == ["started 1", "1", "null", "started 2", "5"]
+}
+integration_test a_reset {
+    bind reader
+    bind mortal
+    assert texts(run{length: 600ms} listened()) == ["started 1", "1", "null", "started 2", "0", "5"]
+}
+
+# SVC-40: a call in a child is live while its child is selected, and its
+# argument is sent at each start.
+adaptor opened{at: list<bool>} serves heard {
+    let open = ticks(at, 50ms)
+    heard = shown(if open { wire(7) } else { convert_minus() })
+}
+fn convert_minus() -> i64 => ticks([-1])
+adaptor outside serves heard {
+    let open = ticks([false, true], 50ms)
+    let x = ticks([3, 4], 1ms)
+    let got = if open { wire(x) }
+    heard = shown(got)
+}
+integration_test a_selected_call {
+    bind opened{at: [true, false, true]}
+    bind socket
+    assert texts(run{length: 600ms} listened()) == ["7", "-1", "7"]
+}
+adaptor inside serves heard {
+    let open = ticks([true, false, true], 40ms)
+    let got = if open { wire(twice(ticks([4]))) }
+    heard = shown(got)
+}
+fn twice(value: i64) -> i64 { when { return 2 * value } }
+integration_test an_argument_made_inside {
+    bind inside
+    bind socket
+    assert texts(run{length: 400ms} listened()) == ["8", "8"]
+}
+struct Pair {
+    a: i64
+    b: i64
+}
+fn pair(b: i64) -> Pair { when { return Pair(a: 0, b: b) } }
+adaptor nested serves heard {
+    let outer = ticks([true, false, true], 60ms)
+    let inner = ticks([false, true], 20ms)
+    let made = pair(ticks([3, 4, 5], 5ms))
+    let got = if outer { if inner { conflate(wire(made.b)) } }
+    heard = shown(got)
+}
+integration_test a_child_of_a_child {
+    bind nested
+    bind socket
+    assert texts(run{length: 400ms} listened()) == ["5", "5"]
+}
+adaptor switched serves heard {
+    let route = ticks([0, 1, 2, 1], 40ms)
+    var got = route
+    switch route {
+        case 1: { got = wire(11) }
+        default: { got = route }
+    }
+    heard = shown(got)
+}
+integration_test a_case {
+    bind switched
+    bind socket
+    assert texts(run{length: 400ms} listened()) == ["0", "11", "2", "11"]
+}
+integration_test an_argument_made_outside {
+    bind outside
+    bind socket
+    assert texts(run{length: 600ms} listened()) == ["4"]
+}
+
+# SVC-30, NATIVE-7: a provider's header has structs and enums of its own.
+enum Side { buy = 5, sell = 3 }
+struct Order {
+    name: str
+    side: Side
+    size: i64?
+    also: list<Side>
+    maybe: Side?
+}
+channel orders(send: atomic<Order>) -> atomic<Order>
+export native adaptor desk serves orders
+channel sides(send: Side) -> result<Side, error>
+export native adaptor flipper serves sides
+const fn written(order: Order) -> str {
+    let size = if order.size == null { "none" } else { convert<str>(order.size) }
+    let maybe = if order.maybe == null { "none" } else { convert<str>(order.maybe) }
+    return order.name + " " + convert<str>(order.side) + " " + size + " " + convert<str>(order.also) + " " + maybe
+}
+fn order(value: atomic<Order>) -> str { when { return written(value) } }
+fn side(value: result<Side, error>) -> str {
+    when { return if is_ok(value) { convert<str>(value.value) } else { "err" } }
+}
+adaptor ordering serves heard {
+    heard = order(orders(Order(name: "a", side: .buy, size: null, also: [.sell, .buy], maybe: .sell)))
+}
+adaptor siding serves heard { heard = side(sides(Side.sell)) }
+integration_test a_struct {
+    bind ordering
+    bind desk
+    assert texts(run{length: 300ms} listened()) == ["a! buy 1 [buy, sell] sell"]
+}
+# SVC-16 item 7: what `burst` gives of a struct, an enum and a `result`.
+fn all_orders(values: atomic<list<Order>>) -> str { when { return written(values[0]) } }
+fn all_sides(values: atomic<list<result<Side, error>>>) -> str {
+    when {
+        let first = values[0]
+        return if is_ok(first) { convert<str>(first.value) } else { "err" }
+    }
+}
+adaptor all_ordering serves heard {
+    heard = all_orders(burst(orders(Order(name: "b", side: .sell, size: 3, also: [.sell, .sell], maybe: null))))
+}
+adaptor all_siding serves heard { heard = all_sides(burst(sides(Side.buy))) }
+integration_test a_burst_of_structs {
+    bind all_ordering
+    bind desk
+    assert texts(run{length: 300ms} listened()) == ["b! sell 1 [buy, buy] none"]
+}
+integration_test a_burst_of_results {
+    bind all_siding
+    bind flipper
+    assert texts(run{length: 300ms} listened()) == ["sell"]
+}
+channel painted(send: atomic<kinds::Item>) -> kinds::Colour
+export native adaptor painter serves painted
+fn colour(value: kinds::Colour) -> str { when { return convert<str>(value) } }
+adaptor painting serves heard { heard = colour(painted(kinds::Item(colour: .red, count: 1))) }
+integration_test the_types_of_another_module {
+    bind painting
+    bind painter
+    assert texts(run{length: 300ms} listened()) == ["green"]
+}
+integration_test an_enum {
+    bind siding
+    bind flipper
+    assert texts(run{length: 300ms} listened()) == ["buy"]
+}
+
+# SVC-14: a channel with no parameter. SVC-13 item 4, CSVC-39: one whose
+# call no cycle selects, and one that nothing calls.
+channel counted() -> i64
+export native adaptor counting{upto: i64} serves counted
+adaptor all serves heard { heard = shown(counted()) }
+integration_test no_parameter {
+    bind all
+    bind counting{upto: 3}
+    assert texts(run{length: 300ms} listened()) == ["1", "2", "3"]
+}
+fn status_text(status: channel_status) -> str { when { return convert<str>(status) } }
+adaptor unselected serves heard {
+    if ticks([false]) { let got = counted() }
+    heard = status_text(counted.status)
+}
+integration_test a_call_no_cycle_selects {
+    bind unselected
+    bind counting{upto: 3}
+    assert texts(run{length: 300ms} listened()) == ["not_connected"]
+}
+adaptor alone serves heard { heard = shown(ticks([1])) }
+integration_test nothing_calls_it {
+    bind alone
+    bind counting{upto: 3}
+    assert texts(run{length: 300ms} listened()) == ["1"]
+}
+
+# SVC-13 item 2: the pass that is composed is the one call.
+export adaptor looped{times: i64} serves heard {
+    var got = ticks([0])
+    for i in 0..<times { got = wire(i + 5) }
+    heard = shown(got)
+}
+integration_test one_pass_of_a_loop {
+    bind looped{times: 1}
+    bind socket
+    assert texts(run{length: 300ms} listened()) == ["5"]
+}
+
+# TYPE-9: `atomic<list<T>>`, which `burst` gives, is one endpoint.
+fn whole(values: atomic<list<i64>>) -> atomic<list<i64>> { when { return values } }
+fn doubled(value: i64) -> atomic<list<i64>> { when { return [value, value] } }
+fn total(values: atomic<list<i64>>) -> i64 {
+    when {
+        var sum = 0
+        for value in values { sum += value }
+        return sum + values[0]
+    }
+}
+fn held() -> i64 => total([1, 2, 3])
+test atomic_lists {
+    assert eval whole(values: [[1, 2], _, []]) == [[1, 2], _, []]
+    assert eval doubled([1, 2]) == [[1, 1], [2, 2]]
+    assert eval total([[1, 2], [3]]) == [4, 6]
+    assert eval held() == [7]
+}

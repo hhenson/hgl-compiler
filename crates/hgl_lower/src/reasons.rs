@@ -91,16 +91,6 @@ pub const SELECTION: &[&Reason] = &[
     &OPEN_RETURN,
 ];
 
-/// SVC-12, SVC-14, SVC-30: what reaches a channel: a call of one, or a
-/// `bind` of an adaptor that calls or serves one, or that is native. A
-/// target says it once for a program, wherever it stands.
-pub const CHANNELS: Reason = Reason {
-    name: "CHANNELS",
-    text: "a program that reaches a channel",
-    rule: Some("SVC-12"),
-    issue: Some(2000),
-};
-
 /// FN-3: this call.
 pub const WIRE_CALL: Reason = Reason {
     name: "WIRE_CALL",
@@ -442,7 +432,6 @@ pub const WIRE: &[&Reason] = &[
     &COMPOSED_SOURCE_SIZE,
     &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
-    &CHANNELS,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

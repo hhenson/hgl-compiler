@@ -13,7 +13,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 
 | Part | Where | What it does |
 | --- | --- | --- |
-| Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; `anonymous` (the function behind a checked static argument), `configuration` (a `const` parameter held as a node's configuration), `each` (composition passes lowering chose), `equality` (`==` by parts), `formatting` (core's format call), `lifecycle` (a run's bounds and `run_config`), `mapping` (`map` over split dictionaries and lists), `reasons` (the emitter's named refusals), `reduction` (the growing ordered reduction), `services` (adaptors, calls of services, and what a run opens for them), `store` (the checks of the run's store keys); the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
+| Emitter | `crates/hgl_hgraph/src/emit.rs` and `emit/` by concern: `names`, `types`, `composites`, `values`, `expectations`, `statements`, `expressions`, `calls`, `nodes`, `graphs`, `sources`, `tests`, `apps`; `anonymous` (the function behind a checked static argument), `configuration` (a `const` parameter held as a node's configuration), `each` (composition passes lowering chose), `equality` (`==` by parts), `formatting` (core's format call), `lifecycle` (a run's bounds and `run_config`), `mapping` (`map` over split dictionaries and lists), `reasons` (the emitter's named refusals), `reduction` (the growing ordered reduction), `services` (adaptors, calls of services, and what a run opens for them), `channels` (calls of channels, and the native adaptors a run binds), `store` (the checks of the run's store keys); the temporal forms through the dispatch point, `forms` ("Temporal forms: what a construct lane reads" below), and its families `scalars`, `endpoints`, `nodes`, `sources`, `graphs`, `tests`, `windows`, `references`, `apps`, `scheduling`, `activity`, `lifting`, `control`, `nullables`, `structs`, `keyed`, `lists` | Writes each declaration, instance, named test and application's run statement as a piece: a prototype for the module's header, a definition for its unit, the functions it calls, and the first form in it not written |
 | Assembly | `crates/hgl_hgraph/src/assemble.rs` | Keeps the pieces the target can write and the generic instances they reach. Writes the module's declarations and types headers, its definition units and the runnable entry units. A mixed build separates test definitions into `test-mod-` units |
 | Runtime library | `crates/hgl_hgraph/src/runtime.rs`, `build.rs` | Carries `runtime/hgraph` in `hgl`, and reads from its headers which of core's natives it defines |
 | Build driver | `crates/hgl_hgraph_driver` | Finds the toolchain, prepares it once, builds a program in a workspace kept between runs, runs the executables and reads their results |
@@ -396,8 +396,36 @@ A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
 key and a window follow one rule in both.
 
-A channel (#2000) and a native adaptor (#2001) are not written. A program
-that reaches one is refused once, at the first, and its other tests run.
+### Channels
+
+A native adaptor is an object of the run, and no node of its graph. Its
+instance (`channels.h`) has the queue, the settings and the life of the
+provider's class, and one push source of the root graph, its wake, makes a
+cycle due for either. `emit/channels.rs` writes what serves and calls it
+(`channel_calls.h`):
+
+1. `Adaptors` stands before the run, which it outlives, then the bounds and
+   the options of each `bind`.
+2. `serve` opens each instance as the run is composed, in the order bound,
+   and gives its wake, its status and its error.
+3. An adaptor's graph is given the name and the wake of each instance it
+   calls, and the status and the error where it reads them. It says first how
+   each call receives (`receives`), as a call in a child may be composed
+   later or never.
+
+A call is two nodes with no edge between: one takes, on the wake, and one
+sends. So what is sent may depend on what is received (SVC-25). hgraph ranks
+a temporal child as one node after all it reads, which would close that
+cycle. So where an argument is made outside the child, lowering takes the
+send out (`services::beside`): the node that sends stands beside the child,
+ranked after it, and asks whether the call is live.
+
+A provider's header declares the structs and enums it names again
+(docs/hgraph-target.md, "Providers"), so `serve` ends with a function for
+each direction that makes a value anew.
+
+An adaptor of HGL that serves a channel is not written (#2000). A program
+that binds one is refused once, at the first, and its other tests run.
 
 ## The build driver
 
@@ -813,6 +841,7 @@ fails where a public header brings it in.
 | `testing.h` | The rest of the test host: `check`, `raises`, `expect_same`, a run in simulation or in real time, from no earlier than the earliest start to no later than the latest end (one with no end ends there), its recording, and the values its result held | TST-2 to TST-11, TST-17, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
 | `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
 | `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. A delta is taken to be its value (#2483). `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
+| `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`); `receives`, the form of a call; `Call`, and `Beside`, what a call in a child sends from outside it. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
 | `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the test host's run of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 

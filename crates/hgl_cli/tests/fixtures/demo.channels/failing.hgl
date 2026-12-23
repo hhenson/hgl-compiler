@@ -1,0 +1,30 @@
+module demo.channels.failing
+
+# Runs that fail as they are built (SVC-13, SVC-16, SVC-20, CSVC-9).
+use demo.channels as channels
+
+fn text(values: atomic<list<i64>>) -> str { when { return convert<str>(values) } }
+export adaptor bursts{most: i64} serves channels::heard { channels::heard = text(burst{max_burst: most}(channels::wire(1))) }
+# No constant, so it is known only as the run starts.
+const fn less(value: i64) -> i64 => value - 3
+
+integration_test two_passes_of_a_loop {
+    bind channels::looped{times: 2}
+    bind channels::socket
+    let seen = run{length: 100ms} channels::listened()
+}
+integration_test no_room {
+    bind channels::listener
+    bind{max_pending: less(3)} channels::socket
+    let seen = run{length: 100ms} channels::listened()
+}
+integration_test more_than_the_room {
+    bind bursts{most: less(12)}
+    bind{max_pending: 8} channels::socket
+    let seen = run{length: 100ms} channels::listened()
+}
+integration_test no_adaptor_made {
+    bind channels::listener
+    bind channels::socket{absent: true}
+    let seen = run{length: 100ms} channels::listened()
+}

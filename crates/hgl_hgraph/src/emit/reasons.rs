@@ -93,6 +93,7 @@ catalogue! {
     RECURSIVE_DEFAULT = "a default that leaves itself out", None, None;
     MISSING_CALL_ARGUMENT = "a call that leaves out `{}`", Some("UNIT-8"), None;
     NATIVE_PROVIDER = "a provider of the native {} `{}`{}", Some("NATIVE-7"), Some(2106);
+    CHANNEL_STUB = "an adaptor of HGL that serves a channel", Some("SVC-32"), Some(2000);
     NATIVE_CANDIDATE = "the candidate `{}`", Some("NATIVE-7"), None;
     NO_RESULT_TEMPLATE_ARGUMENT = "a generic argument with no result", Some("GEN-2"), None;
     CONSTANT_TEMPLATE_ARGUMENT = "the generic argument `{}`", Some("GEN-13"), None;
@@ -196,9 +197,12 @@ mod tests {
             include_str!("composites/construction.rs"),
             include_str!("composites/layouts.rs"),
         ];
-        let target = value_and_type_writers
-            .into_iter()
-            .chain([include_str!("control.rs"), include_str!("nullables.rs")]);
+        let target = value_and_type_writers.into_iter().chain([
+            include_str!("control.rs"),
+            include_str!("nullables.rs"),
+            include_str!("services.rs"),
+            include_str!("channels.rs"),
+        ]);
         check_sites(CATALOGUE, target);
         check_sites(
             WIRE,
