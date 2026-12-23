@@ -788,6 +788,11 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         &example_diagnostics,
         Analysis::Tests,
     );
+    // RUN-2, SVC-11: what serves the services of each run is known here.
+    if !diagnostics.has_errors() {
+        let limits = Target::default().driver().callable_limits();
+        hgl_lower::admit(&program, limits, &mut diagnostics);
+    }
     // Checking is over: its line comes before the result.
     hgl_driver::progress::end();
     if arguments.json {

@@ -2000,6 +2000,7 @@ mod tests {
             defer_pack_members: false,
             contextual: Vec::new(),
             test_candidates: None,
+            options: None,
         };
         let callback = |callee| {
             Callee::Anonymous(Box::new(AnonymousFunction {

@@ -123,6 +123,7 @@ analyser: partial
 - The analyser checks an anonymous function's body with its written parameter and result types. A direct call supplies unwritten parameter types from its arguments and the unwritten result type from the call's context, or, where that expects none, from the body's value (FN-17c).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and a `return` with no value `type.mismatch`. A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
+- Left: a node's construct in an anonymous function given as `fn` is not reported as `node.in_composition` (#2324, FN-17a).
 
 lowering: partial
 
@@ -357,10 +358,12 @@ hgraph: partial
   through a wiring-time choice, an early return, an alias or another graph, has a
   `*_refs_` form returning the value and designation; a caller holding the designation
   calls it whatever its own use of the result (CTRL-1, CTRL-5, ERR-7, FN-20, #2105).
+  An anonymous function has one call, and is written in the form that call needs (#2120).
+- Preserves the designation of an argument given whole to a `map`, and of a connection
+  captured by the callback of a `map` or an ordered `reduce`, with a value port beside it
+  where the callback projects it (MAP-2, RED-5, FN-14, #2052, #2120).
 - Left: C++ declines a child below a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, with `target.unsupported`.
-  Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
-  parameter cannot carry both a value route and a reference route.
+  Widening `ref T` to `ref T?` fails in hgraph.
 
 ## FN-17
 

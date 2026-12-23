@@ -13,13 +13,15 @@ use super::{Selected, Typer, Written};
 use crate::body::terms::{NameKey, Term};
 use crate::body::{Site, Slot, TokenSite};
 use crate::constant::Fault;
-use crate::hir::{Expr, ExprKind, ServiceMember, Stmt, TypePackArgument, ValueCategory};
+use crate::hir::{
+    Expr, ExprKind, ServiceMember, ServiceOptions, Stmt, TypePackArgument, Value, ValueCategory,
+};
 use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
 };
 use crate::services::{self, kind_of, sent, signature_of, value_type};
-use crate::types::{Argument, GenericKind, NamedKind, Parameter, Signature, Type};
+use crate::types::{Argument, ConstantValue, GenericKind, NamedKind, Parameter, Signature, Type};
 use crate::{codes, error, local_error};
 
 /// An interface: its module and its declaration there.
@@ -28,19 +30,19 @@ type Id = (usize, usize);
 /// The generic arguments a `serves` gives an interface: one for each of
 /// its parameters, with those of its type pack apart, as a call resolves
 /// them.
-struct ServedArguments {
+pub(crate) struct ServedArguments {
     /// One for each generic parameter. A pack's own place holds
     /// [`Type::Unknown`], as it does in a call.
-    generics: Vec<Argument>,
+    pub(crate) generics: Vec<Argument>,
     /// The types of its type pack.
-    type_packs: Vec<TypePackArgument>,
+    pub(crate) type_packs: Vec<TypePackArgument>,
 }
 
 impl ServedArguments {
     /// The arguments `served` writes for the interface `signature` is of;
     /// `None` where they do not match its parameters, which is reported
     /// where the adaptor is declared (SVC-35).
-    fn of(served: &Served, signature: &Signature) -> Option<Self> {
+    pub(crate) fn of(served: &Served, signature: &Signature) -> Option<Self> {
         let given = || served.arguments.iter().map(|(_, argument)| argument);
         let pack = signature
             .generics
@@ -153,6 +155,8 @@ fn member_type(
 fn output_type(program: &Program, kind: InterfaceKind, sent: &Type, result: Type) -> Type {
     match kind {
         InterfaceKind::Feed | InterfaceKind::Channel => result,
+        // SVC-50 item 3: nothing is assigned for one, which is reported.
+        InterfaceKind::Publish => Type::Unknown,
         InterfaceKind::Subscribe => Type::Dict {
             key: Box::new(value_type(sent).clone()),
             value: Box::new(result),
@@ -251,6 +255,18 @@ impl<'a> Typer<'a> {
                 self.requires_met(at, interface, &given.generics);
             } else {
                 self.pack_requires_met(at, interface, &given.generics, &given.type_packs);
+            }
+            // A native adaptor's is rejected, whatever it writes (SVC-30).
+            if bound.is_none()
+                && self.results.diagnostics.len() == reported
+                && kind_of(program, interface) == Some(InterfaceKind::Publish)
+                && self.env.declaration.kind == DeclarationKind::Adaptor
+            {
+                self.results.diagnostics.emit(services::publish_unsupported(
+                    at,
+                    "a `serves` of a `publish`",
+                    "SVC-50",
+                ));
             }
         }
     }
@@ -387,6 +403,10 @@ impl<'a> Typer<'a> {
                     "`{declared}.{word}` is a connection, and only the body of `{reader}` reads it"
                 ),
             );
+            return unread;
+        }
+        // Its `serves` is reported as not supported yet (#2010).
+        if kind == InterfaceKind::Publish {
             return unread;
         }
         let signature = signature_of(program, interface)?;
@@ -624,15 +644,17 @@ impl<'a> Typer<'a> {
 
     /// Reads the options of a function given with some in braces,
     /// `quotes{path: "venue.b"}`, an `interface_reference` (SVC-3a item
-    /// 3). False where they reject, which is reported.
+    /// 3): `Some(None)` where it writes none, and `None` where they
+    /// reject, which is reported.
     pub(super) fn reference_options(
         &mut self,
         node: &SourceUse,
         name: &TokenSite,
         signature: &Signature,
-    ) -> bool {
+    ) -> Option<Option<Box<ServiceOptions>>> {
         let reported = self.results.diagnostics.len();
         let mut given: Vec<(String, Location)> = Vec::new();
+        let mut options = ServiceOptions::default();
         for (option, value) in node.configuration() {
             let at = Location::new(self.env.file, option.span);
             let word = option.text.as_ref();
@@ -685,8 +707,25 @@ impl<'a> Typer<'a> {
                 continue;
             }
             self.service_option(parameter, &read, &value);
+            if word == INTERFACE_PATH {
+                options.path = Some(self.settled_path(read, parameter, &value));
+            } else {
+                options.timeout = Some(read);
+            }
         }
-        self.results.diagnostics.len() == reported
+        (self.results.diagnostics.len() == reported)
+            .then(|| (!given.is_empty()).then(|| Box::new(options)))
+    }
+
+    /// The `path` `read` from `node`, written out where it is known here.
+    /// It is part of what the function is (SVC-3a item 3), so what tells
+    /// two functions apart reads it with no evaluation. One that names a
+    /// generic parameter is written out in each instance.
+    fn settled_path(&mut self, mut read: Expr, parameter: &Parameter, node: &SourceUse) -> Expr {
+        if let Ok(ConstantValue::Str(text)) = self.source_constant(node, Some(&parameter.ty)) {
+            read.kind = ExprKind::Literal(Value::Str(text));
+        }
+        read
     }
 
     /// Reports `node`, given to a parameter that takes a function, where
@@ -716,6 +755,14 @@ impl<'a> Typer<'a> {
                     format!("`{}` is a channel, and is given to no parameter", name.text),
                     "SVC-3a",
                 ),
+                Some(InterfaceKind::Publish) => {
+                    self.results.diagnostics.emit(services::publish_unsupported(
+                        node.at(),
+                        "a `publish` given as a function",
+                        "SVC-51",
+                    ));
+                    return true;
+                }
                 None if node.configuration().next().is_some() => {
                     self.options_of_no_service(node, name);
                     return true;
@@ -727,6 +774,21 @@ impl<'a> Typer<'a> {
             .diagnostics
             .emit(local_error(Category::Type, code, node.at(), message, rule));
         true
+    }
+
+    /// Reports the call of `id`, by `name`, where it is a `publish` and
+    /// nothing in the call has been reported since there were `reported`
+    /// diagnostics (ERR-9): a client is not checked yet (#2010).
+    pub(super) fn publish_call(&mut self, id: Id, name: &TokenSite, reported: usize) {
+        if self.results.diagnostics.len() == reported
+            && kind_of(self.env.program, id) == Some(InterfaceKind::Publish)
+        {
+            self.results.diagnostics.emit(services::publish_unsupported(
+                Location::new(self.env.file, name.span),
+                "a call of a `publish`",
+                "SVC-51",
+            ));
+        }
     }
 
     /// Reports the options `node` writes for `name`, a function that is no

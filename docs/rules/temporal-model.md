@@ -27,6 +27,10 @@ hgraph: partial
   child reads use the value's temporal family.
 - A guarded child below a list, fixed or growing, an input or a field, follows its fields and
   positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
+- An admitted read of an optional child that is not valid gives null: a field, a constant tuple
+  or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
+  #2065). A `CheckedChild`, a position past a growing list's end and a dictionary's own entry,
+  also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.
@@ -273,6 +277,8 @@ hgraph: partial
 - Writes observation and activity calls on supported endpoints, including borrowed
   arguments to known native helpers and scheduler wake detection.
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
+- Reads an optional child that is not valid as null under `all_valid` of its parent, and
+  `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.
@@ -335,7 +341,12 @@ hgraph: partial
   its designation separately. A graph that may return a parameter, through any
   return other than a selection over a connection, has a `*_refs_` form
   returning the value and designation as a pair, which a caller holding the
-  designation calls (#2105).
+  designation calls (#2105). An anonymous function is written in that form where
+  its call holds a separate designation (#2120).
+- A `map` child takes an argument given whole, and a captured connection, as
+  `::hgraph::REF<S>` where the callback gives it to a reference input, and also as
+  `S` where the callback projects it. The callback of an ordered `reduce` takes its
+  captures the same way (MAP-2, RED-5, FN-14, #2052, #2120).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
   node's start cycle unless a genuine initial designation, active input tick
   (including a sampled input on branch entry), or due timer woke the node; runs before
@@ -346,9 +357,7 @@ hgraph: partial
   inputs (ERR-12, ERR-15), and is an input wake ahead of a due alarm (TIME-11);
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
-  Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
-  parameter cannot carry both a value route and a reference route.
+  Widening `ref T` to `ref T?` fails in hgraph.
 
 ## TIME-11
 

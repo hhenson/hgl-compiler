@@ -650,6 +650,7 @@ impl<'a> Typer<'a> {
         // Starting a new target call consumes any pending eval, as the
         // target calls themselves do when they begin reading arguments.
         self.modes.take_eval();
+        let reported = self.results.diagnostics.len();
         let (kind, ty) = self.with_position(
             |modes| &mut modes.evaluating,
             true,
@@ -664,6 +665,7 @@ impl<'a> Typer<'a> {
             },
         );
         self.modes.graph = composing;
+        self.publish_call((module, declaration), &called.name, reported);
         // The call is held to what any call in a graph is: a `const`
         // parameter is given no connection (FN-3).
         self.constants_of(&kind);

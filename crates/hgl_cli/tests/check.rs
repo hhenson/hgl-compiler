@@ -1092,3 +1092,66 @@ fn json_reports_two_source_roots_together() {
         place(&first, (1, 3), (1, 8))
     );
 }
+
+/// RUN-2, SVC-11 items 7 and 8, SVC-28: `hgl check` admits the services of
+/// each application and of each run of a test, and reports what fails with
+/// the status of a rejected program. One that is admitted checks.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn the_services_of_each_run_are_admitted() {
+    let module = concat!(
+        "module m\n",
+        "export feed ticks() -> i64\n",
+        "channel wire(send: i64) -> i64\n",
+        "export adaptor listener serves ticks { ticks = wire(7) }\n",
+        "export native adaptor socket{host: str} serves wire\n",
+        "export adaptor echo serves wire { wire = wire.send }\n",
+        "export fn entry() -> i64 => ticks()\n",
+    );
+    let checked = |name: &str, binds: &str, run: &str| {
+        let root = scratch(name);
+        write(&root, "m.hgl", module);
+        let application = format!("application a\nuse m as m\n{binds}{run} m::entry()\n");
+        write(&root, "a.hgl", &application);
+        let output = hgl(&["check", &argument(&root)]);
+        (output.status.code(), text(&output.stderr))
+    };
+    let live = "bind m::listener\nbind m::socket{host: \"h\"}\n";
+    let (status, reports) = checked("services-admitted", live, "run");
+    assert_eq!((status, reports.as_str()), (Some(0), ""));
+    let (status, reports) = checked("services-unbound", "bind m::listener\n", "run");
+    assert_eq!(status, Some(1), "{reports}");
+    assert!(
+        reports.contains("error[phase/admission.not_bound]")
+            && reports.contains("the default instance of `wire` is called"),
+        "{reports}"
+    );
+    let (status, reports) = checked("services-simulated", live, "eval");
+    assert_eq!(status, Some(1), "{reports}");
+    assert!(
+        reports.contains("error[phase/admission.native_simulated]"),
+        "{reports}"
+    );
+    let twice = "bind m::listener\nbind m::echo\nbind m::echo\n";
+    let (status, reports) = checked("services-twice", twice, "eval");
+    assert_eq!(status, Some(1), "{reports}");
+    assert!(
+        reports.contains("error[phase/admission.bound_twice]"),
+        "{reports}"
+    );
+    // SVC-39: a cycle through two adaptors.
+    let module = module.replace("wire(7)", "wire(sent())")
+        + "export feed sent() -> i64\n\
+           export adaptor spy serves wire, sent {\n    wire = 0\n    sent = wire.send\n}\n";
+    let root = scratch("services-cycle");
+    write(&root, "m.hgl", &module);
+    let application = "application a\nuse m as m\nbind m::listener\nbind m::spy\neval m::entry()\n";
+    write(&root, "a.hgl", application);
+    let output = hgl(&["check", &argument(&root)]);
+    let reports = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{reports}");
+    assert!(
+        reports.contains("error[phase/admission.connection_cycle]"),
+        "{reports}"
+    );
+}

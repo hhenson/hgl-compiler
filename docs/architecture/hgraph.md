@@ -104,6 +104,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `return value`, `out = value`, a `yield` of one (TIME-7, TYPE-16) | `::hglrt::publish(out_, value)`: a whole value published as its change, each position given published, a growing list given its size; a delta as that change, a negative size counted from the size held, a fixed list's bounds kept; a delta the list cannot take fails |
 | `delta_value`, `all_valid` of one (END-3, END-7) | `::hglrt::fn_delta_value(view)`, `fn_all_valid(view)`: hgraph's own delta of the `TSL`, read as `hglrt::list_delta` |
 | `values[i]`, a child named in a hook (TIME-1, TIME-9, END-8, ERR-14) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, past a growing list's end one that is not, and outside a fixed list `value.index_out_of_range`; given to the operations on an endpoint, and read with `checked_whole` or `checked_whole_result` |
+| `x.tag`, `pair[1]`, `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid, and `checked_whole` where its parent does not hold it; through an inferred `let` (ERR-14), `::hglrt::read_bound_child(::hglrt::admitted_result(child), where)`. A dictionary's own entry keeps `keyed_entry_value`, and one held by a `let` is marked by `Child::entry`, also where a helper captured it (FN-14), and keeps its check |
 | `pair[0]`, a child of a connection in a graph (TIME-9) | `::hglrt::element_port(pair, 0)` checks the position and calls `hgraph::tsl_element`. A growing list's reader follows the position as the list grows, shrinks or rebinds (TIME-1, TIME-10) |
 | A cell of a trace of one (TST-5, TST-9) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of the delta |
 | Everything else | Reported: `the hgraph target does not write ... yet`: a window of any but a scalar; a generic or an abstract struct as one, a list with a part that is no scalar, enum, nullable, list, struct or tuple, a child of a list of structs or tuples named in a hook, a struct or a tuple with a part that is no scalar, enum, nullable, list, struct or tuple, a dictionary whose value is no scalar, set, dictionary or tuple of such; a set's element or a dictionary's key of any but a scalar; a nullable put in the run's store (hgl_spec issue 165); `all_valid` of a set, a change of an input's activity in `stop`; a `for` over a connection of a set, a `return` under a branch selected at runtime in a loop over ordinary values or a range with unresolved bounds |
@@ -532,10 +533,10 @@ The version 1 JSON description includes its absolute path as
 database without compiling. An unchanged database keeps its timestamp,
 and a command without the flag leaves it alone.
 
-The providers of the program's own native functions
+The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
-of each function. A unit that calls one includes the author's header by its
+of each function its author defines, an adaptor's `make` among them. A unit that calls one includes the author's header by its
 absolute path (LIB-15f), and repeats its declarations in a comment, so that
 it is compiled again when one changes. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes
@@ -773,6 +774,8 @@ fails where a public header brings it in.
 | `host.h` | What the entry unit of a test executable needs, and no hgraph header: registration and `main`, which holds a test to its time limit | TST-14, TST-15, TST-17 |
 | `traces.h` | Traces, dense and timed, of scalars, nullables, tuples and lists, each cell whole or a delta, a whole one published as its change from what the cells before it left, each position of a list or a tuple followed at any depth (`detail::Publisher`), a list of lists among them; their comparison and where two first differ; replay items and what a `const fn` is given | TST-4 to TST-7, TST-9, TST-16, CEVAL-2 |
 | `testing.h` | The rest of the test host: `check`, `raises`, `expect_same`, a run in simulation or in real time, from no earlier than the earliest start to no later than the latest end (one with no end ends there), its recording, and the values its result held | TST-2 to TST-11, TST-17, CRUN-1 to CRUN-8, CEVAL-1 to CEVAL-6 |
+| `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
+| `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. A delta is taken to be its value (#2483). `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
 | `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the test host's run of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 

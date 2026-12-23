@@ -18,9 +18,7 @@ use hgl_analyser::hir::{
     AnonymousFunction, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Local, Stmt,
     UnaryOperator, Value,
 };
-use hgl_analyser::{
-    ConstantValue, DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type,
-};
+use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Program, Role, Signature, Type};
 use hgl_diagnostics::Location;
 
 use crate::calls::{KeyedMapInput, keyed_map_call};
@@ -30,7 +28,7 @@ use crate::nodes::{Designated, designations, is_reference};
 use crate::selection::{Branch, Output, Selection, Step};
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
-mod passes;
+pub(crate) mod passes;
 use passes::PassCount;
 
 /// Reference and value routing plan for a runtime [`Selection`] (CTRL-2,
@@ -151,12 +149,13 @@ pub fn preserved_inputs(
     plan
 }
 
-/// Reference and value routes of the inputs that cross a `capture` boundary
-/// (ERR-7, TIME-10, FN-16; core's END-10), indexed like
-/// [`wire::Capture::inputs`].
+/// Reference and value routes of the inputs that cross the boundary of a
+/// child graph: a `capture`'s (ERR-7), a `map`'s (MAP-2) or an ordered
+/// `reduce`'s (RED-5), indexed like the boundary's own inputs (TIME-10,
+/// FN-16; core's END-10).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CaptureReferences {
-    /// Inputs that may flow to a reference input inside the captured call.
+    /// Inputs that may flow to a reference input inside the child's call.
     pub preserved: BTreeSet<usize>,
     /// Subset of [`Self::preserved`] that the call also projects or widens,
     /// so the boundary keeps a value route beside the reference route.
@@ -183,21 +182,66 @@ pub fn capture_references(
     body: &Body,
     capture: &wire::Capture,
 ) -> CaptureReferences {
+    // FN-1: a configuration is a value, with no designation to keep.
+    let inputs = capture.inputs.iter().map(|input| {
+        (!matches!(input.source, wire::CaptureSource::Configuration(_))).then_some(&input.ty)
+    });
+    child_references(program, instances, body, &capture.child, inputs)
+}
+
+/// MAP-2, FN-14, FN-16, TIME-10: the routes of the arguments a `map` gives
+/// whole to each child and of the connections its callback captures,
+/// indexed like [`wire::KeyedMap::inputs`]. A split entry is not among
+/// them: [`map_split_references`] restores its designation in the child.
+pub fn map_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    map: &wire::KeyedMap,
+) -> CaptureReferences {
+    let configured = &map.child.captures.configured;
+    let inputs = map.inputs.iter().enumerate().map(|(position, input)| {
+        (matches!(input.source, MapSource::Whole(_) | MapSource::Captured(_))
+            && !configured.contains(&position))
+        .then_some(&input.ty)
+    });
+    child_references(program, instances, body, &map.child, inputs)
+}
+
+/// RED-5, FN-14, FN-16, TIME-10: the routes of the connections the callback
+/// of an ordered `reduce` captures, indexed like the callback's inputs: the
+/// accumulator, the member, then [`wire::Reduction::captures`].
+pub fn reduction_references(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    fold: &wire::Reduction,
+) -> CaptureReferences {
+    let connections = &fold.child.captures.inputs;
+    let captures = fold
+        .captures
+        .iter()
+        .enumerate()
+        .map(|(index, capture)| connections.contains(&(index + 2)).then_some(&capture.ty));
+    let inputs = [None, None].into_iter().chain(captures);
+    child_references(program, instances, body, &fold.child, inputs)
+}
+
+/// The routes of the `inputs` of `child`, a graph a statement of `body`
+/// gives its connections to. An input with no type here takes no route.
+fn child_references<'t>(
+    program: &Program,
+    instances: &Instances,
+    body: &Body,
+    child: &crate::selection::Graph,
+    inputs: impl Iterator<Item = Option<&'t Type>>,
+) -> CaptureReferences {
     let mut analysis = RefUseAnalysis::new(program, instances);
     let mut demand = DemandGraph::for_body(body);
-    let nodes: Vec<_> = capture
-        .inputs
-        .iter()
-        .map(|_| Some(demand.fresh_node()))
-        .collect();
+    let inputs: Vec<_> = inputs.map(|ty| (ty, demand.fresh_node())).collect();
+    let nodes: Vec<_> = inputs.iter().map(|(_, node)| Some(*node)).collect();
     let scope = demand.fresh_scope();
-    analysis.collect_steps(
-        &capture.child.steps,
-        scope,
-        &body.locals,
-        &nodes,
-        &mut demand,
-    );
+    analysis.collect_steps(&child.steps, scope, &body.locals, &nodes, &mut demand);
     let refs = DemandGraph::solve_from(
         &DemandGraph::incoming(&demand.ref_edges),
         DemandNode::Reader,
@@ -207,13 +251,8 @@ pub fn capture_references(
         DemandNode::Reader,
     );
     let mut routes = CaptureReferences::default();
-    for (index, (input, node)) in capture.inputs.iter().zip(nodes).enumerate() {
-        let node = node.expect("each input has a node");
-        // FN-1: a configuration is a value, with no designation to keep.
-        if matches!(input.source, wire::CaptureSource::Configuration(_))
-            || !can_wrap_ref(&input.ty)
-            || !refs.contains(&node)
-        {
+    for (index, (ty, node)) in inputs.into_iter().enumerate() {
+        if !ty.is_some_and(can_wrap_ref) || !refs.contains(&node) {
             continue;
         }
         routes.preserved.insert(index);
@@ -896,6 +935,15 @@ impl CalleeRefSummary {
     }
 }
 
+/// The use a `map`'s callback makes of one written argument (MAP-2, MAP-9).
+#[derive(Clone, Copy)]
+struct MappedArgument {
+    /// It may flow to a reference input.
+    reference: bool,
+    /// It needs a value route.
+    projected: bool,
+}
+
 /// Key identifying a callable whose [`CalleeRefSummary`] is memoized.
 #[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 enum CalleeKey {
@@ -961,12 +1009,14 @@ impl<'a> RefUseAnalysis<'a> {
         })
     }
 
-    /// MAP-2, FN-16: a nested map needs the original dictionary if a
-    /// reference reader observes which entry its split selects. Recover
-    /// the callback parameter for each written pack argument (MAP-9).
-    fn nested_split_references(&mut self, expr: &'a Expr) -> BTreeSet<usize> {
+    /// MAP-2, FN-16: how the callback of a `map` uses the arguments written
+    /// for its own parameters, which the call itself holds in a pack
+    /// (MAP-9). A whole argument is used as the callback's parameter is. A
+    /// nested map needs the original dictionary of a split if a reference
+    /// reader observes which entry the split selects.
+    fn mapped_arguments(&mut self, expr: &'a Expr) -> HashMap<usize, MappedArgument> {
         let Some(Ok(map)) = keyed_map_call(self.program, expr) else {
-            return BTreeSet::new();
+            return HashMap::new();
         };
         let ExprKind::Call {
             arguments,
@@ -974,24 +1024,45 @@ impl<'a> RefUseAnalysis<'a> {
             ..
         } = &map.callback.kind
         else {
-            return BTreeSet::new();
+            return HashMap::new();
         };
-        if map.positional {
-            return BTreeSet::new();
-        }
         // The bound call holds a copy of the callback, which is dropped here.
-        let (summary, instance, _) = self.hir_callee_summary(map.target, arguments);
-        map.inputs
-            .iter()
-            .zip(arguments)
-            .filter_map(|(source, arg)| {
-                let KeyedMapInput::Split(index) = source else {
-                    return None;
-                };
-                let param = instance.map_or_else(|| arg.parameter, |item| item.parameter(arg))?;
-                summary.ref_params.contains(&param).then_some(*index)
-            })
-            .collect()
+        let (summary, instance, signature) = self.hir_callee_summary(map.target, arguments);
+        let mut uses = HashMap::new();
+        for (source, arg) in map.inputs.iter().zip(arguments) {
+            let Some(param) = instance.map_or_else(|| arg.parameter, |item| item.parameter(arg))
+            else {
+                continue;
+            };
+            match source {
+                KeyedMapInput::Split(index) if self.split_entries && !map.positional => {
+                    let reference = summary.ref_params.contains(&param);
+                    uses.insert(
+                        *index,
+                        MappedArgument {
+                            reference,
+                            projected: false,
+                        },
+                    );
+                }
+                KeyedMapInput::Whole(index) => {
+                    // TYPE-14: widening needs the plain value at its source.
+                    let widens = arg.value.widened
+                        || signature
+                            .and_then(|sig| sig.parameters.get(param))
+                            .is_some_and(|p| is_nullable_widening(&arg.value.ty, &p.ty));
+                    uses.insert(
+                        *index,
+                        MappedArgument {
+                            reference: !widens && self.needs_reference(&summary, param),
+                            projected: widens || summary.projected_params.contains(&param),
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        uses
     }
 
     fn analyse_branch(&mut self, body: &Body, branch: &'a Branch) -> RouteDemands {
@@ -1100,12 +1171,7 @@ impl<'a> RefUseAnalysis<'a> {
     fn anonymous_summary(&mut self, function: &'a AnonymousFunction) -> CalleeRefSummary {
         let key = CalleeKey::Anonymous(std::ptr::from_ref(function) as usize);
         let signature = anonymous_signature(function);
-        let mut summary =
-            self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body));
-        // An anonymous graph has no `*_refs_` form to take both routes.
-        summary.split_ref_params.clear();
-        summary.forwarded_params.clear();
-        summary
+        self.summary_for(key, &signature, Some(Phase::Graph), Some(&function.body))
     }
 
     /// Computes and memoizes `key`'s summary, solving recursive cycles to a
@@ -1371,47 +1437,18 @@ impl<'a> RefUseAnalysis<'a> {
         }
     }
 
-    // EXPR-16: a half-open range with reversed bounds is empty.
     fn range_count(&self, lower: &Expr, upper: &Expr, demand: &DemandGraph) -> Option<PassCount> {
-        let bound =
-            |expr| demand.with_known_locals(|locals| self.program.range_bound(expr, locals));
-        let (start, end) = (bound(lower)?, bound(upper)?);
-        Some(PassCount::exact(if start < end {
-            start.abs_diff(end)
-        } else {
-            0
-        }))
+        passes::range_count(lower, upper, &|bound| self.known_bound(bound, demand))
+    }
+
+    fn known_bound(&self, bound: &Expr, demand: &DemandGraph) -> Option<i64> {
+        demand.with_known_locals(|locals| self.program.range_bound(bound, locals))
     }
 
     fn pass_count(&self, sequence: &Expr, demand: &DemandGraph) -> Option<PassCount> {
-        let identity = |key: &Expr| {
+        passes::pass_count(sequence, &|bound| self.known_bound(bound, demand), &|key| {
             demand.with_known_locals(|locals| self.program.collection_key(key, locals))
-        };
-        match &sequence.kind {
-            ExprKind::Range { lower, upper } => self.range_count(lower, upper, demand),
-            // EXPR-9: the checked collection type distinguishes keyed
-            // collections from lists, including lists of pairs.
-            ExprKind::Sequence(entries) => Some(match &sequence.ty {
-                Type::Set(member) => PassCount::keyed(entries.iter().map(identity), member),
-                _ => PassCount::exact(entries.len() as u64),
-            }),
-            ExprKind::Pairs(entries) => Some(match &sequence.ty {
-                Type::Dict { key, .. } => {
-                    PassCount::keyed(entries.iter().map(|(k, _)| identity(k)), key)
-                }
-                _ => PassCount::exact(entries.len() as u64),
-            }),
-            _ => {
-                let Type::List { size, .. } = &sequence.ty else {
-                    return None;
-                };
-                let ConstantValue::Int(count) = crate::types::fixed_list_size(size.as_ref())?.value
-                else {
-                    return None;
-                };
-                u64::try_from(count).ok().map(PassCount::exact)
-            }
-        }
+        })
     }
 
     fn collect_each(
@@ -2058,9 +2095,7 @@ impl<'a> RefUseAnalysis<'a> {
                     let base = function.template.parameters.len();
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
-                        if summary.ref_params.contains(&param)
-                            && (self.split_entries || !summary.projected_params.contains(&param))
-                        {
+                        if self.needs_reference(&summary, param) {
                             demand.seed_ref(demand.read(local));
                         }
                         if summary.projected_params.contains(&param) {
@@ -2083,11 +2118,7 @@ impl<'a> RefUseAnalysis<'a> {
                         |item| item.parameter(arg),
                     )
                 };
-                let nested = if self.split_entries {
-                    self.nested_split_references(expr)
-                } else {
-                    BTreeSet::new()
-                };
+                let mapped = self.mapped_arguments(expr);
                 for (index, arg) in arguments.iter().enumerate() {
                     let (mut arg_ref, mut arg_val) = (None, None);
                     if let Some(param) = arg_param(arg) {
@@ -2128,8 +2159,13 @@ impl<'a> RefUseAnalysis<'a> {
                             arg_val = Some(node);
                         }
                     }
-                    if nested.contains(&index) {
-                        arg_ref = Some(DemandNode::Reader);
+                    if let Some(used) = mapped.get(&index) {
+                        if used.reference {
+                            arg_ref = Some(DemandNode::Reader);
+                        }
+                        if used.projected {
+                            arg_val = Some(DemandNode::Reader);
+                        }
                     }
                     self.collect_hir_expr(
                         &arg.value,
@@ -2146,15 +2182,19 @@ impl<'a> RefUseAnalysis<'a> {
                     for (offset, &local) in function.captures.iter().enumerate() {
                         let param = base + offset;
                         let node = demand.read(local);
-                        if summary.ref_params.contains(&param)
-                            && (self.split_entries || !summary.projected_params.contains(&param))
-                        {
+                        if self.needs_reference(&summary, param) {
                             demand.seed_ref(node);
                         }
                         if summary.projected_params.contains(&param) {
                             demand.seed_proj(node);
                         }
-                        if summary.returned_ref_params.contains(&param)
+                        // FN-16: as for a written argument above.
+                        let returned = if demand.forwarding {
+                            &summary.forwarded_params
+                        } else {
+                            &summary.returned_ref_params
+                        };
+                        if returned.contains(&param)
                             && let Some(dst) = ref_target
                         {
                             demand.ref_edge(node, dst);

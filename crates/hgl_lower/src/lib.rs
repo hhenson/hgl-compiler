@@ -42,9 +42,15 @@
 //! * [`runs`]: what an eval's run, or an application's run statement,
 //!   evaluates, wires and records, and its bounds (CEVAL-1 to CEVAL-5,
 //!   TST-5, TST-8, UNIT-14, RUN-1, RUN-6);
+//! * [`services`]: the instances of a program's services, and for each
+//!   run what serves each, or why the run is not admitted (SVC-3, SVC-11
+//!   to SVC-13), and which connections reach which in a graph that calls
+//!   or serves them (SVC-23, SVC-25, SVC-39);
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
+//!
+//! [`codes`] has the diagnostic codes of its own reports.
 //!
 //! Two modules decide nothing and serve tests and tools: [`print`], the
 //! deterministic text of [`Lowered`] and of each value above, and
@@ -54,6 +60,7 @@
 pub mod calls;
 pub mod canonical;
 pub mod check;
+pub mod codes;
 pub mod copies;
 pub mod each;
 pub mod graphs;
@@ -67,14 +74,16 @@ pub mod reasons;
 pub mod references;
 pub mod runs;
 pub mod selection;
+pub mod services;
 pub mod types;
 pub mod wire;
 
 use hgl_analyser::{CallableLimits, Program};
-use hgl_diagnostics::Diagnostics;
+use hgl_diagnostics::{Category, Diagnostics};
 
 use crate::instances::Instances;
 use crate::runs::Runs;
+use crate::services::Services;
 use crate::wire::readers::Readers;
 
 /// What lowering makes of an analysed program: the one value a
@@ -100,6 +109,10 @@ pub struct Lowered<'a> {
     /// test and place (`Runs::eval`), and of each application's run
     /// statement, by module (`Runs::application`, UNIT-14, RUN-1).
     pub runs: Runs,
+    /// The program's services: the numbering of their instances, what each
+    /// body calls, and for each run that binds or reaches one what serves
+    /// it (SVC-3, SVC-11), by the keys `runs` has.
+    pub services: Services,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17).
@@ -107,7 +120,9 @@ pub struct Lowered<'a> {
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
 /// lowering then names them, collects the readers each needs, and plans
-/// each eval's run and each application's run statement.
+/// each eval's run and each application's run statement. The services of
+/// a run are planned with the instances, as each asks for the other. A
+/// run that fails admission is reported to `diagnostics` (RUN-2, SVC-11).
 ///
 /// A request the limits decline (FN-17) is not in `diagnostics`: the
 /// instance is simply absent, and the target asks
@@ -118,8 +133,9 @@ pub fn lower<'a>(
     limits: CallableLimits,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
-    let made = hgl_analyser::monomorphise(program, limits, diagnostics);
+    let (made, mut services) = Services::of(program, limits, diagnostics);
     let instances = Instances::of(program, made);
+    services.time(program, &instances, diagnostics);
     let readers = Readers::of(program, &instances);
     let runs = Runs::of(program, &instances, &readers);
     Lowered {
@@ -127,6 +143,24 @@ pub fn lower<'a>(
         instances,
         readers,
         runs,
+        services,
+    }
+}
+
+/// Admits each run of `program`, whose checks found no error (RUN-2): what
+/// [`lower`] reports of the services a run binds and calls (SVC-11), for a
+/// tool that checks a program and writes none. A program that declares no
+/// service, and binds no adaptor, has nothing to admit.
+pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
+    if Services::declared(program) {
+        let (made, mut services) = Services::of(program, limits, diagnostics);
+        let mut timed = Diagnostics::new();
+        services.time(program, &Instances::of(program, made), &mut timed);
+        // A run that is only not written yet is admitted.
+        let failures = timed.as_slice().iter();
+        for failure in failures.filter(|report| report.category != Category::Build) {
+            diagnostics.emit(failure.clone());
+        }
     }
 }
 

@@ -10,9 +10,10 @@
 //! reads calls (SVC-3, SVC-3a), and an adaptor a graph with no parameter.
 //! This module holds what a function has no rule for: the shape of each
 //! kind of interface (SVC-2, SVC-7), the types a key and a request may be
-//! (SVC-42), what a `serves` names (SVC-10, SVC-35), and where an output
-//! is assigned (SVC-10, SVC-38). The types of an output and of the
-//! members an adaptor reads are `values::services`'s.
+//! (SVC-42), those a `publish` takes (SVC-54), what a `serves` names
+//! (SVC-10, SVC-35), and where an output is assigned (SVC-10, SVC-38).
+//! The types of an output and of the members an adaptor reads are
+//! `values::services`'s.
 //!
 //! What a channel and a native adaptor have of their own is
 //! `channels`'s, and a `bind` is typed by `values::binds`.
@@ -72,6 +73,18 @@ pub(crate) fn value_type(ty: &Type) -> &Type {
         Type::Atomic(value) => value,
         other => other,
     }
+}
+
+/// The report of a use of a `publish` that is not checked yet, a call or
+/// a `serves` (hgl-compiler#2010).
+pub(crate) fn publish_unsupported(at: Location, what: &str, rule: &'static str) -> Diagnostic {
+    local_error(
+        Category::Module,
+        codes::local::SERVICES_UNSUPPORTED,
+        at,
+        format!("{what} is not supported yet (hgl-compiler#2010)"),
+        rule,
+    )
 }
 
 /// The `Req` and `Resp` of core's `response<Req, Resp>` (CSVC-7).
@@ -144,7 +157,7 @@ pub(crate) fn settle(program: &mut Program) {
 }
 
 /// Where the generic parameter is declared that `argument` names alone.
-fn lone_parameter(argument: &Argument) -> Option<Location> {
+pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
     match argument {
         Argument::Type(Type::Parameter { at, .. }) => Some(*at),
         Argument::Constant(constant) => match &constant.value {
@@ -288,8 +301,8 @@ pub(crate) fn reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
-/// The shape of an interface (SVC-2 items 1 to 5, SVC-7 item 4, SVC-3
-/// item 1) and the type of its parameter (SVC-42).
+/// The shape of an interface (SVC-2 items 1 to 5 and 8, SVC-7 item 4,
+/// SVC-3 item 1) and the type of its parameter (SVC-42, SVC-54).
 fn interface(
     program: &Program,
     store: &BodyStore,
@@ -363,7 +376,7 @@ impl<'a> Shape<'a> {
         Location::new(self.declaration.at.file, self.body.origin(written.at).span)
     }
 
-    /// SVC-2 items 1 to 3: how many parameters the kind has, each a
+    /// SVC-2 items 1 to 3 and 8: how many parameters the kind has, each a
     /// plain one.
     fn parameters(&mut self) {
         let name = &self.declaration.name;
@@ -493,11 +506,19 @@ impl<'a> Shape<'a> {
     }
 
     /// SVC-2 items 1 to 3: each kind has a result type, and a `request`
-    /// the type `response<Req, Resp>` with Req its parameter's.
+    /// the type `response<Req, Resp>` with Req its parameter's. Item 8: a
+    /// `publish` has none.
     fn result(&mut self) {
         let name = &self.declaration.name;
         let word = self.kind.as_str();
         let written = self.body.root(Slot::Result).map(|result| self.at(result));
+        if self.kind == InterfaceKind::Publish {
+            if let Some(at) = written {
+                let message = format!("a `publish` has no result type, and `{name}` writes one");
+                self.reject(at, message, "SVC-2");
+            }
+            return;
+        }
         let (Some(result), Some(at)) = (&self.signature.result, written) else {
             let message = format!("a `{word}` has a result type, and `{name}` writes none");
             self.reject(self.declaration.at, message, "SVC-2");
@@ -569,8 +590,8 @@ impl<'a> Shape<'a> {
             .map_or(parameter.at, |ty| self.at(ty))
     }
 
-    /// SVC-42 item 4. A type that is written with a generic parameter is
-    /// tested again for each instantiation (item 5).
+    /// SVC-42 item 4, SVC-54 item 4. A type that is written with a generic
+    /// parameter is tested again for each instantiation.
     fn parameter_type(&mut self) {
         let mut sent = self.sent();
         let (Some(parameter), None) = (sent.next(), sent.next()) else {
@@ -604,15 +625,17 @@ pub(crate) fn short_timeout(value: &ConstantValue, at: Location) -> Option<Diagn
     })
 }
 
-// ---- The type of a key and of a request (SVC-42) ----
+// ---- The type of a key, a request and what is published (SVC-42, SVC-54) ----
 
-/// Why a type is no key's or no request's.
+/// Why a type is no key's, no request's or no `publish`'s.
 pub(crate) struct ParameterFault {
     /// The catalogued code a set of the key has; `None` for the local one.
     code: Option<&'static str>,
     ty: Type,
     /// What is wrong; `None` where the type is too large to say (GEN-13).
     why: Option<&'static str>,
+    /// The rule that gives the types the parameter may be.
+    rule: &'static str,
 }
 
 impl ParameterFault {
@@ -623,32 +646,62 @@ impl ParameterFault {
         };
         let message = format!("{what} is `{}`: {why}", self.ty);
         match self.code {
-            Some(code) => error(Category::Type, code, at, message, "SVC-42"),
+            Some(code) => error(Category::Type, code, at, message, self.rule),
             None => local_error(
                 Category::Type,
                 codes::local::INTERFACE_PARAMETER,
                 at,
                 message,
-                "SVC-42",
+                self.rule,
             ),
         }
     }
 }
 
-/// What is wrong with `ty` as the key of a `subscribe` or the parameter
-/// of a `request` (SVC-42 items 1 to 4). `None` where nothing is, and
-/// where only a generic argument says (item 5).
+/// What is wrong with `ty` as what a client publishes: "any type that is
+/// written with no `signal` at any depth, the argument of a `delta` aside
+/// (TYPE-12), and it has no `?`" (SVC-54). `None` where nothing is, and
+/// where only a generic argument says (item 4).
+fn published_fault(ty: &Type) -> Option<ParameterFault> {
+    let why = match ty {
+        // A function is the declaration's to report (SVC-2 item 5).
+        Type::Function(_) => return None,
+        Type::Nullable(_) => "a client always gives a stream, and it takes no `?`",
+        _ if ty.any_part_within(&|part| matches!(part, Type::Signal), &|_| false, &|part| {
+            !matches!(part, Type::Delta(_))
+        }) =>
+        {
+            "a `signal` holds nothing to publish"
+        }
+        _ => return None,
+    };
+    Some(ParameterFault {
+        code: None,
+        ty: ty.clone(),
+        why: Some(why),
+        rule: "SVC-54",
+    })
+}
+
+/// What is wrong with `ty` as the key of a `subscribe`, the parameter of
+/// a `request` (SVC-42 items 1 to 4) or that of a `publish` (SVC-54).
+/// `None` where nothing is, and where only a generic argument says (SVC-42
+/// item 5).
 pub(crate) fn parameter_fault(
     program: &Program,
     kind: InterfaceKind,
     ty: &Type,
 ) -> Option<ParameterFault> {
+    if kind == InterfaceKind::Publish {
+        return published_fault(ty);
+    }
     let key = kind == InterfaceKind::Subscribe;
     let fault = |code: Option<&'static str>, why: &'static str| {
         Some(ParameterFault {
             code: code.filter(|_| key),
             ty: ty.clone(),
             why: Some(why),
+            rule: "SVC-42",
         })
     };
     let value = value_type(ty);
@@ -710,12 +763,14 @@ pub(crate) fn parameter_fault(
             code: None,
             ty: ty.clone(),
             why: None,
+            rule: "SVC-42",
         }),
     }
 }
 
 /// Tests the parameter of the interface `callee` with the generic
-/// arguments a call or a `serves` at `at` gives it (SVC-42 item 5).
+/// arguments a call or a `serves` at `at` gives it (SVC-42 item 5, SVC-54
+/// item 4).
 pub(crate) fn instance_parameter(
     program: &Program,
     (at, callee): (Location, Id),
@@ -749,7 +804,7 @@ pub(crate) fn projected_fault(
     if kind == InterfaceKind::Channel {
         return crate::channels::instance_fault(program, id, at, project);
     }
-    if !matches!(kind, InterfaceKind::Subscribe | InterfaceKind::Request) {
+    if kind == InterfaceKind::Feed {
         return None;
     }
     let parameter = sent(signature_of(program, id)?)?;
@@ -762,12 +817,10 @@ pub(crate) fn projected_fault(
 }
 
 /// True for an interface whose instances are tested (SVC-41, SVC-42
-/// item 5).
+/// item 5, SVC-54 item 4): each that has a parameter.
 pub(crate) fn tests_instances(program: &Program, id: Id) -> bool {
-    matches!(
-        kind_of(program, id),
-        Some(InterfaceKind::Subscribe | InterfaceKind::Request | InterfaceKind::Channel)
-    ) && signature_of(program, id).is_some_and(|signature| !signature.generics.is_empty())
+    kind_of(program, id).is_some_and(|kind| kind != InterfaceKind::Feed)
+        && signature_of(program, id).is_some_and(|signature| !signature.generics.is_empty())
 }
 
 // ---- Adaptors (SVC-10) ----
@@ -1179,10 +1232,16 @@ fn assignments(
 }
 
 /// True where an adaptor that serves the interface `id` assigns an
-/// output for it: a channel with no result type has none (SVC-9 item 6).
+/// output for it: a channel with no result type has none (SVC-9 item 6),
+/// and neither has a `publish` (SVC-50 item 3).
 fn has_output(program: &Program, id: Id) -> bool {
-    kind_of(program, id) != Some(InterfaceKind::Channel)
-        || signature_of(program, id).is_some_and(|signature| signature.result.is_some())
+    match kind_of(program, id) {
+        Some(InterfaceKind::Channel) => {
+            signature_of(program, id).is_some_and(|signature| signature.result.is_some())
+        }
+        Some(InterfaceKind::Publish) => false,
+        _ => true,
+    }
 }
 
 /// A report of an output's assignment.
@@ -1297,7 +1356,11 @@ fn outputs(
                     "`{name}` has no result type, and an adaptor that serves it assigns nothing \
                      for it"
                 ),
-                "SVC-9",
+                if kind_of(program, output.binding) == Some(InterfaceKind::Publish) {
+                    "SVC-50"
+                } else {
+                    "SVC-9"
+                },
             ));
             continue;
         }

@@ -234,6 +234,7 @@ include(GNUInstallDirs)
 add_library(hglrt SHARED
     src/application.cpp
     src/capabilities.cpp
+    src/channels.cpp
     src/checked.cpp
     src/collections.cpp
     src/composing.cpp
@@ -352,6 +353,7 @@ if(BUILD_TESTING)
         tests/collections_tests.cpp
         tests/composing_tests.cpp
         tests/control_tests.cpp
+        tests/connector_tests.cpp
         tests/conversion_tests.cpp
         tests/endpoint_tests.cpp
         tests/failure_tests.cpp
@@ -383,7 +385,10 @@ if(BUILD_TESTING)
 
     # What runs in real time, apart from the unit tests: `ctest -L integration`
     # runs it alone, and `ctest -LE integration` leaves it out.
-    add_executable(hglrt_integration_tests tests/main.cpp tests/services_integration_tests.cpp)
+    add_executable(hglrt_integration_tests
+        tests/main.cpp
+        tests/connector_run_tests.cpp
+        tests/services_integration_tests.cpp)
     target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)
     target_compile_options(hglrt_integration_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
@@ -428,7 +433,7 @@ if(BUILD_TESTING)
                 "-DPREPROCESSED=$<TARGET_OBJECTS:hglrt_include_set>"
                 "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
                 "${HGLRT_NEEDED_TOOL}"
-                "-DBINARIES=$<TARGET_FILE:hglrt>$<SEMICOLON>$<TARGET_FILE:hglrt_tests>$<SEMICOLON>$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
+                "-DBINARIES=$<TARGET_FILE:hglrt>$<SEMICOLON>$<TARGET_FILE:hglrt_tests>$<SEMICOLON>$<TARGET_FILE:hglrt_integration_tests>$<SEMICOLON>$<TARGET_FILE:hgraph::runtime>$<SEMICOLON>$<TARGET_FILE:hgraph::wiring>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_stdlib.cmake")
     endif()
 endif()

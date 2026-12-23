@@ -735,7 +735,10 @@ impl<'a> Typer<'a> {
                     return self.unread_call(list);
                 }
             }
-            return self.call_function(name, list, (module, declaration), expected, generics);
+            let reported = self.results.diagnostics.len();
+            let call = self.call_function(name, list, (module, declaration), expected, generics);
+            self.publish_call((module, declaration), name, reported);
+            return call;
         }
         let structure = declarations
             .iter()
@@ -1133,6 +1136,7 @@ impl<'a> Typer<'a> {
             defer_pack_members: false,
             contextual: Vec::new(),
             test_candidates: self.env.test_candidates,
+            options: None,
         };
         (
             ExprKind::Call {
@@ -1808,6 +1812,7 @@ impl<'a> Typer<'a> {
                 defer_pack_members: false,
                 contextual: Vec::new(),
                 test_candidates: self.env.test_candidates,
+                options: None,
             };
             let mut kind = ExprKind::Call {
                 callee,
@@ -2329,6 +2334,7 @@ impl<'a> Typer<'a> {
             type_packs,
             requirements,
             defer_pack_members,
+            options: None,
             test_candidates: self.env.test_candidates,
             contextual: if !faulty && self.results.diagnostics.len() == reported {
                 contextual

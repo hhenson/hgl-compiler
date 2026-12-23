@@ -91,6 +91,17 @@ pub(crate) fn known_store_key_in(
 }
 
 impl Program {
+    /// The text of a `str` that is a compile-time constant, such as the
+    /// `path` of a service (SVC-3 item 2). `None` where it is not known,
+    /// as where it names a generic parameter.
+    pub fn constant_text(&self, expression: &Expr) -> Option<String> {
+        let mut reader = Reader::new(self);
+        match reader.read(expression, INPUT_DEPTH, &[]).ok()?.kind {
+            ExprKind::Literal(Value::Str(text)) => Some(text),
+            _ => None,
+        }
+    }
+
     /// Every parameter this reified expression reads is fixed on this route.
     fn proven_store_input(&self, value: &Expr) -> bool {
         let contexts = self.store_input_contexts.borrow();
@@ -154,6 +165,14 @@ impl Program {
         let mut key = String::new();
         key_value(&value, &mut key).ok()?;
         Some(key)
+    }
+
+    /// CTRL-1, UNIT-13: the value of an ordinary expression that analysis
+    /// works out, with the immutable `locals` known beside it: a literal,
+    /// or a tuple, a list, a dictionary or a struct of them. `None` where
+    /// it is known only when the graph is built, or past the reader's budget.
+    pub fn known_value(&self, value: &Expr, locals: &[(LocalId, Rc<Expr>)]) -> Option<Expr> {
+        immediate_value(self, value, &[], locals).ok()
     }
 
     /// Whether a compile-time check in this declaration needs const inputs.
@@ -3932,6 +3951,7 @@ const OK: bool = 1.0 == 1
                     defer_pack_members: false,
                     contextual: Vec::new(),
                     test_candidates: None,
+                    options: None,
                 },
                 arguments: vec![Argument {
                     parameter: Some(0),

@@ -1,0 +1,322 @@
+//! What reaches a connection: a [`Flow`], and by child a [`Shape`].
+
+use std::collections::BTreeMap;
+
+use super::{CallId, Id};
+
+/// Where a connection that a graph reads comes from, as [`Flow`] tells
+/// one from another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Source {
+    /// What an adaptor reads of an interface it serves: `keys`,
+    /// `requests`, or what is sent on a channel (SVC-9, SVC-32).
+    Input(Id),
+    /// What a call of a service gives (SVC-22).
+    Given(CallId),
+    /// The temporal child being composed, one vertex under
+    /// [`Children::Whole`](super::Children::Whole). What the child reads
+    /// takes its place once that is known, so no finished flow holds it.
+    Child,
+}
+
+/// Whether a path is there in each graph the body can build. A condition
+/// that is an ordinary value chooses in wiring what is composed (CTRL-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Certainty {
+    /// In some, as a value decides that is known only when the graph is
+    /// built.
+    Possible,
+    /// In every one.
+    Certain,
+}
+
+/// How two flows become one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Join {
+    /// Both are composed, and either reaches.
+    Both,
+    /// One of the two is composed, and which is not known.
+    Choice,
+}
+
+impl Join {
+    fn certainty(self, a: Option<Certainty>, b: Option<Certainty>) -> Option<Certainty> {
+        match self {
+            Join::Both => a.max(b),
+            Join::Choice if a == b => a,
+            Join::Choice => Some(Certainty::Possible),
+        }
+    }
+
+    /// Joins two maps by key. What one of them has not joins as `None`.
+    pub(super) fn maps<K: Ord + Copy, V>(
+        self,
+        a: BTreeMap<K, V>,
+        mut b: BTreeMap<K, V>,
+        join: impl Fn(Option<V>, Option<V>) -> Option<V>,
+    ) -> BTreeMap<K, V> {
+        let mut joined = BTreeMap::new();
+        for (key, value) in a {
+            let other = b.remove(&key);
+            joined.extend(join(Some(value), other).map(|value| (key, value)));
+        }
+        for (key, value) in b {
+            joined.extend(join(None, Some(value)).map(|value| (key, value)));
+        }
+        joined
+    }
+
+    pub(super) fn certainties<K: Ord + Copy>(
+        self,
+        a: BTreeMap<K, Certainty>,
+        b: BTreeMap<K, Certainty>,
+    ) -> BTreeMap<K, Certainty> {
+        self.maps(a, b, |a, b| self.certainty(a, b))
+    }
+
+    pub(super) fn flows<K: Ord + Copy>(
+        self,
+        a: BTreeMap<K, Flow>,
+        b: BTreeMap<K, Flow>,
+    ) -> BTreeMap<K, Flow> {
+        self.maps(a, b, |a, b| {
+            Some(self.flow(a.unwrap_or_default(), b.unwrap_or_default()))
+        })
+    }
+
+    pub(super) fn flow(self, a: Flow, b: Flow) -> Flow {
+        Flow(self.maps(a.0, b.0, |a, b| {
+            Some(Reach {
+                dependence: self.certainty(
+                    a.map(|reach| reach.dependence),
+                    b.map(|reach| reach.dependence),
+                )?,
+                step: self.certainty(
+                    a.and_then(|reach| reach.step),
+                    b.and_then(|reach| reach.step),
+                ),
+            })
+        }))
+    }
+
+    /// Joins two shapes child by child, as deep as either has children.
+    pub(super) fn shape(self, a: Shape, b: Shape) -> Shape {
+        match (a, b) {
+            (Shape::Leaf(a), Shape::Leaf(b)) => Shape::Leaf(self.flow(a, b)),
+            (Shape::Parts(a), Shape::Parts(b)) if a.len() == b.len() => Shape::parts(
+                a.into_iter()
+                    .zip(b)
+                    .map(|(a, b)| self.shape(a, b))
+                    .collect(),
+            ),
+            // The types agree, so this meets no two parts of one value.
+            (a @ Shape::Parts(_), b @ Shape::Parts(_)) => {
+                Shape::Leaf(self.flow(a.whole(), b.whole()))
+            }
+            (Shape::Parts(parts), other) => {
+                let other = other.part(0);
+                Shape::parts(
+                    parts
+                        .into_iter()
+                        .map(|part| self.shape(part, other.clone()))
+                        .collect(),
+                )
+            }
+            (other, Shape::Parts(parts)) => {
+                let other = other.part(0);
+                Shape::parts(
+                    parts
+                        .into_iter()
+                        .map(|part| self.shape(other.clone(), part))
+                        .collect(),
+                )
+            }
+            (a, b) => Shape::each(self.shape(a.part(0), b.part(0))),
+        }
+    }
+}
+
+/// How one source reaches a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Reach {
+    /// With a call of a service as a step, from its argument to its
+    /// result (SVC-23 item 1).
+    dependence: Certainty,
+    /// With none: what is sent to a service then reaches what serves it,
+    /// and no further here (SVC-39 item 2).
+    step: Option<Certainty>,
+}
+
+/// The sources that reach a connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Flow(BTreeMap<Source, Reach>);
+
+impl Flow {
+    /// What reaches a connection that is `source`.
+    pub(super) fn of(source: Source) -> Flow {
+        Flow(BTreeMap::from([(
+            source,
+            Reach {
+                dependence: Certainty::Certain,
+                step: Some(Certainty::Certain),
+            },
+        )]))
+    }
+
+    /// Whether the connection depends on `source` (SVC-23 item 1): a call
+    /// of a `subscribe` or a `request` in the body is a step, from its
+    /// argument to its result. `None` where no path leads from it.
+    pub fn depends(&self, source: Source) -> Option<Certainty> {
+        self.0.get(&source).map(|reach| reach.dependence)
+    }
+
+    /// Whether a path of connections in this graph alone leads from
+    /// `source` (SVC-39 item 2). A service called on the way is none: what
+    /// it is sent is in [`Summary::sends`](super::Summary::sends), and
+    /// what it gives is a source.
+    pub fn step(&self, source: Source) -> Option<Certainty> {
+        self.0.get(&source).and_then(|reach| reach.step)
+    }
+
+    /// The sources, in one order.
+    pub fn sources(&self) -> impl Iterator<Item = Source> {
+        self.0.keys().copied()
+    }
+
+    /// True where nothing reaches it.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Adds what `other` has: both are composed.
+    pub(super) fn add(&mut self, other: &Flow) {
+        *self = Join::Both.flow(std::mem::take(self), other.clone());
+    }
+
+    pub(super) fn with(mut self, other: &Flow) -> Flow {
+        self.add(other);
+        self
+    }
+
+    /// The flow where it is not known that it is composed.
+    pub(super) fn possible(self) -> Flow {
+        Join::Choice.flow(self, Flow::default())
+    }
+
+    /// The flow beyond a call of a service: a dependence, and no step.
+    pub(super) fn beyond_a_call(mut self) -> Flow {
+        for reach in self.0.values_mut() {
+            reach.step = None;
+        }
+        self
+    }
+
+    pub(super) fn without_child(mut self) -> Flow {
+        self.0.remove(&Source::Child);
+        self
+    }
+
+    /// Puts what the child `reads` in the place of [`Source::Child`].
+    pub(super) fn close(mut self, reads: &Flow) -> Flow {
+        let Some(child) = self.0.remove(&Source::Child) else {
+            return self;
+        };
+        let read = reads.clone().without_child().0.into_iter();
+        let read = read.map(|(source, reach)| {
+            let step = child.step.zip(reach.step).map(|(a, b)| a.min(b));
+            let dependence = child.dependence.min(reach.dependence);
+            (source, Reach { dependence, step })
+        });
+        let read = Flow(read.collect());
+        self.with(&read)
+    }
+}
+
+/// What reaches a connection, and each child of it that is selected by
+/// structure (EXPR-7).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Shape {
+    /// The same reaches the whole and every child.
+    Leaf(Flow),
+    /// The fields of a struct, or the elements of a tuple or a fixed list.
+    Parts(Vec<Shape>),
+    /// A fixed list whose elements are all this, their number apart.
+    Each(Box<Shape>),
+}
+
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape::Leaf(Flow::default())
+    }
+}
+
+impl Shape {
+    /// The shape of `parts`. One that a leaf says is that leaf, so that
+    /// two equal shapes are written one way.
+    pub(super) fn parts(parts: Vec<Shape>) -> Shape {
+        match parts.first() {
+            None => Shape::default(),
+            Some(first @ Shape::Leaf(_)) if parts.iter().all(|part| part == first) => first.clone(),
+            Some(_) => Shape::Parts(parts),
+        }
+    }
+
+    pub(super) fn each(element: Shape) -> Shape {
+        match element {
+            leaf @ Shape::Leaf(_) => leaf,
+            element => Shape::Each(Box::new(element)),
+        }
+    }
+
+    /// What reaches the whole: what reaches any child.
+    pub(super) fn whole(&self) -> Flow {
+        match self {
+            Shape::Leaf(flow) => flow.clone(),
+            Shape::Each(element) => element.whole(),
+            Shape::Parts(parts) => {
+                let mut whole = Flow::default();
+                parts.iter().for_each(|part| whole.add(&part.whole()));
+                whole
+            }
+        }
+    }
+
+    /// The child at `index`.
+    pub(super) fn part(&self, index: usize) -> Shape {
+        match self {
+            Shape::Leaf(_) => self.clone(),
+            Shape::Each(element) => (**element).clone(),
+            Shape::Parts(parts) => parts.get(index).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// One child, where which one is not known.
+    pub(super) fn some_part(&self) -> Shape {
+        match self {
+            Shape::Parts(parts) => parts
+                .iter()
+                .cloned()
+                .reduce(|a, b| Join::Choice.shape(a, b))
+                .unwrap_or_default(),
+            _ => self.part(0),
+        }
+    }
+
+    pub(super) fn map(self, change: &dyn Fn(Flow) -> Flow) -> Shape {
+        match self {
+            Shape::Leaf(flow) => Shape::Leaf(change(flow)),
+            Shape::Each(element) => Shape::each(element.map(change)),
+            Shape::Parts(parts) => {
+                Shape::parts(parts.into_iter().map(|part| part.map(change)).collect())
+            }
+        }
+    }
+
+    /// The shape with `flow` reaching each child too.
+    pub(super) fn gated(self, flow: &Flow) -> Shape {
+        if flow.is_empty() {
+            return self;
+        }
+        self.map(&|child| child.with(flow))
+    }
+}

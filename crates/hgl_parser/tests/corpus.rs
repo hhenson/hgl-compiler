@@ -39,8 +39,6 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
-const CORE_SERVICES: &str = "hgl_core/spec/services.md";
-
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
 const CONTROL_FLOW: &str = "hgl_spec/spec/language/control-flow-and-sources.md";
@@ -49,7 +47,7 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
+const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
 const PENDING: &[Pending] = &[
     Pending {
@@ -103,31 +101,6 @@ const PENDING: &[Pending] = &[
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
     },
     Pending {
-        file: SERVICES,
-        opening: "struct Event {",
-        reason: "SVC-51: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export publish audit(event: Event)",
-        reason: "SVC-53: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export publish recent(prices: rolling_window<f64, 3>)",
-        reason: "SVC-53: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: CORE_SERVICES,
-        opening: "export publish recent(prices: rolling_window<f64, 3>)",
-        reason: "CSVC-5, CSVC-44, CSVC-46: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: CORE_SERVICES,
-        opening: "export publish quotes(prices: rolling_window<f64, 10us>)",
-        reason: "CSVC-5: `publish` declaration syntax (#2009)",
-    },
-    Pending {
         file: CONTROL_FLOW,
         opening: "module examples.branch_sample",
         reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
@@ -136,6 +109,16 @@ const PENDING: &[Pending] = &[
         file: CONTROL_FLOW,
         opening: "module examples.branch_window",
         reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    },
+    Pending {
+        file: CONTROL_FLOW,
+        opening: "module examples.choice",
+        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    },
+    Pending {
+        file: SOURCE_DOCS,
+        opening: "/** Runs `started`. */",
+        reason: "SDOC-1: a documentation comment before `application` (#2373)",
     },
 ];
 

@@ -1,0 +1,742 @@
+//! Tests of the plan of each run's services and of its admission
+//! ([`crate::services`], hgl-compiler#1997). The programs are the
+//! specification's own examples, with the bodies it leaves out written
+//! short.
+
+use std::path::PathBuf;
+
+use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
+use hgl_analyser::{Detail, Program};
+use hgl_diagnostics::Diagnostics;
+use hgl_source::SourceMap;
+
+use super::{analysed, body, declaration};
+use crate::Lowered;
+use crate::instances::CallableLimits;
+use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
+
+pub(super) const LIMITS: CallableLimits = CallableLimits {
+    size: 1000,
+    depth: 64,
+    growth: 4,
+};
+
+pub(super) const MARKET: (&str, &str) =
+    ("market.hgl", include_str!("fixtures/services/market.hgl"));
+pub(super) const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
+pub(super) const DESK: (&str, &str) = ("desk.hgl", include_str!("fixtures/services/desk.hgl"));
+const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl"));
+
+/// The printed services of `lowered`, each place as its source text.
+fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
+    let all = crate::print::lowered(lowered);
+    let start = all.find("=== services").expect("a program with services");
+    let mut out = String::new();
+    for word in all[start..].split_inclusive([' ', '\n']) {
+        let place = word.trim_end();
+        let written = place.strip_prefix('@').and_then(|place| {
+            let (file, span) = place.split_once(':')?;
+            let (start, end) = span.split_once("..")?;
+            let file = sources.files().get(file.parse::<usize>().ok()?)?;
+            file.text()
+                .get(start.parse::<usize>().ok()?..end.parse::<usize>().ok()?)
+        });
+        match written {
+            Some(written) => {
+                let line = written.split_whitespace().collect::<Vec<_>>().join(" ");
+                let short: String = line.chars().take(60).collect();
+                out.push_str(&format!("`{short}`{}", &word[place.len()..]));
+            }
+            None => out.push_str(word),
+        }
+    }
+    out
+}
+
+/// Each report of the admission of `files`: its code, its rule, the source
+/// text it is at, and its message.
+pub(super) fn failures(files: &[(&str, &str)]) -> Vec<String> {
+    reported(files, |program, diagnostics| {
+        crate::admit(program, LIMITS, diagnostics);
+    })
+}
+
+/// [`failures`], of the lowering of `files`.
+pub(super) fn reports(files: &[(&str, &str)]) -> Vec<String> {
+    reported(files, |program, diagnostics| {
+        crate::lower(program, LIMITS, diagnostics);
+    })
+}
+
+fn reported(files: &[(&str, &str)], stage: impl FnOnce(&Program, &mut Diagnostics)) -> Vec<String> {
+    let (sources, program) = analysed(files);
+    let mut diagnostics = Diagnostics::new();
+    stage(&program, &mut diagnostics);
+    diagnostics
+        .as_slice()
+        .iter()
+        .map(|report| {
+            let at = report.primary;
+            let written = sources.file(at.file).slice(at.span);
+            let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!(
+                "{} {} `{written}`: {}",
+                report.code.as_str(),
+                report.rule.unwrap_or("no rule"),
+                report.message
+            )
+        })
+        .collect()
+}
+
+/// Checks the printed services of `files` against the golden `name`.
+/// `HGL_UPDATE_GOLDENS=1` writes it again.
+fn golden(name: &str, files: &[(&str, &str)]) {
+    let (sources, program) = analysed(files);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let printed = printed(&sources, &lowered);
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/tests/goldens")
+        .join(format!("services_{name}.lowered"));
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        std::fs::write(&file, &printed).expect("a golden written");
+        return;
+    }
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert_eq!(kept, printed, "HGL_UPDATE_GOLDENS=1 writes it again");
+}
+
+/// Lowers `files`, which pass admission, and gives `check` what it makes.
+fn planned(files: &[(&str, &str)], check: impl FnOnce(&Lowered)) {
+    let program = super::program(files);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    check(&lowered);
+}
+
+/// The one plan of `lowered`.
+fn only<'l>(lowered: &'l Lowered) -> &'l ServicePlan {
+    let mut plans = lowered.services.plans();
+    let (_, _, plan) = plans.next().expect("a plan");
+    assert!(plans.next().is_none(), "one plan");
+    plan
+}
+
+/// The body of `name` of module `path`, which is written once.
+fn declared(program: &Program, path: &str, name: &str) -> BodyId {
+    let module = program.module_index(path).expect("the module");
+    BodyId::Declared((module, declaration(&program.modules[module], name)))
+}
+
+/// How each instance of `lowered` is written, by its number.
+fn instances(lowered: &Lowered) -> Vec<String> {
+    let services = lowered.services.instances().iter();
+    services
+        .map(|one| {
+            let name = lowered
+                .program
+                .instance_text(one.interface, &one.generics, &one.type_packs);
+            match &one.path {
+                Some(path) => format!("{name} at {path}"),
+                None => name,
+            }
+        })
+        .collect()
+}
+
+/// SVC-3, SVC-11 items 1 and 10, SVC-12: the model has two graphs of `fix`
+/// and starts two of `fix_socket`. A channel call with no path names the
+/// instance at the path of its own graph.
+#[test]
+fn the_plan_of_the_model() {
+    golden("market", &[MARKET, LIVE]);
+}
+
+/// SVC-4 to SVC-6, SVC-11 item 2: the binds of a test serve each of its
+/// evals, and one graph serves every client of an instance.
+#[test]
+fn the_plan_of_desk() {
+    golden("desk", &[DESK]);
+}
+
+/// SVC-13, SVC-28: a stub serves the channel that the adaptor under test
+/// calls.
+#[test]
+fn the_plan_of_wire() {
+    golden("wire", &[WIRE]);
+}
+
+/// `file` with `from` written as `to`.
+pub(super) fn with(file: (&'static str, &str), from: &str, to: &str) -> (&'static str, String) {
+    assert_eq!(file.1.matches(from).count(), 1, "`{from}` once");
+    (file.0, file.1.replace(from, to))
+}
+
+/// The failures of the application of the model with `from` as `to`.
+fn live(from: &str, to: &str) -> Vec<String> {
+    let live = with(LIVE, from, to);
+    failures(&[MARKET, (live.0, &live.1)])
+}
+
+/// SVC-11 item 7: "Admission fails where an instance that is called is not
+/// bound", here in the graph of the entry and in a child of it.
+#[test]
+fn an_instance_called_and_not_bound_fails() {
+    assert_eq!(
+        live("bind market::fix at \"venue.b\"\n", ""),
+        [
+            "admission.not_bound SVC-11 `quotes{path: VENUE}(symbol)`: `quotes` at \"venue.b\" is \
+          called, and no `bind` of the run serves it"
+        ]
+    );
+}
+
+/// SVC-11 item 7: a channel that the body of a bound adaptor calls is an
+/// instance called.
+#[test]
+fn a_channel_called_and_not_bound_fails() {
+    let wire = with(WIRE, "    bind echo\n", "");
+    assert_eq!(
+        failures(&[(wire.0, &wire.1)]),
+        [
+            "admission.not_bound SVC-11 `wire(7)`: the default instance of `wire` is called, and no \
+          `bind` of the run serves it"
+        ]
+    );
+}
+
+/// SVC-11 item 7: a test with no `bind`. Each service is said once,
+/// however many evals call it.
+#[test]
+fn a_test_with_no_bind_fails() {
+    let desk = with(DESK, "    bind desk\n", "");
+    let failed = failures(&[(desk.0, &desk.1)]);
+    let codes: Vec<&str> = failed
+        .iter()
+        .filter_map(|line| line.split(':').next())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "admission.not_bound SVC-11 `limit()`",
+            "admission.not_bound SVC-11 `scaled(key)`",
+            "admission.not_bound SVC-11 `doubled(value)`",
+            "admission.not_bound SVC-11 `doubled(value)`",
+        ]
+    );
+}
+
+/// A module whose `VENUE` is a constant (UNIT-13) that a branch of a helper
+/// gives, which lowering does not work out.
+const UNREAD: &str = r#"module m
+const fn pick(prod: bool) -> str {
+    if prod { return "venue.a" }
+    return "venue.b"
+}
+const VENUE: str = pick(true)
+subscribe quotes(symbol: str) -> f64
+channel wire(send: i64) -> i64
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn deep(s: str) -> f64 => quotes{path: VENUE}(s)
+fn picked(on: bool, s: str) -> f64 => if on { deep(s) } else { 0.0 }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+adaptor sent serves quotes {
+    let got = wire{path: VENUE}(7)
+    quotes = all(quotes.keys)
+}
+adaptor echo serves wire { wire = wire.send }
+"#;
+
+/// The failures of `UNREAD` with `entry` run in a test of `binds`.
+fn unread(binds: &str, entry: &str) -> Vec<String> {
+    let text = format!(
+        "{UNREAD}fn entry(s: str) -> f64 => {entry}\n\
+         test t {{\n{binds}\n    let seen = eval entry([\"x\"])\n}}\n"
+    );
+    failures(&[("m.hgl", &text)])
+}
+
+/// The report of a `path` that is not worked out, written `VENUE`.
+const PATH_UNREAD: &str = "admission.path_unread SVC-3 `VENUE`: this `path` is a constant that \
+                           the compiler does not work out, so the instance it names is not known";
+
+/// SVC-3 item 2, SVC-11 item 7, UNIT-13: a client whose path is not worked
+/// out is no client of the default instance, and is not left out. The run
+/// fails, with a `bind` or with none, wherever the call stands.
+#[test]
+fn a_client_whose_path_is_not_worked_out_fails() {
+    for entry in [
+        "quotes{path: VENUE}(s)",
+        "deep(s)",
+        "once(quotes{path: VENUE}, s)",
+        "quotes(s) + deep(s)",
+        "picked(true, s)",
+    ] {
+        assert_eq!(unread("    bind fix", entry), [PATH_UNREAD], "{entry}");
+    }
+    assert_eq!(unread("", "quotes{path: VENUE}(s)"), [PATH_UNREAD]);
+    assert_eq!(unread("", "deep(s)"), [PATH_UNREAD]);
+}
+
+/// SVC-11 items 1, 7 and 8: a `bind` whose path is not worked out serves no
+/// default instance. Which instance it does serve is not known, so no other
+/// is said to be unbound.
+#[test]
+fn a_bind_whose_path_is_not_worked_out_fails() {
+    let bind = "    bind fix at VENUE";
+    for entry in ["quotes(s)", "quotes{path: \"venue.a\"}(s)"] {
+        assert_eq!(unread(bind, entry), [PATH_UNREAD], "{entry}");
+    }
+    let both = format!("    bind fix\n{bind}");
+    assert_eq!(unread(&both, "quotes(s)"), [PATH_UNREAD], "not bound twice");
+    let two = unread(bind, "deep(s)");
+    assert_eq!(two, [PATH_UNREAD, PATH_UNREAD], "the `bind` and the call");
+}
+
+/// SVC-12, SVC-13: a channel call of a bound adaptor is held to the same.
+#[test]
+fn a_channel_call_whose_path_is_not_worked_out_fails() {
+    assert_eq!(unread("    bind sent", "quotes(s)"), [PATH_UNREAD]);
+    let both = "    bind sent\n    bind echo";
+    assert_eq!(unread(both, "quotes(s)"), [PATH_UNREAD]);
+}
+
+/// A path that is not worked out fails only a run that reaches it.
+#[test]
+fn a_path_not_worked_out_and_not_reached_is_admitted() {
+    assert!(unread("    bind fix", "quotes(s)").is_empty());
+}
+
+/// SVC-11 item 8: "Admission fails where two bound adaptors serve one
+/// instance".
+#[test]
+fn two_adaptors_of_one_instance_fail() {
+    let failed = live("bind market::fix\n", "bind market::fix\nbind market::fix\n");
+    let first = &failed[0];
+    assert!(
+        first.starts_with("admission.bound_twice SVC-11 `bind market::fix`: `fix` serves"),
+        "{failed:#?}"
+    );
+    assert!(first.contains("the default instance of `ticks`"), "{first}");
+}
+
+/// SVC-28: "Only a native adaptor cannot run in simulation". SVC-11 item 8
+/// holds beside it.
+#[test]
+fn a_native_adaptor_in_a_simulation_fails() {
+    let bind = "bind socket{host: \"wire.example\"}";
+    let wire = with(WIRE, "bind echo", bind);
+    assert_eq!(
+        failures(&[(wire.0, &wire.1)]),
+        [format!(
+            "admission.native_simulated SVC-28 `{bind}`: `socket` is a native adaptor, and a run \
+             written `eval` binds none"
+        )]
+    );
+    let both = with(WIRE, "bind echo", &format!("bind echo\n    {bind}"));
+    let failed = failures(&[(both.0, &both.1)]);
+    assert_eq!(failed.len(), 2, "{failed:#?}");
+    assert!(
+        failed[1].starts_with("admission.bound_twice SVC-11"),
+        "{failed:#?}"
+    );
+}
+
+/// An application of the model that runs in simulation.
+#[test]
+fn an_application_written_eval_binds_no_native_adaptor() {
+    let failed = live("run market::strategy()", "eval market::strategy()");
+    assert_eq!(failed.len(), 2, "each native `bind`: {failed:#?}");
+    assert!(
+        failed
+            .iter()
+            .all(|line| line.starts_with("admission.native_simulated"))
+    );
+}
+
+/// SVC-16 item 4: "`max_burst` is at most the `max_pending` that the
+/// channel's binding writes". One that none writes is compared with
+/// nothing, and one that an option gives is known here.
+#[test]
+fn a_burst_above_what_may_be_pending_fails() {
+    let limited = |burst: &str| {
+        let market = with(
+            MARKET,
+            "burst(fix_channel(",
+            &format!("{burst}(fix_channel("),
+        );
+        let market = market.1.replace(
+            "adaptor fix serves",
+            "adaptor fix{most: i64 = 20_000} serves",
+        );
+        (MARKET.0, market)
+    };
+    let market = limited("burst{max_burst: 20_000}");
+    assert_eq!(
+        failures(&[(market.0, &market.1), LIVE]),
+        [
+            "admission.max_burst SVC-16 `20_000`: `max_burst` is 20000, above the `max_pending` of \
+          10000 that the default instance of `fix_channel` is bound with"
+        ]
+    );
+    let market = limited("burst{max_burst: 10_000}");
+    assert!(failures(&[(market.0, &market.1), LIVE]).is_empty());
+    let market = limited("burst{max_burst: most}");
+    let failed = failures(&[(market.0, &market.1), LIVE]);
+    assert_eq!(failed.len(), 1, "the default of an option: {failed:#?}");
+    let given = with(LIVE, "bind market::fix\n", "bind market::fix{most: 5}\n");
+    assert!(failures(&[(market.0, &market.1), (given.0, &given.1)]).is_empty());
+    let given = with(LIVE, "bind market::fix\n", "bind market::fix{most: 0}\n");
+    let failed = failures(&[(market.0, &market.1), (given.0, &given.1)]);
+    assert_eq!(
+        failed,
+        ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"]
+    );
+}
+
+/// SVC-13 item 4: "An instance of a channel has at most one caller", two
+/// bindings of one adaptor among them.
+#[test]
+fn two_callers_of_one_channel_instance_fail() {
+    let text = r#"module m
+feed heard() -> i64
+channel wire(send: i64) -> i64
+adaptor listener serves heard { heard = wire{path: "x"}(7) }
+adaptor echo serves wire { wire = wire.send }
+test t {
+    bind listener
+    bind listener at "b"
+    bind echo at "x"
+    assert eval heard() == [_, 7]
+}
+"#;
+    assert_eq!(
+        failures(&[("m.hgl", text)]),
+        [
+            "admission.channel_callers SVC-13 `bind listener at \"b\"`: two adaptor graphs call \
+          `wire` at \"x\", and a channel's instance has at most one caller"
+        ]
+    );
+}
+
+/// The generic interface and adaptors of SVC-3b.
+const GENERIC: &str = r#"module m
+subscribe latest<T>(key: str) -> T
+fn all<T>(keys: set<str>) -> dict<str, T> { when { } }
+adaptor store<T> serves latest<T> { latest = all<T>(latest.keys) }
+adaptor counts serves latest<i64> { latest = all<i64>(latest.keys) }
+adaptor sums<T> serves latest<T> requires T in {i64, f64} { latest = all<T>(latest.keys) }
+fn both() -> i64 {
+    let f = latest<f64>("a")
+    return latest<i64>("a")
+}
+fn text() -> str => latest<str>("a")
+"#;
+
+/// The failures of `GENERIC` with a test of `binds` that evaluates `entry`.
+fn generic(binds: &str, entry: &str) -> Vec<String> {
+    let text = format!("{GENERIC}test t {{\n{binds}\n    let seen = eval {entry}()\n}}\n");
+    failures(&[("m.hgl", &text)])
+}
+
+/// SVC-3b items 4 to 6: a generic binding has one graph for each set of
+/// generic arguments in use, and one written for the arguments specialises.
+#[test]
+fn a_generic_binding_has_a_graph_for_each_use() {
+    let file =
+        |binds: &str| format!("{GENERIC}test t {{\n{binds}\n    let seen = eval both()\n}}\n");
+    let named = |lowered: &Lowered| -> Vec<(String, bool)> {
+        let plan = only(lowered);
+        let names = instances(lowered);
+        let graphs = plan.graphs.iter().flat_map(|graph| {
+            let generic = plan.bindings[graph.binding].generic;
+            assert!(matches!(graph.body, Some(BodyId::Instance(_))) == generic);
+            graph
+                .serves
+                .iter()
+                .map(move |served| (served.instance, generic))
+        });
+        graphs
+            .map(|(instance, generic)| (names[instance].clone(), generic))
+            .collect()
+    };
+    planned(&[("m.hgl", &file("    bind store"))], |lowered| {
+        assert_eq!(
+            named(lowered),
+            [
+                ("latest<f64>".to_string(), true),
+                ("latest<i64>".to_string(), true)
+            ]
+        );
+    });
+    planned(
+        &[("m.hgl", &file("    bind store\n    bind counts"))],
+        |lowered| {
+            assert_eq!(
+                named(lowered),
+                [
+                    ("latest<i64>".to_string(), false),
+                    ("latest<f64>".to_string(), true)
+                ]
+            );
+        },
+    );
+}
+
+/// SVC-3b: "Under `bind store<f64>` alone, `latest<str>("a")` is called and
+/// not bound". Item 6: two bindings for the same arguments, or two generic
+/// ones, are two adaptors serving one instance.
+#[test]
+fn a_generic_interface_is_admitted_by_its_arguments() {
+    assert_eq!(
+        generic("    bind store<f64>", "text"),
+        [
+            "admission.not_bound SVC-11 `latest<str>(\"a\")`: the default instance of `latest<str>` \
+          is called, and no `bind` of the run serves it"
+        ]
+    );
+    let failed = generic("    bind counts\n    bind store<i64>", "both");
+    assert!(
+        failed[0].starts_with("admission.bound_twice SVC-11 `bind store<i64>`"),
+        "{failed:#?}"
+    );
+    assert_eq!(
+        generic("    bind store\n    bind sums", "both"),
+        [
+            "admission.bound_twice SVC-3b `bind sums`: this `bind` of `sums` serves every \
+          instantiation of `latest`, and so does another"
+        ]
+    );
+    assert!(generic("    bind store\n    bind sums at \"b\"", "both").is_empty());
+}
+
+/// SVC-35: generic arguments that the adaptor bound does not admit leave
+/// the instance that binding's, "and it passes to no other adaptor".
+#[test]
+fn arguments_that_a_generic_binding_does_not_admit_fail() {
+    assert!(generic("    bind sums", "both").is_empty());
+    let failed = generic("    bind sums", "text");
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with("requires.unmet GEN-3 `sums`"),
+        "{failed:#?}"
+    );
+}
+
+/// GEN-13: a generic binding whose graph uses it again, for arguments that
+/// grow each time, ends in a report at the `bind`.
+#[test]
+fn a_generic_binding_that_never_ends_fails() {
+    let declared = [
+        "feed latest<const N: i64>() -> i64
+fn made(x: i64) -> i64 => x
+adaptor store<const N: i64> serves latest<N> { latest = made(latest<N + 1>()) }
+fn first() -> i64 => latest<0>()",
+        "feed latest<T>() -> T
+fn made<T>(x: list<T, 1>) -> T => x[0]
+adaptor store<T> serves latest<T> { latest = made<T>(latest<list<T, 1>>()) }
+fn first() -> i64 => latest<i64>()",
+    ];
+    for declared in declared {
+        let text = format!(
+            "module m\n{declared}\ntest t {{\n    bind store\n    let seen = eval first()\n}}\n"
+        );
+        let failed = failures(&[("m.hgl", &text)]);
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert!(
+            failed[0].starts_with("generic.instance_limit GEN-13 `bind store`"),
+            "{failed:#?}"
+        );
+    }
+}
+
+/// SVC-13 item 2, SVC-40 item 1: a call in a loop that the source does not
+/// count is left to the building of the graph, and one in a temporal child
+/// is one call. A loop that a generic argument counts is counted here.
+#[test]
+fn channel_calls_are_counted_as_composed() {
+    let text = |generics: &str, passes: &str, bind: &str| {
+        format!(
+            r#"module m
+feed heard<const N: i64>() -> i64
+feed open() -> bool
+channel wire(send: i64) -> i64
+channel other() -> i64
+adaptor listener<const N: i64>{{times: i64 = 1}} serves heard<N> {{
+    for i in 0..<{passes} {{ let got = wire(i) }}
+    let open = other() > 0
+    heard = if open {{ wire2(7) }}
+}}
+channel wire2(send: i64) -> i64
+adaptor echo serves wire {{ wire = wire.send }}
+adaptor echo2 serves wire2 {{ wire2 = wire2.send }}
+adaptor one serves other {{ other = 1 }}
+test t {{
+    bind {bind}
+    bind echo
+    bind echo2
+    bind one
+    let seen = eval heard<{generics}>()
+}}
+"#
+        )
+    };
+    planned(&[("m.hgl", &text("1", "times", "listener"))], |lowered| {
+        let plan = only(lowered);
+        let body = plan
+            .graphs
+            .last()
+            .and_then(|graph| graph.body)
+            .expect("a body");
+        let sites = lowered.services.sites(body).expect("its calls");
+        let seen: Vec<_> = sites
+            .channels
+            .iter()
+            .map(|call| {
+                (
+                    call.composed,
+                    call.child.map(|child| sites.children[child].kind),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (Composed::CountedAtConstruction, None),
+                (Composed::Once, None),
+                (Composed::Once, Some(ChildKind::If)),
+            ]
+        );
+    });
+    let two = text("2", "N", "listener");
+    let failed = failures(&[("m.hgl", &two)]);
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with("channel.call SVC-13 `wire(i)`"),
+        "{failed:#?}"
+    );
+}
+
+/// CTRL-2, CTRL-14: what a temporal child composes at any depth is listed
+/// with it, what follows a branch that returns among it.
+#[test]
+fn a_child_lists_the_instances_it_reaches() {
+    let text = r#"module m
+feed a() -> i64
+feed b() -> i64
+feed c() -> i64
+subscribe d(symbol: i64) -> i64
+fn deep() -> i64 => b()
+fn picks(on: bool) -> i64 {
+    let first = a()
+    if on { return deep() }
+    return c()
+}
+fn each(items: dict<str, i64>) -> dict<str, i64> => map(d, items)
+fn nested(items: dict<str, i64>) -> dict<str, i64> => map(fn(x: i64) => d(x) + a(), items)
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let names = instances(lowered);
+        let of = |name: &str| {
+            let sites = lowered.services.sites(declared(lowered.program, "m", name));
+            let sites = sites.expect("a graph");
+            let named = |all: &std::collections::BTreeSet<usize>| {
+                let mut all: Vec<_> = all.iter().map(|&one| names[one].as_str()).collect();
+                all.sort_unstable();
+                all.join(" ")
+            };
+            let children = sites.children.iter();
+            let children: Vec<String> = children
+                .map(|child| format!("{:?}: {}", child.kind, named(&child.reaches)))
+                .collect();
+            (named(&sites.reaches), children)
+        };
+        assert_eq!(of("deep"), ("b".to_string(), vec![]));
+        assert_eq!(
+            of("picks"),
+            ("a b c".to_string(), vec!["If: b c".to_string()])
+        );
+        assert_eq!(of("each"), ("d".to_string(), vec!["Map: d".to_string()]));
+        assert_eq!(
+            of("nested"),
+            ("a d".to_string(), vec!["Map: a d".to_string()])
+        );
+    });
+}
+
+/// SVC-3, SVC-3a: a call names its instance by number wherever its body is
+/// used, a service given as a function among them.
+#[test]
+fn a_call_names_its_instance() {
+    let text = r#"module m
+subscribe quotes(symbol: str) -> f64
+fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn plain(s: str) -> f64 => quotes{path: "b"}(s)
+fn given(s: str) -> f64 => once(quotes{path: "b"}, s)
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let program = lowered.program;
+        let mut found = Vec::new();
+        let mut visit = |value: &Expr| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &value.kind
+            {
+                found.extend(lowered.services.named(program, callee, arguments));
+            }
+        };
+        walk_statements(&body(program, "m", "plain").statements, &mut visit);
+        let module = program.module_index("m").expect("module m");
+        let once = declaration(&program.modules[module], "once");
+        let made = lowered.instances.declared(module, once);
+        walk_statements(&made[0].body.statements, &mut visit);
+        assert_eq!(found, [0, 0]);
+        assert_eq!(instances(lowered), ["quotes at b"]);
+    });
+}
+
+/// SVC-9, SVC-17, SVC-49: what an adaptor reads and assigns, with the
+/// statement that holds each value.
+#[test]
+fn what_an_adaptor_assigns_is_told_apart() {
+    let text = r#"module m
+feed heard() -> i64
+channel wire(send: i64) -> i64
+channel next(send: i64) -> i64
+fn linked(status: channel_status) -> result<channel_status, error> { when { } }
+adaptor relay serves heard, wire {
+    heard = 1
+    wire = next(wire.send)
+    wire.status = linked(next.status)
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let relay = declared(lowered.program, "m", "relay");
+        let sites = lowered.services.sites(relay).expect("a graph");
+        let outputs: Vec<String> = sites
+            .outputs
+            .iter()
+            .map(|output| format!("{:?} {}", output.kind, output.statement))
+            .collect();
+        assert_eq!(outputs, ["Service 0", "Channel 1", "Status 2"]);
+        let inputs: Vec<_> = sites.inputs.iter().map(|input| input.member).collect();
+        assert_eq!(inputs, [ServiceMember::Sent, ServiceMember::Status]);
+    });
+}
+
+/// A program with no service has no plan, and is lowered as before.
+#[test]
+fn a_program_with_no_service_has_no_plan() {
+    planned(
+        &[("m.hgl", "module m\nfn f(a: i64) -> i64 => a\n")],
+        |lowered| {
+            assert!(lowered.services.is_empty());
+            let module = lowered.program.module("m").expect("module m");
+            assert!(matches!(module.details[0], Detail::Callable(_)));
+        },
+    );
+}

@@ -222,13 +222,59 @@ namespace hgl_native::std_hgl::text_hgl::n_
 - The source defines nothing until the author does, so a function not
   implemented cannot run and give a made-up result (NATIVE-7).
 
+**A native adaptor** (SVC-30, core's CSVC-9) is a class in its module's
+header, after the functions. This is module `std.file`, whose channel is
+`file_input() -> result<str?, error>`:
+
+```cpp
+#include <hglrt/connector.h>
+#include <hgraph/types/primitive_types.h>
+#include <memory>
+#include <optional>
+
+namespace hgl_native::std_hgl::file_hgl::n_
+{
+struct file_reader_hgl
+{
+    struct options
+    {
+        ::hgraph::Str file_name_hgl;
+        ::hgraph::Bool follow_hgl;
+    };
+    using connector = ::hglrt::connector<::hglrt::result<::std::optional<::hgraph::Str>>>;
+
+    /// The one function the author defines.
+    static ::std::unique_ptr<file_reader_hgl> make(const options& given, connector& out);
+
+    virtual ~file_reader_hgl() = default;
+    virtual void start() = 0;
+    virtual void stop() = 0;
+};
+}
+```
+
+- The author derives from the class in the source, keeps the link's state
+  there, and makes one in `make`.
+- `options` has a field for each option, in declared order.
+- `connector` takes the delta of the channel's result type. A channel with no
+  result has `::hglrt::link`.
+- A channel with a parameter adds `virtual void on_input(const S& value) = 0;`,
+  where S is the parameter's type, or V where that is `atomic<V>`.
+- A struct or an enum these name is declared before the class that first names
+  it, as a plain struct with every field in order or an `enum class`. One of
+  another module is in `m_::` and that module's path inside the namespace.
+  The generated call converts at the boundary.
+- `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
+
 **The format number.** The same declarations give the same bytes in every
 release and on every platform. A change to what is written for an unchanged
 declaration, its includes and comments among it, is a new number, and the
 compiler goes on accepting the earlier ones: a released library's header is
 committed, and its users cannot repair it. So the headers format 1 includes,
-`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h` and
-`hglrt/values.h`, stay where they are.
+`hgraph/types/primitive_types.h`, `hgraph/util/date_time.h`, `hglrt/values.h`
+and `hglrt/connector.h`, stay where they are. Native adaptors are of format 1:
+each release that wrote it without them rejects a module that declares one,
+and a module with none keeps its bytes.
 
 Written so far: a `native const fn` whose parameters and result are `i64`,
 `f64`, `bool`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, a
@@ -236,6 +282,18 @@ nullable of one, or a `list` of one with no fixed size. Reported and left
 out: a native candidate, a native type, a native temporal function, a
 generic one, a configuration parameter, a `var` or `ref` mark, a pack, a
 function with no result, one declared for tests, and any other type (#2106).
+
+Written for a native adaptor that is not generic, where a scalar is one of
+those above:
+
+| Place | Types |
+| --- | --- |
+| An option | A scalar or a nullable of one |
+| The parameter | A scalar, an enum, a nullable of either, a `list` of either with no fixed size, a struct of those, and an `atomic` of any |
+| The result | A scalar, an enum, a `result<T, error>` of either or of a nullable of either, and an `atomic<V>` of what a parameter may be, V not nullable |
+
+A generic or abstract struct, a struct in a struct, and a result whose delta is
+a type of its own are reported (#2483).
 
 **In a build** (LIB-15). A call of a native function is a call of its provider's, as a
 value or lifted onto a connection (FN-6). The provider of every module the
@@ -249,7 +307,7 @@ project's, a path library's or a fetched one's. Nothing is written there.
    tree's `native/hgraph/` is an include root, so it may include headers of
    its own from there. It is one file for each module.
 3. Before anything is linked, its object is asked for each function the
-   header declares.
+   author defines, an adaptor's `make` among them.
 4. It is linked into each executable that links the module or calls it.
 
 A build is reused only while every file under each tree's `native/hgraph/` is
@@ -259,11 +317,11 @@ the cache, is not read.
 
 | What is wrong | What is said |
 | --- | --- |
-| No header, or no source | The file, and the first native function it is for |
-| The header is not what the declarations give | The file, and the first declaration it lacks, or else its first line that differs and the first native function it is for |
+| No header, or no source | The file, and the first native declaration it is for |
+| The header is not what the declarations give | The file, and the first declaration it lacks, or else its first line that differs and the first native declaration it is for |
 | The header has a later format | Both numbers, and a fetched library's name and release |
 | The source does not compile | The compiler's words, and each declaration they name |
-| A function has no definition, or one with other parameters | The HGL declaration, the source and the prototype |
+| A function, or an adaptor's `make`, has no definition, or one with other parameters | The HGL declaration, the source and the prototype |
 
 The advice is to run `hgl prepare` and commit the result, in the library's
 directory for a path library. The user of a fetched library cannot repair

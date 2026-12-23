@@ -19,6 +19,7 @@ mod interfaces;
 mod name_comparisons;
 mod native_adaptors;
 mod pass_order;
+mod publishes;
 mod resolution;
 mod rules;
 mod services;
