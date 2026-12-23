@@ -259,16 +259,19 @@ fn accepts_the_hgraph_targets_words_even_when_every_case_is_listed() {
 }
 
 #[test]
-fn writes_only_hgraph_gaps_and_preserves_rejection_comments() -> Result<()> {
+fn writes_only_hgraph_gaps_and_preserves_the_failing_tables() -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let file = scratch.path().join("unsupported_cases.toml");
-    let old = "# Header\n\n\"stale reason\" = [\"conformance.runtime::stale\"]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance.runtime::x::name\"]\n";
-    let known = toml::from_str(old)?;
+    let tables = "# Rejection header\n[rejections]\n\"missing\" = [\"conformance.runtime::x::name\"]\n\n# Difference header\n[differences]\n\"hgl_core#1\" = [\n    \"conformance.runtime::other\",\n]\n";
+    let old =
+        format!("# Header\n\n\"stale reason\" = [\"conformance.runtime::stale\"]\n\n{tables}");
     let gaps = BTreeMap::from([("conformance.runtime::pending", "an \"eval\"")]);
-    write_list(&file, old, &gaps, &known)?;
+    write_list(&file, &old, &gaps)?;
     assert_eq!(
         fs::read_to_string(&file)?,
-        "# Header\n\n\"an \\\"eval\\\"\" = [\n    \"conformance.runtime::pending\",\n]\n\n# Rejection header\n[rejections]\n\"missing\" = [\"conformance.runtime::x::name\"]\n",
+        format!(
+            "# Header\n\n\"an \\\"eval\\\"\" = [\n    \"conformance.runtime::pending\",\n]\n\n{tables}"
+        ),
     );
     Ok(())
 }
@@ -346,5 +349,42 @@ fn listed_names_belong_to_a_suite_module() -> Result<()> {
     assert!(listed_cases(&known).is_ok());
     let old: KnownGaps = toml::from_str("\"an eval\" = [\"conformance::pending\"]\n")?;
     assert!(listed_cases(&old).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_listed_difference_fails_by_its_trace_alone() -> Result<()> {
+    let known: KnownGaps =
+        toml::from_str("[differences]\n\"hgl_core#1\" = [\"conformance.runtime::other\"]\n")?;
+    let (gaps, failing) = listed_cases(&known)?;
+    let row = |status: &str| format!("{status} executable  conformance.runtime::other\n");
+    let inventory = Run {
+        status: 2,
+        stdout: row("not run "),
+    };
+    let result = |status, detail: &str, counts| Run {
+        status: i32::from(status == "FAILED  "),
+        stdout: format!(
+            "{}{detail}rejection cases: 0 passed, 0 failed\nexecutable cases: {counts}, 0 not run\n",
+            row(status)
+        ),
+    };
+    let problems = |run: &Run| verify(RUNTIME, &inventory, run, &gaps, &failing);
+
+    let trace = "    x.hgl:3:4: the traces differ at 2us from the start: the eval has 7, and the trace written out has nothing\n";
+    assert_eq!(
+        problems(&result("FAILED  ", trace, "0 passed, 1 failed"))?,
+        Vec::<String>::new()
+    );
+    // Another failure, and a case that passes and is to leave the list.
+    let raised = "    x.hgl:3:4: the node failed\n";
+    assert_eq!(
+        problems(&result("FAILED  ", raised, "0 passed, 1 failed"))?,
+        ["listed difference is now FAILED: conformance.runtime::other"]
+    );
+    assert_eq!(
+        problems(&result("passed  ", "", "1 passed, 0 failed"))?,
+        ["listed difference is now passed: conformance.runtime::other"]
+    );
     Ok(())
 }

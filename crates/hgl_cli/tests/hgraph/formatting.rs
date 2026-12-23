@@ -693,6 +693,24 @@ fn run_test_case(kept: &Path, results: &Path, module: &str, case: &str) -> std::
     run.output().unwrap()
 }
 
+/// The cases of `file` whose trace core has still to correct: those under
+/// `[differences]` in `crates/hgl_hgraph/ci/unsupported_cases.toml`, the list
+/// `hgl_build_tool check-core` holds core's suites to.
+fn core_differences(file: &str) -> Vec<String> {
+    include_str!("../../../hgl_hgraph/ci/unsupported_cases.toml")
+        .lines()
+        .skip_while(|line| *line != "[differences]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .filter(|name| {
+            let case = name.rsplit_once("::").unwrap().1;
+            file.lines().any(|line| line == format!("test {case} {{"))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
 /// DBG-1, DBG-3 and DBG-9: the HGL candidate forwards both packs and
 /// writes the lines where calls execute, outside the host's records.
 #[test]
@@ -718,17 +736,42 @@ fn value_debug_print_runs_on_the_sdk() {
         &[],
     );
     let stdout = text(&report.stdout);
-    assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
-    // Core owns the file and adds cases to it: each one it declares passes.
+    let different = core_differences(source);
+    assert_eq!(
+        report.status.success(),
+        different.is_empty(),
+        "{stdout}{}",
+        text(&report.stderr)
+    );
+    // Core owns the file and adds cases to it: each one it declares passes,
+    // but for those it has still to correct, which give another trace.
     let declared = source
         .lines()
         .filter(|line| line.starts_with("test ") && line.ends_with('{'))
         .count();
     assert_eq!(
         stdout.lines().last(),
-        Some(format!("executable cases: {declared} passed, 0 failed, 0 not run").as_str()),
+        Some(
+            format!(
+                "executable cases: {} passed, {} failed, 0 not run",
+                declared - different.len(),
+                different.len()
+            )
+            .as_str()
+        ),
         "{stdout}"
     );
+    for name in &different {
+        let row = format!("FAILED   executable  {name}");
+        assert!(
+            stdout
+                .lines()
+                .skip_while(|line| *line != row)
+                .nth(1)
+                .is_some_and(|line| line.contains(": the traces differ at ")),
+            "{name} did not give another trace:\n{stdout}"
+        );
+    }
     // The count follows the file, so it does not see a case leave it. Core's
     // record of what each case writes names the cases, but for the one whose
     // line holds the wall-clock year, which is run by name below.
@@ -741,6 +784,7 @@ fn value_debug_print_runs_on_the_sdk() {
         .unwrap()
         .keys()
         .filter(|name| name.starts_with("core_conformance::debug_print_"))
+        .filter(|name| !different.contains(name))
         .collect();
     assert!(!named.is_empty(), "Core records no `debug_print` case");
     for name in named {
