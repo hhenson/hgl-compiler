@@ -215,6 +215,88 @@ fn a_test_with_no_bind_fails() {
     );
 }
 
+/// A module whose `VENUE` is a constant (UNIT-13) that a branch of a helper
+/// gives, which lowering does not work out.
+const UNREAD: &str = r#"module m
+const fn pick(prod: bool) -> str {
+    if prod { return "venue.a" }
+    return "venue.b"
+}
+const VENUE: str = pick(true)
+subscribe quotes(symbol: str) -> f64
+channel wire(send: i64) -> i64
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+fn once(f: fn(str) -> f64, s: str) -> f64 => f(s)
+fn deep(s: str) -> f64 => quotes{path: VENUE}(s)
+fn picked(on: bool, s: str) -> f64 => if on { deep(s) } else { 0.0 }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+adaptor sent serves quotes {
+    let got = wire{path: VENUE}(7)
+    quotes = all(quotes.keys)
+}
+adaptor echo serves wire { wire = wire.send }
+"#;
+
+/// The failures of `UNREAD` with `entry` run in a test of `binds`.
+fn unread(binds: &str, entry: &str) -> Vec<String> {
+    let text = format!(
+        "{UNREAD}fn entry(s: str) -> f64 => {entry}\n\
+         test t {{\n{binds}\n    let seen = eval entry([\"x\"])\n}}\n"
+    );
+    failures(&[("m.hgl", &text)])
+}
+
+/// The report of a `path` that is not worked out, written `VENUE`.
+const PATH_UNREAD: &str = "admission.path_unread SVC-3 `VENUE`: this `path` is a constant that \
+                           the compiler does not work out, so the instance it names is not known";
+
+/// SVC-3 item 2, SVC-11 item 7, UNIT-13: a client whose path is not worked
+/// out is no client of the default instance, and is not left out. The run
+/// fails, with a `bind` or with none, wherever the call stands.
+#[test]
+fn a_client_whose_path_is_not_worked_out_fails() {
+    for entry in [
+        "quotes{path: VENUE}(s)",
+        "deep(s)",
+        "once(quotes{path: VENUE}, s)",
+        "quotes(s) + deep(s)",
+        "picked(true, s)",
+    ] {
+        assert_eq!(unread("    bind fix", entry), [PATH_UNREAD], "{entry}");
+    }
+    assert_eq!(unread("", "quotes{path: VENUE}(s)"), [PATH_UNREAD]);
+    assert_eq!(unread("", "deep(s)"), [PATH_UNREAD]);
+}
+
+/// SVC-11 items 1, 7 and 8: a `bind` whose path is not worked out serves no
+/// default instance. Which instance it does serve is not known, so no other
+/// is said to be unbound.
+#[test]
+fn a_bind_whose_path_is_not_worked_out_fails() {
+    let bind = "    bind fix at VENUE";
+    for entry in ["quotes(s)", "quotes{path: \"venue.a\"}(s)"] {
+        assert_eq!(unread(bind, entry), [PATH_UNREAD], "{entry}");
+    }
+    let both = format!("    bind fix\n{bind}");
+    assert_eq!(unread(&both, "quotes(s)"), [PATH_UNREAD], "not bound twice");
+    let two = unread(bind, "deep(s)");
+    assert_eq!(two, [PATH_UNREAD, PATH_UNREAD], "the `bind` and the call");
+}
+
+/// SVC-12, SVC-13: a channel call of a bound adaptor is held to the same.
+#[test]
+fn a_channel_call_whose_path_is_not_worked_out_fails() {
+    assert_eq!(unread("    bind sent", "quotes(s)"), [PATH_UNREAD]);
+    let both = "    bind sent\n    bind echo";
+    assert_eq!(unread(both, "quotes(s)"), [PATH_UNREAD]);
+}
+
+/// A path that is not worked out fails only a run that reaches it.
+#[test]
+fn a_path_not_worked_out_and_not_reached_is_admitted() {
+    assert!(unread("    bind fix", "quotes(s)").is_empty());
+}
+
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one
 /// instance".
 #[test]
