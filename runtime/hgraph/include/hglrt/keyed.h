@@ -1158,7 +1158,7 @@ auto keyed_child(const E& book, const K& key) {
     if (detail::present(book)) {
         auto entry = keyed_detail::entry_view(detail::viewed(book), key);
         if (entry.has_value()) {
-            return Child<V>{std::move(*entry)};
+            return Child<V>::entry(std::move(*entry));
         }
     }
     return Child<V>{};

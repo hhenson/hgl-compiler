@@ -13,6 +13,7 @@
 //! | `all_valid(view)` (TIME-9, END-7) | `::hglrt::fn_all_valid(view)` |
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
 //! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
+//! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
 //! | `values[i]` of a growing list connection, `i` a constant below zero, or no constant lowering can read, a `const` parameter among them, counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
@@ -33,6 +34,7 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
+use super::endpoints::optional_child;
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::names;
@@ -711,7 +713,13 @@ impl Family for Lists {
                 let endpoint = emitter.child_endpoint(scope, value)?;
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("::{namespace}::checked_whole({endpoint})"))
+                // TIME-9: an optional child that is not valid is null.
+                let native = if optional_child(emitter, scope, value) {
+                    "admitted_value"
+                } else {
+                    "checked_whole"
+                };
+                Some(format!("::{namespace}::{native}({endpoint})"))
             }
             _ => None,
         }
