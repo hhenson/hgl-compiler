@@ -87,8 +87,8 @@ use crate::declared::{
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 use crate::program::{Binding, Declaration, LocalKind, OperatorRef, Role};
 use crate::types::{
-    Argument, Constant, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter,
-    NamedKind, Pack, Scalar, Signature, Type,
+    Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
+    GenericParameter, NamedKind, Pack, ReflectedPack, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -5262,14 +5262,60 @@ fn same_parameter_types(
             }
             (None, None) => vec![parameter.ty.clone()],
         };
+        let types = types.into_iter().map(|ty| called(chosen, ty)).collect();
         (parameter.pack, types)
+    }
+    /// A function's type as the call has it, any other type as it is. Its
+    /// kind is no part of it (GEN-5o, condition 5; GEN-6j). A pack it names,
+    /// `fn(...{Ps})`, is the candidate's own variable, so the inputs the
+    /// call gave the pack stand in its place (GEN-17). A pack whose rest an
+    /// enclosing pack supplies is known by that one, and one the call has
+    /// not settled stays the candidate's own.
+    fn called(chosen: &Chosen, ty: Type) -> Type {
+        let Type::Function(mut function) = ty else {
+            return ty;
+        };
+        function.value = false;
+        let settled = function.named_pack.as_ref().and_then(|named| {
+            chosen
+                .type_packs
+                .iter()
+                .find(|pack| chosen.taken.generics[pack.parameter].at == named.at)
+        });
+        if let Some(pack) = settled {
+            let inputs = pack.types.iter().zip(&pack.keys);
+            function
+                .parameters
+                .extend(inputs.map(|(ty, key)| FunctionParameter::Fixed {
+                    name: match key {
+                        hir::PackKey::Name(name) => Some(name.clone()),
+                        hir::PackKey::Position(_) => None,
+                    },
+                    ty: ty.clone(),
+                }));
+            function.named_pack = pack.forwarded_from.map(|at| ReflectedPack {
+                at,
+                name: String::new(),
+                bounds: (0, None),
+            });
+        }
+        Type::Function(function)
     }
     /// The value a candidate of `role` is passed for a parameter of `ty`.
     fn passed(ty: &Type, role: Option<Role>) -> Type {
-        if role == Some(Role::Temporal) {
-            lifted_value(ty)
-        } else {
-            ty.clone()
+        match ty {
+            _ if role != Some(Role::Temporal) => ty.clone(),
+            // FN-17b, condition 1: a value function lifted there has each
+            // type as lifting passes it.
+            Type::Function(function) => {
+                let mut function = function.clone();
+                for input in &mut function.parameters {
+                    *input.ty_mut() = lifted_value(input.ty());
+                }
+                function.result = function.result.as_ref().map(lifted_value);
+                Type::Function(function)
+            }
+            _ => lifted_value(ty),
         }
     }
     // Each operator parameter, with the candidate parameter that takes it
