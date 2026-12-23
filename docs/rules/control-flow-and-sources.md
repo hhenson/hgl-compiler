@@ -240,7 +240,7 @@ hgraph: partial
 - A graph unrolls an ordinary collection or a fixed-list connection.
   Core mapping operators build live children on the shared run store at
   entry and re-entry, keeping the child across updates (FN-9, MAP-7).
-- Left: Struct-field loops and rejection of changing membership await #373. The
+- Left: Struct-field loops await #373. The
   corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
 

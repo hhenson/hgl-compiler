@@ -49,12 +49,9 @@
 //! Not written yet, and reported: a `return` under a branch selected at runtime in an ordinary collection loop or
 //! a range with unresolved bounds, and a return inside a consumed `if` expression.
 
-use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory, walk_statement_nodes};
+use hgl_analyser::hir::{Expr, ExprKind, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Type};
-use hgl_diagnostics::Location;
-use hgl_lower::graphs::{
-    always_returns, configured, key_read_as_value, may_return, named_in, parts, returning, taken,
-};
+use hgl_lower::graphs::{always_returns, may_return, parts, returning};
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::{Demand, RouteDemands};
 use hgl_lower::selection::{self, Branch, Key, Lowered, Output, Selection, Site, Step};

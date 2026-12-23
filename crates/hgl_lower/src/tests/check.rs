@@ -2,7 +2,7 @@
 //! made wrong in one way breaks the rule for it (#1042, "What holds of
 //! them", rule 3; #1657).
 
-use hgl_analyser::hir::{Body, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, ExprKind, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
