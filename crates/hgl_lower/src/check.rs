@@ -165,11 +165,10 @@ pub fn statement(statement: &Statement, scope: Scope) -> Result<(), Vec<Violatio
 }
 
 /// What #1657 still leaves to the walk whole: an `if`, a `switch`, a
-/// `while` or a block over ordinary values, and a loop lowering does not
-/// compose by passes (CTRL-7, CTRL-15; #1290).
+/// `while` or a block over ordinary values.
 fn walked(statement: &Stmt) -> bool {
     match statement {
-        Stmt::For { .. } | Stmt::While { .. } => true,
+        Stmt::While { .. } => true,
         Stmt::Switch { selector, .. } => !selector.is_connection(),
         Stmt::Expr(value) => match &value.kind {
             ExprKind::If { condition, .. } => !condition.is_connection(),

@@ -8,8 +8,8 @@
 //!
 //! A target's walk asks [`lower`] once for each statement and prints the
 //! steps. What is left to the walk is [`Step::Hir`]: an `if`, a `switch`, a
-//! `while` or a block over ordinary values, and a loop whose members change
-//! (#1290). The next moves of #1657 take those, and then the walk.
+//! `while` or a block over ordinary values. The next moves of #1657 take
+//! those, and then the walk.
 
 use hgl_analyser::hir::{Expr, ExprKind, Local, Stmt};
 use hgl_diagnostics::Location;

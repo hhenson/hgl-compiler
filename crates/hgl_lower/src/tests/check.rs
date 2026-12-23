@@ -349,7 +349,7 @@ fn a_typed_tree_step_after_a_lowered_one_fails() {
 }
 
 /// #1657: a statement left whole is one that holds statements over
-/// ordinary values, or a loop (#1290); any other fails.
+/// ordinary values; any other fails.
 #[test]
 fn a_whole_typed_tree_statement_of_another_form_fails() {
     let program = program(&[("m.hgl", SOURCE)]);

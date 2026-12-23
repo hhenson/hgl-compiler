@@ -201,7 +201,10 @@ impl Family for Control {
             let mut written = String::new();
             emitter.with_statement_prelude(scope, depth, &mut written, |emitter, scope, text| {
                 match steps.as_slice() {
-                    [Step::Hir(kept)] => emitter.kept_statement(scope, kept, ends, depth, text),
+                    // Rewritten with the rest of the run in it, it is a
+                    // statement of its own (CTRL-5).
+                    [Step::Hir(kept)] if ends => emitter.statement(scope, kept, depth, text),
+                    [Step::Hir(kept)] => emitter.statement_text(scope, kept, depth, text),
                     _ => emitter.write_steps(scope, steps, depth, text),
                 }
             });
@@ -325,22 +328,6 @@ impl Emitter<'_> {
                 .and_then(|context| context.result.as_ref()),
         };
         lower(&site)
-    }
-
-    /// Writes a statement lowering leaves whole (#1657). One it rewrote with
-    /// the rest of the run in it is a statement of its own (CTRL-5).
-    fn kept_statement(
-        &mut self,
-        scope: &mut Scope,
-        statement: &Stmt,
-        rewritten: bool,
-        depth: usize,
-        text: &mut String,
-    ) {
-        match statement {
-            _ if rewritten => self.statement(scope, statement, depth, text),
-            _ => self.statement_text(scope, statement, depth, text),
-        }
     }
 
     /// Walk adjacent HIR statements together so a return can see its
