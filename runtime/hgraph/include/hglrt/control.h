@@ -201,6 +201,10 @@ hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPort
 /// [`branch_result`] without the type of its port. Whether hgraph passes only
 /// the designation of `result` on.
 bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
+
+/// Whether `result` is a part of what an output designates: its path goes on
+/// from a reference, as a field of what a selection gives does.
+bool is_within_reference(const hgraph::WiringPortRef& result);
 } // namespace detail
 
 /// CTRL-13: "In that cycle the connection samples a result that holds a value.
@@ -239,9 +243,16 @@ hgraph::Port<S> selected_results(hgraph::Wiring& wiring, const hgraph::Port<K>& 
 /// outer `if` once". Gives `result`, the connection `index` that a branch gives,
 /// and has a sample of it reach the selection around where hgraph passes only
 /// its designation on.
+///
+/// EXPR-7: a result may also be a part of such a value, as in `selected.bid`.
+/// hgraph follows the path of a branch's result through bundles and fixed lists
+/// and not through a reference. Such a part is given by a reference of its own.
 template <class S>
 hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i64 index = 0) {
     detail::branch_result(wiring, result.erased(), index);
+    if (detail::is_within_reference(result.erased())) {
+        return selection_reference(result).template as<S>();
+    }
     return result;
 }
 
