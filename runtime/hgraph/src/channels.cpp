@@ -504,6 +504,9 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
     if (std::exchange(site.composed_in, composition) == composition || (root && site.child != nullptr)) {
         fail_uncoded(std::format("a graph has a second call of the channel {}", name));
     }
+    if (!root) {
+        services::detail::note_in_child(wiring, name);
+    }
     if (several) {
         return site;
     }

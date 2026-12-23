@@ -103,6 +103,18 @@ fn a_child_that_holds_a_client_is_named() {
         "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
     ));
     assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
+    // One composed while the run is under way says what it may hold (FN-9).
+    let text = written(&format!(
+        "fn read(x: bool, const by: i64 = 2) -> i64 {{\n    if x {{ return if 6 / by > 2 {{ market::ticks() }} else {{ 1 }} }}\n    return 1\n}}\n{bind}"
+    ));
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::deferred_composer([",
+            "; }, {\"market::ticks\"})",
+            "::hglrt::services::holding(wiring_, ",
+        ],
+    );
     // A child with none is as it was.
     let text = written(&format!(
         "fn read(x: bool) -> i64 {{\n    let level = market::ticks()\n    if x {{ return level }}\n    return 1\n}}\n{bind}"

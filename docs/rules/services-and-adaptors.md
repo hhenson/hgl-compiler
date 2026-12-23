@@ -458,6 +458,11 @@ lowering: partial
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
 - Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
+hgraph: partial
+
+- A temporal child is ranked by the clients it composes, and not by one that an ordinary value leaves out of it (CTRL-15).
+- Left: a child composed while the run is under way is ranked by each client written in it, so one left out may close a cycle there (#2733). Such a run fails its construction and says so.
+
 ## SVC-40
 
 analyser: done

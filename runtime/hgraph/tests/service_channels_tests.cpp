@@ -189,7 +189,7 @@ Port<Schema> selected(Wiring& wiring, const Port<Integer>& on, const Port<Intege
     branch.key = hgraph::Value{i64{1}};
     branch.boundary = hgraph::boundary_of<Child>();
     branch.compose = services::deferred_composer(
-        [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); });
+        [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); }, {wire});
     branch.checkpoint_signature = "test.services.channel";
     branches.push_back(std::move(branch));
     branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere<Schema>>(wiring)});

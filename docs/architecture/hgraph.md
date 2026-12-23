@@ -398,6 +398,11 @@ the instance (`holding`). One with no result is given a result that never
 ticks (`Sink`). A child composed while the run is under way finds the
 instances through `deferred_composer`.
 
+`holding` is given each client written in the child. An ordinary value may
+leave some out of it (CTRL-15), so it ranks and counts only those that the
+child composed. What a child composed later has is not known before, so it is
+ranked by all of them (#2733).
+
 A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
 key and a window follow one rule in both.
