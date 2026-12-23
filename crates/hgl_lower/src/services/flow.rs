@@ -21,6 +21,8 @@
 //!   of what they give.
 //! * A child selected by structure is followed alone (EXPR-7). A
 //!   dictionary and a growing list are one connection.
+//! * An assignment into a place rebinds the root to what it was with that
+//!   child replaced (EXPR-15).
 //! * The selector of a temporal `if`, of a `switch` and of a `map` leads to
 //!   all that its children give and send.
 //! * A channel call gives arrivals, which come from nothing here (SVC-25),
@@ -30,8 +32,10 @@
 //! (CTRL-1). Where the value is known the walk takes its branch. Where it
 //! is not, what both branches agree on is [`Certainty::Certain`] and the
 //! rest [`Certainty::Possible`], as is what depends on a number of passes
-//! that only the building of the graph gives. A path said to be certain is
-//! in every graph the body builds. One said to be possible may be in none.
+//! that only the building of the graph gives. A call does not say what it
+//! leaves in the place given to a `var` parameter (FN-15), so that value is
+//! not known after it. A path said to be certain is in every graph the body
+//! builds. One said to be possible may be in none.
 //!
 //! * `shape` is what reaches one connection, by child;
 //! * `state` is what the walk holds at one point, and how paths join;

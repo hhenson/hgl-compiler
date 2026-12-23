@@ -425,6 +425,11 @@ class Within {
 /// item 2; RUN-4). A child counts once, however often it starts (SVC-40).
 void count_call(const hgraph::Wiring& wiring, std::string_view name);
 
+/// The C++ types of an instance as one type, for `typeid`. It is complete: the
+/// `type_info` of a pointer to an incomplete type is another in each object file.
+template <class... T>
+struct Types {};
+
 /// Adds the instance `name` to the thread's set. The compiler opens each once.
 Instance& opened(std::string_view name, Kind kind, std::type_index types);
 /// The instance `name` of the thread's set, which was opened so.
@@ -810,7 +815,7 @@ void open_feed(std::string_view name) {
 /// its `keys`, through a feedback where `fed_back` (SVC-23).
 template <class K, class S>
 hgraph::Port<hgraph::TSS<K>> open_subscribe(hgraph::Wiring& wiring, std::string_view name, bool fed_back) {
-    detail::Instance& instance = detail::opened(name, detail::Kind::subscribe, typeid(std::tuple<K, S>*));
+    detail::Instance& instance = detail::opened(name, detail::Kind::subscribe, typeid(detail::Types<K, S>));
     instance.feedbacks.request = fed_back;
     instance.keys = std::make_shared<detail::KeyBook<K>>(detail::composing()->ids, fed_back);
     const hgraph::WiringPortRef keys =
@@ -827,7 +832,7 @@ hgraph::Port<hgraph::TSS<K>> open_subscribe(hgraph::Wiring& wiring, std::string_
 template <class Req, class Resp>
 hgraph::Port<detail::RequestsSchema<Req>> open_request(hgraph::Wiring& wiring, std::string_view name,
                                                        Feedbacks feedbacks) {
-    detail::Instance& instance = detail::opened(name, detail::Kind::request, typeid(std::tuple<Req, Resp>*));
+    detail::Instance& instance = detail::opened(name, detail::Kind::request, typeid(detail::Types<Req, Resp>));
     instance.feedbacks = feedbacks;
     instance.requests = std::make_shared<detail::RequestBook>(detail::composing()->ids, feedbacks);
     const detail::Shared<detail::RequestBook> shared{instance.requests};
@@ -851,7 +856,7 @@ template <class K, class S>
 void serve_subscribe(hgraph::Wiring& wiring, std::string_view name,
                      const hgraph::Port<hgraph::TSD<K, S>>& streams) {
     detail::designate(wiring, name,
-                      detail::found(name, detail::Kind::subscribe, typeid(std::tuple<K, S>*)), streams);
+                      detail::found(name, detail::Kind::subscribe, typeid(detail::Types<K, S>)), streams);
 }
 
 /// Has the dictionary `outcomes` serve the `request` `name` (SVC-9, CSVC-6).
@@ -859,7 +864,7 @@ template <class Req, class Resp>
 void serve_request(hgraph::Wiring& wiring, std::string_view name,
                    const hgraph::Port<detail::OutcomesSchema<Resp>>& outcomes) {
     detail::Instance& instance =
-        detail::found(name, detail::Kind::request, typeid(std::tuple<Req, Resp>*));
+        detail::found(name, detail::Kind::request, typeid(detail::Types<Req, Resp>));
     detail::served(name, instance, outcomes.erased(),
                    detail::add<detail::Post<Resp>>(
                        wiring, detail::Shared<detail::RequestBook>{instance.requests}, outcomes)
@@ -882,7 +887,7 @@ template <class K, class S>
 hgraph::Port<hgraph::TSD<K, S>> subscribe(hgraph::Wiring& wiring, std::string_view name,
                                           const hgraph::Port<hgraph::TS<K>>& key) {
     detail::Instance& instance =
-        detail::found(name, detail::Kind::subscribe, typeid(std::tuple<K, S>*));
+        detail::found(name, detail::Kind::subscribe, typeid(detail::Types<K, S>));
     const bool in_child = detail::in_child(wiring, name, instance);
     const auto send = detail::add<detail::SendKey<K>>(wiring, detail::keys_of<K>(instance), key);
     if (!in_child) {
@@ -900,7 +905,7 @@ hgraph::Port<R> request(hgraph::Wiring& wiring, std::string_view name,
     static_assert(hglrt::detail::field_count<R> == 2, "a response has a request and an outcome (CSVC-7)");
     detail::check_timeout(timeout);
     detail::Instance& instance =
-        detail::found(name, detail::Kind::request, typeid(std::tuple<Req, Resp>*));
+        detail::found(name, detail::Kind::request, typeid(detail::Types<Req, Resp>));
     const detail::Shared<detail::RequestBook> shared{instance.requests};
     const hgraph::Port<hgraph::TS<requestor_id>> client{wiring, detail::add<detail::Client>(wiring, shared)};
     const auto send = detail::add<detail::Send<Req>>(wiring, shared, client, argument, timeout);

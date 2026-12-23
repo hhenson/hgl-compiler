@@ -315,8 +315,20 @@ class Child {
     /// The child that `view` is.
     explicit Child(V view) : view_(std::move(view)) {}
 
+    /// The entry of a dictionary that `view` is. Read whole, a dictionary
+    /// leaves out an entry that is not valid (TIME-1), so an optional one is
+    /// not null there, as a field or a position is (TIME-9, `admitted_value`).
+    [[nodiscard]] static Child entry(V view) {
+        Child made{std::move(view)};
+        made.entry_ = true;
+        return made;
+    }
+
     /// Whether the collection has the child.
     [[nodiscard]] bool present() const noexcept { return view_.has_value(); }
+
+    /// Whether the child is a dictionary's own entry.
+    [[nodiscard]] bool is_entry() const noexcept { return entry_; }
 
     /// The child's view; only where it is `present`.
     [[nodiscard]] const V& view() const { return *view_; }
@@ -335,6 +347,7 @@ class Child {
 
   private:
     std::optional<V> view_{};
+    bool entry_ = false;
 };
 
 /// The plain read of a held endpoint raises at the consuming use
@@ -369,6 +382,17 @@ bool present(const E& endpoint) {
     } else {
         static_cast<void>(endpoint);
         return true;
+    }
+}
+
+/// Whether the endpoint `endpoint` is a dictionary's own entry (TIME-1).
+template <class E>
+bool entry(const E& endpoint) {
+    if constexpr (is_child<E>::value) {
+        return endpoint.is_entry();
+    } else {
+        static_cast<void>(endpoint);
+        return false;
     }
 }
 
@@ -428,12 +452,16 @@ class BoundChild {
             return Child<View>{};
         }
         const auto& view = detail::viewed(child);
+        // A helper reads a dictionary's entry as its caller does (TIME-9).
+        const auto borrowed = [&](View held) {
+            return detail::entry(child) ? Child<View>::entry(std::move(held)) : Child<View>{std::move(held)};
+        };
         // Collection fields can name their view, but the helper only
         // needs the schema and the same underlying input endpoint.
         if constexpr (std::is_base_of_v<hgraph::TSInputView, detail::viewed_t<decltype(child)>>) {
-            return Child<View>{View{view.borrowed_ref()}};
+            return borrowed(View{view.borrowed_ref()});
         } else {
-            return Child<View>{View{view.base().borrowed_ref()}};
+            return borrowed(View{view.base().borrowed_ref()});
         }
     }) {}
 

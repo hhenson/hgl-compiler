@@ -231,8 +231,15 @@ impl Family for Endpoints {
                 let at = emitter.source_location(value.at);
                 scope.read = true;
                 scope.acted = true;
+                // TIME-9: this read is admitted, as one at a selector known
+                // when it runs is a `CheckedChild` below (ERR-14).
+                let native = if optional_child(emitter, scope, value) {
+                    "admitted_result"
+                } else {
+                    "checked_whole_result"
+                };
                 Some(format!(
-                    "::{lib}::read_bound_child(::{lib}::checked_whole_result({view}), {at})"
+                    "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
             ExprKind::ChildEndpointOf(child) if bound_child(child) => {
@@ -704,6 +711,21 @@ impl Emitter<'_> {
             view
         };
         self.temporal_delta(&ty, &view, checked, at)
+    }
+}
+
+/// True where an admitted read of the child `value` is null while the child is
+/// not valid, and is written as `::hglrt::admitted_value` (TIME-9): its type
+/// is `T?` or `atomic<T?>` (TYPE-4). The mark of a signal's or a window's type
+/// affects omission alone (TYPE-14). This may be a dictionary's own entry: a
+/// helper that captured the child (FN-14) does not say here whether it is.
+/// The library knows, and fails the read of an entry that is not valid
+/// (`Child::entry`, TIME-1).
+pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    match declared_child(emitter, scope, value) {
+        Some(Type::Nullable(held)) => !matches!(*held, Type::Signal | Type::RollingWindow { .. }),
+        Some(Type::Atomic(held)) => matches!(*held, Type::Nullable(_)),
+        _ => false,
     }
 }
 
