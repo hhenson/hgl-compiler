@@ -321,7 +321,7 @@ TEST_CASE("CSVC-3, item 3: equal arrivals are each taken") {
 
 // ---- The wake, and a call that is not live -------------------------------------
 
-TEST_CASE("CSVC-1: what comes after a cycle's mark joins the next one, which it makes due") {
+TEST_CASE("SVC-19, CSVC-1: what comes after a cycle's mark joins the next one, which it makes due") {
     Script<> run;
     run.started();
     run.cycle([&] {

@@ -609,6 +609,8 @@ hgraph: partial
   the window but keeps its input key (END-5, #2161).
 - Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
+- A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
+  (ERR-15, #2155).
 - Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
 
 ## END-5
@@ -1178,6 +1180,7 @@ hgraph: partial
 - Switching a split dictionary samples its held entries once, including equal values. Ordinary writes reach only the changed entries (END-2, END-5, TIME-10, #2061).
 - A split given to a `ref` reader carries the selected dictionary entry's designation into the child (END-10, #2061).
 - The positional map over one split growing list binds its inputs as the keyed map does, with the split list's element in place of a dictionary entry.
+- A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole (EXPR-7, EXPR-9, EXPR-15, #2617). Left: one made outside a branch that reads the part (#2049).
 - Left: a function supplied to a keyed child and several split growing lists (#370). Bare operator selection is tracked in #776.
 
 ## MAP-3
@@ -1797,16 +1800,16 @@ hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-2
 
-hgraph: partial
+hgraph: done
 
 - Native adaptor connector queue holds pending arrivals per instance bounded by `max_pending`.
 - The runtime library's connector (`connector.h`) holds the queue, and its bound with both forms of offer.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-3
 
@@ -1814,8 +1817,9 @@ hgraph: partial
 
 - Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
-- Left: the use of it for a native adaptor (#2001), and a delta that is not its value (#2483).
+- Left: a native adaptor's delta that is not its value (#2483).
 
 ## CSVC-4
 
@@ -1827,8 +1831,8 @@ hgraph: partial
 
 - Publishes and maintains `channel_status` per channel instance.
 - The runtime library's part: the nodes `status` and `status_error`.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: its status, and the error beside a `failed`.
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-5
 
@@ -1860,11 +1864,9 @@ hgraph: partial
 
 ## CSVC-8
 
-hgraph: partial
+hgraph: done
 
-- Runs an adaptor that calls no channel alike in simulation and in real time.
-- Runs a channel that an HGL adaptor serves alike in both.
-- Left: a native adaptor (#2001).
+- Runs an adaptor that calls no channel, and a channel that an HGL adaptor serves, alike in simulation and in real time.
 
 ## CSVC-9
 
@@ -1872,15 +1874,16 @@ hgraph: partial
 
 - Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
 - The runtime library's part: one adaptor for each instance, its input entry and its offers.
-- Left: the code that uses it (#2001) and the provider's header (#2357).
+- `hgl prepare` writes the provider's header, and `emit/channels.rs` what serves an instance with it. A value of a struct or an enum is made anew where it crosses.
+- Left: a generic native adaptor, and an offer of a delta that is not its value (#2483).
 
 ## CSVC-10
 
-hgraph: partial
+hgraph: done
 
 - A native adaptor without `max_pending` defaults to a bound of `10_000` pending arrivals.
 - The runtime library's default.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-11
 
@@ -1888,8 +1891,9 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part, for a type whose delta is its value.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
-- Left: the use of it for a native adaptor (#2001) and the merging of other deltas (#2483).
+- Left: the merging of a native adaptor's other deltas (#2483).
 
 ## CSVC-12
 
@@ -1899,12 +1903,12 @@ hgraph: done
 
 ## CSVC-13
 
-hgraph: partial
+hgraph: done
 
 - Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
 - The runtime library's part: one setting in a cycle, its wake, and a reset.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: each setting in the next cycle, and no reset.
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-14
 
@@ -1932,11 +1936,11 @@ hgraph: done
 
 ## CSVC-18
 
-hgraph: partial
+hgraph: done
 
 - Calls native adaptor `start` after graph start and `stop` before node stop on teardown.
 - The runtime library calls both, around the nodes of the run's graph.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-19
 
@@ -1944,8 +1948,8 @@ hgraph: partial
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
 - The runtime library's part: a call is live while its child is.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: what a call that is not live leaves pending, sends and takes.
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-20
 
@@ -1953,8 +1957,9 @@ hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 - The whole-value test of a send, and a queue of values.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
-- Left: the use of it for a native adaptor (#2001) and the collapsing of deltas (#2483).
+- Left: the collapsing of a native adaptor's deltas (#2483).
 
 ## CSVC-21
 
@@ -1964,11 +1969,11 @@ hgraph: planned
 
 ## CSVC-22
 
-hgraph: partial
+hgraph: done
 
 - Publishes `not_connected` at graph start for a native-served channel instance.
 - The runtime library's part.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-23
 
@@ -2012,19 +2017,19 @@ hgraph: done
 
 ## CSVC-30
 
-hgraph: partial
+hgraph: done
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
 - The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-31
 
-hgraph: partial
+hgraph: done
 
 - Tracks native-served instance open/closed lifetime between `start` and `stop` or `start` failure.
 - The runtime library's part.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-32
 
@@ -2038,16 +2043,16 @@ hgraph: partial
 
 - Retains a separate last-sent connection per instance of a channel with a parameter.
 - The runtime library's part: a send equal to the last one given is not given again.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - Of a channel that an HGL adaptor serves: one connection of what is sent, which a value that changes nothing does not tick.
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-34
 
-hgraph: partial
+hgraph: done
 
 - Bounds pending status changes by `max_status_pending` (default 100) and stops on overflow.
 - The runtime library's part, with its default.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-35
 
@@ -2073,24 +2078,24 @@ hgraph: partial
 
 - Drops offers and HGL assignments to an instance named by no channel call.
 - The runtime library drops the offers of a native adaptor.
+- `emit/channels.rs` writes what uses it for a native adaptor.
 - What an HGL adaptor assigns to such an instance makes no arrival.
-- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-40
 
-hgraph: partial
+hgraph: done
 
 - Two terminal `failed`s, the guard's and a native adaptor's own: a terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
 - A native adaptor's own terminal `failed` and the one of `CSVC-34`, in the runtime library.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-42
 
-hgraph: partial
+hgraph: done
 
 - Specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
 - The runtime library's part: `stop` and a reset's `start` run as the cycle ends.
-- Left: the code that uses it (#2001).
+- `emit/channels.rs` writes what uses it.
 
 ## CSVC-43
 

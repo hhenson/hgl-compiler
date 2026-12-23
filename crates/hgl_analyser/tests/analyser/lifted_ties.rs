@@ -1,5 +1,5 @@
 //! A value candidate beside a temporal one that takes the same values:
-//! the connection selects the temporal one (GEN-5o, FN-4, FN-12).
+//! the connection selects the temporal one (GEN-5o, GEN-6j, FN-4, FN-12).
 //!
 //! A finding is written `file:line:column category/code rule`.
 
@@ -128,4 +128,195 @@ fn hook(x: atomic<Order>) -> i64 {{ when {{ return g(x) }} }}
         "{}",
         checked.report
     );
+}
+
+/// Candidates alike but for the kind of a function: each has the operator's
+/// declaration, the value candidate, the temporal one, and a call's
+/// arguments after the function.
+const FUNCTION_KINDS: [(&str, &str, &str, &str); 5] = [
+    // The types of the function written out.
+    (
+        "g<V>(f: fn(V) -> V, x: V) -> V",
+        "g(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)",
+        "g(f: fn(i64) -> i64, x: i64) -> i64 => f(x)",
+        "x",
+    ),
+    // Generic ones, which each candidate declares for itself.
+    (
+        "g<R, P>(f: fn(P) -> R, x: P) -> R",
+        "g<R, P>(f: const fn(P) -> R, x: P) -> R => f(x)",
+        "g<R, P>(f: fn(P) -> R, x: P) -> R => f(x)",
+        "x",
+    ),
+    (
+        "g<R, P>(f: fn(P) -> R, xs: list<P>) -> i64",
+        "g<R, P>(f: const fn(P) -> R, xs: list<P>) -> i64 => 1",
+        "g<R, P>(f: fn(P) -> R, xs: list<P>) -> i64 => 2",
+        "[x, x]",
+    ),
+    // A pack of the function's inputs (GEN-17), as core's `map` has.
+    (
+        "g<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64",
+        "g<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64 => 1",
+        "g<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64 => 2",
+        "x",
+    ),
+    // One that follows a fixed input.
+    (
+        "g<R, P, ...Ps>(f: fn(P, ...{Ps}) -> R, x: P) -> i64",
+        "g<R, P, ...Ps>(f: const fn(P, ...{Ps}) -> R, x: P) -> i64 => 1",
+        "g<R, P, ...Ps>(f: fn(P, ...{Ps}) -> R, x: P) -> i64 => 2",
+        "x",
+    ),
+];
+
+/// The signature `selected` names a candidate by.
+fn is_value(chosen: &str) -> bool {
+    chosen.contains("const fn(")
+}
+
+/// GEN-6j, condition 3: where both take the function given, "R8 selects as
+/// between any two of the same parameter types", since the kind of the
+/// function is no part of the type (GEN-5o, condition 5). A connection
+/// selects the temporal candidate and an all-scalar call the value one.
+#[test]
+fn candidates_alike_but_for_the_kind_of_a_function_do_not_tie() {
+    for (operator, value, temporal, arguments) in FUNCTION_KINDS {
+        let scalars = arguments.replace('x', "1");
+        let checked = module(&format!(
+            "operator {operator}
+impl const fn {value}
+impl fn {temporal}
+const fn inc(v: i64) -> i64 => v + 1
+fn connected(x: i64) -> i64 => g(inc, {arguments})
+fn scalar() -> i64 => g(inc, {scalars})
+const fn in_value(x: i64) -> i64 => g(inc, {arguments})
+test kinds {{ assert g(inc, {scalars}) > 0 }}
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        for (function, expected) in [("connected", false), ("scalar", true), ("in_value", true)] {
+            let chosen = selected(&checked, function);
+            assert_eq!(chosen.len(), 1, "{value}: {function}: {chosen:?}");
+            assert_eq!(
+                is_value(&chosen[0]),
+                expected,
+                "{value}: {function}: {chosen:?}"
+            );
+            assert!(!chosen[0].starts_with("lifted "), "{function}: {chosen:?}");
+        }
+    }
+}
+
+/// GEN-6j, condition 3: an anonymous function "takes the kind of either".
+#[test]
+fn an_anonymous_function_leaves_the_kind_to_the_call() {
+    for (operator, value, temporal, arguments) in &FUNCTION_KINDS[..3] {
+        let checked = module(&format!(
+            "operator {operator}
+impl const fn {value}
+impl fn {temporal}
+fn connected(x: i64) -> i64 => g(fn(v) => v + 1, {arguments})
+const fn in_value(x: i64) -> i64 => g(fn(v) => v + 1, {arguments})
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+        for (function, expected) in [("connected", false), ("in_value", true)] {
+            let chosen = selected(&checked, function);
+            assert_eq!(chosen.len(), 1, "{value}: {function}: {chosen:?}");
+            assert_eq!(
+                is_value(&chosen[0]),
+                expected,
+                "{value}: {function}: {chosen:?}"
+            );
+        }
+    }
+}
+
+/// GEN-6j, condition 2: the temporal candidate alone takes a temporal
+/// function. A graph selects it, and value code selects it and rejects.
+#[test]
+fn a_temporal_function_is_taken_by_the_temporal_candidate_alone() {
+    for (operator, value, temporal, arguments) in FUNCTION_KINDS {
+        let scalars = arguments.replace('x', "1");
+        let checked = module(&format!(
+            "operator {operator}
+impl const fn {value}
+impl fn {temporal}
+fn step(v: i64) -> i64 => v + 2
+fn connected(x: i64) -> i64 => g(step, {arguments})
+test kinds {{
+    assert g(step, {scalars}) > 0
+}}
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:8:12 function-kind/call.role GEN-5"],
+            "{value}: {}",
+            checked.report
+        );
+        let chosen = selected(&checked, "connected");
+        assert_eq!(chosen.len(), 1, "{value}: {chosen:?}");
+        assert!(!is_value(&chosen[0]), "{value}: {chosen:?}");
+    }
+}
+
+/// FN-17b, condition 1: a value function lifted for the temporal candidate
+/// "has each parameter's type as lifting passes it", so the payload the
+/// value candidate's function takes is the type its atomic holds.
+#[test]
+fn a_function_over_an_atomic_is_the_function_over_its_payload() {
+    for given in ["id_of", "fn(o) => o.id"] {
+        let checked = module(&format!(
+            "struct Order {{ id: i64 }}
+operator g<P>(f: fn(P) -> i64, x: P) -> i64
+impl const fn g(f: const fn(Order) -> i64, x: Order) -> i64 => f(x)
+impl fn g(f: fn(atomic<Order>) -> i64, x: atomic<Order>) -> i64 => f(x)
+const fn id_of(o: Order) -> i64 => o.id
+fn connected(x: atomic<Order>) -> i64 => g({given}, x)
+"
+        ));
+        assert_eq!(checked.summary(), NONE, "{given}: {}", checked.report);
+        assert_eq!(
+            selected(&checked, "connected"),
+            ["g(fn(atomic<Order>) -> i64, atomic<Order>)"],
+            "{given}: {}",
+            checked.report
+        );
+    }
+}
+
+/// The kind alone is left out: functions that take, or give, another type
+/// make the parameter types differ, and R8 does not select (GEN-5o,
+/// condition 3).
+#[test]
+fn functions_of_other_types_still_tie() {
+    for (operator, value, temporal) in [
+        // Another input, and another result, written out.
+        (
+            "g<V>(f: fn(V) -> i64, x: i64)",
+            "i64) -> i64",
+            "f64) -> i64",
+        ),
+        (
+            "g<V>(f: fn(i64) -> V, x: i64)",
+            "i64) -> i64",
+            "i64) -> i64?",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator {operator} -> i64
+impl const fn g(f: const fn({value}, x: i64) -> i64 => 1
+impl fn g(f: fn({temporal}, x: i64) -> i64 => 2
+fn connected(x: i64) -> i64 => g(fn(v) => 1, x)
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:5:32 operator/operator.ambiguous GEN-5"],
+            "{temporal}: {}",
+            checked.report
+        );
+    }
 }

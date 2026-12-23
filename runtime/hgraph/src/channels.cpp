@@ -1,5 +1,6 @@
 // The life, the status and the reset of a channel that a native adaptor
 // serves, and what gives it the run's marks (channels.h).
+#include <hglrt/channel_calls.h>
 #include <hglrt/channels.h>
 
 #include <hgraph/runtime/graph.h>
@@ -46,7 +47,32 @@ constexpr const char* stop_phase = "stop";
 
 // ---- An instance -------------------------------------------------------------
 
-Instance::Instance(Settings settings) : settings_(std::move(settings)) {}
+Instance::Instance(Settings settings) : settings_(std::move(settings)) {
+    // SVC-20, SVC-44: admission judges a bound whose value it knows.
+    if (settings_.max_pending.has_value() && *settings_.max_pending <= 0) {
+        fail_uncoded(std::format("`max_pending` is more than zero, and this is {}", *settings_.max_pending));
+    }
+    if (settings_.max_status_pending <= 0) {
+        fail_uncoded(
+            std::format("`max_status_pending` is more than zero, and this is {}", settings_.max_status_pending));
+    }
+}
+
+void Instance::judge(std::optional<i64> max_burst) const {
+    if (max_burst.has_value() && *max_burst <= 0) {
+        fail_uncoded(std::format("`max_burst` is more than zero, and this is {}", *max_burst));
+    }
+    if (max_burst.has_value() && settings_.max_pending.has_value() && *max_burst > *settings_.max_pending) {
+        fail_uncoded(std::format("`max_burst` is {}, above the `max_pending` of {} that {} is bound with",
+                                 *max_burst, *settings_.max_pending, settings_.names.channel));
+    }
+}
+
+void Instance::receives(Form form, std::optional<i64> max_burst) {
+    judge(max_burst);
+    settings_.form = form;
+    settings_.max_burst = max_burst;
+}
 
 void Instance::wakes(std::function<void()> wake) {
     const Lock held = locked();
@@ -147,8 +173,13 @@ void Instance::close(const Lock&) {
 }
 
 void Instance::live(bool is_live, datetime now) {
-    const Lock held = locked();
-    live_since_ = is_live ? std::optional{now} : std::nullopt;
+    {
+        const Lock held = locked();
+        live_since_ = is_live ? std::optional{now} : std::nullopt;
+    }
+    if (is_live) {
+        beside_.at(now);
+    }
 }
 
 bool Instance::sends(bool ticked, datetime now) {
@@ -411,6 +442,88 @@ hgraph::Port<hgraph::TS<channel_status>> status(hgraph::Wiring& wiring,
 hgraph::Port<hgraph::TS<error>> status_error(hgraph::Wiring& wiring,
                                              const hgraph::Port<hgraph::TS<i64>>& wake, Instance& instance) {
     return hgraph::wire<StatusError>(wiring, wake, Handle<Instance>{&instance});
+}
+
+// ---- The instances of a run, by name ---------------------------------------------
+
+namespace detail {
+
+namespace {
+/// Fails for a use of channel_calls.h that the compiler never emits.
+[[noreturn]] void misused(std::string_view name, std::string_view what) {
+    throw std::logic_error(std::format("hglrt::channels: the instance `{}` {}", name, what));
+}
+
+services::detail::ChannelSite& site_of(std::string_view name) {
+    const auto set = services::detail::composing();
+    if (set) {
+        if (const auto at = set->channels.find(name); at != set->channels.end()) {
+            return at->second;
+        }
+    }
+    misused(name, "is not open in the run being composed");
+}
+} // namespace
+
+bool served_in_hgl(std::string_view name) {
+    const auto set = services::detail::composing();
+    return set && !set->channels.contains(name) && set->instances.contains(name);
+}
+
+void no_delta(std::string_view name) {
+    fail_uncoded(std::format("the channel {} has a native adaptor, and a result whose delta is no value of it, which "
+                             "is not written yet (hgl-compiler#2483)",
+                             name));
+}
+
+void opened(std::string_view name, std::type_index types, void* end, Instance& instance) {
+    const auto set = services::detail::composing();
+    if (!set) {
+        misused(name, "is opened outside the composition of a run");
+    }
+    if (!set->channels.try_emplace(std::string{name}, services::detail::ChannelSite{types, end, &instance}).second) {
+        misused(name, "is opened twice");
+    }
+}
+
+services::detail::ChannelSite& found(std::string_view name, std::type_index types) {
+    services::detail::ChannelSite& site = site_of(name);
+    if (site.types != types) {
+        misused(name, "is of other types");
+    }
+    return site;
+}
+
+services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::string_view name,
+                                        std::type_index types) {
+    services::detail::ChannelSite& site = found(name, types);
+    const std::size_t composition = services::detail::composing()->compositions;
+    const bool root = wiring.kind() == hgraph::WiringKind::TopLevel;
+    if (std::exchange(site.composed_in, composition) == composition || (root && site.child != nullptr)) {
+        fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+    }
+    if (!site.called) {
+        misused(name, "is called before its graph says how it receives");
+    }
+    if (root) {
+        site.called();
+    }
+    return site;
+}
+
+} // namespace detail
+
+void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
+    if (detail::served_in_hgl(name)) {
+        if (max_burst.has_value()) {
+            services::detail::check_max_burst(*max_burst);
+        }
+        services::detail::composing()->instances.find(name)->second.max_burst = max_burst;
+        return;
+    }
+    services::detail::ChannelSite& site = detail::site_of(name);
+    site.instance->judge(max_burst);
+    site.called = [instance = site.instance, form, max_burst] { instance->receives(form, max_burst); };
 }
 
 } // namespace hglrt::channels

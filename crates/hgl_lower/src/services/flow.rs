@@ -150,9 +150,6 @@ pub struct Flows<'a> {
     instances: &'a Instances,
     children: Children,
     calls: Vec<ServiceCall>,
-    /// Each channel call that sends, by where it is: whether what it sends
-    /// is made outside the temporal child it stands in.
-    beside: HashMap<Location, bool>,
     /// The bodies whose walk is final. `None` for one that never ends.
     finished: HashMap<Key, Option<Exit>>,
     /// What is known so far of the bodies being walked, which call each
@@ -177,7 +174,6 @@ impl<'a> Flows<'a> {
             instances,
             children,
             calls: Vec::new(),
-            beside: HashMap::new(),
             finished: HashMap::new(),
             round: HashMap::new(),
             walked: HashSet::new(),
@@ -191,15 +187,6 @@ impl<'a> Flows<'a> {
     /// Each call met so far, at its [`CallId`].
     pub fn calls(&self) -> &[ServiceCall] {
         &self.calls
-    }
-
-    /// Each channel call met so far whose argument is sent beside the
-    /// temporal child it stands in, and not in it (SVC-25): one made
-    /// outside the outermost child, and sent as it is. None is found but
-    /// under [`Children::Whole`].
-    pub fn beside(&self) -> HashSet<Location> {
-        let found = self.beside.iter().filter(|(_, straight)| **straight);
-        found.map(|(&at, _)| at).collect()
     }
 
     /// The call `id`.

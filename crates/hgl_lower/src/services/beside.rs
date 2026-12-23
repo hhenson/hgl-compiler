@@ -1,176 +1,203 @@
-//! What a channel call sends from outside its temporal child (SVC-25,
-//! SVC-40). Part of [`super`].
+//! What a channel call in a temporal child sends, where it is made outside
+//! that child (SVC-25, SVC-40). Part of [`super`].
 //!
 //! ```text
-//! let heard = if open { wire(ask) }
-//!   --[place]-->
-//! wire <- ask                          (a `Stmt::Output` of the channel)
-//! let heard = if open { wire() }
+//! heard = if open { wire(x) } --[hoist]--> (send x on wire); heard = if open { wire() }
 //! ```
 //!
-//! What a channel gives never depends on what is sent on it in the cycle, so
-//! `ask` may be made of `heard`. A child is one node to a target, whose
-//! inputs come before it: with `ask` among them that would be a cycle. So an
-//! argument made outside the child leaves it, and is sent by a node of the
-//! graph around it. Which calls send so is [`super::flow`]'s to say, which
-//! counts on it as it looks for cycles.
-//!
-//! The statement stands before the one that makes the outermost child, in
-//! the same block: what the argument reads is bound there already, and is
-//! not assigned again before the call.
+//! A target may rank a child as one node, after all it reads. `x` may
+//! depend on what the call receives, which is no cycle: an arrival is no
+//! step of one (SVC-39 item 1). So the child does not read `x`. A call of
+//! the channel beside it does, which has no wake
+//! ([`ChannelInput::Wake`](super::ChannelInput::Wake)) and takes nothing,
+//! and a target sends there only while the call itself is live. What is made
+//! inside the child is sent there: a cycle through that is reported by
+//! [`connections`](super::connections).
 
-use std::collections::HashSet;
-
-use hgl_analyser::Type;
 use hgl_analyser::hir::{
-    Expr, ExprKind, LocalId, Node, NodeMut, Stmt, walk_statement_nodes, walk_statement_nodes_mut,
+    Argument, Expr, ExprKind, LocalId, Node, NodeMut, Stmt, walk_statement_nodes,
+    walk_statement_nodes_mut,
 };
+use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 
-use super::Id;
-use crate::types::fixed_list_size;
+use super::{ChannelCall, ChildKind, Sites};
 
-/// Takes the argument of each call of `beside` out of the statement of
-/// `statements` that makes its outermost child, and sends it before.
-pub(super) fn place(statements: &mut Vec<Stmt>, beside: &HashSet<Location>) {
-    if beside.is_empty() {
+/// The parameter of a channel that is what a call sends, where it has one:
+/// the first, before the options a call may write (SVC-14, SVC-47).
+const SENT: usize = 0;
+
+/// Puts the send of `call`, one of `sites`, beside the outermost child it
+/// stands in, where what it sends is made outside. `statements` are those
+/// of the adaptor's body, where the call is given each [`ChannelInput`](super::ChannelInput),
+/// the first as its parameter
+/// `inputs`.
+pub(super) fn hoist(statements: &mut Vec<Stmt>, call: &ChannelCall, sites: &Sites, inputs: usize) {
+    let Some(child) = call.child else { return };
+    let child = &sites.children[sites.outermost(child)];
+    if !matches!(child.kind, ChildKind::If | ChildKind::Switch) {
         return;
     }
-    let mut index = 0;
-    while index < statements.len() {
-        let sent = in_statement(&mut statements[index], beside);
-        let count = sent.len();
-        statements.splice(index..index, sent);
-        index += count + 1;
-    }
+    // The innermost list of statements that holds the child's construct:
+    // the last one met, as each is met before those in it.
+    let mut lists = 0;
+    blocks(statements, &mut |list, tail| {
+        lists += usize::from(construct(list, tail.as_deref(), child.at).is_some());
+    });
+    let mut met = 0;
+    blocks(statements, &mut |list, tail| {
+        let Some(place) = construct(list, tail.as_deref(), child.at) else {
+            return;
+        };
+        met += 1;
+        if met < lists {
+            return;
+        }
+        // The value of the block is a statement past its last one here.
+        let mut last = tail.map(|tail| {
+            let kind = std::mem::replace(&mut tail.kind, ExprKind::Unread);
+            let held = Expr {
+                kind,
+                ..tail.clone()
+            };
+            (tail, Stmt::Expr(held))
+        });
+        let holds = match (list.get_mut(place), &mut last) {
+            (Some(statement), _) => statement,
+            (None, Some((_, held))) => held,
+            (None, None) => return,
+        };
+        let send = beside(holds, call.at, inputs);
+        if let Some(send) = send {
+            take_send(holds, call.at, inputs);
+            list.insert(place, Stmt::Expr(send));
+        }
+        if let Some((tail, Stmt::Expr(held))) = last {
+            *tail = held;
+        }
+    });
 }
 
-/// What `statement` sends from outside its children. A block that is
-/// composed with the graph around it (CTRL-1, CTRL-15) sends its own.
-fn in_statement(statement: &mut Stmt, beside: &HashSet<Location>) -> Vec<Stmt> {
-    match statement {
-        Stmt::For { sequence, body, .. } if !temporal_passes(sequence) => {
-            let sent = in_expression(sequence, beside);
-            place(body, beside);
-            sent
-        }
-        Stmt::Switch {
-            selector,
-            cases,
-            default,
-            ..
-        } if !selector.is_connection() => {
-            let sent = in_expression(selector, beside);
+/// Calls `visit` with `statements` and each list of statements in them, one
+/// before those in it, and with the value of a block that has one.
+fn blocks(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Option<&mut Expr>)) {
+    visit(statements, None);
+    walk_statement_nodes_mut(statements, &mut |node| match node {
+        NodeMut::Statement(Stmt::For { body, .. } | Stmt::While { body, .. }) => visit(body, None),
+        NodeMut::Statement(Stmt::Switch { cases, default, .. }) => {
             for case in cases {
-                place(&mut case.body, beside);
+                visit(&mut case.body, None);
             }
             if let Some(default) = default {
-                place(default, beside);
+                visit(default, None);
             }
-            sent
         }
-        Stmt::Expr(value)
-        | Stmt::Assign { value, .. }
-        | Stmt::Output { value, .. }
-        | Stmt::Declare {
-            value: Some(value), ..
-        } => in_expression(value, beside),
-        _ => taken_out(statement, beside),
-    }
-}
-
-/// What `value` sends from outside its children.
-fn in_expression(value: &mut Expr, beside: &HashSet<Location>) -> Vec<Stmt> {
-    match &mut value.kind {
-        ExprKind::If {
-            condition,
-            then,
-            otherwise,
+        NodeMut::Expression(Expr {
+            kind: ExprKind::Block { statements, value },
             ..
-        } if !condition.is_connection() => {
-            let mut sent = in_expression(condition, beside);
-            sent.extend(in_expression(then, beside));
-            if let Some(otherwise) = otherwise {
-                sent.extend(in_expression(otherwise, beside));
+        }) => visit(statements, value.as_deref_mut()),
+        _ => {}
+    });
+}
+
+/// The statement of `list` that holds, at any depth, the `if` or the
+/// `switch` at `at`: past the last one where `tail`, the value of the block
+/// that `list` is of, does.
+fn construct(list: &[Stmt], tail: Option<&Expr>, at: Location) -> Option<usize> {
+    let is = |node: Node<'_>| match node {
+        Node::Statement(Stmt::Switch { at: written, .. }) => *written == at,
+        Node::Expression(value) => value.at == at && matches!(value.kind, ExprKind::If { .. }),
+        Node::Statement(_) => false,
+    };
+    let holds = |statement: &Stmt| {
+        let mut found = false;
+        let statement = std::slice::from_ref(statement);
+        walk_statement_nodes(statement, &mut |node| found |= is(node));
+        found
+    };
+    list.iter().position(holds).or_else(|| {
+        let mut found = false;
+        tail?.walk_nodes(&mut |node| found |= is(node));
+        found.then_some(list.len())
+    })
+}
+
+/// The call beside `statement` that sends what the channel call at `at` in
+/// it does. `None` where it sends nothing, or what `statement` itself makes.
+fn beside(statement: &Stmt, at: Location, inputs: usize) -> Option<Expr> {
+    let statement = std::slice::from_ref(statement);
+    let mut call = None;
+    let mut own: Vec<LocalId> = Vec::new();
+    walk_statement_nodes(statement, &mut |node| match node {
+        Node::Statement(
+            Stmt::Declare { local, .. } | Stmt::Assign { local, .. } | Stmt::Inject { local, .. },
+        ) => own.push(*local),
+        Node::Statement(Stmt::AssignPlace { place, .. }) => own.extend(root(place)),
+        Node::Statement(Stmt::For { names, .. }) => own.extend(names),
+        Node::Expression(value) => match &value.kind {
+            ExprKind::ListComprehension { names, .. } => own.extend(names),
+            ExprKind::Call { arguments, .. }
+                if value.at == at && given(arguments, inputs).is_some() =>
+            {
+                call = Some(value.clone());
             }
-            sent
-        }
-        ExprKind::Block { statements, value } => {
-            place(statements, beside);
-            if let Some(tail) = value {
-                let sent = in_expression(tail, beside);
-                statements.extend(sent);
-            }
-            Vec::new()
-        }
-        _ => {
-            let unread = Expr {
-                kind: ExprKind::Unread,
-                ..value.clone()
-            };
-            let mut alone = Stmt::Expr(std::mem::replace(value, unread));
-            let sent = taken_out(&mut alone, beside);
-            if let Stmt::Expr(left) = alone {
-                *value = left;
-            }
-            sent
-        }
+            _ => {}
+        },
+        Node::Statement(_) => {}
+    });
+    let mut call = call?;
+    let ExprKind::Call { arguments, .. } = &mut call.kind else {
+        return None;
+    };
+    // The name of the instance and what is sent alone.
+    let sent = given(arguments, SENT)?.clone();
+    // ERR-12: outside the child, what the child narrows may hold a null.
+    if narrowed(&sent.value) || own.contains(&root(&sent.value)?) {
+        return None;
     }
+    *arguments = vec![sent, given(arguments, inputs)?.clone()];
+    Some(call)
 }
 
-/// True for a loop that makes a child for each member (CTRL-7).
-fn temporal_passes(sequence: &Expr) -> bool {
-    let fixed = matches!(
-        &sequence.ty,
-        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some()
-    );
-    sequence.is_connection() && !fixed
-}
-
-/// Takes the argument of each call of `beside` at any depth of `statement`
-/// out of it. One that reads what the statement itself declares stays.
-fn taken_out(statement: &mut Stmt, beside: &HashSet<Location>) -> Vec<Stmt> {
-    let alone = std::slice::from_mut(statement);
-    let mut declared: Vec<LocalId> = Vec::new();
-    walk_statement_nodes(alone, &mut |node| {
-        if let Node::Statement(Stmt::Declare { local, .. }) = node {
-            declared.push(*local);
+/// Leaves out what the channel call at `at` in `statement` sends.
+fn take_send(statement: &mut Stmt, at: Location, inputs: usize) {
+    walk_statement_nodes_mut(std::slice::from_mut(statement), &mut |node| {
+        if let NodeMut::Expression(value) = node
+            && value.at == at
+            && let ExprKind::Call { arguments, .. } = &mut value.kind
+            && given(arguments, inputs).is_some()
+        {
+            arguments.retain(|argument| argument.parameter != Some(SENT));
         }
     });
-    let mut sent = Vec::new();
-    walk_statement_nodes_mut(alone, &mut |node| {
-        let NodeMut::Expression(call) = node else {
-            return;
-        };
-        let at = call.at;
-        let ExprKind::Call {
-            callee, arguments, ..
-        } = &mut call.kind
-        else {
-            return;
-        };
-        let Some(interface): Option<Id> = callee.declaration().filter(|_| beside.contains(&at))
-        else {
-            return;
-        };
-        let first = arguments
-            .iter()
-            .position(|argument| argument.parameter == Some(0));
-        let Some(first) = first else { return };
-        let mut inside = false;
-        arguments[first].value.walk(&mut |part| {
-            inside |= matches!(
-                part.kind,
-                ExprKind::Local(local) | ExprKind::Narrowed(local) if declared.contains(&local)
+}
+
+/// The argument of `arguments` that is given to the parameter `parameter`.
+fn given(arguments: &[Argument], parameter: usize) -> Option<&Argument> {
+    let mut arguments = arguments.iter();
+    arguments.find(|argument| argument.parameter == Some(parameter))
+}
+
+/// True where `value` is, or is a field of, what a condition narrowed.
+fn narrowed(value: &Expr) -> bool {
+    matches!(value.place_root().kind, ExprKind::Narrowed(_))
+}
+
+/// The local that `value` is, or is a field of a struct of. `None` for any
+/// other expression, which makes something.
+fn root(value: &Expr) -> Option<LocalId> {
+    match &value.kind {
+        ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local),
+        ExprKind::Field { base, .. } => {
+            let named = matches!(
+                base.ty,
+                Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
             );
-        });
-        if !inside {
-            sent.push(Stmt::Output {
-                interface,
-                value: arguments.remove(first).value,
-                at,
-            });
+            named.then(|| root(base))?
         }
-    });
-    sent
+        _ => None,
+    }
 }

@@ -580,6 +580,247 @@ test mapped_fold_branch {
     assert eval mapped_fold_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
 }
 
+# MAP-2, EXPR-7, EXPR-9, EXPR-15 (#2617): the callback reads a part of a struct
+# or fixed list made of separate connections, captured or given whole, with and
+# without a `ref` reader beside it. One part has a value as the map starts
+# (#2618). Left: one made outside a branch that projects it (#2049).
+fn read_part(probe: i64, item: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(item) { return 1 }
+        return item
+    }
+}
+
+fn mapped_rebuilt(raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    var y = raw
+    y.left = a
+    let x = y
+    return map(fn(m: i64) => read_part(m, x.left), probes)
+}
+
+fn mapped_rebuilt_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        map(fn(m: i64) => read_part(m, x.left), probes)
+    }
+}
+
+test mapped_rebuilt_start {
+    assert eval mapped_rebuilt([Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_rebuilt_inner {
+    assert eval mapped_rebuilt_within_branch([true], [Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_rebuilt_reference(raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    var y = raw
+    y.left = a
+    let x = y
+    return map(fn(m: i64) => read(m, x, x.left), probes)
+}
+
+fn mapped_rebuilt_reference_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        map(fn(m: i64) => read(m, x, x.left), probes)
+    }
+}
+
+test mapped_rebuilt_reference_start {
+    assert eval mapped_rebuilt_reference([Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_rebuilt_reference_inner {
+    assert eval mapped_rebuilt_reference_within_branch([true], [Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_rebuilt_whole(raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    var y = raw
+    y.left = a
+    let x = y
+    return map(fn(m: i64, p: Pair) => read_part(m, p.left), probes, x)
+}
+
+fn mapped_rebuilt_whole_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        map(fn(m: i64, p: Pair) => read_part(m, p.left), probes, x)
+    }
+}
+
+test mapped_rebuilt_whole_start {
+    assert eval mapped_rebuilt_whole([Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_rebuilt_whole_inner {
+    assert eval mapped_rebuilt_whole_within_branch([true], [Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_rebuilt_whole_reference(raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    var y = raw
+    y.left = a
+    let x = y
+    return map(fn(m: i64, p: Pair) => read(m, p, p.left), probes, x)
+}
+
+fn mapped_rebuilt_whole_reference_within_branch(open: bool, raw: Pair, a: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        var y = raw
+        y.left = a
+        let x = y
+        map(fn(m: i64, p: Pair) => read(m, p, p.left), probes, x)
+    }
+}
+
+test mapped_rebuilt_whole_reference_start {
+    assert eval mapped_rebuilt_whole_reference([Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_rebuilt_whole_reference_inner {
+    assert eval mapped_rebuilt_whole_reference_within_branch([true], [Pair(left: 7, right: 99)], [_,5,_,6], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_literal(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64) => read_part(m, x[0]), probes)
+}
+
+fn mapped_literal_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        map(fn(m: i64) => read_part(m, x[0]), probes)
+    }
+}
+
+test mapped_literal_start {
+    assert eval mapped_literal([_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_literal_inner {
+    assert eval mapped_literal_within_branch([true], [_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_literal_reference(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64) => list_read(m, x, x[0]), probes)
+}
+
+fn mapped_literal_reference_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        map(fn(m: i64) => list_read(m, x, x[0]), probes)
+    }
+}
+
+test mapped_literal_reference_start {
+    assert eval mapped_literal_reference([_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_literal_reference_inner {
+    assert eval mapped_literal_reference_within_branch([true], [_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_literal_whole(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64, p: list<i64, 2>) => read_part(m, p[0]), probes, x)
+}
+
+fn mapped_literal_whole_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        map(fn(m: i64, p: list<i64, 2>) => read_part(m, p[0]), probes, x)
+    }
+}
+
+test mapped_literal_whole_start {
+    assert eval mapped_literal_whole([_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_literal_whole_inner {
+    assert eval mapped_literal_whole_within_branch([true], [_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_literal_whole_reference(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64, p: list<i64, 2>) => list_read(m, p, p[0]), probes, x)
+}
+
+fn mapped_literal_whole_reference_within_branch(open: bool, a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    if open {
+        let x: list<i64, 2> = [a, b]
+        map(fn(m: i64, p: list<i64, 2>) => list_read(m, p, p[0]), probes, x)
+    }
+}
+
+test mapped_literal_whole_reference_start {
+    assert eval mapped_literal_whole_reference([_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+test mapped_literal_whole_reference_inner {
+    assert eval mapped_literal_whole_reference_within_branch([true], [_,5,_,6], [9], [[1],[2],[3],[4]]) == [[1],[5],[5],[6]]
+}
+
+fn mapped_rebuilt_tuple(raw: tuple<i64, i64>, b: i64, probes: list<i64>) -> list<i64> {
+    var y = raw
+    y[1] = b
+    let x = y
+    return map(fn(m: i64) => read_part(m, x[1]), probes)
+}
+
+test mapped_rebuilt_tuple_start {
+    assert eval mapped_rebuilt_tuple([(7, 99)], [_,5,6], [[1],[2],[3]]) == [[1],[5],[6]]
+}
+
+fn mapped_nested_literal(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<list<i64, 2>, 2> = [[a, b], [b, a]]
+    return map(fn(m: i64) => read_part(m, x[1][0]), probes)
+}
+
+test mapped_nested_literal_start {
+    assert eval mapped_nested_literal([5], [_,8,9], [[1],[2],[3]]) == [[1],[8],[9]]
+}
+
+fn keyed_literal(a: i64, b: i64, probes: dict<str, i64>) -> dict<str, i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64) => read_part(m, x[0]), probes)
+}
+
+test keyed_literal_late {
+    assert eval keyed_literal([5,_,6], [9], [{"a": 1},{"b": 2},{"a": 3}]) == [{"a": 5},{"b": 5},{"a": 6}]
+}
+
+# The part itself, and its ticks between those of the split list.
+fn mapped_part(a: i64, b: i64, probes: list<i64>) -> list<i64> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(m: i64) => x[0], probes)
+}
+
+test mapped_part_ticks { assert eval mapped_part([5,_,6], [9,8], [[1, 1]]) == [[5, 5],_,[6, 6]] }
+
+# CTRL-2: a branch in the callback still takes the whole.
+fn choose_part(m: i64, v: list<i64, 2>) -> i64 {
+    if m > 1 { read_part(m, v[1]) } else { read_part(m, v[0]) }
+}
+
+fn mapped_choice(a: i64, b: i64, probes: list<i64>) -> list<i64> => map(choose_part, probes, [a, b])
+
+test mapped_choice_inside { assert eval mapped_choice([5], [2,3], [[1],[2]]) == [[5],[3]] }
+
+# MAP-2: a nested map reads its own part of the same list.
+fn mapped_rows(a: i64, b: i64, rows: list<list<i64>>) -> list<list<i64>> {
+    let x: list<i64, 2> = [a, b]
+    return map(fn(row: list<i64>) => map(fn(m: i64) => add3(read_part(m, x[1]), x[0], 0), row), rows)
+}
+
+test mapped_rows_nested { assert eval mapped_rows([10], [2,3], [[[1, 1]],[[2]]]) == [[[12, 12]],[[13]]] }
+
 # FN-14, RED-5: an ordinary capture is the callback's own input, whatever its
 # place among the inputs of the branch around the fold.
 fn sum_first(open: bool, x: i64, items: list<i64>) -> i64 {

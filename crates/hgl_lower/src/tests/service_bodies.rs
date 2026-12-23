@@ -1,14 +1,14 @@
 //! Tests of an adaptor's body as a graph ([`AdaptorBody`],
-//! hgl-compiler#1999, hgl-compiler#2000). A call of a service is in the golden
-//! `service_calls`.
+//! hgl-compiler#1999, hgl-compiler#2001). A call of a service is in the
+//! golden `service_calls`.
 
-use hgl_analyser::hir::{Callee, Expr, ExprKind, Stmt, walk_statements};
+use hgl_analyser::hir::{Callee, Expr, ExprKind, ServiceMember, Stmt, walk_statements};
 use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 
-use super::service_plans::LIMITS;
 use super::{body, declaration, program};
-use crate::services::{AdaptorBody, BodyId};
+use crate::instances::CallableLimits;
+use crate::services::{AdaptorBody, BodyId, Received};
 
 /// The adaptor `name` of module `m` as a graph.
 fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
@@ -17,16 +17,20 @@ fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
     let Some(Detail::Callable(signature)) = program.modules[at].details.get(index) else {
         panic!("{name} has a signature");
     };
-    let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(program, LIMITS, &mut diagnostics);
-    let services = &lowered.services;
-    let sites = services.sites(BodyId::Declared((at, index)));
+    let limits = CallableLimits {
+        size: 1000,
+        depth: 64,
+        growth: 4,
+    };
+    // One that no run binds, or whose channel nothing serves, has its sites
+    // all the same.
+    let lowered = crate::lower(program, limits, &mut Diagnostics::new());
     AdaptorBody::of(
         program,
-        ((at, index), &[]),
+        (at, index),
+        &[],
         (signature, body(program, "m", name)),
-        sites.map_or(&[], |sites| &sites.channels),
-        services.beside(),
+        lowered.services.sites(BodyId::Declared((at, index)))?,
     )
 }
 
@@ -124,24 +128,166 @@ adaptor desk serves scaled {
     assert_eq!(captures, [desk.serves[0].input.expect("keys")]);
 }
 
-/// The names of the parameters of `adaptor`.
-fn given(adaptor: &AdaptorBody) -> Vec<&str> {
-    let parameters = adaptor.signature.parameters.iter();
-    parameters
-        .map(|parameter| parameter.name.as_str())
-        .collect()
+/// The call of the channel `wire` in `statement`: the place of each
+/// parameter it is given. `wire` has `send`, `path`, `reset`, and then the
+/// name of the instance and the wake.
+fn given(statement: &Stmt) -> Vec<Vec<usize>> {
+    let mut calls = Vec::new();
+    walk_statements(std::slice::from_ref(statement), &mut |value: &Expr| {
+        if let ExprKind::Call { arguments, .. } = &value.kind
+            && arguments
+                .iter()
+                .any(|argument| argument.parameter == Some(CALLED))
+        {
+            calls.push(arguments.iter().filter_map(|one| one.parameter).collect());
+        }
+    });
+    calls
 }
 
-/// SVC-9, SVC-12, SVC-17, SVC-32, SVC-49: the graph is given what is sent on
-/// a channel that it serves, and the status and the error of one that it
-/// calls; what it assigns to the channel and to its status is each bound. The
-/// call of `wire` in an adaptor that serves it too is no assignment of it.
+const SEND: usize = 0;
+const CALLED: usize = 3;
+const WAKE: usize = 4;
+
+/// The adaptor `calls` of `wire`, whose body is `statements`.
+fn calling(statements: &str) -> AdaptorBody {
+    let text = format!(
+        "module m\nstruct Pair {{\n    a: i64\n    b: i64\n}}\n\
+         channel wire(send: i64) -> i64\nfeed heard() -> i64\nfeed gate() -> bool\n\
+         feed pairs() -> Pair\nfeed maybe() -> i64?\nfn more(x: i64) -> i64 {{ when {{ return x + 1 }} }}\n\
+         adaptor calls serves heard {{\n{statements}\n}}\n"
+    );
+    let program = program(&[("m.hgl", &text)]);
+    graph(&program, "calls").expect("a graph")
+}
+
+/// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
+/// given its instance: its name, its wake, and the members the body reads.
 #[test]
-fn an_adaptor_of_a_channel_is_given_its_members() {
+fn an_adaptor_is_given_the_channels_it_calls() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+fn told(value: i64, status: channel_status, failure: error) -> i64 { when { return value } }
+adaptor calls{most: i64} serves heard {
+    heard = told(burst{max_burst: most}(wire(7))[0], wire.status, wire.error)
+}
+adaptor plain serves heard { heard = wire(7) }
+",
+    )]);
+    let names = |of: &AdaptorBody| -> Vec<String> {
+        let parameters = of.signature.parameters.iter();
+        parameters.map(|parameter| parameter.name.clone()).collect()
+    };
+    let calls = graph(&program, "calls").expect("a graph");
+    assert_eq!(
+        names(&calls),
+        [
+            "most",
+            "heard_instance",
+            "wire_called",
+            "wire_wake",
+            "wire_status",
+            "wire_error"
+        ]
+    );
+    let [called] = &calls.calls[..] else {
+        panic!("one call: {:?}", calls.calls);
+    };
+    assert_eq!((called.call, called.name), (0, 2));
+    assert_eq!(
+        called.members,
+        [ServiceMember::Status, ServiceMember::Error]
+    );
+    let Received::Burst(Some(most)) = &called.received else {
+        panic!("a burst: {:?}", called.received);
+    };
+    assert!(matches!(most.kind, ExprKind::Local(0)), "{most:?}");
+    // SVC-16 item 3: the bound is the graph's to say, once, and not the call's.
+    let mut bounds = 0;
+    walk_statements(&calls.body.statements, &mut |value: &Expr| {
+        if let ExprKind::Receive { max_burst, .. } = &value.kind {
+            bounds += usize::from(max_burst.is_some());
+        }
+    });
+    assert_eq!(bounds, 0);
+
+    let plain = graph(&program, "plain").expect("a graph");
+    assert_eq!(
+        names(&plain),
+        ["heard_instance", "wire_called", "wire_wake"]
+    );
+    let sends: Vec<_> = plain.body.statements.iter().flat_map(given).collect();
+    assert_eq!(sends, [[SEND, CALLED, WAKE]]);
+}
+
+/// SVC-25, SVC-40: what is made outside the child a call stands in is sent
+/// beside it, before the outermost child, and a call that makes it sends it.
+#[test]
+fn what_is_made_outside_a_child_is_sent_beside_it() {
+    let beside = vec![vec![SEND, CALLED]];
+    let taken = vec![vec![CALLED, WAKE]];
+    let whole = vec![vec![SEND, CALLED, WAKE]];
+    let shapes = |statements: &str| -> Vec<Vec<Vec<usize>>> {
+        let calls = calling(statements);
+        let all = calls.body.statements.iter().map(given);
+        all.filter(|calls| !calls.is_empty()).collect()
+    };
+    for (statements, expected) in [
+        (
+            "let x = more(1)\nheard = more(if gate() { wire(x) })",
+            [beside.clone(), taken.clone()].to_vec(),
+        ),
+        // A field of a struct is its own connection.
+        (
+            "let p = pairs()\nheard = more(if gate() { wire(p.b) })",
+            [beside.clone(), taken.clone()].to_vec(),
+        ),
+        // Before the outermost child.
+        (
+            "let x = more(1)\nlet g = gate()\nheard = more(if g { if g { wire(x) } })",
+            [beside.clone(), taken.clone()].to_vec(),
+        ),
+        // Made in the child, or a constant of it.
+        (
+            "let x = more(1)\nheard = more(if gate() { wire(more(x)) })",
+            [whole.clone()].to_vec(),
+        ),
+        (
+            "heard = more(if gate() { let x = more(1)\nwire(x) })",
+            [whole.clone()].to_vec(),
+        ),
+        (
+            "heard = more(if gate() { wire(7) })",
+            [whole.clone()].to_vec(),
+        ),
+        // ERR-12: what the child narrows may be null outside it.
+        (
+            "let x = maybe()\nheard = more(if x != null { wire(x) })",
+            [whole.clone()].to_vec(),
+        ),
+        // The child is the value of a block, which `x` is made in.
+        (
+            "heard = more({ let x = more(1)\nif gate() { wire(x) } })",
+            [vec![vec![SEND, CALLED], vec![CALLED, WAKE]]].to_vec(),
+        ),
+        // In no child.
+        ("let x = more(1)\nheard = wire(x)", [whole.clone()].to_vec()),
+    ] {
+        assert_eq!(shapes(statements), expected, "{statements}");
+    }
+}
+
+/// SVC-9, SVC-32, SVC-49: the graph is given what is sent on a channel that
+/// it serves, and what it assigns to the channel and to its status is each
+/// bound. One may serve a channel and call another instance of it.
+#[test]
+fn an_adaptor_that_serves_a_channel_is_given_what_is_sent() {
     let program = program(&[(
         "m.hgl",
         r#"module m
-feed heard() -> i64
 channel wire(send: i64) -> i64
 channel sink(batch: str)
 channel ticks() -> i64
@@ -152,13 +298,16 @@ adaptor served serves wire, sink, ticks {
     ticks = 1
     sink.status = link(sink.batch)
 }
-adaptor calls serves heard { heard = wire(1) }
 adaptor relay serves wire { wire = wire{path: "end"}(plus(wire.send)) }
 "#,
     )]);
+    let names = |of: &AdaptorBody| -> Vec<String> {
+        let parameters = of.signature.parameters.iter();
+        parameters.map(|parameter| parameter.name.clone()).collect()
+    };
     let served = graph(&program, "served").expect("a graph");
     assert_eq!(
-        given(&served),
+        names(&served),
         [
             "wire_instance",
             "wire_sent",
@@ -180,96 +329,10 @@ adaptor relay serves wire { wire = wire{path: "end"}(plus(wire.send)) }
             (None, true, false)
         ]
     );
-    let calls = graph(&program, "calls").expect("a graph");
-    assert_eq!(
-        given(&calls),
-        ["heard_instance", "wire_status", "wire_error"]
-    );
     let relay = graph(&program, "relay").expect("a graph");
     assert_eq!(
-        given(&relay),
-        ["wire_instance", "wire_sent", "wire_status", "wire_error"]
+        names(&relay),
+        ["wire_instance", "wire_sent", "wire_called", "wire_wake"]
     );
     assert!(relay.serves[0].output.is_some());
-}
-
-/// How many arguments the channel call in `adaptor` has left, and whether a
-/// statement of the body itself, before the child, sends for it.
-fn sends(program: &Program, adaptor: &str) -> (usize, bool) {
-    let made = graph(program, adaptor).expect("a graph");
-    let mut left = None;
-    walk_statements(&made.body.statements, &mut |value: &Expr| {
-        if let ExprKind::Call {
-            callee, arguments, ..
-        } = &value.kind
-            && callee.declaration().is_some_and(|(module, index)| {
-                program.modules[module].declarations[index].name == "wire"
-            })
-        {
-            left = Some(arguments.len());
-        }
-    });
-    let sent = made.body.statements.iter();
-    let sent = sent.filter(|statement| matches!(statement, Stmt::Output { .. }));
-    (left.expect("a call"), sent.count() == 1)
-}
-
-/// SVC-25, SVC-40: an argument made outside the temporal child of its call is
-/// sent by a statement of the graph around the child, and one made in it, or
-/// whose call stands in no child, stays the call's. The runs of the program
-/// say which: an adaptor that none binds is never composed.
-#[test]
-fn an_argument_from_outside_the_child_is_sent_beside_it() {
-    let mut text = r#"module m
-feed heard() -> i64
-channel wire(send: i64) -> i64
-feed level() -> i64
-feed open() -> bool
-fn plus(value: i64) -> i64 { when { } }
-fn read() -> i64 => heard()
-adaptor base serves level, open, wire {
-    level = 1
-    open = true
-    wire = wire.send
-}
-adaptor plain serves heard { heard = wire(level()) }
-adaptor inside serves heard { heard = if open() { wire(plus(level())) } }
-adaptor outside serves heard {
-    let x = level()
-    heard = if open() { wire(x) }
-}
-adaptor within serves heard {
-    heard = if open() {
-        let x = level()
-        wire(x)
-    }
-}
-adaptor deeper serves heard {
-    let x = level()
-    heard = if open() { if open() { plus(wire(x)) } }
-}
-adaptor built{on: bool} serves heard {
-    let x = level()
-    heard = if on { wire(x) } else { 1 }
-}
-"#
-    .to_string();
-    let expected = [
-        ("plain", (1, false)),
-        ("inside", (1, false)),
-        ("outside", (0, true)),
-        ("within", (1, false)),
-        ("deeper", (0, true)),
-        ("built", (1, false)),
-    ];
-    for (adaptor, _) in expected {
-        let options = if adaptor == "built" { "{on: true}" } else { "" };
-        text.push_str(&format!(
-            "test {adaptor}_runs {{\n    bind base\n    bind {adaptor}{options}\n    assert eval read() == [1]\n}}\n"
-        ));
-    }
-    let program = program(&[("m.hgl", &text)]);
-    for (adaptor, expected) in expected {
-        assert_eq!(sends(&program, adaptor), expected, "{adaptor}");
-    }
 }

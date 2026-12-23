@@ -1599,9 +1599,6 @@ impl<'a> RefUseAnalysis<'a> {
                     self.collect_hir_expr(index, None, None, locals, None, false, demand);
                 }
             }
-            Wired::Send { of: Ok(op), .. } => {
-                self.operand_node(op, scope, locals, inputs, demand);
-            }
             Wired::Read { of, other, .. } => {
                 if let Ok(op) = of {
                     self.operand_node(op, scope, locals, inputs, demand);
@@ -1619,7 +1616,6 @@ impl<'a> RefUseAnalysis<'a> {
             Wired::Made { .. }
             | Wired::Alias { of: Err(_), .. }
             | Wired::View { of: Err(_), .. }
-            | Wired::Send { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
         if let Some((local, node)) = write {

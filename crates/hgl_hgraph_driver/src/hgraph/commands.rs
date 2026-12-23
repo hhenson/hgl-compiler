@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -33,6 +34,7 @@ pub(super) struct BuildRequest<'a> {
     clean: bool,
     running: bool,
     limits: LimitArgs,
+    jobs: Option<NonZeroUsize>,
     replacements: Replacements<'a>,
 }
 
@@ -62,6 +64,7 @@ impl<'a> BuildRequest<'a> {
             clean: false,
             running: false,
             limits: arguments.limits,
+            jobs: arguments.jobs,
             replacements: Replacements {
                 application: None,
                 arguments: &[],
@@ -85,8 +88,14 @@ impl<'a> BuildRequest<'a> {
         inputs: &ProgramSources,
         interrupt: &Interrupt,
     ) -> Result<(BuildSession, String), String> {
-        let session = BuildSession::open(self.roots, self.keep, self.debug, self.clean, interrupt)?;
+        let session = self.open(interrupt)?;
         self.with_key(session, inputs)
+    }
+
+    fn open(&self, interrupt: &Interrupt) -> Result<BuildSession, String> {
+        BuildSession::open(
+            self.roots, self.keep, self.debug, self.clean, self.jobs, interrupt,
+        )
     }
 
     fn with_key(
@@ -103,7 +112,7 @@ impl<'a> BuildRequest<'a> {
         paths: Option<&[SourcePath]>,
         interrupt: &Interrupt,
     ) -> Result<BuildStart, ExitCode> {
-        let session = BuildSession::open(self.roots, self.keep, self.debug, self.clean, interrupt);
+        let session = self.open(interrupt);
         interrupt.check().map_err(build_error)?;
         let inputs = match paths {
             Some(paths) => ProgramSources::read_paths(paths),
@@ -367,6 +376,7 @@ pub(super) fn run(arguments: &RunArgs) -> ExitCode {
         clean: false,
         running: true,
         limits: arguments.limits,
+        jobs: arguments.jobs,
         replacements: Replacements {
             application: arguments.application.as_deref(),
             arguments: &arguments.arguments,
@@ -426,6 +436,7 @@ fn legacy_debug(
         Some(directory.path()),
         true,
         false,
+        request.jobs,
         &interrupt,
     )
     .map_err(build_error)?;
@@ -469,6 +480,7 @@ pub(super) fn build(arguments: &BuildArgs, clean: bool) -> ExitCode {
         clean,
         running: false,
         limits: arguments.limits,
+        jobs: arguments.jobs,
         replacements: Replacements {
             application: arguments.application.as_deref(),
             arguments: &arguments.arguments,

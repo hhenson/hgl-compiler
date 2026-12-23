@@ -715,48 +715,8 @@
             }
 --- m graph `desk` @0:699..703 line 18
   statement 0
-    steps
-      %0: i64 = constant value [0]: i64 @0:748..749
-          [0] value:
-            Expr {
-              kind: Literal(Int(1)),
-              ty: Scalar(I64),
-              at: @0:748..749,
-              category: Value,
-              widened: false,
-            }
-      _ = send m::limit %0 @0:740..749
+    none
   statement 1
-    steps
-      %0: set<i64> = alias unwritten(WIRE_CONNECTION @0:770..781) @0:770..781
-      %1: dict<i64, i64> = call m.silent [0] (p0@0 %0) @0:763..782
-          [0] callee:
-            Function {
-              module: 1,
-              declaration: 10,
-              generics: [],
-              type_packs: [],
-              requirements: [],
-              defer_pack_members: false,
-              contextual: [],
-              test_candidates: None,
-              options: None,
-            }
-      _ = send m::scaled %1 @0:754..782
+    none
   statement 2
-    steps
-      %0: dict<tuple<core::requestor_id, core::request_id>, i64> = alias unwritten(WIRE_CONNECTION @0:803..819) @0:803..819
-      %1: dict<tuple<core::requestor_id, core::request_id>, result<i64, error>> = call m.quiet [0] (p0@0 %0) @0:797..820
-          [0] callee:
-            Function {
-              module: 1,
-              declaration: 11,
-              generics: [],
-              type_packs: [],
-              requirements: [],
-              defer_pack_members: false,
-              contextual: [],
-              test_candidates: None,
-              options: None,
-            }
-      _ = send m::doubled %1 @0:787..820
+    none

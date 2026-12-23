@@ -1,0 +1,8 @@
+module demo.channels.kinds
+
+# What a provider of another module's channel is given (SVC-30).
+export enum Colour { red, green }
+export struct Item {
+    colour: Colour
+    count: i64
+}

@@ -83,20 +83,9 @@ impl<'a> Flows<'a> {
                         && first.is_some_and(|first| !first.configuration)
                 })
         };
-        let sent: Vec<bool> = arguments.iter().map(sends).collect();
         let straight: Vec<bool> = arguments
             .iter()
-            .zip(sent)
-            .map(|(argument, sent)| {
-                let straight = sent && made_outside(&argument.value, path);
-                if sent {
-                    // What is sent beside the child in one graph that
-                    // composes this call and not in another is sent in it.
-                    let beside = self.beside.entry(value.at).or_insert(straight);
-                    *beside &= straight;
-                }
-                straight
-            })
+            .map(|argument| sends(argument) && made_outside(&argument.value, path))
             .collect();
         let given = arguments.iter().zip(straight).map(|(argument, straight)| {
             let known = self.known(&argument.value, path.state.as_ref());

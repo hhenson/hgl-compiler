@@ -736,7 +736,7 @@ fn unit_text(
         .chain(headers.iter().copied())
         .any(|piece| piece.channels)
     {
-        unit.push_str("#include <hglrt/service_channels.h>\n");
+        unit.push_str("#include <hglrt/channel_calls.h>\n");
     }
     for &used in included {
         unit.push_str(&format!(

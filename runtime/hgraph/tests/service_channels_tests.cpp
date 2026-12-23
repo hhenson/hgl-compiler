@@ -4,6 +4,7 @@
 // start, with the number of cycles the run had.
 #include "service_nodes.h"
 
+#include <hglrt/channel_calls.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/sources.h>
 
@@ -194,14 +195,14 @@ Port<Schema> selected(Wiring& wiring, const Port<Integer>& on, const Port<Intege
     return services::holding(wiring,
                              Port<Schema>{wiring, hgraph::compiled::switch_(wiring, on.erased(), inputs,
                                                                             std::move(branches))},
-                             {services::called(wire)});
+                             {wire});
 }
 
 /// The call of the channel `wire` with the child's input.
 template <Form F, class S, class R, i64 most = 0>
 struct CallsWith {
     static auto compose(Wiring& wiring, Port<Integer> argument) {
-        const services::Channel<F, S, R> call{services::called(wire),
+        const services::Channel<F, S, R> call{wire,
                                               most == 0 ? std::nullopt : std::optional<i64>{most}};
         if constexpr (std::is_same_v<S, void>) {
             return call(wiring);
@@ -214,7 +215,7 @@ struct CallsWith {
 /// A call whose argument is sent beside the child.
 struct TakesOnly {
     static Port<Integer> compose(Wiring& wiring, Port<Integer>) {
-        return services::Channel<Form::plain, Integer, Integer, false>{services::called(wire)}(wiring);
+        return services::Channel<Form::plain, Integer, Integer, false>{wire}(wiring);
     }
 };
 
@@ -227,14 +228,8 @@ Ran run(const std::function<void(Wiring&, const services::ChannelPorts<S>&)>& se
         const std::function<void(Wiring&, const services::ChannelPorts<S>&)>& calls, bool called = true) {
     return ran([&](Wiring& wiring) {
         const auto ports = services::open_channel<S, R>(wiring, wire, called);
-        {
-            const services::Calling none({});
-            serves(wiring, ports);
-        }
-        {
-            const services::Calling these({{std::string{wire}, std::string{wire}}});
-            calls(wiring, ports);
-        }
+        serves(wiring, ports);
+        calls(wiring, ports);
         services::close(wiring, wire);
     });
 }
@@ -256,7 +251,7 @@ TEST_CASE("what an adaptor assigns arrives one smallest step later (SVC-25, CSVC
               },
               [](Wiring& wiring, const auto&) {
                   say(wiring, "heard",
-                      services::Channel<Form::plain, Integer, Integer>{services::called(wire)}(
+                      services::Channel<Form::plain, Integer, Integer>{wire}(
                           wiring, replayed(wiring, Dense<i64>{1, _, 2, 2})));
               }) == Ran{{"0: sent 1", "1: heard 10", "2: sent 2", "3: heard 20", "3: sent 2", "4: heard 20"}, 5});
 }
@@ -271,7 +266,7 @@ TEST_CASE("an adaptor sends what it works out from what a call in a child gives 
                   // `heard` is given before the channel's own argument is made of it.
                   const auto on = replayed(wiring, Dense<i64>{1});
                   const auto heard = selected<TakesOnly, Integer>(wiring, on, on);
-                  services::send_beside<Integer, Integer>(wiring, services::called(wire),
+                  services::send_beside<Integer, Integer>(wiring, wire,
                                                           hgraph::wire<Sum>(wiring, on, heard));
               }) == Ran{{"0: sent 1", "1: sent 6", "3: sent 7"}, 4});
 }
@@ -372,7 +367,7 @@ TEST_CASE("an argument made outside the child is sent beside it (SVC-25, SVC-40,
               },
               [](Wiring& wiring, const auto&) {
                   const auto argument = replayed(wiring, Dense<i64>{1, 2, 3, 4, 5});
-                  services::send_beside<Integer, Integer>(wiring, services::called(wire), argument);
+                  services::send_beside<Integer, Integer>(wiring, wire, argument);
                   say(wiring, "heard",
                       selected<TakesOnly, Integer>(wiring, replayed(wiring, Dense<i64>{1, _, 0, _, 1}), argument));
               }) == Ran{{"0: sent 1", "1: heard 10", "1: sent 2", "4: heard 20", "4: sent 5", "5: heard 50"}, 6});
@@ -383,9 +378,27 @@ TEST_CASE("only a value that is whole is sent, and a publication that is no tick
     CHECK(run<Integers, void>(
               [](Wiring& wiring, const auto& ports) { hgraph::wire<SayList>(wiring, ports.sent); },
               [](Wiring& wiring, const auto&) {
-                  services::Channel<Form::plain, Integers, void>{services::called(wire)}(
+                  services::Channel<Form::plain, Integers, void>{wire}(
                       wiring, hgraph::wire<Lists>(wiring, replayed(wiring, Dense<i64>{0, 0, -1, 0, 2})));
               }) == Ran{{"0: sent [ ]", "4: sent [ 1 2 ]"}, 5});
+}
+
+TEST_CASE("the call the compiler writes finds that an adaptor of HGL serves its channel (SVC-12, SVC-28, SVC-32, SVC-47)") {
+    namespace channels = hglrt::channels;
+    CHECK(run<Integer, Integer>(
+              [](Wiring& wiring, const auto& ports) {
+                  services::serve_channel<Integer, Integer>(wiring, wire, ports.sent);
+              },
+              [](Wiring& wiring, const auto& ports) {
+                  channels::receives(wire, Form::burst, 2);
+                  const auto sent = replayed(wiring, Dense<i64>{1, 2});
+                  // Its `reset` starts nothing again.
+                  say(wiring, "heard",
+                      channels::Call<Form::burst, Integer, Integer, true, true>{}(wiring, sent, sent, wire, ports.wake));
+              }) == Ran{{"1: heard [1]", "2: heard [2]"}, 3});
+    CHECK_THROWS_WITH((run<void, Integer>(stub({1}),
+                                          [](Wiring&, const auto&) { channels::receives(wire, Form::burst, 0); })),
+                      doctest::Contains("`max_burst` is more than zero, and this is 0"));
 }
 
 // ---- The status --------------------------------------------------------------------------
@@ -397,9 +410,9 @@ Ran statuses(const Dense<i64>& settings) {
                                              hgraph::wire<Links>(wiring, replayed(wiring, settings)));
         },
         [](Wiring& wiring, const auto& ports) {
-            services::Channel<Form::plain, void, void>{services::called(wire)}(wiring);
+            services::Channel<Form::plain, void, void>{wire}(wiring);
             hgraph::wire<SayStatus>(wiring, ports.status);
-            hgraph::wire<SayError>(wiring, ports.failure);
+            hgraph::wire<SayError>(wiring, ports.error);
         });
 }
 
@@ -429,14 +442,14 @@ TEST_CASE("a second call of a channel fails the construction of the graph (SVC-1
     };
     for (const bool in_child : {false, true}) {
         CHECK(calls(1, in_child) == Ran{{"1: heard 1"}, 2});
-        CHECK_THROWS_WITH(calls(2, in_child), doctest::Contains("a second time"));
+        CHECK_THROWS_WITH(calls(2, in_child), doctest::Contains("a second call of the channel test::wire"));
     }
 }
 
 TEST_CASE("a `max_burst` of zero or less fails the construction of the graph (SVC-16, RUN-4)") {
     const auto calls = [] {
         return run<void, Integer>(stub({1}), [](Wiring& wiring, const auto&) {
-            services::Channel<Form::burst, void, Integer>{services::called(wire), 0}(wiring);
+            services::Channel<Form::burst, void, Integer>{wire, 0}(wiring);
         });
     };
     CHECK_THROWS_WITH(calls(), doctest::Contains("max_burst"));

@@ -371,6 +371,14 @@ void detail::stops_withdrawn() noexcept {
     runs().stopping = false;
 }
 
+void stop_run() noexcept {
+    Runs& all = runs();
+    const std::lock_guard lock(all.mutex);
+    if (all.under_way.has_value()) {
+        all.under_way->request_stop();
+    }
+}
+
 std::pair<datetime, std::optional<datetime>> resolved(const Bounds& bounds, Mode mode) {
     if (bounds.end.has_value() && bounds.length.has_value()) {
         fail(codes::end_and_length, "a run's configuration gives both an `end` and a `length`");

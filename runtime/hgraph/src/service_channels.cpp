@@ -31,7 +31,7 @@ void LinkBook::close(datetime now) {
 
 void check_max_burst(i64 max_burst) {
     if (max_burst <= 0) {
-        fail_uncoded("the `max_burst` of a `burst` is not more than zero");
+        fail_uncoded(std::format("`max_burst` is more than zero, and this is {}", max_burst));
     }
 }
 

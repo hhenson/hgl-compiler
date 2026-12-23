@@ -1,10 +1,9 @@
 //! A program that reaches a service (SVC-4 to SVC-11): what the hgraph
-//! target writes for the clients, the adaptors, the channels and a run, and
-//! the native adaptors that it writes none of yet, which it says once
-//! (SVC-12, hgl-compiler#2001). A run that fails admission is reported by
-//! lowering. What the programs do when they run is tested with `hgl_cli`.
+//! target writes for the clients, the adaptors, a run and the channels that
+//! adaptors of HGL and native ones serve (SVC-12 to SVC-20, SVC-32). A run
+//! that fails admission is reported by lowering. What the programs do when they run is tested with `hgl_cli`.
 
-use super::{Emitted, emit_with};
+use super::{Emitted, analysed, emit_with};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -219,13 +218,6 @@ test settled {
     assert_eq!(emitted.blocked("settled"), None);
 }
 
-/// The report at `place` of `m.hgl`.
-fn refused(place: &str) -> String {
-    format!(
-        "m.hgl:{place} the hgraph target does not write a program that binds a native adaptor yet"
-    )
-}
-
 /// The channel test programs below are of these.
 const CHANNELS: &str = "feed opened() -> bool
 adaptor echo serves market::wire { market::wire = market::wire.send }
@@ -236,8 +228,7 @@ fn link(sent: i64) -> result<channel_status, error> { when { } }
 
 /// SVC-9, SVC-12, SVC-32, SVC-49: an adaptor of a channel is given the name
 /// of its instance and what is sent, and gives what it assigns; one that
-/// calls is given the status and the error, and is composed where the run
-/// says which instance `market::wire` is.
+/// calls is given the name of the instance and its wake.
 #[test]
 fn a_channel_is_opened_served_and_called() {
     let text = written(&format!(
@@ -255,7 +246,7 @@ fn there() -> i64 => market::heard{{path: \"x\"}}()
     ));
     let types = "<::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>";
     let instance = "\"market::wire at \\\"x\\\"\"";
-    in_order(&text, &["#include <hglrt/service_channels.h>"]);
+    in_order(&text, &["#include <hglrt/channel_calls.h>"]);
     in_order(
         &text,
         &[
@@ -267,33 +258,25 @@ fn there() -> i64 => market::heard{{path: \"x\"}}()
         &text,
         &[
             &format!(" = ::hglrt::services::open_channel{types}(wiring_, {instance}, true);"),
-            &format!(
-                "::hglrt::services::Calling calls_01_{{{{{{\"market::wire\", {instance}}}}}}};"
-            ),
-            ".status, ",
-            ".failure);",
+            &format!("::linked_hgl(wiring_, \"market::heard at \\\"x\\\"\", {instance}, channel_"),
+            ".wake);",
             &format!("::hglrt::services::close(wiring_, {instance});"),
         ],
     );
 }
 
-/// SVC-16: each form of a call, by the channel's name, which the run gives an
-/// instance; `max_burst` may read an option of the adaptor.
+/// SVC-16: each form of a call, and what the graph says of it first;
+/// `max_burst` may read an option of the adaptor.
 #[test]
 fn a_channel_call_is_written_in_its_form() {
-    for (call, made) in [
-        ("market::wire(1)", "Form::plain, S>{NAME}(wiring_, "),
-        (
-            "conflate(market::wire(1))",
-            "Form::conflate, S>{NAME}(wiring_, ",
-        ),
-        (
-            "total(burst(market::wire(1)))",
-            "Form::burst, S>{NAME}(wiring_, ",
-        ),
+    for (call, form, most) in [
+        ("market::wire(1)", "plain", ""),
+        ("conflate(market::wire(1))", "conflate", ""),
+        ("total(burst(market::wire(1)))", "burst", ""),
         (
             "total(burst{max_burst: most + 1}(market::wire(1)))",
-            "Form::burst, S>{NAME, ::hglrt::add__i64_i64(most_hgl, 1)}(wiring_, ",
+            "burst",
+            ", ::hglrt::add__i64_i64(most_hgl, 1)",
         ),
     ] {
         let text = written(&format!(
@@ -306,17 +289,16 @@ test t {{
 }}
 "
         ));
-        let made = made
-            .replace(
-                "S>",
-                "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>",
-            )
-            .replace("NAME", "::hglrt::services::called(\"market::wire\")");
         in_order(
             &text,
-            &[&format!(
-                "::hglrt::services::Channel<::hglrt::services::{made}"
-            )],
+            &[
+                &format!(
+                    "::hglrt::channels::receives(wire_called_hgl, ::hglrt::channels::Form::{form}{most});"
+                ),
+                &format!(
+                    "::hglrt::channels::Call<::hglrt::channels::Form::{form}, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>, true, false>{{}}(wiring_, "
+                ),
+            ],
         );
     }
 }
@@ -351,21 +333,19 @@ fn plain() -> i64 => market::ticks()
     in_order(
         &text,
         &[&format!(
-            "Form::plain, {types}, false>{{::hglrt::services::called(\"market::wire\")}}(wiring_)"
-        )],
-    );
-    in_order(
-        &text,
-        &[&format!(
-            "::hglrt::services::send_beside<{types}>(wiring_, ::hglrt::services::called(\"market::wire\"), "
+            "::hglrt::channels::Call<::hglrt::channels::Form::plain, {types}, false, false>{{}}(wiring_, "
         )],
     );
     in_order(
         &text,
         &[
             "::hglrt::services::holding(wiring_, ",
-            "{::hglrt::services::called(\"market::wire\")})",
+            "{wire_called_hgl});",
         ],
+    );
+    in_order(
+        &text,
+        &[&format!("::hglrt::channels::Beside<{types}>{{}}(wiring_, ")],
     );
     in_order(
         &text,
@@ -373,12 +353,11 @@ fn plain() -> i64 => market::ticks()
     );
 }
 
-/// SVC-12: a graph is given the status of one instance of a channel, so one
-/// whose calls of it name two, in branches that the build chooses between,
-/// is not written yet.
+/// SVC-12: one graph may call two instances of a channel, in branches that
+/// the build chooses between: it is given each.
 #[test]
-fn calls_of_two_instances_in_one_adaptor_are_not_written() {
-    let emitted = emit(&format!(
+fn calls_of_two_instances_in_one_adaptor_are_each_given() {
+    let text = written(&format!(
         "{CHANNELS}adaptor either{{on: bool}} serves market::heard {{
     market::heard = if on {{ market::wire{{path: \"a\"}}(1) }} else {{ market::wire{{path: \"b\"}}(1) }}
 }}
@@ -390,10 +369,15 @@ test t {{
 }}
 "
     ));
-    let [told] = &emitted.reported[..] else {
-        panic!("{:?}", emitted.reported);
-    };
-    assert!(told.contains("name two instances"), "{told}");
+    in_order(
+        &text,
+        &[
+            "::either_hgl(wiring_, ",
+            "\"market::wire at \\\"a\\\"\", channel_",
+            ".wake, \"market::wire at \\\"b\\\"\", channel_",
+            ".wake);",
+        ],
+    );
 }
 
 /// SVC-50: a program that calls a `publish`, gives one as a function or
@@ -441,27 +425,64 @@ fn plain(x: i64) -> i64 => x + 1
     }
 }
 
-/// SVC-11: an application that binds a native adaptor is not run without it.
+/// What the target makes of an application that has `bind` beside [`MARKET`],
+/// whose providers are where `root` says.
+fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<String>, String) {
+    let live = format!(
+        "application live\nuse market as market\nfn strategy() -> i64 => market::heard()\nbind market::linked\n{bind}\nrun strategy()\n"
+    );
+    let (_, program, mut diagnostics) = analysed(&[("market.hgl", MARKET), ("m.hgl", &live)]);
+    let before = diagnostics.len();
+    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let name = |_: hgl_diagnostics::Location| String::new();
+    let output = hgl_hgraph::transpile(&lowered, &name, root, &mut diagnostics);
+    let told = diagnostics.as_slice()[before..].iter();
+    let told: Vec<String> = told.map(|one| one.message.clone()).collect();
+    assert_eq!(output.applications[0].blocked.is_some(), !told.is_empty());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    (told, files.join("\n"))
+}
+
+/// SVC-11, NATIVE-7: an application that binds a native adaptor is not run
+/// without its provider, and is told why it has none.
 #[test]
-fn an_application_that_binds_a_native_adaptor_is_refused() {
-    let application = |bind: &str| {
-        emit_with(
-            &[
-                ("market.hgl", MARKET),
-                (
-                    "m.hgl",
-                    &format!(
-                        "application live\nuse market as market\nfn strategy() -> i64 => 1\n{bind}\nrun strategy()\n"
-                    ),
-                ),
-            ],
-            &|_| true,
-        )
-    };
-    let emitted = application("bind market::socket");
-    assert_eq!(emitted.reported, [refused("4:1")]);
-    assert!(emitted.output.applications[0].blocked.is_some());
-    let emitted = application("bind market::steady{level: 1}");
-    assert_eq!(emitted.reported, [""; 0]);
-    assert!(emitted.output.applications[0].blocked.is_none());
+fn a_native_adaptor_with_no_provider_is_refused() {
+    let (told, _) = application("bind market::socket", &hgl_hgraph::provider::no_provider);
+    let wanted = "the hgraph target does not write a provider of the native adaptor `socket` (a source root given has no hgl.toml to keep its provider beside) yet";
+    assert!(told.iter().any(|one| one == wanted), "{told:?}");
+}
+
+/// SVC-12, SVC-20, SVC-30, SVC-44: the run holds the adaptors before it is
+/// composed, evaluates the bounds in the order written, opens the instance
+/// and gives its name and its wake to the graph that calls it.
+#[test]
+fn a_native_adaptor_serves_the_channel_a_graph_calls() {
+    let (told, text) = application(
+        "bind{max_status_pending: 6, max_pending: 5} market::socket",
+        &|_| Ok("native/hgraph".to_string()),
+    );
+    assert_eq!(told, [""; 0]);
+    in_order(
+        &text,
+        &[
+            "#include <hglrt/channel_calls.h>",
+            "::hglrt::channels::receives(wire_called_hgl, ::hglrt::channels::Form::plain);",
+            "::hglrt::channels::Call<::hglrt::channels::Form::plain, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>, true, false>{}(wiring_, ",
+            "wire_called_hgl, wire_wake_hgl)",
+        ],
+    );
+    in_order(
+        &text,
+        &[
+            "::hglrt::channels::Adaptors adaptors_;",
+            " = 6;",
+            " = 5;",
+            "const ::hglrt::services::Composing services_;",
+            "::hglrt::channels::serve<::hgl_native::market_hgl::n_::socket_hgl, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>(wiring_, adaptors_, \"market::wire\", ",
+            "{.names = {\"socket\", \"wire\", \"\"}, .max_pending = ",
+            ".max_status_pending = ",
+            "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
+            ".wake)",
+        ],
+    );
 }

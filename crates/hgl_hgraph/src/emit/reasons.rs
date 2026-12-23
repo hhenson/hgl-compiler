@@ -77,7 +77,6 @@ catalogue! {
     VALUE_STATEMENT = "this statement", None, None;
     TEMPORAL_CALL_IN_VALUE_CODE = "a call of a temporal function", Some("FN-1"), None;
     ANONYMOUS_CALL_CAPTURE = "an anonymous function with no enclosing capture", Some("FN-17"), None;
-    NATIVE_ADAPTORS = "a program that binds a native adaptor", Some("SVC-30"), Some(2001);
     REQUIRED_CALL = "an operation a generic declaration requires", Some("GEN-7"), None;
     UNRESOLVED_FUNCTION_ARGUMENT = "an unresolved function argument", Some("FN-17"), None;
     VALUE_CALL = "this call", None, None;
@@ -201,6 +200,7 @@ mod tests {
             include_str!("control.rs"),
             include_str!("nullables.rs"),
             include_str!("services.rs"),
+            include_str!("channels.rs"),
         ]);
         check_sites(CATALOGUE, target);
         check_sites(

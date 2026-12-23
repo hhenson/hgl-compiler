@@ -121,8 +121,8 @@ sixth reading is made in that cycle, and arrives one step later.
 
 ### Left out
 
-- A real station. A native adaptor serves the same channel, in C++
-  (hgl-compiler#2001).
+- A real station. A native adaptor serves the same channel, in C++, as
+  [Venue link](../venue-link/README.md) shows.
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [core-services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md

@@ -36,20 +36,19 @@
 //
 //   const services::Composing composing;
 //   const auto wire = services::open_channel<S, R>(w, "m::wire", called);
-//   {                                                  // the adaptor that serves
-//       const services::Calling calls({});
-//       adaptor(w, "m::wire", wire.sent);              // serve_channel, set_status
-//   }
-//   {                                                  // the adaptor that calls
-//       const services::Calling calls({{"m::wire", "m::wire"}});
-//       caller(w, wire.status, wire.failure);          // Channel<...>
-//   }
+//   adaptor(w, "m::wire", wire.sent);                  // serve_channel, set_status
+//   caller(w, "m::wire", wire.wake, wire.status, wire.error);
 //   services::close(w, "m::wire");
+//
+// The graph that calls does not say what serves the instance: its
+// `channels::Call` (channel_calls.h) is a `Channel` here where an adaptor of HGL
+// does. Such a call needs no wake: its instance schedules it.
 //
 // S is the hgraph schema of the channel's parameter and R that of its result,
 // each `void` where the channel has none.
 #pragma once
 
+#include <hglrt/channels.h>
 #include <hglrt/connector.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/list_endpoints.h>
@@ -63,7 +62,7 @@
 namespace hglrt::services {
 
 /// How a call receives its channel's arrivals (SVC-16).
-enum class Form { plain, burst, conflate };
+using channels::Form;
 
 namespace detail {
 
@@ -384,6 +383,13 @@ struct ArriveList {
     }
 };
 
+/// The wake of the instance, which its call does not wait for: never a tick.
+struct NoWake {
+    static constexpr auto name = "hgl.service.no_wake";
+
+    static void eval(hgraph::Out<hgraph::TS<i64>>) {}
+};
+
 struct ChannelClose {
     static constexpr auto name = "hgl.service.close_channel";
 
@@ -456,13 +462,15 @@ struct PortOf<void> {
 
 } // namespace detail
 
-/// What the adaptors at the two ends of a channel instance read: what is sent, for
-/// the one that serves it, and the status and its error, for the one that calls it.
+/// What the adaptors at the two ends of a channel instance are given: what is
+/// sent, for the one that serves it, and as `channels::Opened` has them, the wake,
+/// the status and its error, for the one that calls it.
 template <class S>
 struct ChannelPorts {
     [[no_unique_address]] typename detail::PortOf<S>::type sent;
+    hgraph::Port<hgraph::TS<i64>> wake;
     hgraph::Port<hgraph::TS<channel_status>> status;
-    hgraph::Port<hgraph::TS<hglrt::error>> failure;
+    hgraph::Port<hgraph::TS<hglrt::error>> error;
 };
 
 /// Opens the instance `name` of a channel from `S` to `R` (SVC-14), which a call
@@ -486,8 +494,9 @@ ChannelPorts<S> open_channel(hgraph::Wiring& wiring, std::string_view name, bool
     }();
     instance.close = detail::add<detail::ChannelClose>(wiring, link).peered_node();
     return {sent,
+            hgraph::Port<hgraph::TS<i64>>{wiring, detail::add<detail::NoWake>(wiring)},
             hgraph::Port<hgraph::TS<channel_status>>{wiring, detail::add<detail::Status>(wiring, link)},
-            hgraph::Port<hgraph::TS<error>>{wiring, detail::add<detail::StatusError>(wiring, link)}};
+            hgraph::Port<hgraph::TS<hglrt::error>>{wiring, detail::add<detail::StatusError>(wiring, link)}};
 }
 
 /// Has `assigned`, what an adaptor assigns, serve the channel `name` (SVC-9).

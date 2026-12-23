@@ -16,9 +16,7 @@ namespace {
 /// The set of the run being composed on this thread.
 thread_local std::shared_ptr<Set> current;
 
-/// The calls of the adaptor's graph being composed on it, and how often each
-/// instance was called.
-thread_local std::shared_ptr<const Calls> current_calls;
+/// How often the composition under way on it called each channel instance.
 thread_local Counts* current_counts = nullptr;
 
 /// The tag of the clock's one wake.
@@ -317,24 +315,21 @@ std::shared_ptr<Set> composing() noexcept {
     return current;
 }
 
-std::shared_ptr<const Calls> calling() noexcept {
-    return current_calls;
+Within::Within(std::shared_ptr<Set> set) noexcept
+    : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
+    if (current) {
+        ++current->compositions;
+    }
 }
 
-Within::Within(std::shared_ptr<Set> set, std::shared_ptr<const Calls> calls) noexcept
-    : set_before_(std::exchange(current, std::move(set))),
-      calls_before_(std::exchange(current_calls, std::move(calls))),
-      counts_before_(std::exchange(current_counts, &counts_)) {}
-
 Within::~Within() {
-    current = std::move(set_before_);
-    current_calls = std::move(calls_before_);
+    current = std::move(before_);
     current_counts = counts_before_;
 }
 
 void count_call(const hgraph::Wiring& wiring, std::string_view name) {
     if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}}] > 1) {
-        fail_uncoded(std::format("the adaptor's graph calls the channel `{}` a second time", name));
+        fail_uncoded(std::format("a graph has a second call of the channel {}", name));
     }
 }
 
@@ -397,15 +392,6 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
-std::string_view called(std::string_view channel) {
-    if (const auto calls = detail::calling()) {
-        if (const auto at = calls->find(channel); at != calls->end()) {
-            return at->second;
-        }
-    }
-    detail::misused(channel, "is a channel that the graph being composed does not call");
-}
-
 void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names) {
     const auto set = detail::composing();
     for (const std::string_view name : names) {
@@ -416,9 +402,24 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view
     }
 }
 
-void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names) {
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
+           std::initializer_list<std::string_view> names) {
+    const auto set = detail::composing();
     for (const std::string_view name : names) {
-        const auto set = detail::composing();
+        if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
+            set && channel != set->channels.end() && child != nullptr) {
+            detail::ChannelSite& site = channel->second;
+            if (std::exchange(site.child, child) != nullptr) {
+                fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+            }
+            site.called();
+            // The child does not read what is sent beside it, and says
+            // whether the call is live.
+            if (site.beside != nullptr) {
+                wiring.add_rank_dependency(site.beside, child);
+            }
+            continue;
+        }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (!set || at == set->instances.end() || child == nullptr) {
             detail::misused(name, "is not open where a child is said to hold a client of it");

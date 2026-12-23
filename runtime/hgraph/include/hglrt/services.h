@@ -81,6 +81,10 @@
 #include <utility>
 #include <vector>
 
+namespace hglrt::channels {
+class Instance;
+}
+
 namespace hglrt::services {
 
 /// The code of a time-out's `err` (CSVC-16).
@@ -348,7 +352,8 @@ struct Shared {
     friend bool operator==(const Shared&, const Shared&) = default;
 };
 
-/// The kinds of service (SVC-4 to SVC-6), and a channel (SVC-12).
+/// The kinds of service (SVC-4 to SVC-6), and a channel that an adaptor of HGL
+/// serves (SVC-12).
 enum class Kind { feed, subscribe, request, channel };
 
 /// An instance as a run is composed: the objects its nodes hold, and the nodes
@@ -361,8 +366,10 @@ struct Instance {
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
-    /// The `ChannelBook` of a channel's types (service_channels.h).
+    /// The `ChannelBook` of a channel's types (service_channels.h), and the
+    /// `max_burst` its call says (SVC-16).
     std::shared_ptr<void> channel{};
+    std::optional<i64> max_burst{};
     std::shared_ptr<OutputBook> output{};
     /// The adaptor's output, from `serve` to `close`.
     std::optional<hgraph::WiringPortRef> served{};
@@ -383,39 +390,52 @@ struct Instance {
     bool closed = false;
 };
 
+/// A channel instance that a native adaptor serves, as the graph that calls it
+/// finds it (channel_calls.h).
+struct ChannelSite {
+    /// The type of `end`, a `channels::End`, which outlives the run.
+    std::type_index types;
+    void* end = nullptr;
+    channels::Instance* instance = nullptr;
+    /// Says to the instance that the run has a call of it, and how that
+    /// receives (SVC-16). A run whose graphs compose none never says it.
+    std::function<void()> called{};
+    /// The outermost child that holds the call, and the node that sends
+    /// beside it (SVC-25).
+    const hgraph::WiringInstance* child = nullptr;
+    const hgraph::WiringInstance* beside = nullptr;
+    /// The composition (`Set::compositions`) that last composed the call.
+    std::size_t composed_in = 0;
+};
+
 /// The instances of a run, by name, and its ids.
 struct Set {
     std::shared_ptr<Ids> ids = std::make_shared<Ids>();
     std::map<std::string, Instance, std::less<>> instances{};
+    std::map<std::string, ChannelSite, std::less<>> channels{};
+    /// How often graphs of the run began to be composed: once before it, and
+    /// once for each child composed while it is under way.
+    std::size_t compositions = 0;
 };
 
 /// The set of the run being composed on this thread; none outside one.
 [[nodiscard]] std::shared_ptr<Set> composing() noexcept;
 
-/// The instance that each channel an adaptor's graph calls names, by the
-/// channel: `m::wire` to `m::wire at "a"` (SVC-12).
-using Calls = std::map<std::string, std::string, std::less<>>;
-
-/// The calls of the adaptor's graph being composed on this thread; none
-/// outside one.
-[[nodiscard]] std::shared_ptr<const Calls> calling() noexcept;
-
 /// How often each channel instance is called in each graph that one
 /// composition builds, by the graph's wiring (SVC-13, item 2).
 using Counts = std::map<std::pair<const hgraph::Wiring*, std::string>, std::size_t>;
 
-/// Has `set` and `calls` be the thread's while it lives: one composition, of
-/// the run or of a child of it that is composed later.
+/// Has `set` be the thread's while it lives: one composition, of the run or of
+/// a child of it that is composed later.
 class Within {
   public:
-    explicit Within(std::shared_ptr<Set> set, std::shared_ptr<const Calls> calls = {}) noexcept;
+    explicit Within(std::shared_ptr<Set> set) noexcept;
     ~Within();
     Within(const Within&) = delete;
     Within& operator=(const Within&) = delete;
 
   private:
-    std::shared_ptr<Set> set_before_;
-    std::shared_ptr<const Calls> calls_before_;
+    std::shared_ptr<Set> before_;
     Counts counts_{};
     Counts* counts_before_;
 };
@@ -772,33 +792,13 @@ class Composing {
     detail::Within within_;
 };
 
-/// What the channel calls of one adaptor's graph name, while it is composed.
-/// One body is written once and bound at many paths, so a call says its channel
-/// and the run says the instance (SVC-12):
-///
-///   { const services::Calling calls({{"m::wire", "m::wire at \"a\""}}); m::w_::desk(w, ...); }
-class Calling {
-  public:
-    explicit Calling(detail::Calls calls)
-        : within_(detail::composing(), std::make_shared<const detail::Calls>(std::move(calls))) {}
-
-  private:
-    detail::Within within_;
-};
-
-/// The name of the instance that the adaptor's graph being composed calls of
-/// `channel`. It is there while that graph, or a child of it, is composed.
-[[nodiscard]] std::string_view called(std::string_view channel);
-
 /// [`hglrt::deferred_composer`] of a child that holds a client: the child,
-/// composed while the run is under way, finds the run's set, and the calls of
-/// the graph around it.
+/// composed while the run is under way, finds the run's set.
 template <class Compose>
 std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)> deferred_composer(Compose&& compose) {
     return hglrt::deferred_composer(
-        [set = detail::composing(), calls = detail::calling(),
-         compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-            const detail::Within resumed(set, calls);
+        [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
+            const detail::Within resumed(set);
             return compose(live);
         });
 }
@@ -952,20 +952,21 @@ struct Request {
 };
 
 /// Names `child`, a node of the root graph, as the outermost child that holds
-/// a client of each of `names`, at any depth.
-void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names);
+/// a client of each of `names`, at any depth, or the call of a channel.
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
+           std::initializer_list<std::string_view> names);
 
 /// Counts the child that `wiring` composes as a call of each channel among
-/// `names` (`detail::count_call`).
+/// `names` that an adaptor of HGL serves (`detail::count_call`).
 void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names);
 
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
 /// graph: a child of a child is within one that is named. Gives `result`.
 template <class P>
-P holding(const hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+P holding(hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
     counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
-        holds(result.node(), names);
+        holds(wiring, result.node(), names);
     }
     return result;
 }

@@ -1,0 +1,10 @@
+application examples.venue_link.live
+
+use examples.venue_link as venue
+
+inject run_config{length: 2s}
+
+bind venue::quoted{symbol: "VOD.L"}
+bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
+
+run venue::mids()

@@ -25,7 +25,6 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::types::cpp_type;
 use crate::runtime;
 
 /// The family of the atomics of collections.
@@ -33,12 +32,12 @@ pub(super) struct Wholes;
 
 /// The C++ type of the collection that `ty` holds, where it is one of this
 /// family's.
-fn collection(emitter: &Emitter, ty: &Type) -> Option<String> {
+fn collection(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Atomic(payload) = ty else {
         return None;
     };
     match &**payload {
-        Type::List { .. } | Type::Set(_) | Type::Dict { .. } => cpp_type(emitter.program, payload),
+        Type::List { .. } | Type::Set(_) | Type::Dict { .. } => emitter.named_type(payload),
         _ => None,
     }
 }

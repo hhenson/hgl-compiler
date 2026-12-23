@@ -26,7 +26,7 @@ analyser: done
 hgraph: partial
 
 - Writes the interfaces a program reaches, and nothing for one that is only declared.
-- Left: a program that binds a native adaptor is refused once, at the first (`NATIVE_ADAPTORS`, #2001); and so is one that calls or serves a `publish` (#2012, `PUBLISHES`).
+- Left: a program that calls or serves a `publish` is refused once, at the first (#2012, `PUBLISHES`).
 
 ## SVC-3
 
@@ -52,7 +52,7 @@ hgraph: partial
 
 - Opens each instance of a run under its name, with its generic arguments and its path, and has each call name the instance lowering gives it.
 - SVC-3a: a service given as a function is called with the `path` and the `timeout` it was given.
-- A channel call names the instance that the run gives its adaptor's graph (`services::Calling`).
+- A channel call names the instance that the run gives its adaptor's graph (`AdaptorBody::calls`).
 
 ## SVC-4
 
@@ -145,8 +145,8 @@ analyser: done
 hgraph: partial
 
 - Writes an adaptor's body as a graph given its options, the names of its instances and what it reads of its clients (`AdaptorBody`).
-- One that calls a channel is given its status and its error too.
-- Left: an adaptor whose calls of one channel name two instances, in branches that only the building of the graph chooses between, and one that serves a `publish` (#2012).
+- One that calls a channel is given its instance too.
+- Left: an adaptor that serves a `publish` (#2012).
 
 ## SVC-11
 
@@ -183,10 +183,10 @@ lowering: done
 
 - A channel call that writes no path names the instance at the path of its adaptor's graph (`ServicePlan::sends`).
 
-hgraph: partial
+hgraph: done
 
-- Item 1: one connection each way for an instance, whatever graph calls it (`service_channels.h`).
-- Left: an instance that a native adaptor serves (#2001).
+- An adaptor's graph is given the name and the wake of each instance it calls (`AdaptorBody::calls`), so one body is bound at several paths, and calls what a native adaptor or one of HGL serves.
+- Item 1: one connection each way for an instance, whatever graph calls it.
 
 ## SVC-13
 
@@ -204,6 +204,7 @@ lowering: done
 hgraph: done
 
 - Item 2: fails the graph's construction on a second call that only building it shows (RUN-4).
+- Item 4: an instance that nothing calls is served all the same, and drops what is offered (CSVC-39).
 
 ## SVC-14
 
@@ -217,8 +218,7 @@ analyser: done
 
 hgraph: partial
 
-- Calls and serves a channel with no parameter, and one with no result.
-- Left: a channel that a native adaptor serves (#2001).
+- Calls and serves a channel with or without a parameter and a result.
 
 ## SVC-15
 
@@ -238,17 +238,17 @@ analyser: partial
 - Item 2: `max_burst`, of `burst` alone, is an `i64` more than zero, a constant expression that may read the adaptor's options.
 - Left: a `max_burst` that an option decides, which lowering judges.
 
-lowering: partial
+lowering: done
 
 - Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`.
 - Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
-- Left: two values of which one is known only when the options are evaluated, marked for the target (`Send::compared_at_start`; #2001).
+- Two values of which one is known only when the options are evaluated are the target's to compare (`Send::compared_at_start`).
 
 hgraph: partial
 
-- Takes one arrival, a `burst` or a `conflate`, each published as the deltas it holds.
-- A `max_burst` of zero or less that is known only when the options are evaluated fails the graph's construction (item 2).
-- Left: a channel that a native adaptor serves (#2001).
+- Takes one arrival, a `burst` or a `conflate` in a cycle, each published as the deltas it holds. `burst`'s list is one endpoint, `TS<list<D>>` (TYPE-9).
+- Items 2 and 4: a `max_burst` known only as the run starts is judged as its graph is built, wherever the call stands.
+- Left: a native adaptor's result whose delta is a type of its own (#2483).
 
 ## SVC-17
 
@@ -256,24 +256,21 @@ analyser: done
 
 - `wire.status` is a connection of `channel_status` in the body that calls `wire` (SVC-48).
 
-hgraph: partial
+hgraph: done
 
-- Gives the calling adaptor the status and the error of its instance.
-- Left: a channel that a native adaptor serves (#2001).
+- The graph that calls a channel is given its status as a connection. A native adaptor's flapping link and a terminal `failed` stop the adaptor until a reset.
 
 ## SVC-18
 
-hgraph: partial
+hgraph: done
 
 - Sends with no receipt.
-- Left: a channel that a native adaptor serves (#2001).
 
 ## SVC-19
 
-hgraph: partial
+hgraph: done
 
-- An arrival of an HGL adaptor is taken in a later cycle than the one it is made in, in order.
-- Left: a channel that a native adaptor serves (#2001).
+- Delivers channel arrivals in arrival order in cycles starting after they become pending. An arrival of an HGL adaptor is taken in a later cycle than the one it is made in.
 
 ## SVC-20
 
@@ -285,9 +282,9 @@ analyser: done
 
 - `bind`'s option `max_pending` is an `i64` more than zero, value code, of a native adaptor alone (local `bind.bound`); it has no option but this and SVC-44's. One whose value the analyser does not work out is not judged.
 
-hgraph: planned
+hgraph: done
 
-- Bounds native adaptor pending arrival queues by `max_pending`.
+- Bounds native adaptor pending arrival queues by `max_pending`. One that is not more than zero, known only as the run starts, fails its construction.
 
 ## SVC-21
 
@@ -336,11 +333,10 @@ lowering: done
 
 - What a channel gives comes from nothing that is sent on it: `services::flow` has no path from the one to the other, nor to a channel's `status` and `error`, so SVC-23 and SVC-39 see none.
 
-hgraph: partial
+hgraph: done
 
 - Gives what serves the channel each value in the cycle it is sent, and takes each arrival in a later one.
-- The call is two nodes with no rank between them, so what is sent may be made of what is taken. An argument made outside the outermost temporal child of the call is sent beside the child (`services::beside`).
-- Left: a channel that a native adaptor serves (#2001).
+- A call is a node that takes and one that sends, with no edge between. What is made outside a temporal child is sent beside it (`services::beside`), ranked after the child, and only while the call is live.
 
 ## SVC-27
 
@@ -357,6 +353,10 @@ hgraph: done
 lowering: done
 
 - A run written `eval`, a test's or an application's, that binds a native adaptor fails admission (local `admission.native_simulated`). An HGL adaptor that serves a channel is admitted.
+
+hgraph: done
+
+- Runs a channel that an HGL adaptor serves in simulation.
 
 ## SVC-29
 
@@ -379,11 +379,12 @@ analyser: done
 hgraph: partial
 
 - Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
-- Left: the generated program makes none and gives none its connector (#2001). A generic adaptor and a result whose delta is a type of its own have no class yet (#2483).
+- A run gives each its connector, and converts each struct and enum where it crosses, field by field and member by member.
+- Left: a generic adaptor and a result whose delta is a type of its own have no class yet (#2483).
 
 ## SVC-31
 
-hgraph: planned
+hgraph: done
 
 - Emits native adaptor bindings conforming to Core's services contract (`CSVC-9`).
 
@@ -403,10 +404,9 @@ analyser: done
 
 - `wire.error` is a connection of `error` in the body that calls `wire`.
 
-hgraph: partial
+hgraph: done
 
-- `error` ticks with each `failed` that is delivered, and holds the last.
-- Left: a channel that a native adaptor serves (#2001).
+- The graph that calls a channel is given its error as a connection, which ticks with each delivered `failed` and holds the last.
 
 ## SVC-34
 
@@ -433,7 +433,7 @@ analyser: planned
 hgraph: partial
 
 - Sends an argument that is readable whole, and nothing for a tick that leaves it otherwise. An arrival may leave parts unset.
-- Left: a channel that a native adaptor serves (#2001).
+- Left: a native adaptor's arrival whose delta is a type of its own (#2483).
 
 ## SVC-37
 
@@ -464,7 +464,7 @@ lowering: partial
 analyser: done
 
 - Items 1 to 3: a channel call may stand in a temporal `if` or `switch`; two sites reject in two branches of one as anywhere else (local `channel.call`), and none stands in a `map`'s function (SVC-13). Members are read anywhere in the body.
-- Items 4 and 5 are the target's.
+- Items 4 and 5, what a branch that is not selected sends, are the target's.
 
 lowering: done
 
@@ -472,7 +472,7 @@ lowering: done
 
 hgraph: done
 
-- A call in a child is live while the child is. It sends what its argument holds as the child starts, and takes what waited (CSVC-19).
+- Items 1 to 5: a call in a child is live while the child is, sends its argument at each start, takes what waited (CSVC-19), and is the same call when the child starts again.
 
 ## SVC-41
 
@@ -498,16 +498,20 @@ analyser: done
 
 - `bind`'s option `max_status_pending` is held to what SVC-20's is (local `bind.bound`).
 
+hgraph: done
+
+- Bounds the settings that wait by `max_status_pending` (CSVC-34).
+
 ## SVC-47
 
 analyser: done
 
 - Every channel call takes `{reset: again}`, as a `signal` parameter takes a connection. No declaration writes it.
 
-hgraph: partial
+hgraph: done
 
+- Each tick of `reset` starts a native adaptor that a terminal `failed` ended, and does nothing at any other time.
 - Item 2: a reset of a channel that an HGL adaptor serves does nothing.
-- Left: a channel that a native adaptor serves (#2001).
 
 ## SVC-48
 

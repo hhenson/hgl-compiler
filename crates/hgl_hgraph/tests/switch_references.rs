@@ -1522,6 +1522,30 @@ fn an_anonymous_function_takes_a_separate_designation() {
     assert!(split > 0 && split < helpers, "{split} of {helpers}");
 }
 
+// MAP-2, EXPR-7 (#2617): the child of a map reads the parts of a whole struct
+// or fixed list through `whole_input`. An input with no parts, or one only a
+// `ref` reader takes, is as it was.
+#[test]
+fn a_callback_reads_parts_of_a_whole_input() {
+    let cpp = anonymous_routes();
+    let of = |name: &str| namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+    for name in [
+        "mapped_literal",
+        "mapped_rebuilt_whole",
+        "mapped_literal_reference",
+    ] {
+        let body = of(name);
+        assert!(
+            body.contains("::hglrt::whole_input<")
+                && body.contains("inputs_[1].is_structural_source()"),
+            "{name}:\n{body}"
+        );
+    }
+    for name in ["mapped_reference", "two", "unsourced"] {
+        assert!(!of(name).contains("whole_input"), "{name}");
+    }
+}
+
 // MAP-2, RED-5, FN-14, TIME-10 (#2120): a connection the callback gives to a
 // `ref` reader enters the child as `REF<S>`, beside a value port where the
 // callback also projects it. An ordinary capture is unchanged.
