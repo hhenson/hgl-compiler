@@ -861,7 +861,7 @@ Built with CMake, once for each SDK. A build is given:
 | --- | --- |
 | `HGL_HGRAPH_SDK` | The SDK's install prefix (cache variable or environment) |
 | `HGL_HGRAPH_DEPS` | The dependency prefix (cache variable or environment) |
-| `BUILD_TESTING` | The unit tests, `hglrt_tests`, and the tests that run in real time with threads, `hglrt_integration_tests`, which CTest labels `integration` (default on) |
+| `BUILD_TESTING` | The unit tests (default on) |
 | `HGLRT_SANITIZE` | The library and its tests under the address and undefined-behaviour sanitizers, which what links it inherits (default off) |
 
 and gives `libhglrt.so` (`libhglrt.dylib` on macOS), the target `hglrt::hglrt`, and a CMake package of
