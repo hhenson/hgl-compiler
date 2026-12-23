@@ -290,10 +290,9 @@ hgraph: planned
 
 ## SVC-25
 
-lowering: partial
+lowering: done
 
-- Treats channel outputs as cycle-independent of channel inputs: in `services::flow` nothing reaches what a channel call gives, nor a channel's `status` and `error`.
-- Left: the cycle check that reads it (SVC-39, #1998).
+- What a channel gives comes from nothing that is sent on it: `services::flow` has no path from the one to the other, nor to a channel's `status` and `error`, so SVC-23 and SVC-39 see none.
 
 ## SVC-27
 
@@ -390,10 +389,9 @@ analyser: done
 
 lowering: partial
 
-- Items 1 to 3: `services::flow` gives the steps of one graph, an entry's or an adaptor's: what reaches each output and each key, request or value sent.
-- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed.
+- Items 1 to 3: a cycle of the connections of a whole run, the entry's and each bound adaptor's, fails admission (local `admission.connection_cycle`). A feedback, an arrival and a status are no steps.
 - Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
-- Left: joining the graphs of a run and the cycle check (items 1 to 3, #1998).
+- Left: a cycle that only the building of a graph decides (local `services.wired_timing`, #2592), and an accepted run with a cycle only where a temporal child is ranked as one node (local `services.child_cycle`, #2601).
 
 ## SVC-40
 
@@ -449,10 +447,13 @@ parser: done
 
 - `wire.status = x` and `m::wire.status = x` are `AssignStmt`s whose place is a member of a name, qualified or not. A qualified place takes one member and `=` only (`m::x.y.z = v` is rejected).
 
-analyser: partial
+analyser: done
 
 - Items 1 to 3, 5, 6 and 8: `wire.status = link`, told by what the name resolves to, takes a `result<channel_status, error>`, once, in the body itself, for a channel the adaptor serves (local `adaptor.status`). It counts for no output.
-- Left: item 7, that it is no step of a cycle (#1998).
+
+lowering: done
+
+- Item 7: a status that the calling adaptor reads is no step of a cycle (SVC-39).
 
 ## SVC-50
 

@@ -1,7 +1,8 @@
 //! When what a client sends reaches its adaptor and what comes back
 //! reaches the client (SVC-21, SVC-23, SVC-24), and the order that the
 //! adaptors of a run have among themselves (SVC-22, SVC-39 item 4). Part
-//! of [`super`].
+//! of [`super`]. The cycles of its connections are in
+//! [`connections`](super::connections).
 //!
 //! ```text
 //! an admitted ServicePlan and the Flows of its graphs --[settle]-->
@@ -12,20 +13,23 @@
 //!
 //! * its adaptors call in a cycle with a call on it that is no call of a
 //!   `request` (SVC-39 item 4): it fails admission;
+//! * its connections form a cycle that no feedback breaks (SVC-39): so
+//!   does it;
 //! * only the building of a graph decides whether a feedback stands or
 //!   such a cycle is there. Either guess can be observed, so this one is
 //!   not written yet (#2592).
 
-use petgraph::algo::{astar, tarjan_scc};
-use petgraph::graph::{DiGraph, NodeIndex};
+use std::collections::BTreeMap;
 
+use hgl_analyser::hir::Expr;
 use hgl_analyser::{InterfaceKind, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use super::admission::{failure, tell};
-use super::bodies::{BodyId, Table};
-use super::flow::{Certainty, Children, Flows, ServiceCall, Source, Summary};
-use super::{Delivery, Id, ServicePlan, Services, bind_of, options, short};
+use super::bodies::{BodyId, Sites, Table};
+use super::connections::{Connections, cycles};
+use super::flow::{Certainty, Children, Flows, Source, Summary};
+use super::{Delivery, Id, ServicePlan, Services, bind_of, instance_of, options, runs, short};
 use crate::codes;
 use crate::instances::Instances;
 
@@ -41,20 +45,25 @@ pub(super) fn settle(
         program,
         instances,
         table: &services.table,
+        sites: &services.bodies,
         flows: Flows::new(program, instances, Children::Followed),
+        whole: Flows::new(program, instances, Children::Whole),
     };
-    let mut timed = |module: usize, plan: &mut ServicePlan| {
-        let reports = timing.plan(module, plan);
+    let runs = runs(program);
+    let mut timed = |module: usize, test: Option<usize>, plan: &mut ServicePlan| {
+        let mut runs = runs.iter();
+        let run = runs.find(|run| (run.module, run.test, run.at) == (module, test, plan.at));
+        let reports = run.map_or_else(Vec::new, |run| timing.plan(module, run.call, plan));
         let passed = reports.is_empty();
         tell(reports, diagnostics);
         passed
     };
-    for (&(module, _), plans) in &mut services.evals {
-        plans.retain_mut(|(_, plan)| timed(module, plan));
+    for (&(module, test), plans) in &mut services.evals {
+        plans.retain_mut(|(_, plan)| timed(module, Some(test), plan));
     }
     services
         .applications
-        .retain(|&module, plan| timed(module, plan));
+        .retain(|&module, plan| timed(module, None, plan));
 }
 
 /// What the plans of one program are timed with.
@@ -62,7 +71,10 @@ struct Timing<'a, 's> {
     program: &'a Program,
     instances: &'a Instances,
     table: &'s Table,
+    sites: &'s BTreeMap<BodyId, Sites>,
     flows: Flows<'a>,
+    /// The same with each outermost temporal child as one vertex.
+    whole: Flows<'a>,
 }
 
 /// One call that an adaptor graph makes of a service: `from` calls
@@ -75,12 +87,12 @@ struct GraphStep {
     certainty: Certainty,
 }
 
-impl Timing<'_, '_> {
-    /// Times `plan`, a run of `module`. Gives what it fails on.
-    fn plan(&mut self, module: usize, plan: &mut ServicePlan) -> Vec<Diagnostic> {
-        let summaries: Vec<Option<Summary>> = (0..plan.graphs.len())
-            .map(|graph| self.summary(module, plan, graph))
-            .collect();
+impl<'a> Timing<'a, '_> {
+    /// Times `plan`, a run of `module` whose entry's call is `entry`.
+    /// Gives what it fails on: the first kind of thing alone, as the next
+    /// is judged on what that one leaves.
+    fn plan(&mut self, module: usize, entry: &Expr, plan: &mut ServicePlan) -> Vec<Diagnostic> {
+        let summaries = self.summaries(module, plan, Children::Followed);
         let calls = self.calls(plan, &summaries);
         let mut reports = self.call_cycles(plan, &calls);
         for (graph, summary) in summaries.iter().enumerate() {
@@ -88,15 +100,58 @@ impl Timing<'_, '_> {
                 reports.extend(self.feedbacks(plan, graph, summary));
             }
         }
-        if reports.is_empty() {
-            plan.order = order(plan.graphs.len(), &calls, |call| self.ranks(call));
+        if !reports.is_empty() {
+            return reports;
         }
-        reports
+        plan.order = order(plan.graphs.len(), &calls, |call| self.ranks(call));
+        let called = self.flows.entry(entry);
+        let connections = self.connections(plan, &self.flows);
+        let reports = connections.rejected(&connections.steps(&called, &summaries));
+        if !reports.is_empty() {
+            return reports;
+        }
+        let summaries = self.summaries(module, plan, Children::Whole);
+        let called = self.whole.entry(entry);
+        let connections = self.connections(plan, &self.whole);
+        connections.unwritten(&connections.steps(&called, &summaries))
+    }
+
+    /// The connections of `plan`, whose summaries are of `flows`.
+    fn connections<'r>(
+        &'r self,
+        plan: &'r ServicePlan,
+        flows: &'r Flows<'a>,
+    ) -> Connections<'r, 'a> {
+        Connections {
+            program: self.program,
+            table: self.table,
+            sites: self.sites,
+            plan,
+            flows,
+        }
+    }
+
+    /// [`Timing::summary`] of each graph of `plan`.
+    fn summaries(
+        &mut self,
+        module: usize,
+        plan: &ServicePlan,
+        children: Children,
+    ) -> Vec<Option<Summary>> {
+        (0..plan.graphs.len())
+            .map(|graph| self.summary(module, plan, graph, children))
+            .collect()
     }
 
     /// What the graph at `graph` does, with the options its `bind` gives.
     /// `None` for a native adaptor.
-    fn summary(&mut self, module: usize, plan: &ServicePlan, graph: usize) -> Option<Summary> {
+    fn summary(
+        &mut self,
+        module: usize,
+        plan: &ServicePlan,
+        graph: usize,
+        children: Children,
+    ) -> Option<Summary> {
         let body = plan.graphs[graph].body?;
         let locals = match body {
             BodyId::Declared((module, declaration)) => {
@@ -110,15 +165,11 @@ impl Timing<'_, '_> {
         let written = bind_of(self.program, module, binding.bind);
         let bind = plan.graphs[graph].applied.as_deref().or(written)?;
         let options = options(self.program, bind, locals);
-        self.flows.graph(body, &options)
-    }
-
-    /// The instance that `call` names. A channel's is in
-    /// [`ServicePlan::sends`].
-    fn instance(&self, call: &ServiceCall) -> Option<usize> {
-        let arguments = (&call.generics[..], &call.type_packs[..]);
-        self.table
-            .find(self.program, call.interface, arguments, call.path.clone())
+        let flows = match children {
+            Children::Followed => &mut self.flows,
+            Children::Whole => &mut self.whole,
+        };
+        flows.graph(body, &options)
     }
 
     fn kind(&self, instance: usize) -> InterfaceKind {
@@ -143,7 +194,7 @@ impl Timing<'_, '_> {
         for (from, summary) in summaries.iter().enumerate() {
             for (&call, &certainty) in summary.iter().flat_map(|summary| &summary.calls) {
                 let call = self.flows.call(call);
-                let Some(instance) = self.instance(call) else {
+                let Some(instance) = instance_of(self.program, self.table, call) else {
                     continue;
                 };
                 let serving = plan.serving.get(&instance);
@@ -324,7 +375,7 @@ impl Timing<'_, '_> {
 }
 
 /// The report that `what` is known only once the graph is built.
-fn unsettled_report(at: Location, what: String, rule: &'static str) -> Diagnostic {
+pub(super) fn unsettled_report(at: Location, what: String, rule: &'static str) -> Diagnostic {
     Diagnostic::error(
         Category::Build,
         Code::Local(codes::local::WIRED_TIMING),
@@ -350,52 +401,4 @@ fn order(count: usize, calls: &[GraphStep], ranks: impl Fn(&GraphStep) -> bool) 
         order.push(next);
     }
     order
-}
-
-/// Of each group of the vertices `0..count` that `edges` join in a cycle,
-/// a short cycle, as places in `edges` in order round it. Its first edge is
-/// one that `through` holds of; a group with none has no entry.
-fn cycles(
-    count: usize,
-    edges: &[(usize, usize)],
-    through: impl Fn(usize) -> bool,
-) -> Vec<Vec<usize>> {
-    let mut graph = DiGraph::<(), usize>::new();
-    let nodes: Vec<NodeIndex> = (0..count).map(|_| graph.add_node(())).collect();
-    for (place, &(from, to)) in edges.iter().enumerate() {
-        graph.add_edge(nodes[from], nodes[to], place);
-    }
-    let mut group = vec![0; count];
-    let groups = tarjan_scc(&graph);
-    for (number, members) in groups.iter().enumerate() {
-        for member in members {
-            group[member.index()] = number;
-        }
-    }
-    // The edges from the head of `place` back to its tail, by the way with
-    // the fewest.
-    let back = |place: usize| {
-        let (from, to) = edges[place];
-        let goal = |node| node == nodes[from];
-        let (_, path) = astar(&graph, nodes[to], goal, |_| 1, |_| 0)?;
-        let steps = path.windows(2).filter_map(|pair| {
-            let between = graph.edges_connecting(pair[0], pair[1]);
-            between.map(|edge| *edge.weight()).min()
-        });
-        Some(std::iter::once(place).chain(steps).collect::<Vec<_>>())
-    };
-    let mut shortest: Vec<Option<Vec<usize>>> = vec![None; groups.len()];
-    for (place, &(from, to)) in edges.iter().enumerate() {
-        if group[from] != group[to] || !through(place) {
-            continue;
-        }
-        let Some(cycle) = back(place) else { continue };
-        let known = &mut shortest[group[from]];
-        if known.as_ref().is_none_or(|known| cycle.len() < known.len()) {
-            *known = Some(cycle);
-        }
-    }
-    let mut found: Vec<Vec<usize>> = shortest.into_iter().flatten().collect();
-    found.sort();
-    found
 }
