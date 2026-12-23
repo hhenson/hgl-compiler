@@ -1,0 +1,446 @@
+// The objects of a run's service instances, and the ranks that tie their
+// nodes to their clients (services.h).
+#include <hglrt/services.h>
+
+#include <hgraph/runtime/node_scheduler.h>
+
+#include <algorithm>
+#include <format>
+#include <stdexcept>
+
+namespace hglrt::services {
+namespace detail {
+
+namespace {
+
+/// The set of the run being composed on this thread.
+thread_local std::shared_ptr<Set> current;
+
+/// The tag of the clock's one wake.
+const std::string next_tag = "next";
+
+/// The time `timeout` after `now`, or the end of time where there is none.
+datetime due_after(datetime now, duration timeout) {
+    return timeout < hgraph::MAX_DT - now ? now + timeout : hgraph::MAX_DT;
+}
+
+/// Fails for a use of this header that the compiler never emits.
+[[noreturn]] void misused(std::string_view name, std::string_view what) {
+    throw std::logic_error(std::format("hglrt::services: the instance `{}` {}", name, what));
+}
+
+} // namespace
+
+// ---- Wakes ---------------------------------------------------------------------
+
+Wake::Wake(const hgraph::NodeView& node) : graph_(node.graph_value()), node_(node.node_index()) {}
+
+bool Wake::running() const {
+    if (graph_ == nullptr) {
+        return false;
+    }
+    const hgraph::GraphView graph = graph_->view();
+    return graph.started() && !graph.is_stopping();
+}
+
+void Wake::at(datetime when) const {
+    if (running()) {
+        graph_->view().schedule_node(node_, when);
+    }
+}
+
+std::optional<hgraph::NodeView> Wake::node() const {
+    return running() ? std::optional{graph_->view().node_at(node_)} : std::nullopt;
+}
+
+void Wake::only_at(std::optional<datetime> when, datetime now) const {
+    if (!running()) {
+        return;
+    }
+    const hgraph::NodeView node = graph_->view().node_at(node_);
+    const hgraph::NodeScheduler scheduler{node.scheduler_state(), graph_, node_, now};
+    if (when.has_value()) {
+        scheduler.schedule(*when, next_tag);
+    } else {
+        scheduler.un_schedule(next_tag);
+    }
+}
+
+// ---- A `request` -----------------------------------------------------------------
+
+RequestBook::RequestBook(std::shared_ptr<Ids> ids, Feedbacks feedbacks)
+    : ids_(std::move(ids)), feedbacks_(feedbacks) {
+    if (feedbacks_.response && !feedbacks_.request) {
+        throw std::logic_error("hglrt::services: a response crosses a feedback only where its request does");
+    }
+}
+
+void RequestBook::clock_started(Wake clock) {
+    if (clock_.set()) {
+        throw std::logic_error("hglrt::services: a graph that holds services is run once");
+    }
+    clock_ = clock;
+}
+
+requestor_id RequestBook::join() {
+    const requestor_id client{++ids_->clients};
+    clients_.try_emplace(client.number);
+    return client;
+}
+
+void RequestBook::receives(requestor_id client, Wake receive) {
+    clients_.at(client.number).receive = receive;
+}
+
+void RequestBook::withdraw(const Outstanding& request, datetime now, Change& into) {
+    if (!request.entered || request.due <= now) {
+        return;
+    }
+    // One sent in this very cycle, whose client then goes, never joins.
+    if (std::erase_if(into.added, [&](const Added& added) { return added.key == request.key; }) == 0) {
+        into.removed.push_back(request.key);
+    }
+}
+
+void RequestBook::leave(requestor_id client, datetime now) {
+    const auto left = clients_.find(client.number);
+    if (left == clients_.end()) {
+        return;
+    }
+    // CSVC-36: the entry leaves in this cycle, or one step later through a
+    // feedback.
+    Change& change = feedbacks_.request ? noted_ : arrived_;
+    for (const auto& [due, number] : left->second.outstanding) {
+        const auto request = requests_.find(number);
+        withdraw(request->second, now, change);
+        due_.erase({due, number});
+        requests_.erase(request);
+    }
+    waiting_.erase(client.number);
+    clients_.erase(left);
+    if (!feedbacks_.request) {
+        entries_.at(now);
+    }
+    close_.at(now);
+}
+
+void RequestBook::send(requestor_id client, Erased request, duration timeout, datetime now) {
+    const std::uint64_t number = ++ids_->requests;
+    const request_key key{client, request_id{number}};
+    const datetime due = due_after(now, timeout);
+    (feedbacks_.request ? noted_ : arrived_).added.push_back(Added{key, request, due});
+    requests_.emplace(number, Outstanding{key, std::move(request), due, !feedbacks_.request});
+    clients_.at(client.number).outstanding.emplace(due, number);
+    due_.emplace(due, number);
+    if (!feedbacks_.request) {
+        entries_.at(now);
+    }
+    close_.at(now);
+}
+
+void RequestBook::reply(const request_key& key, Erased outcome, datetime now) {
+    const std::uint64_t number = std::get<1>(key).number;
+    const auto request = requests_.find(number);
+    // CSVC-6, item 6: "A tick for a key that is no longer outstanding is
+    // dropped without failure".
+    if (request == requests_.end() || request->second.key != key) {
+        return;
+    }
+    request->second.reply = std::move(outcome);
+    replied_.push_back(number);
+    if (!feedbacks_.response) {
+        Client& client = clients_.at(std::get<0>(key).number);
+        client.replied.push_back(number);
+        client.receive.at(now);
+    }
+    close_.at(now);
+}
+
+void RequestBook::take(std::uint64_t number, datetime now, datetime from) {
+    const auto taken = requests_.find(number);
+    Outstanding request = std::move(taken->second);
+    requests_.erase(taken);
+    due_.erase({request.due, number});
+    const std::uint64_t owner = std::get<0>(request.key).number;
+    Client& client = clients_.at(owner);
+    client.outstanding.erase({request.due, number});
+    // CSVC-15: the entry leaves one step after the take.
+    withdraw(request, now, noted_);
+    if (client.arriving_from < from) {
+        client.ready.merge(client.arriving);
+        client.arriving_from = from;
+    }
+    client.arriving.emplace(number, Response{std::move(request.request), std::move(request.reply)});
+    waiting_.insert(owner);
+}
+
+std::optional<RequestBook::Response> RequestBook::receive(requestor_id id, datetime now) {
+    const auto found = clients_.find(id.number);
+    if (found == clients_.end()) {
+        return std::nullopt;
+    }
+    Client& client = found->second;
+    if (!feedbacks_.response) {
+        // CSVC-26: a reply, and then a time-out. A removed client has no call
+        // to come here.
+        for (const std::uint64_t number : std::exchange(client.replied, {})) {
+            if (requests_.contains(number)) {
+                take(number, now, now);
+            }
+        }
+        while (!client.outstanding.empty() && client.outstanding.begin()->first <= now) {
+            take(client.outstanding.begin()->second, now, now);
+        }
+    }
+    if (client.arriving_from <= now) {
+        client.ready.merge(client.arriving);
+    }
+    if (client.ready.empty()) {
+        return std::nullopt;
+    }
+    Response first = std::move(client.ready.begin()->second);
+    client.ready.erase(client.ready.begin());
+    if (client.ready.empty() && client.arriving.empty()) {
+        waiting_.erase(id.number);
+    }
+    close_.at(now);
+    return first;
+}
+
+void RequestBook::tick(datetime now) {
+    next_.reset();
+    if (!arrived_.added.empty() || !arrived_.removed.empty() ||
+        (!shown_due_.empty() && shown_due_.begin()->first <= now)) {
+        entries_.at(now);
+    }
+    for (const std::uint64_t client : waiting_) {
+        clients_.at(client).receive.at(now);
+    }
+    if (!feedbacks_.response) {
+        for (auto due = due_.begin(); due != due_.end() && due->first <= now; ++due) {
+            const request_key& key = requests_.at(due->second).key;
+            clients_.at(std::get<0>(key).number).receive.at(now);
+        }
+    }
+    close_.at(now);
+}
+
+RequestBook::Change RequestBook::entries(datetime now) {
+    Change change;
+    const auto leave = [&](std::uint64_t number) {
+        const auto left = shown_.find(number);
+        if (left != shown_.end()) {
+            shown_due_.erase({left->second.due, number});
+            change.removed.push_back(left->second.key);
+            shown_.erase(left);
+        }
+    };
+    // CSVC-25: "As the due cycle begins, the entry leaves `requests`".
+    while (!shown_due_.empty() && shown_due_.begin()->first <= now) {
+        leave(shown_due_.begin()->second);
+    }
+    const Change arrived = std::exchange(arrived_, {});
+    for (const request_key& key : arrived.removed) {
+        leave(std::get<1>(key).number);
+    }
+    for (const Added& added : arrived.added) {
+        const std::uint64_t number = std::get<1>(added.key).number;
+        shown_.emplace(number, Added{added.key, nullptr, added.due});
+        shown_due_.emplace(added.due, number);
+        change.added.push_back(added);
+    }
+    return change;
+}
+
+void RequestBook::close(datetime now) {
+    const datetime step = now + hgraph::MIN_TD;
+    // What reaches its call through a feedback, and what a call did not take
+    // as a `capture` ended its child's pass: a reply, and then a time-out
+    // (CSVC-26).
+    for (const std::uint64_t number : std::exchange(replied_, {})) {
+        if (requests_.contains(number)) {
+            take(number, now, step);
+        }
+    }
+    while (!due_.empty() && due_.begin()->first <= now) {
+        take(due_.begin()->second, now, step);
+    }
+    // What crosses to `Entries`. A request that is due by then never joins
+    // (CSVC-25, item 2).
+    for (Added& added : noted_.added) {
+        const auto request = requests_.find(std::get<1>(added.key).number);
+        if (request != requests_.end() && added.due > step) {
+            request->second.entered = true;
+            arrived_.added.push_back(std::move(added));
+        }
+    }
+    std::ranges::move(noted_.removed, std::back_inserter(arrived_.removed));
+    noted_ = {};
+
+    std::optional<datetime> next;
+    if (!arrived_.added.empty() || !arrived_.removed.empty() || !waiting_.empty()) {
+        next = step;
+    } else if (!due_.empty() && due_.begin()->first < hgraph::MAX_DT) {
+        next = due_.begin()->first;
+    }
+    if (next != next_) {
+        next_ = next;
+        clock_.only_at(next, now);
+    }
+}
+
+// ---- A `feed` and a `subscribe` ----------------------------------------------------
+
+void OutputBook::designate(hgraph::TimeSeriesReference output, datetime now) {
+    output_ = std::move(output);
+    for (const auto& [number, follower] : followers_) {
+        if (const auto node = follower.first.node()) {
+            follower.second(*node, output_, now);
+        }
+    }
+}
+
+requestor_id OutputBook::follow(Wake follower, Give give) {
+    const requestor_id id{++ids_->clients};
+    followers_.emplace(id.number, std::pair{follower, give});
+    return id;
+}
+
+// ---- Composing a run ---------------------------------------------------------------
+
+std::shared_ptr<Set> composing() noexcept {
+    return current;
+}
+
+Within::Within(std::shared_ptr<Set> set) noexcept : before_(std::exchange(current, std::move(set))) {}
+
+Within::~Within() {
+    current = std::move(before_);
+}
+
+Instance& opened(std::string_view name, Kind kind, std::type_index types) {
+    if (!current) {
+        misused(name, "is opened outside the composition of a run");
+    }
+    const auto [at, added] = current->instances.try_emplace(std::string{name}, Instance{kind, types});
+    if (!added) {
+        misused(name, "is opened twice");
+    }
+    if (kind != Kind::request) {
+        at->second.output = std::make_shared<OutputBook>(current->ids);
+    }
+    return at->second;
+}
+
+Instance& found(std::string_view name, Kind kind, std::type_index types) {
+    if (current) {
+        const auto at = current->instances.find(name);
+        if (at != current->instances.end()) {
+            if (at->second.kind != kind || at->second.types != types) {
+                misused(name, "is of another kind or other types");
+            }
+            return at->second;
+        }
+    }
+    misused(name, "is not open in the run being composed");
+}
+
+bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
+    const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
+    if (child) {
+        instance.client_in_child = true;
+    }
+    if (instance.closed && (!child || !instance.child_named)) {
+        misused(name, "is closed, and names no child that holds this client");
+    }
+    return child;
+}
+
+void check_timeout(duration timeout) {
+    if (timeout <= duration::zero()) {
+        fail_uncoded("the `timeout` of a request is not more than zero");
+    }
+}
+
+error timed_out() {
+    return make_error("the request had no reply within its `timeout`", std::string{request_timeout});
+}
+
+void served(std::string_view name, Instance& instance, hgraph::WiringPortRef output,
+            const hgraph::WiringInstance* reads) {
+    if (instance.served.has_value()) {
+        misused(name, "is served twice");
+    }
+    instance.served = std::move(output);
+    instance.reads = reads;
+}
+
+} // namespace detail
+
+void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names) {
+    for (const std::string_view name : names) {
+        const auto set = detail::composing();
+        const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
+        if (!set || at == set->instances.end() || child == nullptr) {
+            detail::misused(name, "is not open where a child is said to hold a client of it");
+        }
+        at->second.children.push_back(child);
+        at->second.child_named = true;
+    }
+}
+
+void close(hgraph::Wiring& wiring, std::string_view name) {
+    const auto set = detail::composing();
+    const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
+    if (!set || at == set->instances.end() || at->second.closed) {
+        detail::misused(name, "is closed where it is not open");
+    }
+    detail::Instance& instance = at->second;
+    if (!instance.served.has_value()) {
+        detail::misused(name, "is closed and not served");
+    }
+    if (instance.client_in_child && !instance.child_named) {
+        detail::misused(name, "has a client in a child that is not named");
+    }
+    // `after` is ranked after `before`, where the instance has both.
+    const auto rank = [&](const hgraph::WiringInstance* before, const hgraph::WiringInstance* after) {
+        if (before != nullptr && after != nullptr) {
+            wiring.add_rank_dependency(after, before);
+        }
+    };
+    const bool request = instance.kind == detail::Kind::request;
+    // A child is one node: it sends and receives.
+    std::vector<const hgraph::WiringInstance*> senders = std::move(instance.senders);
+    std::vector<const hgraph::WiringInstance*> receivers = std::move(instance.receivers);
+    senders.insert(senders.end(), instance.children.begin(), instance.children.end());
+    receivers.insert(receivers.end(), instance.children.begin(), instance.children.end());
+    for (const auto* sender : senders) {
+        rank(instance.clock, sender);
+        rank(sender, instance.close);
+        if (!instance.feedbacks.request) {
+            rank(sender, instance.entries);
+        }
+    }
+    for (const auto* receiver : receivers) {
+        rank(instance.clock, receiver);
+        rank(receiver, instance.close);
+        // Through a feedback, a response reaches its call a cycle later.
+        if (!request || !instance.feedbacks.response) {
+            rank(instance.reads, receiver);
+        }
+    }
+    rank(instance.clock, instance.entries);
+    rank(instance.entries, instance.close);
+    if (request) {
+        rank(instance.reads, instance.close);
+    }
+    // What is left finds the instance in a child composed later; the wiring's
+    // own nodes are gone by then.
+    instance.closed = true;
+    instance.served.reset();
+    instance.senders.clear();
+    instance.receivers.clear();
+    instance.children.clear();
+}
+
+} // namespace hglrt::services

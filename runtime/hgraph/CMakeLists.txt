@@ -246,6 +246,7 @@ add_library(hglrt SHARED
     src/map_entries.cpp
     src/output.cpp
     src/scalar.cpp
+    src/services.cpp
     src/temporal.cpp
     src/tenors.cpp
     src/testing.cpp
@@ -364,6 +365,7 @@ if(BUILD_TESTING)
         tests/references_tests.cpp
         tests/scalar_tests.cpp
         tests/scheduler_tests.cpp
+        tests/services_tests.cpp
         tests/structs_tests.cpp
         tests/sources_tests.cpp
         tests/store_tests.cpp
@@ -378,6 +380,14 @@ if(BUILD_TESTING)
     target_link_libraries(hglrt_tests PRIVATE hglrt doctest::doctest)
     target_compile_options(hglrt_tests PRIVATE ${HGLRT_WARNINGS})
     add_test(NAME hglrt_tests COMMAND hglrt_tests WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+    # What runs in real time, apart from the unit tests: `ctest -L integration`
+    # runs it alone, and `ctest -LE integration` leaves it out.
+    add_executable(hglrt_integration_tests tests/main.cpp tests/services_integration_tests.cpp)
+    target_link_libraries(hglrt_integration_tests PRIVATE hglrt doctest::doctest)
+    target_compile_options(hglrt_integration_tests PRIVATE ${HGLRT_WARNINGS})
+    add_test(NAME hglrt_integration_tests COMMAND hglrt_integration_tests)
+    set_tests_properties(hglrt_integration_tests PROPERTIES LABELS integration)
 
     # hgraph alone, with no libhglrt: the read of a window in which HGL's
     # text leads hgraph's, which windows.h guards. It fails once hgraph reads

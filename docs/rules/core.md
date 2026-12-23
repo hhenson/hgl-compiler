@@ -1816,9 +1816,10 @@ hgraph: planned
 
 ## CSVC-5
 
-hgraph: planned
+hgraph: partial
 
-- Delivers a feedback publication one smallest step later and schedules that cycle. For a window, hgl_core#636 tracks the difference between item 6 and TYPE-11 on coincident arrivals.
+- `services.h` carries `keys`, `requests` and responses across a feedback in the next cycle, which it schedules only where something crosses.
+- Left: emitted code (#1999), and the feedbacks of a `publish` (#2012) and of channels (#2000, #2001). hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
 
 ## CSVC-6
 
@@ -1826,9 +1827,10 @@ analyser: done
 
 - Binds the distinct native types `requestor_id` and `request_id`. Adaptor members are tracked under SVC-9.
 
-hgraph: planned
+hgraph: partial
 
-- Generates unique `requestor_id` per client and `request_id` per request.
+- `services.h` gives each client a `requestor_id` and each request a `request_id`, keeps a key that one client leaves as another joins, and drops an outcome for a key no longer outstanding.
+- Left: emitted code (#1999).
 
 ## CSVC-7
 
@@ -1836,9 +1838,10 @@ analyser: done
 
 - Binds `response<Req, Resp>` with fields `request: Req` and `outcome: result<Resp, error>`. Request calls are tracked under SVC-7.
 
-hgraph: planned
+hgraph: partial
 
-- Answers timed-out requests with an `err` and delivers at most one response per cycle to a call.
+- `services.h` delivers each reply or time-out, field by field, at most one in a cycle to a call.
+- Left: emitted code (#1999), and `response` as an HGL type (hgl_core#565).
 
 ## CSVC-8
 
@@ -1878,27 +1881,31 @@ hgraph: planned
 
 ## CSVC-14
 
-hgraph: planned
+hgraph: partial
 
-- Guarantees unique `requestor_id` across a run and unique `request_id` per client without reuse.
+- `services.h` counts both ids over the run, whatever the interface and instance. Two equal calls are two clients, and a child built again is a new one.
+- Left: emitted code (#1999).
 
 ## CSVC-15
 
-hgraph: planned
+hgraph: partial
 
-- Removes an answered request from `requests` one smallest step after the cycle its response is taken.
+- The entry leaves `requests` one smallest step after its response is taken (`services.h`).
+- Left: emitted code (#1999).
 
 ## CSVC-16
 
-hgraph: planned
+hgraph: partial
 
-- Sets the `err` of a timed-out request to an `error` with code `request.timeout`.
+- `services.h` gives a timed-out request an `error` with the code `request.timeout`.
+- Left: emitted code (#1999).
 
 ## CSVC-17
 
-hgraph: planned
+hgraph: partial
 
-- Routes each response to its request, delivering at most one per cycle to a call.
+- `services.h` delivers the responses that wait for a call one in a cycle, in the order their requests were sent.
+- Left: emitted code (#1999).
 
 ## CSVC-18
 
@@ -1936,39 +1943,45 @@ analyser: done
 
 - Resolves `convert<str>` for both IDs. Neither has ordering, arithmetic or conversion to the other.
 
-hgraph: planned
+hgraph: partial
 
-- Formats `requestor_id` and `request_id` as strings consistently within a run.
+- `services.h` gives both ids equality, a hash and a text.
+- Left: `convert<str>` of each in emitted code (#1999).
 
 ## CSVC-24
 
-hgraph: planned
+hgraph: partial
 
-- Initializes `keys` and `requests` as valid empty collections at adaptor graph start.
+- `keys` and `requests` are valid and empty in the first cycle (`services.h`).
+- Left: emitted code (#1999).
 
 ## CSVC-25
 
-hgraph: planned
+hgraph: partial
 
-- Schedules and processes a request time-out at evaluation time plus `timeout`.
+- `services.h` schedules the cycle a time-out is due in, from the time of the request. The entry leaves as that cycle begins, and one due before it would cross a feedback never joins.
+- Left: emitted code (#1999).
 
 ## CSVC-26
 
-hgraph: planned
+hgraph: partial
 
-- Resolves a response in the timeout cycle in favour of the response.
+- In one cycle, removal of the client wins over a reply, and a reply over a time-out (`services.h`).
+- Left: emitted code (#1999).
 
 ## CSVC-27
 
-hgraph: planned
+hgraph: partial
 
-- Specifies the cycles in which responses taken for a call are delivered.
+- Core's table of responses that wait is a test of `services.h`. A pass that a `capture` ends before the call is reached delays its response by a cycle and loses none.
+- Left: emitted code (#1999).
 
 ## CSVC-29
 
-hgraph: planned
+hgraph: partial
 
-- Holds a subscriber key only while the client's argument is valid as an atomic value.
+- `services.h` holds a client's key while its argument is valid.
+- Left: emitted code (#1999).
 
 ## CSVC-30
 
@@ -1984,9 +1997,10 @@ hgraph: planned
 
 ## CSVC-32
 
-hgraph: planned
+hgraph: partial
 
-- Publishes each `requests` entry once on addition as `return` publishes to an endpoint.
+- `services.h` publishes each entry once, as it joins.
+- Left: emitted code (#1999).
 
 ## CSVC-33
 
@@ -2002,15 +2016,17 @@ hgraph: planned
 
 ## CSVC-35
 
-hgraph: planned
+hgraph: partial
 
-- Marks a request answered in the cycle its response is taken, regardless of delivery cycle, so it does not time out or schedule a timeout cycle.
+- A request is answered as its response is taken, and its time-out is then no cycle (`services.h`).
+- Left: emitted code (#1999).
 
 ## CSVC-36
 
-hgraph: planned
+hgraph: partial
 
-- Pinned Core excludes requests due to time out from cancellation on client removal. SVC-7 and SVC-9 cancel every outstanding request in that cycle ([hgl_core#631](https://github.com/hhenson/hgl_core/issues/631)).
+- Removing a client cancels every outstanding request of it, one due in that cycle included, and drops the responses that wait (`services.h`, core's tables).
+- Left: emitted code (#1999).
 
 ## CSVC-38
 
