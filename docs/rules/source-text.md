@@ -109,8 +109,7 @@ hgraph: partial
   (`date_time.offset_chosen`). An instant outside the years 1 to 9999 is
   `date_time.zone_resolution` (`hglrt::zoned_datetime_from_local`).
 - The log states the zone data at a process's first use of the provider.
-- Left: one with no offset in a year after 2037 fails with `date_time.zone_resolution`, as
-  hgraph's zone data ends there (#2559). `hgl test` does not show a run's log (#2560).
+- Left: `hgl test` does not show a run's log (#2560).
 
 ## LEX-13
 

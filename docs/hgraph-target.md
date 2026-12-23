@@ -412,7 +412,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.39. It compares native Float zero signs during
+The SDK is hgraph 0.9.41. It compares native Float zero signs during
 interning, directly and inside nominal bundles
 ([hgraph 1866](https://github.com/hhenson/hgraph/issues/1866)), native
 tuples, fixed lists and their nullables
@@ -446,6 +446,7 @@ their nodes use unique wiring.
 | [2000](https://github.com/hhenson/hgraph/issues/2000) | Standard C++ containers as typed scalar values; a `native_bundle` member matches its field by a canonical schema | `libhglrt` gives its own lists, sets, dictionaries and nullables their canonical schemas, and a tuple field's `tuple_value` its member's (`hglrt/structs.h`). An ordered fold's captures are an `hglrt::captures`, not a `std::tuple`, as they hold connections (RED-5). A non-empty tuple or fixed list is configured as its native value where every part is a supported native part, and a nullable of one as hgraph's `Optional` (`hglrt/nullables.h`). Supported parts are scalars other than `any`, `timezone` and `zoned_time`, `error`, enums, bundled structs, such tuples and fixed lists, and unsized lists and nullables that are direct configurations themselves. A direct opaque nullable needs a payload that the library names and `std::hash` hashes: `set<i64>?` is one and stays an opaque scalar inside a tuple (`tuple<set<i64>?, i64>`), while `tuple<set<i64>, i64>?` uses `configured<T>`. A `timezone` alone is a direct configuration, but `tuple<timezone, i64>` and `list<timezone, 2>` use `configured<T>`. The store has its own boundary: a non-empty tuple or fixed list is stored natively where every part is a scalar hgraph names (`timezone` among them), an enum, a struct stored as its bundle or such a tuple or fixed list, so both of those are native there, as is an eligible fixed-list part, recursively; one with an unsized list or nullable part is not. The library's own containers are not standard ones, so `Stored<V>` and `configured<T>` stay |
 | [2189](https://github.com/hhenson/hgraph/issues/2189) | A switch takes a branch terminal widened from `TS<T>` to `TS<Optional<T>>` (0.9.39) | A branch's result of a `T?` connection goes through `hglrt::selected_child_result`, which owns a `TS<Optional<T>>` terminal, as 0.9.36 needed (TYPE-14, CTRL-2) |
 | [2163](https://github.com/hhenson/hgraph/issues/2163) | A window's value is the growing list of its live samples, for a tick count as for a duration (0.9.39) | A struct's nominal bundle holds a window field as `hglrt::list_value<E>` with no extent (TYPE-11, TYPE-9) |
+| [2541](https://github.com/hhenson/hgraph/issues/2541), [2543](https://github.com/hhenson/hgraph/issues/2543) | The time-zone provider applies a zone's closing rule after its last listed change, and states the zone data's release on Linux (0.9.41) | A zoned literal with no offset is taken in every year (LEX-12), and the log names the release |
 | [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | `DeferredSubGraph` for `map_` and `map_sink_` runs store calls and fallible work at member entry before node startup (FN-9, MAP-7). Fixed positions still compose at wiring. |
 
 Nothing is asked on references: a `REF` output holds the reference it
