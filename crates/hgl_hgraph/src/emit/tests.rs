@@ -380,7 +380,10 @@ impl Emitter<'_> {
         held: String,
         at: Location,
     ) -> Option<String> {
-        let composite = matches!(ty, Type::Dict { .. } | Type::List { .. } | Type::Tuple(_));
+        let composite = matches!(
+            ty,
+            Type::Dict { .. } | Type::List { .. } | Type::Tuple(_) | Type::Named { .. }
+        );
         if composite && super::composites::changes_whole(ty) {
             let delta = self.written_type(&Type::delta(ty.clone()), at)?;
             Some(format!("{held}, {delta}"))

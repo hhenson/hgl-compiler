@@ -13,8 +13,14 @@ export feed fee() -> i64
 # What one unit of `currency` costs in the desk's own.
 export subscribe rate(currency: str) -> f64
 
-# Sets `amount` cents aside. The reply is what is left.
-export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
+# Cash to set aside: `amount` cents, for a payment in `currency`.
+export struct Reservation {
+    currency: str
+    amount: i64
+}
+
+# Sets the cash of a reservation aside. The reply is what is left.
+export request reserve{timeout: duration = 1s}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
 
 # Whether a payment was made, for whoever keeps the books.
 export publish settled(paid: bool)
@@ -26,19 +32,19 @@ export feed refused() -> i64
 
 const fn cost(amount: i64, rate: f64, fee: i64) -> i64 => convert<i64>(amount * rate) + fee
 
-# The first value alone: a payment is priced once.
-fn first(value: i64) -> i64 {
+# The reservation of the first price alone: a payment is priced once.
+fn first(currency: str, price: i64) -> atomic<Reservation> {
     state priced: bool = false
     when {
         if !priced {
             priced = true
-            return value
+            return Reservation(currency: currency, amount: price)
         }
     }
 }
 
-const fn status(amount: i64, outcome: result<i64, error>) -> str {
-    if is_ok(outcome) { return format("reserved {}, {} left", amount, outcome.value) }
+const fn status(wanted: Reservation, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return format("reserved {}, {} left", wanted.amount, outcome.value) }
     let code = outcome.error.code
     if code == null { return "failed" }
     return format("not paid: {}", code)
@@ -49,8 +55,8 @@ const fn paid(outcome: result<i64, error>) -> bool => is_ok(outcome)
 # One payment of `amount` cents in the currency `key`: a client of each
 # service that a payment needs.
 fn payment(key: str, amount: i64) -> str {
-    let price = first(cost(amount, rate(key), fee()))
-    let reply = reserve(price)
+    let wanted = first(key, cost(amount, rate(key), fee()))
+    let reply = reserve(wanted)
     settled(paid(reply.outcome))
     return status(reply.request, reply.outcome)
 }
@@ -69,13 +75,13 @@ const fn quoted(currencies: set<str>, rates: dict<str, f64>) -> dict<str, f64> {
 }
 
 # Answers each request as it comes, while there is cash.
-fn ledger(requests: dict<tuple<requestor_id, request_id>, i64>, const cash: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+fn ledger(requests: dict<tuple<requestor_id, request_id>, atomic<Reservation>>, const cash: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     state left: i64 = cash
     when modified(requests) {
         var replies: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
-        for key, amount in delta_value(requests).updated {
-            if amount <= left {
-                left -= amount
+        for key, wanted in delta_value(requests).updated {
+            if wanted.amount <= left {
+                left -= wanted.amount
                 replies[key] = ok(left)
             } else {
                 replies[key] = err(error(message: "not enough cash", code: "treasury.short"))
@@ -110,7 +116,7 @@ export adaptor books serves settled, refused { refused = count_refused(settled.p
 # ---- Tests -----------------------------------------------------------------------
 
 # A treasury whose ledger is down: it gives rates, and answers nothing.
-fn unanswered(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+fn unanswered(requests: dict<tuple<requestor_id, request_id>, atomic<Reservation>>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     when { }
 }
 

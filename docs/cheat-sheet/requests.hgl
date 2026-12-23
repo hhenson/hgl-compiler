@@ -1,0 +1,21 @@
+module sheet.requests
+
+# SVC-42, TYPE-9: a request takes a struct whole, as an atomic.
+struct Order { lots: i64 }
+
+export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>
+
+fn filled(order: atomic<Order>) -> result<i64, error> {
+    when { return ok(order.lots) }
+}
+adaptor broker serves place { place = map(filled, place.requests) }
+const fn count(outcome: result<i64, error>) -> i64 {
+    if is_ok(outcome) { return outcome.value }
+    return 0
+}
+fn sent(order: atomic<Order>) -> i64 => count(place(order).outcome)
+
+test a_request_of_a_struct {
+    bind broker
+    assert eval sent(order: [Order(lots: 3)]) == [_, _, 3]
+}

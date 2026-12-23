@@ -26,7 +26,7 @@
 //! parameters, or used other than as a tuple's position, are not written yet.
 
 use hgl_analyser::hir::Expr;
-use hgl_analyser::{ConstantValue, Detail, NamedKind, Program, Type};
+use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
 
 use super::Emitter;
 use super::calls::changes;
@@ -35,7 +35,7 @@ use super::expressions::integer_literal;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
-use super::types::{cpp_type_in, enum_member, enum_name};
+use super::types::{Declaring, cpp_type_in, enum_member, enum_name};
 use crate::runtime;
 
 pub(crate) use self::layouts::Layout;
@@ -52,7 +52,7 @@ mod layouts;
 pub(super) fn composite_type(
     program: &Program,
     ty: &Type,
-    queries: Option<&[ConstantValue]>,
+    within: Option<Declaring>,
 ) -> Option<String> {
     Some(match ty {
         // TYPE-14: "A set's element and a dictionary's key are never
@@ -60,18 +60,18 @@ pub(super) fn composite_type(
         Type::Set(element) => format!(
             "::{}::set<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, element, queries)?
+            cpp_type_in(program, element, within)?
         ),
         Type::Dict { key, value } => format!(
             "::{}::dict<{}, {}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, key, queries)?,
-            cpp_type_in(program, value, queries)?
+            cpp_type_in(program, key, within)?,
+            cpp_type_in(program, value, within)?
         ),
-        Type::Delta(of) => delta_type(program, of, queries)?,
+        Type::Delta(of) => delta_type(program, of, within)?,
         // TYPE-9: "`atomic<V>` stops expansion at a complete ordinary V":
         // as a value, a struct's field of it holds the V.
-        Type::Atomic(payload) => cpp_type_in(program, payload, queries)?,
+        Type::Atomic(payload) => cpp_type_in(program, payload, within)?,
         _ => return None,
     })
 }
@@ -81,25 +81,25 @@ pub(super) fn composite_type(
 /// struct's the struct's delta.
 /// "In a generic declaration it stays as written until T is known": in a
 /// generic struct, `hglrt::delta_t` of the parameter.
-fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -> Option<String> {
+fn delta_type(program: &Program, of: &Type, within: Option<Declaring>) -> Option<String> {
     Some(match of {
         Type::Set(element) => format!(
             "::{}::set_delta<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, element, queries)?
+            cpp_type_in(program, element, within)?
         ),
         Type::Dict { key, value } => format!(
             "::{}::dict_delta<{}, {}{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, key, queries)?,
-            cpp_type_in(program, value, queries)?,
-            member_delta(program, value, queries)?
+            cpp_type_in(program, key, within)?,
+            cpp_type_in(program, value, within)?,
+            member_delta(program, value, within)?
         ),
         Type::List { element, .. } => format!(
             "::{}::list_delta<{}{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, of, queries)?,
-            member_delta(program, element, queries)?
+            cpp_type_in(program, of, within)?,
+            member_delta(program, element, within)?
         ),
         // "A nullable's delta is an optional: it holds what was
         // published, a null among them", and a type of its own, which is
@@ -107,8 +107,8 @@ fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -
         Type::Nullable(payload) => format!(
             "::{}::nullable_delta<{}, {}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, payload, queries)?,
-            cpp_type_in(program, &Type::delta((**payload).clone()), queries)?
+            cpp_type_in(program, payload, within)?,
+            cpp_type_in(program, &Type::delta((**payload).clone()), within)?
         ),
         // TYPE-16: "`atomic<W?>`, W an ordinary value type: a type of its
         // own, an optional, with the property `value`, a `W?`".
@@ -116,20 +116,17 @@ fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -
             let Type::Nullable(payload) = &**inner else {
                 unreachable!()
             };
-            let written = cpp_type_in(program, payload, queries)?;
+            let written = cpp_type_in(program, payload, within)?;
             format!(
                 "::{}::nullable_delta<{written}, {written}>",
                 runtime::NAMESPACE
             )
         }
         // In a generic struct's delta layout, `atomic<T>`'s template only
-        // instantiates for non-nullable, non-atomic T (`template_keeps`),
-        // whose delta is T whole.
-        Type::Atomic(inner) if queries.is_some() && matches!(&**inner, Type::Parameter { .. }) => {
-            let Type::Parameter { name, .. } = &**inner else {
-                unreachable!()
-            };
-            names::template_parameter(name)
+        // instantiates for a T whose value is no nullable
+        // (`template_keeps`), whose delta is that value whole.
+        Type::Atomic(inner) if within.is_some() && matches!(&**inner, Type::Parameter { .. }) => {
+            cpp_type_in(program, inner, within)?
         }
         Type::Named {
             module,
@@ -137,15 +134,15 @@ fn delta_type(program: &Program, of: &Type, queries: Option<&[ConstantValue]>) -
             arguments,
             kind: NamedKind::Struct,
             ..
-        } => struct_delta_type(program, (*module, *declaration), arguments, queries)?,
-        Type::Parameter { name, .. } if queries.is_some() => format!(
+        } => struct_delta_type(program, (*module, *declaration), arguments, within)?,
+        Type::Parameter { name, .. } if within.is_some() => format!(
             "::{}::delta_t<{}>",
             runtime::NAMESPACE,
             names::template_parameter(name)
         ),
         // A delta that is no type of its own is the type it is.
         other if Type::delta(other.clone()) != Type::Delta(Box::new(other.clone())) => {
-            cpp_type_in(program, &Type::delta(other.clone()), queries)?
+            cpp_type_in(program, &Type::delta(other.clone()), within)?
         }
         _ => return None,
     })
@@ -163,23 +160,25 @@ fn collection_of(ty: &Type) -> &Type {
 /// The member delta argument of the library's delta of a list or a
 /// dictionary whose element or value is `member`: empty, the library's
 /// default `hglrt::delta_t` of the member's C++ type, or `, D` where
-/// `member` is an atomic, a window, or holds one ([`changes_whole`]). TYPE-16: an
+/// `member` is an atomic, a window, or holds one, or is a generic struct's
+/// parameter, which may be given one ([`changes_whole`]). TYPE-16: an
 /// `atomic<V>`'s delta is V whole, and an `atomic<W?>`'s "a type of its
 /// own, an optional, with the property `value`, a `W?`", where the C++
 /// member, the value the atomic holds, has a delta of its own. A window's
 /// delta is its arrival, even though its C++ value holds a list (TYPE-11).
-fn member_delta(
-    program: &Program,
-    member: &Type,
-    queries: Option<&[ConstantValue]>,
-) -> Option<String> {
+///
+/// In a generic struct's declaration, a member whose delta has no C++ type,
+/// that of a `Tree<T>` that holds itself (TYPE-6) among them, takes the
+/// default too: an application that gives it an atomic is declined
+/// (`template_keeps`).
+fn member_delta(program: &Program, member: &Type, within: Option<Declaring>) -> Option<String> {
     if !changes_whole(member) {
         return Some(String::new());
     }
-    Some(format!(
-        ", {}",
-        cpp_type_in(program, &Type::delta(member.clone()), queries)?
-    ))
+    match cpp_type_in(program, &Type::delta(member.clone()), within) {
+        Some(delta) => Some(format!(", {delta}")),
+        None => within.is_some().then(String::new),
+    }
 }
 
 /// True where `ty`, a dictionary's value or a list's element, is an
@@ -190,10 +189,19 @@ fn member_delta(
 /// its value's C++ type by default, which for the value an atomic holds
 /// is that value's delta, so the target writes the member's delta for
 /// these ([`member_delta`]). A struct's delta is the target's own, which
-/// keeps it.
+/// keeps the atomic of a field; that of a generic struct given an atomic,
+/// `Box<atomic<Quote>>`, is another than the delta of its value's C++ type,
+/// `Box<Quote>`. A generic struct's own parameter may be given either.
 pub(super) fn changes_whole(ty: &Type) -> bool {
     match ty {
-        Type::Atomic(_) | Type::RollingWindow { .. } => true,
+        Type::Atomic(_) | Type::RollingWindow { .. } | Type::Parameter { .. } => true,
+        Type::Named {
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } => arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Type(inner) if changes_whole(inner))),
         Type::List { element, .. } => changes_whole(element),
         Type::Dict { value, .. } => changes_whole(value),
         Type::Tuple(positions) => positions.iter().any(changes_whole),

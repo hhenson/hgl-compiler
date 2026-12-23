@@ -65,7 +65,10 @@ hgraph: partial
 - An abstract field whose name matches its type can be constructed and read through
   a concrete subtype.
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
-  template applications that lose atomic or window identity or would duplicate nullability.
+  template applications that lose window identity or would duplicate nullability.
+  An argument that holds an atomic is declined where the struct has the parameter
+  in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
+  itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
   struct pack other than a last one that fields name as a tuple's position (GEN-10).
 
@@ -213,7 +216,7 @@ analyser: partial
 - A value read whole in a hook, a loop's item and an ordinary struct's field hold each atomic inside them, at any depth, as its V, and each window as its `list<V>` (TYPE-11, TYPE-12, ERR-14): `v["a"]` after `var v = d`, for a `dict<str, atomic<Order>>`, is an `Order`. A child read as an endpoint keeps its temporal type
 - Outside a graph, a place whose type holds an atomic takes the V: a result, a field, an annotated local. A window there takes no list (TIME-7)
 - The hgraph target reads and assigns a struct's `atomic<S>` field as one endpoint of the whole S, and a part of it, `d.order.q`, as a member of the value read, through a `let` of the field or of a dictionary's entry too (TIME-1, TIME-7)
-- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field, atomic tuple position or `Box<atomic<S>>`
+- Left: the hgraph target writes no assignment to a part of an atomic field of `out`, `out.order.q = x`, and no `atomic<S>?` field or atomic tuple position
 - A generic struct so read or written has its type arguments the same way: a `Box<atomic<Order>>` is a `Box<Order>`. The reading stops at the argument of a `delta`, so a struct with a `delta<T>` field keeps the argument it has for T; its fields are read as values
 - A lifted value helper's parameter that takes the complete ordinary V of an
   `atomic<V>` takes the atomic's payload read whole, one invocation per
@@ -242,6 +245,12 @@ hgraph: partial
 - Gives concrete struct applications with supported type and value arguments (`i64`,
   `bool`, finite `f64`, enum, and `Type`) their own nominal schemas and maps their
   substituted fields to child endpoints.
+- Writes a generic struct applied to an atomic struct, `Box<atomic<S>>`, as
+  hgraph's held form of the `Box<S>` that a value of it is, each field of `T` one
+  endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
+  in the same program (#2593). Left: a struct whose tuple field holds one,
+  `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
+  takes no such field (#2732).
 - Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
@@ -567,6 +576,7 @@ hgraph: partial
 - Left: report and apply struct and tuple child removals (TYPE-16i, END-3).
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
   delta whole: V for `atomic<V>`, the optional `delta<atomic<W?>>` for `atomic<W?>` (#1137).
+- The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed-list size change alone fails without a code.
 - Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
   nullable substituted into an `atomic<T>` field are declined, as is a temporal

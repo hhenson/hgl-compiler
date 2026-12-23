@@ -37,16 +37,28 @@ pub(super) fn cpp_type(program: &Program, ty: &Type) -> Option<String> {
     cpp_type_in(program, ty, None)
 }
 
-/// [`cpp_type`], where `queries` is present when `ty` is written inside the
+/// Where a type is written inside the declaration of a generic struct
+/// (`composites`).
+#[derive(Clone, Copy)]
+pub(super) struct Declaring<'a> {
+    /// The reflected type identities the layout forwards (TYPE-18).
+    pub(super) queries: &'a [ConstantValue],
+    /// True in the struct's delta, whose template is given an argument that
+    /// holds an atomic as `hglrt::applied` (`composites::layouts`), and
+    /// so names the value of a parameter as `hglrt::held_t` of it. The
+    /// struct's value is given the C++ type of the value alone.
+    pub(super) delta: bool,
+}
+
+/// [`cpp_type`], where `within` is present when `ty` is written inside the
 /// declaration of a generic struct, where a generic parameter of it is
 /// the C++ template's parameter of its name (`composites`). Anywhere else
 /// a generic parameter is not written: a generic function is written for
-/// each instance, its parameters given. The slice names reflected type identities
-/// forwarded by this layout (TYPE-18).
+/// each instance, its parameters given.
 pub(super) fn cpp_type_in(
     program: &Program,
     ty: &Type,
-    queries: Option<&[ConstantValue]>,
+    within: Option<Declaring>,
 ) -> Option<String> {
     Some(match ty {
         Type::TypeValue => "::hglrt::type_value".to_string(),
@@ -59,7 +71,7 @@ pub(super) fn cpp_type_in(
         } => match program.modules[*module].declarations[*declaration].kind {
             DeclarationKind::Enum => enum_name(program, *module, *declaration),
             DeclarationKind::Struct => {
-                composites::struct_type(program, (*module, *declaration), arguments, queries)?
+                composites::struct_type(program, (*module, *declaration), arguments, within)?
             }
             // CAP-1: a capability is the runtime library's (`endpoints`).
             DeclarationKind::NativeType => {
@@ -71,7 +83,7 @@ pub(super) fn cpp_type_in(
         // its delta is itself.
         Type::Delta(inner) if matches!(**inner, Type::Scalar(_)) => cpp_type(program, inner)?,
         Type::Nullable(inner) => {
-            let payload = cpp_type_in(program, inner, queries)?;
+            let payload = cpp_type_in(program, inner, within)?;
             // TYPE-6: the payload of a nullable that holds itself is
             // written indirectly, so that the struct's definition
             // names it without needing it complete.
@@ -88,9 +100,9 @@ pub(super) fn cpp_type_in(
             let positions: Option<Vec<String>> = positions
                 .iter()
                 .map(|position| {
-                    let written = cpp_type_in(program, position, queries)?;
+                    let written = cpp_type_in(program, position, within)?;
                     Some(
-                        if queries.is_some() && composites::names_pack(program, position) {
+                        if within.is_some() && composites::names_pack(program, position) {
                             format!("{written}...")
                         } else {
                             written
@@ -105,26 +117,26 @@ pub(super) fn cpp_type_in(
         Type::RollingWindow { value, .. } => format!(
             "::{}::list<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, value, queries)?
+            cpp_type_in(program, value, within)?
         ),
         Type::List { element, size } => {
             match fixed_list_size(size.as_ref()).map(|size| &size.value) {
                 None => format!(
                     "::{}::list<{}>",
                     runtime::NAMESPACE,
-                    cpp_type_in(program, element, queries)?
+                    cpp_type_in(program, element, within)?
                 ),
                 // TYPE-4: a fixed list holds exactly its size.
                 Some(ConstantValue::Int(count)) if *count >= 0 => {
                     format!(
                         "::std::array<{}, {count}>",
-                        cpp_type_in(program, element, queries)?
+                        cpp_type_in(program, element, within)?
                     )
                 }
                 // The size of a generic struct's own (GEN-13).
-                Some(ConstantValue::Parameter { name, .. }) if queries.is_some() => format!(
+                Some(ConstantValue::Parameter { name, .. }) if within.is_some() => format!(
                     "::std::array<{}, {}>",
-                    cpp_type_in(program, element, queries)?,
+                    cpp_type_in(program, element, within)?,
                     names::template_parameter(name)
                 ),
                 _ => return None,
@@ -138,17 +150,24 @@ pub(super) fn cpp_type_in(
         Type::Result { value, error } if **error == Type::Error => format!(
             "::{}::result<{}>",
             runtime::NAMESPACE,
-            cpp_type_in(program, value, queries)?
+            cpp_type_in(program, value, within)?
         ),
         Type::Result { value, error } => format!(
             "::std::expected<{}, {}>",
-            cpp_type_in(program, value, queries)?,
-            cpp_type_in(program, error, queries)?
+            cpp_type_in(program, value, within)?,
+            cpp_type_in(program, error, within)?
         ),
         Type::Set(_) | Type::Dict { .. } | Type::Delta(_) | Type::Atomic(_) => {
-            composites::composite_type(program, ty, queries)?
+            composites::composite_type(program, ty, within)?
         }
-        Type::Parameter { name, .. } if queries.is_some() => names::template_parameter(name),
+        Type::Parameter { name, .. } => {
+            let parameter = names::template_parameter(name);
+            if within?.delta {
+                format!("::{}::held_t<{parameter}>", runtime::NAMESPACE)
+            } else {
+                parameter
+            }
+        }
         _ => return None,
     })
 }
