@@ -61,6 +61,43 @@ void follow_designation(const In& input, const Out& out) {
     }
 }
 
+// ---- A connection made of separate ones (EXPR-9, EXPR-15, TIME-10) ---------
+
+namespace detail {
+
+/// The reference to a connection of `S` made of separate ones. `made` is
+/// hgraph's own, which hgraph first evaluates when a part publishes, and
+/// which holds nothing before (hgraph#2578). Until then this reads the same
+/// reference of the `parts`, as its graph starts. The parts wake nothing.
+template <class S>
+struct MadeReference {
+    static constexpr auto name = "hgl.made_reference";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::In<"made", hgraph::REF<S>, hgraph::InputValidity::Unchecked> made,
+                     hgraph::In<"parts", S, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> parts,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        // hgraph publishes nothing where the output holds an equal reference.
+        out.set(made.valid() ? made.value() : parts.base().reference());
+    }
+};
+
+} // namespace detail
+
+/// `port` as a `REF` input is given it. TIME-10: "a connection given to a
+/// `ref` parameter becomes the designation of that connection's endpoint",
+/// whatever that holds. `[bid, ask]`, or a struct with a field rebound, is a
+/// structural port, with a source of its own for each position, and goes
+/// through `MadeReference`. Any other is itself: hgraph's reference to a
+/// single output is present from the start.
+template <class S>
+hgraph::Port<S> designated(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+    if (!port.erased().is_structural_source()) {
+        return port;
+    }
+    return hgraph::wire<detail::MadeReference<S>>(wiring, port, port).template as<S>();
+}
+
 // ---- A child of a reference (FN-16, TIME-10) -------------------------------
 //
 // FN-16: "A `ref` parameter and its children, `xs[i]` and `quote.bid`, are

@@ -83,18 +83,18 @@ impl Emitter<'_> {
             let mut parameter = format!("::hgraph::Port<{schema}> {child_name}");
             let mut read = child_name.clone();
             let refs = format!("::hgraph::REF<{schema}>");
-            let mut view = String::new();
+            let mut preserved = false;
             if routes.needs_dual_route(position) {
                 let designation = format!("ref_{position}_");
                 designations.push((
-                    format!("{name}reference_{position}_.as<{refs}>().erased()"),
+                    self.preserved_port(ty, &schema, format!("{name}reference_{position}_")),
                     format!("::hgraph::Port<{refs}> {designation}"),
                 ));
                 references.push((position, format!("{designation}.as<{schema}>()")));
             } else if routes.preserved.contains(&position) {
                 parameter = format!("::hgraph::Port<{refs}> {child_name}");
                 read = format!("{child_name}.as<{schema}>()");
-                view = format!(".as<{refs}>()");
+                preserved = true;
             }
             // MAP-2, EXPR-7, EXPR-9, EXPR-15: the callback may read a part of
             // a struct, tuple or fixed list given whole. Whether that is made
@@ -121,8 +121,14 @@ impl Emitter<'_> {
                 MapSource::Key => key_parameter = Some(parameter),
                 MapSource::Split(source) | MapSource::Whole(source) => {
                     parents.push((source, "auto".into(), position));
-                    let mut port = format!("{}{view}.erased()", parent_name(source.position));
-                    if matches!(input.source, MapSource::Split(_)) {
+                    let mut port = parent_name(source.position);
+                    let split_source = matches!(input.source, MapSource::Split(_));
+                    port = match (preserved, split_source) {
+                        (true, false) => self.preserved_port(ty, &schema, port),
+                        (true, true) => format!("{port}.as<{refs}>().erased()"),
+                        (false, _) => format!("{port}.erased()"),
+                    };
+                    if split_source {
                         split.push(input_ports.len());
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
                         // from the same stable dictionary for each split.
@@ -153,7 +159,11 @@ impl Emitter<'_> {
                     let parent = format!("{name}capture_{position}_");
                     captures.push((capture, "auto".into(), parent.clone(), position));
                     runtime_parameters.push(parameter);
-                    input_ports.push(format!("{parent}{view}.erased()"));
+                    input_ports.push(if preserved {
+                        self.preserved_port(ty, &schema, parent)
+                    } else {
+                        format!("{parent}.erased()")
+                    });
                 }
                 MapSource::Configured(_) => unreachable!(),
             }
