@@ -585,6 +585,7 @@
                   defer_pack_members: false,
                   contextual: [],
                   test_candidates: None,
+                  options: None,
                 }
       return: dict<i64, i64> = alias %0 @0:338..418
 --- m graph `folded` @0:533..539 line 14
@@ -612,6 +613,7 @@
                   defer_pack_members: false,
                   contextual: [],
                   test_candidates: None,
+                  options: None,
                 }
               [1] body:
                 Body {
@@ -632,6 +634,7 @@
                               defer_pack_members: false,
                               contextual: [],
                               test_candidates: None,
+                              options: None,
                             },
                             arguments: [
                               Argument {
@@ -880,5 +883,6 @@
                   defer_pack_members: false,
                   contextual: [],
                   test_candidates: None,
+                  options: None,
                 }
       return: i64? = alias %1 @0:865..914

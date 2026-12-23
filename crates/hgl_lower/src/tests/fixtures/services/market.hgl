@@ -1,0 +1,64 @@
+module examples.market
+
+export feed ticks() -> Tick
+export subscribe quotes(symbol: str) -> f64
+export request place{timeout: duration = 5s}(order: atomic<Order>) -> response<atomic<Order>, Ack>
+
+channel fix_channel(send: Msg) -> atomic<Msg>
+
+struct Tick {
+    symbol: str
+    price: f64
+}
+
+struct Order {
+    symbol: str
+    quantity: i64
+    price: f64
+}
+
+struct Ack {
+    accepted: bool
+}
+
+struct Msg {
+    joined: set<str>
+    ticks: list<Tick>
+    prices: dict<str, f64>
+}
+
+fn outbound(requests: dict<tuple<requestor_id, request_id>, atomic<Order>>, keys: set<str>) -> Msg {
+    when { }
+}
+fn ticks_of(msgs: atomic<list<Msg>>) -> Tick {
+    when { }
+}
+fn quotes_of(msgs: atomic<list<Msg>>, keys: set<str>) -> dict<str, f64> {
+    when { }
+}
+fn acks_of(msgs: atomic<list<Msg>>) -> dict<tuple<requestor_id, request_id>, result<Ack, error>> {
+    when { }
+}
+
+export adaptor fix serves ticks, quotes, place {
+    let msgs = burst(fix_channel(outbound(place.requests, quotes.keys)))
+    ticks = ticks_of(msgs)
+    quotes = quotes_of(msgs, quotes.keys)
+    place = acks_of(msgs)
+}
+
+export native adaptor fix_socket{host: str, port: i64} serves fix_channel
+
+const VENUE: str = "venue.b"
+
+fn wanted(open: bool, symbol: str) -> f64 {
+    if open { return quotes{path: VENUE}(symbol) }
+    return quotes(symbol)
+}
+
+export fn strategy() -> f64 {
+    let last = ticks()
+    let order = Order(symbol: "ABC", quantity: 1, price: 2.0)
+    let ack = place{timeout: 1s}(order)
+    return wanted(last.price > 1.0, last.symbol)
+}

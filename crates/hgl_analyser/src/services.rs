@@ -144,7 +144,7 @@ pub(crate) fn settle(program: &mut Program) {
 }
 
 /// Where the generic parameter is declared that `argument` names alone.
-fn lone_parameter(argument: &Argument) -> Option<Location> {
+pub(crate) fn lone_parameter(argument: &Argument) -> Option<Location> {
     match argument {
         Argument::Type(Type::Parameter { at, .. }) => Some(*at),
         Argument::Constant(constant) => match &constant.value {

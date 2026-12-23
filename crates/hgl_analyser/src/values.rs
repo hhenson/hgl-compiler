@@ -140,6 +140,7 @@ mod operands;
 mod places;
 // What an adaptor reads and assigns, and the options of a service (SVC-3, SVC-9, SVC-10).
 mod services;
+pub(crate) use services::ServedArguments;
 mod written;
 pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
@@ -807,6 +808,60 @@ pub(crate) fn reread_instance_expectations(
             (!failed).then_some(lines)
         },
     )
+}
+
+/// The `bind` at `position` of [`crate::Module::binds`], of a generic
+/// adaptor it writes no arguments for, read again as though it wrote
+/// `generics` (SVC-3b item 5): each option with the type its parameter
+/// then has. What they do not meet, the adaptor's `requires`, a place its
+/// parameter stands in (GEN-1a) or an option's type, is put in
+/// `diagnostics` at the `bind`, and then `None` is given (SVC-35).
+pub(crate) fn applied_bind(
+    program: &Program,
+    module: usize,
+    position: usize,
+    generics: &[crate::Argument],
+    diagnostics: &mut Diagnostics,
+) -> Option<hir::Body> {
+    let unit = &program.modules[module];
+    let bind = unit.binds.get(position)?;
+    let tree = &program.body_tree;
+    let mut declared = stand_in(
+        tree,
+        "bind",
+        bind.at,
+        bind.file,
+        bind.owner,
+        bind.test.is_some(),
+    );
+    declared.test_owner = bind.test;
+    let empty = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: None,
+        reference: false,
+    };
+    let projected = tables::project_instance(
+        program,
+        module,
+        tables::Projection::Body(bind.owner),
+        &[],
+        &PackTypes::new(&[], &[]),
+        &[],
+        &Type::clone,
+    );
+    let (written, calls) = projected.tables();
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let before = diagnostics.len();
+    let mut body = Typer::new(program, unit, &declared, &empty, found, diagnostics)
+        .bind_statement_for(Some(generics))?;
+    lifting::record(program, &mut body, false);
+    (diagnostics.len() == before).then_some(body)
 }
 
 /// Gives `read` the environment, the tables and the signature that

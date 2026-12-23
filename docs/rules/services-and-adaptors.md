@@ -38,16 +38,28 @@ parser: done
 analyser: partial
 
 - Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
-- SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
+- SVC-3a: a service fits a function type by its name or with its options, which each call of the function then has: the `path` is part of the instance of what takes it, and the `timeout` a value handed on with it; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
-- Left: the instances a run calls and how a `bind` chooses among generic adaptors (items 3 and 4, SVC-3b items 2, 4 to 6; #1997).
+
+lowering: done
+
+- Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
+- SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
+
+hgraph: planned
+
+- Writes the instances and their clients (#1999).
 
 ## SVC-4
 
 analyser: done
 
 - Types a `feed` call as a connection of its result type.
+
+lowering: done
+
+- Joins every client of an instance to the one graph that serves it (`ServicePlan`).
 
 hgraph: planned
 
@@ -59,6 +71,10 @@ analyser: done
 
 - Types a `subscribe` call as a connection of its result type, its key a temporal argument (SVC-42).
 
+lowering: done
+
+- Joins every client of an instance to the one graph that serves it (`ServicePlan`).
+
 hgraph: planned
 
 - Shares one `subscribe` stream across clients with equal keys on an instance.
@@ -68,6 +84,10 @@ hgraph: planned
 analyser: done
 
 - Takes one atomic argument (SVC-42).
+
+lowering: done
+
+- Joins each call site of a `request` to what serves its instance, with the `timeout` it gives (`ServicePlan`).
 
 hgraph: planned
 
@@ -123,14 +143,25 @@ analyser: partial
 
 - Items 1, 2 and 9: a `bind` stands after an application's declarations and before its run statement (`application.statement`), or in a test. It names an adaptor (local `bind.adaptor`).
 - Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`).
-- A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42).
-- Left: admission (#1997), which judges the instances the bindings of a run serve, an option of an open binding whose type names a generic parameter, and an instance a type pack gives.
+- A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
+- Left: an instance that a type pack gives.
+
+lowering: done
+
+- Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
+- Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
+- Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
+- `hgl check` reports both, and the reports of SVC-13, SVC-16, SVC-28 and SVC-35.
+
+hgraph: planned
+
+- Builds and starts the bound adaptors (#1999).
 
 ## SVC-12
 
-analyser: planned
+lowering: done
 
-- Resolves unpathed channel calls inside an adaptor to the path the adaptor is bound at (#1997).
+- A channel call that writes no path names the instance at the path of its adaptor's graph (`ServicePlan::sends`).
 
 ## SVC-13
 
@@ -138,7 +169,16 @@ analyser: partial
 
 - Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
 - Item 2: a second site of one channel is rejected, a site in a loop counted once for each pass where the source writes the number of passes, a literal range or a list of a written size.
-- Left: a loop whose passes only the building of the graph shows (RUN-4), and one caller for each instance (item 4; #1997).
+- A loop whose passes a generic argument of the adaptor gives is counted in the instance.
+
+lowering: done
+
+- Item 2: marks a call in a loop, or in a branch over an ordinary value, as counted when the graph is built (`Composed::CountedAtConstruction`).
+- Item 4: two adaptor graphs that call one instance fail admission (local `admission.channel_callers`).
+
+hgraph: planned
+
+- Item 2: fails the graph's construction on a second call that only building it shows (RUN-4; #2000).
 
 ## SVC-14
 
@@ -166,7 +206,13 @@ analyser: partial
 
 - Items 1 and 3 to 6: in an adaptor's body `burst` and `conflate` are the forms whatever else binds the name, each of one channel call written in it (local `channel.receiving`). `conflate` and a plain call have type R, and `burst` has `atomic<list<delta<R>>>`. An R with no delta is `delta.unsupported_shape` (TYPE-16).
 - Item 2: `max_burst`, of `burst` alone, is an `i64` more than zero, a constant expression that may read the adaptor's options.
-- Left: a `max_burst` that an option given by a `bind` or a call decides is judged when the graph is built (#1997).
+- Left: a `max_burst` that an option decides, which lowering judges.
+
+lowering: partial
+
+- Item 2: a `max_burst` of zero or less that an option of a `bind` decides is the local `channel.receiving`.
+- Item 4: a `max_burst` above the `max_pending` written for its channel fails admission (local `admission.max_burst`). With none written nothing is compared.
+- Left: two values of which one is known only when the options are evaluated, marked for the target (`Send::compared_at_start`; #2000).
 
 ## SVC-17
 
@@ -241,9 +287,9 @@ analyser: planned
 
 ## SVC-28
 
-analyser: planned
+lowering: done
 
-- Admits HGL adaptors serving channels in simulation and rejects native adaptors under `eval`.
+- A run written `eval`, a test's or an application's, that binds a native adaptor fails admission (local `admission.native_simulated`). An HGL adaptor that serves a channel is admitted.
 
 ## SVC-29
 
@@ -292,7 +338,10 @@ hgraph: planned
 analyser: partial
 
 - Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument, and none can be written after a type pack (GEN-8b; local `adaptor.generics`). A constant written for a parameter with no type is of the type its use gives (GEN-13b; `type.mismatch`).
-- Left: an instance a generic binding does not admit fails admission (#1997).
+
+lowering: done
+
+- Generic arguments that a generic binding's adaptor does not admit fail the run that uses them, with the report the `bind` would have had with them written, and the call that uses it related.
 
 ## SVC-36
 
@@ -329,7 +378,11 @@ lowering: partial
 analyser: partial
 
 - Items 1 to 3: a channel call may stand in a temporal `if` or `switch`; two sites reject in two branches of one as anywhere else (local `channel.call`), and none stands in a `map`'s function (SVC-13). Members are read anywhere in the body.
-- Left: items 4 and 5, what a branch that is not selected sends, are core's (CSVC-19, #1997).
+- Left: items 4 and 5, what a branch that is not selected sends, are core's (CSVC-19, #2000).
+
+lowering: done
+
+- Item 1: a site in a temporal child is one call, listed with the child it stands in (`ChannelCall::child`).
 
 ## SVC-41
 

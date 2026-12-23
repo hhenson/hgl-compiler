@@ -1133,6 +1133,7 @@ impl<'a> Typer<'a> {
             defer_pack_members: false,
             contextual: Vec::new(),
             test_candidates: self.env.test_candidates,
+            options: None,
         };
         (
             ExprKind::Call {
@@ -1808,6 +1809,7 @@ impl<'a> Typer<'a> {
                 defer_pack_members: false,
                 contextual: Vec::new(),
                 test_candidates: self.env.test_candidates,
+                options: None,
             };
             let mut kind = ExprKind::Call {
                 callee,
@@ -2329,6 +2331,7 @@ impl<'a> Typer<'a> {
             type_packs,
             requirements,
             defer_pack_members,
+            options: None,
             test_candidates: self.env.test_candidates,
             contextual: if !faulty && self.results.diagnostics.len() == reported {
                 contextual

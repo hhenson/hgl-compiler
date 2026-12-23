@@ -19,7 +19,10 @@
 //!   (GEN-2, FN-17); then every reader variant by declaration and
 //!   instance (ERR-12, ERR-15); then the plan of every eval's run by
 //!   module and test, and of every application's run statement by
-//!   module (`=== runs`, CEVAL-1, UNIT-14, #1950).
+//!   module (`=== runs`, CEVAL-1, UNIT-14, #1950); then, of a program
+//!   that declares a service, its instances by number, what each body
+//!   calls of them, and what serves them in each run (`=== services`,
+//!   SVC-3, SVC-11, #1997).
 //! * A run's plan is a `run` line (its place, `sequenced`, its mode),
 //!   then its bounds, each input it gives as `in#i`, its call as a run,
 //!   and what it records.
@@ -54,6 +57,8 @@ use crate::wire::{
     self, Admits, Binding, Call, Capture, CaptureSource, Follow, Input, KeyedMap, MapSource,
     Operand, Parent, Parts, Read, Reduction, Run, Selector, Unwritten, Wire, Wired,
 };
+
+mod services;
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
@@ -173,6 +178,7 @@ pub fn lowered(lowered: &Lowered) -> String {
             .with_locals(&run.locals);
         out.push_str(&printer.plan(plan));
     }
+    services::services(&mut out, lowered);
     out
 }
 

@@ -685,9 +685,7 @@ impl<'a> Typer<'a> {
         };
         let declared = &unit.declarations[declaration];
         // SVC-3a item 3: the options of a service are fixed here.
-        if !self.reference_options(node, name, signature) {
-            return None;
-        }
+        let options = self.reference_options(node, name, signature)?;
         if let Some(parameter) = missing_callback_configuration(signature, None) {
             self.callback_configuration(node, parameter);
             return None;
@@ -837,6 +835,7 @@ impl<'a> Typer<'a> {
             defer_pack_members: false,
             contextual: Vec::new(),
             test_candidates: self.env.test_candidates,
+            options,
         };
         Some((callee, actual))
     }

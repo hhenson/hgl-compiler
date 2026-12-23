@@ -1,7 +1,391 @@
-//! What the services of a program need of a target, decided once for
-//! every target. Part of lowering.
+//! What serves each service of a program, decided once for every target:
+//! the instances of its interfaces, the adaptors each run binds, and what
+//! joins the two (SVC-3, SVC-3b, SVC-11 to SVC-13). Part of lowering.
 //!
-//! * [`flow`]: which connections reach which in a graph that calls or
-//!   serves them (SVC-23, SVC-25, SVC-39).
+//! ```text
+//! typed bodies --[bodies]-----> Sites: what each body calls
+//! a run's binds and its Sites --[admission]--> ServicePlan, or a report
+//! ```
+//!
+//! One numbering of the instances holds for the whole program. A body is
+//! written once and used by many runs, so a call in it names an instance
+//! by its number ([`Services::named`]), and the [`ServicePlan`] of a run
+//! says which adaptor graph serves that number there. A channel call that
+//! writes no `path` is the one exception: the graph it stands in says its
+//! number, as the graph is composed (SVC-12).
+//!
+//! A generic binding has one graph for each set of generic arguments in
+//! use (SVC-3b item 5), and which are in use depends on what the bodies
+//! of the adaptors bound call in their turn. So [`Services::of`] drives
+//! the analyser's monomorphisation pass, and answers each round with the
+//! instances of adaptors that its runs need. Each round reads the bodies
+//! made since the last, and each run's admission goes on from where it
+//! waits.
+//!
+//! A run that fails admission (RUN-2) is reported where it is found, and
+//! has no plan.
+//!
+//! [`flow`] stands beside these: which connections reach which in a graph
+//! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Stmt};
+use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
+use hgl_analyser::{Argument as GenericArgument, CallableLimits, Program};
+use hgl_diagnostics::{Diagnostics, Location};
+
+mod admission;
+mod bodies;
 pub mod flow;
+
+pub use bodies::{
+    BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
+    OutputKind, Received, ServiceInstance, Sites,
+};
+
+use admission::{Admission, Applications, Shared};
+use bodies::{Bodies, Table};
+
+/// The services of a program: its instances, what each body calls of
+/// them, and the plan of each run that binds or reaches one.
+#[derive(Debug, Default)]
+pub struct Services {
+    /// The instances, by their numbers.
+    table: Table,
+    /// What each body that composes a graph calls.
+    bodies: BTreeMap<BodyId, Sites>,
+    /// By the module's position and the test's, each eval or run of the
+    /// test by the place of its expression.
+    evals: BTreeMap<(usize, usize), Vec<(Location, ServicePlan)>>,
+    /// By the module's position, its application's run statement.
+    applications: BTreeMap<usize, ServicePlan>,
+}
+
+/// What serves the services of one run.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ServicePlan {
+    /// The run statement, or the `eval` or `run` expression.
+    pub at: Location,
+    /// Each `bind` of the run, in the order written, which is the order
+    /// its options are evaluated in: once for each run, before the run's
+    /// bounds are checked and its entry's arguments evaluated (SVC-11
+    /// item 4, UNIT-14, RUN-4).
+    pub bindings: Vec<Binding>,
+    /// The adaptor graphs, each built and started with the run whether or
+    /// not anything calls what it serves (SVC-11 item 10): one for each
+    /// binding that gives its generic arguments or has none, in order,
+    /// then those of the generic bindings.
+    pub graphs: Vec<AdaptorGraph>,
+    /// By the number of each instance bound, what serves it.
+    pub serving: BTreeMap<usize, Serving>,
+    /// Each channel call of each graph, with its instance.
+    pub sends: Vec<Send>,
+    /// What the call of the run's entry composes.
+    pub entry: Sites,
+}
+
+/// One `bind` of a run (SVC-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Binding {
+    /// Its place in the module's `binds` and `bind_bodies`, where its
+    /// options and bounds are ([`Bind`]).
+    pub bind: usize,
+    /// Where it is written.
+    pub at: Location,
+    /// The adaptor.
+    pub adaptor: Id,
+    /// True for a native adaptor, which has no graph of HGL.
+    pub native: bool,
+    /// True where it leaves its adaptor's generic arguments to each use
+    /// (SVC-3b item 4).
+    pub generic: bool,
+}
+
+/// One graph of an adaptor, or for a native one what the target starts.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AdaptorGraph {
+    /// Its binding, by its place in [`ServicePlan::bindings`].
+    pub binding: usize,
+    /// Its generic arguments.
+    pub generics: Vec<GenericArgument>,
+    /// The body it composes. `None` for a native adaptor, and for one
+    /// whose instance the target's limits declined (FN-17).
+    pub body: Option<BodyId>,
+    /// The path it is bound at; `None` for the default instances.
+    pub path: Option<String>,
+    /// Of a generic binding, the `bind` with [`AdaptorGraph::generics`]
+    /// in place: the options its binding evaluates, each as this graph's
+    /// parameter takes it. `None` where the binding's own `bind` is that.
+    pub applied: Option<Box<Bind>>,
+    /// Each interface its adaptor serves, in the order of its `serves`.
+    pub serves: Vec<Served>,
+}
+
+/// One interface of an adaptor graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Served {
+    /// The interface.
+    pub interface: Id,
+    /// The number of its instance.
+    pub instance: usize,
+    /// True where another binding serves this instance, one written for
+    /// its generic arguments (SVC-3b item 6): this graph is built with no
+    /// client of it, and what it assigns for it goes nowhere.
+    pub displaced: bool,
+}
+
+/// What serves an instance in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Serving {
+    /// The graph, by its place in [`ServicePlan::graphs`].
+    pub graph: usize,
+    /// True where a call in the run names the instance. Of a channel with
+    /// none, nothing takes what is offered (core's CSVC-39).
+    pub called: bool,
+}
+
+/// One channel call of an adaptor graph: what it sends to, and takes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Send {
+    /// The graph that calls, by its place in [`ServicePlan::graphs`].
+    pub graph: usize,
+    /// The call, by its place in [`Sites::channels`] of the graph's body.
+    pub call: usize,
+    /// The number of the channel's instance (SVC-12).
+    pub instance: usize,
+    /// True where a `max_burst` stands beside a written `max_pending` and
+    /// one of the two is known only when the options are evaluated: the
+    /// target then compares them as the run starts (SVC-16 item 4).
+    pub compared_at_start: bool,
+}
+
+impl ServicePlan {
+    /// The number of the instance that `interface` is in the graph at
+    /// `graph`: one it serves, or a channel it calls (SVC-17).
+    pub fn instance_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
+        let served = self.graphs[graph].serves.iter();
+        served
+            .filter(|served| served.interface == interface)
+            .map(|served| served.instance)
+            .chain(
+                self.sends
+                    .iter()
+                    .filter(|send| send.graph == graph)
+                    .map(|send| send.instance)
+                    .filter(|&instance| services.instances()[instance].interface == interface),
+            )
+            .next()
+    }
+}
+
+/// One run of a program, for its admission.
+struct Run<'a> {
+    module: usize,
+    /// The test it is in; `None` for the application's.
+    test: Option<usize>,
+    at: Location,
+    /// The call of its entry.
+    call: &'a Expr,
+    /// True for `run`, false for `eval` (RUN-3).
+    real_time: bool,
+}
+
+/// Each run of `program`: each eval and run of its tests, then its
+/// applications' run statements, by module.
+fn runs(program: &Program) -> Vec<Run<'_>> {
+    let mut found: Vec<Run<'_>> = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (test, body) in unit.test_bodies.iter().enumerate() {
+            let Some(body) = body else { continue };
+            let mut evals: Vec<Run<'_>> = Vec::new();
+            hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
+                if let hgl_analyser::hir::Node::Expression(value) = node
+                    && let ExprKind::Eval {
+                        call, real_time, ..
+                    } = &value.kind
+                    && !evals.iter().any(|run| run.at == value.at)
+                {
+                    evals.push(Run {
+                        module,
+                        test: Some(test),
+                        at: value.at,
+                        call,
+                        real_time: *real_time,
+                    });
+                }
+            });
+            found.extend(evals);
+        }
+        if let Some(run) = &unit.run_body {
+            found.push(Run {
+                module,
+                test: None,
+                at: run.at,
+                call: &run.call,
+                real_time: run.real_time,
+            });
+        }
+    }
+    found
+}
+
+impl Services {
+    /// True where `program` declares an interface, or binds an adaptor.
+    pub(crate) fn declared(program: &Program) -> bool {
+        program.modules.iter().any(|unit| {
+            let mut kinds = unit.declarations.iter().map(|one| &one.kind);
+            !unit.binds.is_empty() || kinds.any(|kind| kind.interface().is_some())
+        })
+    }
+
+    /// Makes the instances that `program` asks for under a target's
+    /// `limits`, those of the adaptors its generic bindings are used for
+    /// among them, and plans each run. What a run's admission fails on is
+    /// put in `diagnostics` (RUN-2), as what the pass itself rejects is.
+    pub(crate) fn of(
+        program: &Program,
+        limits: CallableLimits,
+        diagnostics: &mut Diagnostics,
+    ) -> (Monomorphised, Services) {
+        if !Services::declared(program) {
+            let made = hgl_analyser::monomorphise(program, limits, diagnostics);
+            return (made, Services::default());
+        }
+        let mut services = Services::default();
+        let mut runs: Vec<_> = runs(program)
+            .into_iter()
+            .map(|run| (run, None::<Admission>))
+            .collect();
+        // What each use of a generic binding makes of it is read once, and
+        // asks for its instance once.
+        let mut applications = Applications::default();
+        let mut asked = BTreeSet::new();
+        let mut read = 0;
+        let mut more = |made: &Monomorphised| {
+            let bodies = Bodies { program, made };
+            bodies.sites(read, &mut services.table, &mut services.bodies);
+            read = made.instances().len();
+            let mut wanted = Vec::new();
+            for (run, admission) in &mut runs {
+                let mut shared = Shared {
+                    bodies,
+                    table: &mut services.table,
+                    sites: &services.bodies,
+                    applications: &mut applications,
+                    asked: &mut asked,
+                    wanted: &mut wanted,
+                };
+                let admission = admission.get_or_insert_with(|| Admission::of(run, &mut shared));
+                admission.go_on(run, &mut shared);
+            }
+            wanted
+        };
+        let made = monomorphise_with(program, limits, &mut more, diagnostics);
+        for (run, admission) in runs {
+            let plan = admission.and_then(|admission| admission.end(diagnostics));
+            let Some(plan) = plan else { continue };
+            match run.test {
+                Some(test) => {
+                    let plans = services.evals.entry((run.module, test)).or_default();
+                    plans.push((run.at, plan));
+                }
+                None => {
+                    services.applications.insert(run.module, plan);
+                }
+            }
+        }
+        (made, services)
+    }
+
+    /// True where the program has no service: nothing here says anything.
+    pub fn is_empty(&self) -> bool {
+        self.table.all.is_empty() && self.evals.is_empty() && self.applications.is_empty()
+    }
+
+    /// The instances, each at its number.
+    pub fn instances(&self) -> &[ServiceInstance] {
+        &self.table.all
+    }
+
+    /// The number of the instance that a call of `callee` with `arguments`
+    /// names: in a body or an entry's call, or `callee` given as a
+    /// function, with no arguments then (SVC-3a). `None` where it is no
+    /// interface, and for a channel call that writes no `path`, whose
+    /// graph says it ([`ServicePlan::sends`], SVC-12).
+    pub fn named(
+        &self,
+        program: &Program,
+        callee: &Callee,
+        arguments: &[Argument],
+    ) -> Option<usize> {
+        bodies::named(program, &self.table, callee, arguments)
+    }
+
+    /// What `body` calls of services. `None` where it composes no graph.
+    pub fn sites(&self, body: BodyId) -> Option<&Sites> {
+        self.bodies.get(&body)
+    }
+
+    /// Each body that composes a graph, with what it calls.
+    pub fn bodies(&self) -> impl Iterator<Item = (BodyId, &Sites)> {
+        self.bodies.iter().map(|(&body, sites)| (body, sites))
+    }
+
+    /// The plan of the eval or run written at `at` in test `test` of
+    /// `module`. `None` where it binds and reaches no service, and where
+    /// it fails admission, which is reported.
+    pub fn eval(&self, module: usize, test: usize, at: Location) -> Option<&ServicePlan> {
+        self.evals
+            .get(&(module, test))?
+            .iter()
+            .find(|(written, _)| *written == at)
+            .map(|(_, plan)| plan)
+    }
+
+    /// The plan of the application `module`, as [`Services::eval`] gives
+    /// one.
+    pub fn application(&self, module: usize) -> Option<&ServicePlan> {
+        self.applications.get(&module)
+    }
+
+    /// Each plan with its module and its test, those of the tests first.
+    pub fn plans(&self) -> impl Iterator<Item = (usize, Option<usize>, &ServicePlan)> {
+        let evals = self.evals.iter().flat_map(|(&(module, test), plans)| {
+            plans
+                .iter()
+                .map(move |(_, plan)| (module, Some(test), plan))
+        });
+        let applications = self.applications.iter();
+        evals.chain(applications.map(|(&module, plan)| (module, None, plan)))
+    }
+}
+
+/// The `bind` at `position` of the binds of `module`, typed.
+fn bind_of(program: &Program, module: usize, position: usize) -> Option<&Bind> {
+    let body = program.modules[module]
+        .bind_bodies
+        .get(position)?
+        .as_ref()?;
+    body.statements
+        .iter()
+        .find_map(|statement| match statement {
+            Stmt::Bind(bind) => Some(&**bind),
+            _ => None,
+        })
+}
+
+/// True where `value` reads a local of the body it stands in.
+fn reads_local(value: &Expr) -> bool {
+    let mut found = false;
+    value.walk(&mut |part| {
+        found |= matches!(part.kind, ExprKind::Local(_) | ExprKind::Narrowed(_));
+    });
+    found
+}

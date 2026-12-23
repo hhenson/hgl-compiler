@@ -9,8 +9,8 @@ Further passes belong beside it in `hgl_lower::optimise`.
 
 The one entry is `lower(program, limits, diagnostics) -> Lowered`. The
 limits are the target's (FN-17); a target's driver supplies them. `Lowered`
-(`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`
-and its `Runs`.
+(`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
+its `Runs` and its `Services`.
 A transpiler takes a `&Lowered` and makes neither itself.
 
 | Module | What it decides | Rules |
@@ -18,6 +18,7 @@ A transpiler takes a `&Lowered` and makes neither itself.
 | `copies` | Where a value is copied: which `let`s and loops take a copy, what a name refers into, whether what a call gives is its own; which structs are values (`by_value`) | the owner's rule (compiler issue 151), FN-13, FN-15 |
 | `instances` | Which instances a program asks for, including generic value functions and packed calls. A pack's captured types and keys identify its instance, and each capture becomes an individual parameter. Ordinary const inputs identify the instance where a compile-time check reads them. For a deferred candidate or a call that forwards packs, the compiler follows the call with the instance's types and entries in place to discover that demand. The analyser's monomorphisation pass (`hgl_analyser::monomorphise`) finds and makes them under the target's limits before lowering starts; identity is its `InstanceKey`, and each body is the one entry of the analyser's instance table. Lowering reads each by its position and adds a target's name (`Instance::suffix`). The pass also gives what an eval's run and an application's run are wired with (`run_wiring`, `run_result`). | FN-1, FN-8, GEN-2, GEN-10, GEN-13, GEN-16, CEVAL-1, CRUN-8 |
 | `runs` | What an eval's run is, and an application's run statement (`RunPlan`, #1950): its bounds, the entries of `eval{...}` in the order written and the injected `run_config` for the rest; each input it evaluates before its entry is wired, in evaluation order, a trace given to core's `replay` or a `const` argument or default held; whether those parts are held one at a time (EXPR-2); the target's call over them, a held call or a lifted value function; what core's `record` records, and whether the result is compared read whole; its mode. An application's bounds are every field of the `run_config` it injects, and its result is recorded and compared with nothing. A target finds an eval's plan by its module, its test and the place of its `eval` (`Runs::eval`), and an application's by its module (`Runs::application`). Value code, a trace's cells, an argument's value or an application's store statements, stays the typed tree | CEVAL-1, CEVAL-2, TST-5, TST-8, UNIT-14, RUN-1, RUN-3, RUN-6, CRUN-2, CRUN-8, EXPR-2, EXPR-13 |
+| `services` | One numbering of the program's service instances, what each body calls of them (`Sites`: clients, graphs composed, temporal children with all each reaches, channel calls, an adaptor's reads and assignments), and for each run that binds or reaches one a `ServicePlan`: its bindings in evaluation order, one graph for each and for each use of a generic one, what serves each instance, and each channel call with its instance. A call holds an instance's number, which no run changes; a channel call with no `path` gets it from its graph. The module drives the monomorphisation pass, since which adaptors are instantiated depends on what the instances made call. A run that fails admission is reported and has no plan (`codes::local`). `admit` does this alone, for `hgl check`. No target reads the plan yet (#1999) | SVC-3 to SVC-6, SVC-11 to SVC-13, SVC-16, SVC-28, SVC-35, SVC-40, RUN-2 |
 | `pieces` | What a piece a target writes reaches (`Reach`), and whether a test or an application reaches a form the target does not write (`blocked`) | |
 | `graphs` | What a child graph of a graph's `if`, `switch` or `for` takes, the value of a `switch` label, the `var`s a branch assigns, which paths return | CTRL-6, CTRL-7, CTRL-11, CTRL-14 |
 | `each` | Classifies composition loops. In a loop with a temporal return, it exposes the fixed positions or constant range values before selection lowering. | CTRL-5, CTRL-7, CTRL-15 |
@@ -52,6 +53,25 @@ requires is the call of its candidate and what it gives is settled.
 A lifted call's arguments that are connections are its node's inputs,
 and the rest its configuration. The targets read them (compiler issue
 270).
+
+## Admission of a run's services
+
+Everything admission reads is known when a program is compiled, so
+`hgl_lower::services` does it (SVC-11, RUN-2). Each code is local, in
+`hgl_lower::codes`; the catalogue has no row for one yet
+(hgl_spec#479).
+
+| Fails | Code | Rule |
+| --- | --- | --- |
+| An instance is called and not bound | `admission.not_bound` | SVC-11 |
+| Two bindings serve one instance | `admission.bound_twice` | SVC-11, SVC-3b |
+| Two adaptor graphs call one channel instance | `admission.channel_callers` | SVC-13 |
+| A `max_burst` is above the `max_pending` written for its channel | `admission.max_burst` | SVC-16 |
+| A run written `eval` binds a native adaptor | `admission.native_simulated` | SVC-28 |
+
+Generic arguments that a generic binding's adaptor does not admit are
+reported as the `bind` would report them written (SVC-35), so they have
+the code of what they do not meet.
 
 ## Printed form, checker and goldens
 

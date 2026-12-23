@@ -15,6 +15,8 @@ mod instances;
 mod nodes;
 mod runs;
 mod selection;
+mod service_plans;
+mod services;
 mod types;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.
@@ -26,6 +28,11 @@ mod types;
 /// goldens keep byte offsets into those files and each CRLF would shift every
 /// later offset by a byte (#2044).
 pub(super) fn program(files: &[(&str, &str)]) -> Program {
+    analysed(files).1
+}
+
+/// [`program`], with its sources.
+fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -50,7 +57,7 @@ pub(super) fn program(files: &[(&str, &str)]) -> Program {
         "{}",
         render::to_string(&sources, &diagnostics)
     );
-    program
+    (sources, program)
 }
 
 /// The instances `program` asks for, as the analyser's

@@ -1,0 +1,60 @@
+=== services 3
+#0 feed examples.services.desk::limit
+#1 subscribe examples.services.desk::scaled
+#2 request examples.services.desk::doubled
+--- body examples.services.desk::desk
+  child 0 Map reaches nothing `map(twice, doubled.requests)`
+  reads examples.services.desk::scaled.keys `scaled.keys`
+  reads examples.services.desk::doubled.requests `doubled.requests`
+  assigns Service examples.services.desk::limit statement 0 `limit = 100`
+  assigns Service examples.services.desk::scaled statement 1 `scaled = tenfold(scaled.keys)`
+  assigns Service examples.services.desk::doubled statement 2 `doubled = map(twice, doubled.requests)`
+  reaches nothing
+--- body examples.services.desk::under
+  client of #0 `limit()`
+  reaches #0
+--- body examples.services.desk::looked_up
+  client of #1 `scaled(key)`
+  reaches #1
+--- body examples.services.desk::asked
+  client of #2 `doubled(value)`
+  reaches #2
+--- body examples.services.desk::sent
+  client of #2 `doubled(value)`
+  reaches #2
+--- plan examples.services.desk test `timing` `eval under(value: [7, 200])`
+  bind 0 examples.services.desk::desk `bind desk`
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  #0 by graph 0
+  #1 by graph 0, not called
+  #2 by graph 0, not called
+  entry
+    composes examples.services.desk::under `eval under(value: [7, 200])`
+    reaches #0
+--- plan examples.services.desk test `timing` `eval looked_up(key: [3])`
+  bind 0 examples.services.desk::desk `bind desk`
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  #0 by graph 0, not called
+  #1 by graph 0
+  #2 by graph 0, not called
+  entry
+    composes examples.services.desk::looked_up `eval looked_up(key: [3])`
+    reaches #1
+--- plan examples.services.desk test `timing` `eval asked(value: [1, _, 5])`
+  bind 0 examples.services.desk::desk `bind desk`
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  #0 by graph 0, not called
+  #1 by graph 0, not called
+  #2 by graph 0
+  entry
+    composes examples.services.desk::asked `eval asked(value: [1, _, 5])`
+    reaches #2
+--- plan examples.services.desk test `timing` `eval sent(value: [1])`
+  bind 0 examples.services.desk::desk `bind desk`
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  #0 by graph 0, not called
+  #1 by graph 0, not called
+  #2 by graph 0
+  entry
+    composes examples.services.desk::sent `eval sent(value: [1])`
+    reaches #2

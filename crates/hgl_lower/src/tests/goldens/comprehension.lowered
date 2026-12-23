@@ -440,6 +440,7 @@
               defer_pack_members: false,
               contextual: [],
               test_candidates: None,
+              options: None,
             }
       %1: list<i64, 2> = each children %0 count 2 names [item#2] entry %1 count 2 @0:317..418
         pass
@@ -459,6 +460,7 @@
                           defer_pack_members: false,
                           contextual: [],
                           test_candidates: None,
+                          options: None,
                         },
                         arguments: [
                           Argument {
@@ -507,6 +509,7 @@
               defer_pack_members: false,
               contextual: [],
               test_candidates: None,
+              options: None,
             }
 --- m graph `constants` @0:502..511 line 15
   statement 0
@@ -639,6 +642,7 @@
               defer_pack_members: false,
               contextual: [],
               test_candidates: None,
+              options: None,
             }
       %1: list<i64, 0> = each children %0 count 0 names [item#1] entry %0 count 0 @0:797..832
         pass
@@ -653,5 +657,6 @@
                   defer_pack_members: false,
                   contextual: [],
                   test_candidates: None,
+                  options: None,
                 }
       return: list<i64, 0> = alias %1 @0:797..832

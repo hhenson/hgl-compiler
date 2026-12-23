@@ -28,7 +28,7 @@ use hgl_diagnostics::{Diagnostics, Location, Severity};
 use crate::canonical::{canonical, canonical_argument};
 use crate::hir::{
     Answer, Body, Callee, Expectations, Expr, ExprKind, PackInput, PackKey, TypePackArgument,
-    needs_pack_inputs, walk_statements,
+    Value, needs_pack_inputs, walk_statements,
 };
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
@@ -573,6 +573,19 @@ impl AnswerKey {
     }
 }
 
+/// The options of a service given as a function (SVC-3a item 3), as far
+/// as they tell one instance from another. Two paths are two instances
+/// of the service (SVC-3), so they are two functions. A `timeout` is a
+/// value the function is handed, so only that there is one counts: the
+/// instance has a parameter for it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OptionsKey {
+    /// The path; `None` for the default instance.
+    pub path: Option<String>,
+    /// Whether a `timeout` is given.
+    pub timeout: bool,
+}
+
 /// The function given at a parameter of function type (FN-17).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FunctionKey {
@@ -586,6 +599,9 @@ pub enum FunctionKey {
         answers: Vec<AnswerKey>,
         /// The test module whose candidates it sees (TST-1).
         scope: Option<crate::TestCandidateScope>,
+        /// The options of a service (SVC-3a item 3): `None` where it is
+        /// given by its name alone.
+        options: Option<OptionsKey>,
     },
     /// An anonymous function: where it is written, its types, how its
     /// enclosing declaration's instance specialises it, and what it
@@ -630,6 +646,7 @@ impl FunctionKey {
                 generics,
                 answers,
                 scope,
+                options,
             } => {
                 let arguments = generics
                     .iter()
@@ -642,6 +659,9 @@ impl FunctionKey {
                 let mut key = format!("{declaration:?}:{arguments:?}:{requirements:?}");
                 if let Some(scope) = scope {
                     key.push_str(&format!(":{}", scope.text()));
+                }
+                if let Some(OptionsKey { path, timeout }) = options {
+                    key.push_str(&format!(":options:{path:?}:{timeout}"));
                 }
                 Some((key, false))
             }
@@ -668,6 +688,22 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
     if !arity {
         return FunctionKey::Open(format!("{target:?}"));
     }
+    let options = match target.service_options() {
+        None => None,
+        Some(given) => {
+            let path = match given.path.as_ref().map(|path| &path.kind) {
+                None => None,
+                Some(ExprKind::Literal(Value::Str(path))) => Some(path.clone()),
+                // A path that names a generic parameter is known only in
+                // an instance, which writes it out.
+                Some(_) => return FunctionKey::Open(format!("{target:?}")),
+            };
+            Some(OptionsKey {
+                path,
+                timeout: given.timeout.is_some(),
+            })
+        }
+    };
     FunctionKey::Declared {
         declaration,
         generics,
@@ -676,6 +712,7 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
             .map(|answer| AnswerKey::of(program, answer))
             .collect(),
         scope: target.test_candidates(),
+        options,
     }
 }
 
