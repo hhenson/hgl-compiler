@@ -103,6 +103,16 @@ const UNPARSED: &[(&str, &str, &str)] = &[
         "module examples.branch_window",
         "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
     ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "module examples.choice",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/source-documentation.md",
+        "/** Runs `started`. */",
+        "SDOC-1: a documentation comment before `application` (#2373)",
+    ),
 ];
 
 /// Returns the expected `(line, code)` `parse/...` annotations in `name`

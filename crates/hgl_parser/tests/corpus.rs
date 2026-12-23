@@ -51,6 +51,8 @@ const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
 const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
+const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
+
 const PENDING: &[Pending] = &[
     Pending {
         file: DIAGNOSTICS,
@@ -136,6 +138,16 @@ const PENDING: &[Pending] = &[
         file: CONTROL_FLOW,
         opening: "module examples.branch_window",
         reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    },
+    Pending {
+        file: CONTROL_FLOW,
+        opening: "module examples.choice",
+        reason: "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    },
+    Pending {
+        file: SOURCE_DOCS,
+        opening: "/** Runs `started`. */",
+        reason: "SDOC-1: a documentation comment before `application` (#2373)",
     },
 ];
 
