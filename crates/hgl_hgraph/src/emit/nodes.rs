@@ -1621,15 +1621,24 @@ impl Emitter<'_> {
             } else {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("::hgraph::Port<{schema}> {name}"));
-                wired_arguments.push((None, name.clone()));
-                given.push(name.clone());
+                // TIME-10: only a node's own `ref` input takes a designation.
+                let mut taken = |port: String| {
+                    if node && parameter.reference {
+                        self.designated_port(&parameter.ty, port)
+                    } else {
+                        port
+                    }
+                };
+                let port = taken(name.clone());
+                wired_arguments.push((None, port.clone()));
+                given.push(port);
                 if !split_params.is_empty() {
                     let input_port = if split_params.contains(&local) {
                         let ref_name = names::temporary("ref", local);
                         split_parameters.push(format!("::hgraph::Port<{schema}> {ref_name}"));
-                        ref_name
+                        taken(ref_name)
                     } else {
-                        name
+                        taken(name)
                     };
                     split_wired_arguments.push((None, input_port.clone()));
                     split_given.push(input_port);
