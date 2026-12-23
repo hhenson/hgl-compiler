@@ -2,6 +2,11 @@
 // nodes to their clients (services.h).
 #include <hglrt/services.h>
 
+#include "crossing.h"
+#include "map_entries.h"
+
+#include <hglrt/key_sets.h>
+
 #include <hgraph/runtime/node_scheduler.h>
 
 #include <algorithm>
@@ -292,6 +297,114 @@ void RequestBook::close(datetime now) {
     }
 }
 
+// ---- A `publish` -------------------------------------------------------------------
+
+void PublishBook::hold(requestor_id client, const std::optional<hgraph::TimeSeriesReference>& argument,
+                       datetime now) {
+    const auto held = held_.find(client.number);
+    if (argument.has_value()) {
+        if (held != held_.end() && held->second == *argument) {
+            return;
+        }
+        held_.insert_or_assign(client.number, *argument);
+    } else if (held != held_.end()) {
+        held_.erase(held);
+    } else {
+        return;
+    }
+    touched_.insert(client.number);
+    entries_.at(now);
+}
+
+PublishBook::Change PublishBook::entries() {
+    Change change;
+    for (const std::uint64_t number : std::exchange(touched_, {})) {
+        const auto held = held_.find(number);
+        if (held != held_.end()) {
+            given_.insert(number);
+            change.held.emplace_back(requestor_id{number}, held->second);
+        } else if (given_.erase(number) != 0) {
+            change.left.push_back(requestor_id{number});
+        }
+    }
+    return change;
+}
+
+void PublishBook::rekey(requestor_id client, datetime now) {
+    if (held_.contains(client.number)) {
+        rekeyed_.insert(client.number);
+        copied_.at(now);
+        cross_.at(now);
+    }
+}
+
+std::vector<requestor_id> PublishBook::rekeyed() {
+    std::vector<requestor_id> clients;
+    for (const std::uint64_t number : std::exchange(rekeyed_, {})) {
+        clients.push_back(requestor_id{number});
+    }
+    return clients;
+}
+
+void PublishBook::cross(const hgraph::TSInputView& near, const hgraph::TSInputView& far) {
+    if (std::optional<Crossing> crossing = captured(near, far)) {
+        crossing_ = std::make_shared<const Crossing>(std::move(*crossing));
+        crossed_.at(near.evaluation_time() + hgraph::MIN_TD);
+    }
+}
+
+void PublishBook::deliver(const hgraph::TSOutputView& far) {
+    if (const auto crossing = std::exchange(crossing_, nullptr)) {
+        detail::deliver(far, *crossing);
+    } else if (!far.valid()) {
+        far.as_dict().begin_mutation(far.evaluation_time()).touch();
+    }
+}
+
+bool holds_collection(const hgraph::TSValueTypeMetaData& schema) {
+    switch (schema.kind) {
+    case hgraph::TSTypeKind::TSS:
+    case hgraph::TSTypeKind::TSL:
+    case hgraph::TSTypeKind::TSD: return true;
+    case hgraph::TSTypeKind::TSB:
+        return std::any_of(schema.fields(), schema.fields() + schema.field_count(),
+                           [](const auto& field) { return holds_collection(*field.type); });
+    default: return false;
+    }
+}
+
+void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
+                  const std::vector<requestor_id>& rekeyed) {
+    const auto now = own.evaluation_time();
+    const auto from = entries.as_dict();
+    auto mutation = own.as_dict().begin_mutation(now);
+    for (const auto& key : from.removed_keys()) {
+        if (!from.contains(key)) {
+            static_cast<void>(mutation.erase(key));
+        }
+    }
+    for (const auto& [key, argument] : from.modified_items()) {
+        const bool joins = !own.as_dict().contains(key);
+        const hgraph::TSOutputView entry{own.output(), mutation.at(key), now};
+        if (joins) {
+            // Each window in it is a sample (SVC-52, item 5), and each part is
+            // there though it does not tick (CSVC-45, item 1).
+            keyed_detail::sample_map_entry(entry, argument);
+        } else {
+            keyed_detail::forward_map_entry(entry, argument);
+        }
+    }
+    for (const requestor_id& client : rekeyed) {
+        const hgraph::Value key{client};
+        if (from.contains(key.view()) && own.as_dict().contains(key.view())) {
+            keyed_detail::forward_silent_keys(own.as_dict().at(key.view()), from.at(key.view()));
+        }
+    }
+    if (!own.valid()) {
+        mutation.touch();
+    }
+}
+
 // ---- A `feed` and a `subscribe` ----------------------------------------------------
 
 void OutputBook::designate(hgraph::TimeSeriesReference output, datetime now) {
@@ -341,7 +454,7 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types) {
     if (!added) {
         misused(name, "is opened twice");
     }
-    if (kind != Kind::request) {
+    if (kind == Kind::feed || kind == Kind::subscribe) {
         at->second.output = std::make_shared<OutputBook>(current->ids);
     }
     return at->second;
@@ -412,6 +525,9 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
             if (std::exchange(site.child, child) != nullptr) {
                 fail_uncoded(std::format("a graph has a second call of the channel {}", name));
             }
+            if (!site.called) {
+                detail::misused(name, "is called before its graph says how it receives");
+            }
             site.called();
             // The child does not read what is sent beside it, and says
             // whether the call is live.
@@ -436,8 +552,10 @@ void close(hgraph::Wiring& wiring, std::string_view name) {
         detail::misused(name, "is closed where it is not open");
     }
     detail::Instance& instance = at->second;
-    // A channel with no result type is assigned nothing (SVC-9, item 6).
-    if (!instance.served.has_value() && instance.kind != detail::Kind::channel) {
+    // A channel with no result type is assigned nothing (SVC-9, item 6), and
+    // nor is a `publish` (SVC-50, item 3).
+    if (!instance.served.has_value() && instance.kind != detail::Kind::channel &&
+        instance.kind != detail::Kind::publish) {
         detail::misused(name, "is closed and not served");
     }
     if (instance.client_in_child && !instance.child_named) {

@@ -91,15 +91,6 @@ pub const SELECTION: &[&Reason] = &[
     &OPEN_RETURN,
 ];
 
-/// SVC-50, SVC-51: what reaches a `publish`: a call of one, or a `bind` of
-/// an adaptor that serves one. A target says it once for a program.
-pub const PUBLISHES: Reason = Reason {
-    name: "PUBLISHES",
-    text: "a program that reaches a `publish`",
-    rule: Some("SVC-50"),
-    issue: Some(2012),
-};
-
 /// FN-3: this call.
 pub const WIRE_CALL: Reason = Reason {
     name: "WIRE_CALL",
@@ -457,7 +448,6 @@ pub const WIRE: &[&Reason] = &[
     &COMPOSED_SOURCE_SIZE,
     &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
-    &PUBLISHES,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

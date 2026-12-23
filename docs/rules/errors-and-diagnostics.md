@@ -266,8 +266,8 @@ hgraph: partial
   the window read gives, oldest first, no child of the endpoint (TYPE-11, ERR-14, #899).
 - Left: Window shape and remaining delta limits are under TYPE-11, END-3 and
   END-9. List children and nested dictionary entries have the EXPR-7 limits.
-  The same no-delta reads on a sampled `publish` entry or feedback
-  delivery await #2012 and hgl_core#636 (TYPE-11).
+  A sampled `publish` entry reads so too, at once and through a feedback
+  (SVC-52, SVC-53).
 
 ## ERR-15
 

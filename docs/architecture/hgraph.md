@@ -381,7 +381,8 @@ A run that reaches a service composes in this order (SVC-11, SVC-22):
 1. The options of each `bind`, evaluated before the graph is built.
 2. `Composing`, the run's set of instances. Each instance is opened with its
    types, its name and what crosses a feedback, as the plan says
-   (SVC-23, SVC-24). `keys` or `requests` comes from there.
+   (SVC-23, SVC-24). `keys`, `requests` or the
+   dictionary of a `publish` comes from there.
 3. Each adaptor's graph, in the plan's order. The body is a graph of its own
    (`AdaptorBody` in lowering), given its options, the names of its
    instances and `keys` or `requests`. It ends by giving each instance what
@@ -400,6 +401,22 @@ instances through `deferred_composer`.
 A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
 key and a window follow one rule in both.
+
+A `publish` has no output, so its adaptor is given a dictionary and assigns
+nothing for it. The nodes of an instance:
+
+| Node | Where | What it does |
+| --- | --- | --- |
+| `Publish` | Beside each call | Gives a reference to its argument while that is valid, and takes it back as it stops |
+| `PublishKeyed` | Beside each call, for a type with a dictionary in it | As `Publish`. It also watches the keys of each dictionary in the argument (`KeyTicks`), as a key with no value comes and goes with no tick (SET-1), and wakes `Copied` and `Cross` |
+| `Published` | Root | Holds each client's reference under its id. It runs only as a client joins, leaves or follows another connection, and an entry ticks as its argument does |
+| `Copied` | Root, for a type with a set, a list or a dictionary in it | Holds the entries themselves. hgraph does not tell in full what is inside such a part where the reference is new |
+| `Cross` | Root, where the plan has a feedback | Compares the far dictionary with the near one, and notes what the far one changes by |
+| `Crossed` | Root, where the plan has a feedback | The far dictionary, which the adaptor reads. It changes one smallest step later |
+
+`Cross` reads the far dictionary, which holds what the near one held one step
+before. So a part that lost its value needs no record of its own, and hgraph's
+delta, which has no place for one in a struct, is not used (`crossing.h`).
 
 ### Channels
 
@@ -852,7 +869,7 @@ fails where a public header brings it in.
 | `admitted.h` | `fn_admitted`, whether an input holds what a lifted call reads, as a node's `expect` line reads it: valid, `all_valid` where it is a struct, a tuple, a fixed list or a window, and no child, however deep, one of those that is valid and not all valid. A position of an unsized list that holds no value does not hold it back; the line reads it as TIME-1's table has it, NaN for an `f64`, null for a `T?`, and a failed read, `value.unset_read`, for any other | FN-11, FN-12, FN-20, LIFT-11 |
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a deferred child's pass-through or forwarding result a child-owned terminal; `selected_result`, `selected_results` and `branch_result`, the held result a reader outside gets once as a branch is selected, and a part of an inner one a branch gives (`src/control.cpp`) | CTRL-3, CTRL-6, CTRL-13, EXPR-7, FN-9 |
 | `service_ids.h` | `requestor_id` and `request_id`, with their name, hash, text and `convert<str>`: types that any declaration may name, so `hglrt.h` includes this header | CSVC-6, CSVC-14, CSVC-23 |
-| `services.h` | The services an adaptor of HGL serves (#1999), on ordinary nodes and without hgraph's service runtime: `services::Composing`, the run's set of instances, which `services::deferred_composer` gives a child composed later; `open_feed`, `open_subscribe`, `open_request`, told what crosses a feedback; `serve_feed`, `serve_subscribe`, `serve_request`; a call, `feed`, `subscribe`, `request`, and `Feed`, `Subscribe`, `Request`, the same as what generated code calls a graph with; `holds`, which names the outermost child that holds a client, `holding`, which does so for the child that gives a port, and `Sink` with `holding_sink`, for a child with no result; `close`, which ranks an instance's nodes against its clients. A client in a child shares the run's object of the instance and gives the child no input or result. Only units that use a service include the header | SVC-3 to SVC-9, SVC-22 to SVC-24, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 |
+| `services.h` | The services an adaptor of HGL serves (#1999), on ordinary nodes and without hgraph's service runtime: `services::Composing`, the run's set of instances, which `services::deferred_composer` gives a child composed later; `open_feed`, `open_subscribe`, `open_request`, `open_publish`, told what crosses a feedback; `serve_feed`, `serve_subscribe`, `serve_request`; a call, `feed`, `subscribe`, `request`, `publish`, and `Feed`, `Subscribe`, `Request`, `Publish`, the same as what generated code calls a graph with; `holds`, which names the outermost child that holds a client, `holding`, which does so for the child that gives a port, and `Sink` with `holding_sink`, for a child with no result; `close`, which ranks an instance's nodes against its clients. A client in a child shares the run's object of the instance and gives the child no input or result. Only units that use a service include the header | SVC-3 to SVC-9, SVC-22 to SVC-24, SVC-50 to SVC-53, SVC-55, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36, CSVC-43 to CSVC-47 |
 | `service_channels.h` | The channels an adaptor of HGL serves, on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, and `Channel` and `send_beside`, which `channel_calls.h` calls, for the end that calls. Under `conflate` an instance of a scalar or an atomic holds the last arrival of the earlier cycles and that of this one, as `receives` says the form of each call before the run. The deltas of a structured result are kept until the call takes them, so an instance whose call is long not selected holds them all | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
 | `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port` through `hgraph::tsl_element`). A tuple's form is `structs.h`'s. A native fixed `TSL` of size zero has no child to tick it. Its publisher marks an empty delta when the list is invalid. Bundle fields keep the same extent in `list_value<E, N>`. Growing lists and duration windows use `list_value<E>` | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
 | `sources.h` | `constant`, a node that publishes a value once at the start, each a node of its own (hgraph would intern two whose values are equal under `==`, `0.0` and `-0.0` among them); `resume`, which drives a source's body under the timing of `yield` | FN-3, SOURCE-1 to SOURCE-4 |

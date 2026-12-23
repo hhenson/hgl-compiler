@@ -471,49 +471,73 @@ test t {{
     );
 }
 
-/// SVC-50: a program that calls a `publish`, gives one as a function or
-/// binds an adaptor of one is told so (hgl-compiler#2012). A run that
-/// reaches none is written.
+/// SVC-50 to SVC-53: a call of a `publish` is a client that gives nothing. The
+/// run opens the instance, told whether its dictionary crosses a feedback, the
+/// adaptor is given it and assigns nothing for it, and a call or a function
+/// made of it names it the same.
 #[test]
-fn a_publish_is_refused() {
+fn a_publish_is_opened_called_and_closed() {
     const SHARED: &str = "publish audit(event: i64)
 feed seen() -> i64
-fn size(events: dict<requestor_id, i64>) -> i64 { when { } }
+fn size(events: dict<requestor_id, i64>) -> i64 { when { return 1 } }
 adaptor journal serves audit, seen { seen = size(audit.event) }
 adaptor silent serves audit { }
 fn each(f: fn(i64), x: i64) { f(x) }
-fn plain(x: i64) -> i64 => x + 1
 ";
-    let form = hgl_lower::reasons::PUBLISHES.text;
-    for (reaches, at) in [
+    let one = "::hglrt::services::Publish<::hgraph::TS<::hgraph::Int>>{\"m::audit\"}";
+    for (rest, fed_back, call) in [
         (
-            "fn client(x: i64) -> i64 {\n    audit(x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
-            "11:5",
+            "fn client(x: i64) -> i64 {\n    audit(x)\n    return seen()\n}\ntest t {\n    bind journal\n    assert eval client([1]) == [_, 1]\n}\n",
+            "true",
+            format!("{one}(wiring_, x_hgl);"),
         ),
         (
-            "fn client(x: i64) -> i64 {\n    each(audit, x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
-            "",
+            "fn client() {\n    audit(seen())\n}\ntest t {\n    bind journal\n    eval client()\n}\n",
+            "true",
+            format!("{one}(wiring_, "),
         ),
         (
-            "test reaches {\n    bind silent\n    assert eval plain([1]) == [2]\n}\n",
-            "11:5",
-        ),
-        (
-            "test reaches {\n    bind journal\n    assert eval seen() == [1]\n}\n",
-            "11:5",
+            "fn client(x: i64) -> i64 {\n    each(audit, x)\n    return x\n}\ntest t {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
+            "false",
+            one.to_string(),
         ),
     ] {
-        let emitted = emit(&format!(
-            "{SHARED}{reaches}test neither {{ assert eval plain([1]) == [2] }}\n"
-        ));
-        let [told] = &emitted.reported[..] else {
-            panic!("{reaches}: {:?}", emitted.reported);
-        };
-        assert!(told.starts_with(&format!("m.hgl:{at}")), "{told}");
-        assert!(told.contains(form), "{told}");
-        assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
-        assert_eq!(emitted.blocked("neither"), None);
+        let text = written(&format!("{SHARED}{rest}"));
+        assert!(text.contains(&call), "no `{call}` in\n{text}");
+        in_order(
+            &text,
+            &[
+                "::hglrt::services::open_publish<::hgraph::TS<::hgraph::Int>>(wiring_, \"m::audit\", ",
+                &format!("{fed_back});"),
+                "::hglrt::services::close(wiring_, \"m::audit\");",
+            ],
+        );
+        assert!(!text.contains("serve_publish"), "{text}");
     }
+}
+
+/// SVC-53, item 7: a type with a window crosses a feedback as any other does.
+#[test]
+fn a_published_window_crosses_a_feedback() {
+    let text = written(
+        "publish prices(window: rolling_window<i64, 3>)
+feed last() -> i64
+fn newest(events: dict<requestor_id, rolling_window<i64, 3>>) -> i64 { when { return 1 } }
+fn windowed(x: i64) -> rolling_window<i64, 3> { when { return x } }
+adaptor book serves prices, last { last = newest(prices.window) }
+fn client() { prices(windowed(last())) }
+test t {
+    bind book
+    eval client()
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "::hglrt::services::open_publish<::hgraph::TSW<::hgraph::Int, 3, 3>>(wiring_, \"m::prices\", true);",
+        ],
+    );
 }
 
 /// What the target makes of an application that has `bind` beside [`MARKET`],
