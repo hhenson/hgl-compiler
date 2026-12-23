@@ -1893,7 +1893,7 @@ hgraph: partial
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part, for a type whose delta is its value.
 - `emit/channels.rs` writes what uses it for a native adaptor.
-- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a scalar or an atomic it holds the last alone, and one made in the cycle beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
 - Left: the merging of a native adaptor's other deltas (#2483).
 
 ## CSVC-12
