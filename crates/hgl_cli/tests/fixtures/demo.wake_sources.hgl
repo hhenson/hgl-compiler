@@ -104,8 +104,11 @@ fn removed_while(open: bool, readings: rolling_window<i64, 3>) -> str {
     if open { removed(readings) }
 }
 
+# END-9, ERR-14: the branch samples the window as it starts, so no value left
+# for it in that cycle, though the arrival pushed 1 out (#2040).
 test removed_at_start {
-    assert eval removed_while(open: [false, _, _, true, _], readings: [1, 2, 3, 4, 5]) == [_, _, _, "1", "2"]
+    assert eval removed_while(open: [false, _, _, true, _], readings: [1, 2, 3, 4, 5]) ==
+        [_, _, _, "value.unset_read", "2"]
 }
 
 # TIME-3, TIME-9, TIME-11: a passive publication remains visible, but

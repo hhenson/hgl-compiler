@@ -609,6 +609,8 @@ hgraph: partial
   the window but keeps its input key (END-5, #2161).
 - Eligible multiply written dictionaries of atomic structs stage invalidation so that publishing
   then invalidating an unset output wakes no subscriber (TIME-7, #1812).
+- A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
+  (ERR-15, #2155).
 - Left: fail writes after invalidation at run time (TIME-7). Unsupported output shapes follow TYPE-9.
 
 ## END-5

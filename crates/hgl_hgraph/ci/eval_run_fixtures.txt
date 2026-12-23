@@ -98,7 +98,7 @@ crates/hgl_hgraph/tests/fixtures/demo.lifting.hgl	11	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.lists.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.logical_connections.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.nested.hgl	18	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.nullable_branches.hgl	7	compiler	baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584
+crates/hgl_hgraph/tests/fixtures/demo.nullable_branches.hgl	19	compiler	baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584; the node that reads a held or relayed result as nullable, portable cases in hgl_core#674 #2155
 crates/hgl_hgraph/tests/fixtures/demo.operator_configuration.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.operator_literal_options.hgl	21	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.option_declarations.hgl	8	compiler	baseline 2026-12-06
