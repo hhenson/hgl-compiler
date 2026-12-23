@@ -5,9 +5,13 @@ use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
 
-use crate::declared::{substitute_storage, weight};
+use crate::declared::{expand_pattern, substitute_storage, weight};
 use crate::hir::TypePackArgument;
-use crate::types::{Argument as GenericArgument, Constant, ConstantValue, GenericParameter, Type};
+use crate::program::Program;
+use crate::types::{
+    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
+    Type,
+};
 
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
@@ -77,7 +81,7 @@ impl<'p> PackTypes<'p> {
                             given
                                 .types
                                 .iter()
-                                .map(|each| crate::declared::expand_pattern(pattern, source, each)),
+                                .map(|each| expand_pattern(pattern, source, each)),
                         ),
                         _ => types.extend(given.types.iter().cloned()),
                     }
@@ -285,4 +289,104 @@ pub(crate) enum MemberFault {
         /// The constant given as a key.
         key: Constant,
     },
+}
+
+/// The name of the pack declared at `at` as `pattern`, a pattern of its
+/// expansion, writes it (GEN-30).
+pub(crate) fn pack_name(pattern: &Type, at: Location) -> Option<String> {
+    // `any_part` only answers yes or no; the cell keeps the name it saw.
+    let name = std::cell::RefCell::new(None);
+    pattern.any_part(
+        &|part| match part {
+            Type::Parameter {
+                at: declared,
+                name: written,
+            } if *declared == at => {
+                *name.borrow_mut() = Some(written.clone());
+                true
+            }
+            _ => false,
+        },
+        &|_| false,
+    );
+    name.into_inner()
+}
+
+/// GEN-7, GEN-10 and EXPR-7: a pack marker denotes a sequence, never
+/// one tuple element. A guaranteed member retains its source and key for
+/// specialization; a position that can cross a variable boundary is unknown.
+pub(crate) fn tuple_element(program: &Program, elements: &[Type], position: i64) -> Option<Type> {
+    let mut remaining = u64::try_from(position).ok()?;
+    for ty in elements {
+        // GEN-30: `...list<Ts>` stands for as many elements as `...Ts`,
+        // each the pattern with one of the pack's types in it.
+        let spread = match ty {
+            Type::Parameter { at, name } => Some((*at, name.clone(), None)),
+            Type::Expansion { pack, pattern } => {
+                pack_name(pattern, *pack).map(|name| (*pack, name, Some(pattern.as_ref())))
+            }
+            _ => None,
+        };
+        if let Some((at, name, pattern)) = spread
+            && let Some((minimum, maximum)) = type_pack_bounds(program, at)
+        {
+            if remaining < minimum {
+                let position = i64::try_from(remaining).ok()?;
+                let member = Type::PackMember {
+                    pack: at,
+                    name,
+                    key: Constant {
+                        text: position.to_string(),
+                        value: ConstantValue::Int(position),
+                    },
+                };
+                return Some(match pattern {
+                    Some(pattern) => expand_pattern(pattern, at, &member),
+                    None => member,
+                });
+            }
+            if maximum != Some(minimum) {
+                return None;
+            }
+            remaining -= minimum;
+        } else if remaining == 0 {
+            return Some(ty.clone());
+        } else {
+            remaining -= 1;
+        }
+    }
+    None
+}
+
+/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
+/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
+/// no lower bound of its own.
+pub(crate) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
+    for detail in program.modules.iter().flat_map(|module| &module.details) {
+        let (generics, parameters) = match detail {
+            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
+            Detail::Struct(structure) => (&structure.generics, &[][..]),
+            _ => continue,
+        };
+        let Some(generic) = generics.iter().find(|generic| generic.at == at) else {
+            continue;
+        };
+        let GenericKind::Pack {
+            mut minimum,
+            mut maximum,
+        } = generic.kind
+        else {
+            return None;
+        };
+        for parameter in parameters {
+            if parameter.pack.is_some()
+                && matches!(parameter.ty, Type::Parameter { at: declared, .. } if declared == at)
+            {
+                minimum = minimum.max(parameter.pack_bounds.0);
+                maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
+            }
+        }
+        return Some((minimum, maximum));
+    }
+    None
 }

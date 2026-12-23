@@ -2480,7 +2480,7 @@ impl<'a> Typer<'a> {
                             i64::try_from(position)
                                 .ok()
                                 .and_then(|position| {
-                                    super::members::tuple_element(program, types, position)
+                                    crate::pack_types::tuple_element(program, types, position)
                                 })
                                 .unwrap_or(Type::Unknown),
                         )
@@ -3742,7 +3742,7 @@ pub(super) fn tuple_pack_cardinality(
                     .find(|generic| generic.at == *at)
                     .and_then(|generic| match generic.kind {
                         GenericKind::Pack { minimum, maximum } => {
-                            super::requirements::type_pack_bounds(program, generic.at)
+                            crate::pack_types::type_pack_bounds(program, generic.at)
                                 .or(Some((minimum, maximum)))
                         }
                         _ => None,

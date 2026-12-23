@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::fit::open_slot;
 use super::read_results::{Event, Reports};
 use super::{Typer, Written};
 use crate::declared::mentions;
@@ -108,14 +109,6 @@ impl ResultOrigins {
             })
         }))
     }
-}
-
-/// TYPE-14, GEN-7: a nullable wrapper still leaves its payload open.
-pub(super) fn open_slot(ty: &Type) -> bool {
-    matches!(
-        super::fit::not_null(Some(ty)),
-        Some(Type::Parameter { .. } | Type::PackMember { .. })
-    )
 }
 
 /// EXPR-8/9, EXPR-17, ERR-2: when even the outer shape awaits
