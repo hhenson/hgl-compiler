@@ -72,7 +72,8 @@ pub fn provides(name: &str) -> bool {
 /// True where the library declares the enum `name`, `enum class name`,
 /// in its own namespace: one of core's enums its natives take, which
 /// has core's members in core's order (`ZeroPolicy`, `Rounding`). The
-/// generated code names that one, and writes no enum of its own for it.
+/// generated code names that one, and writes no enum of its own for it. So
+/// its header is one that [`HEADER`] includes: any module may name the enum.
 pub fn declares_enum(name: &str) -> bool {
     static DECLARED: LazyLock<HashSet<String>> = LazyLock::new(|| {
         FILES
@@ -127,7 +128,55 @@ fn called_names(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::called_names;
+    use super::{FILES, HEADER, called_names, declares_enum};
+    use std::collections::BTreeSet;
+
+    /// The text of the library's header `name`, as `#include` writes it.
+    fn header(name: &str) -> Option<&'static str> {
+        let path = format!("include/{name}");
+        let (_, bytes) = FILES.iter().find(|(file, _)| *file == path)?;
+        std::str::from_utf8(bytes).ok()
+    }
+
+    /// Generated code names the library's enum in place of core's, and
+    /// includes [`HEADER`] alone (#2570).
+    #[test]
+    fn the_common_header_declares_each_of_cores_enums_that_the_library_has() {
+        let mut included = BTreeSet::new();
+        let mut left = vec![HEADER.to_string()];
+        while let Some(name) = left.pop() {
+            let Some(text) = header(&name) else { continue };
+            if included.insert(name) {
+                left.extend(text.lines().filter_map(|line| {
+                    let name = line.strip_prefix("#include <")?.split_once('>')?.0;
+                    Some(name.to_string())
+                }));
+            }
+        }
+        let core = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/hgl_core/hgl/core");
+        let mut checked = Vec::new();
+        for file in std::fs::read_dir(core).expect("core's sources are read") {
+            let source = std::fs::read_to_string(file.expect("an entry").path()).expect("a source");
+            for after in source.split("export enum ").skip(1) {
+                let name = after.split_whitespace().next().expect("an enum's name");
+                if declares_enum(name) {
+                    let declaration = format!("enum class {name} ");
+                    assert!(
+                        included
+                            .iter()
+                            .filter_map(|file| header(file))
+                            .any(|text| text.contains(&declaration)),
+                        "`{HEADER}` does not include the header that declares `{name}`"
+                    );
+                    checked.push(name.to_string());
+                }
+            }
+        }
+        assert!(
+            checked.iter().any(|name| name == "channel_status"),
+            "{checked:?}"
+        );
+    }
 
     #[test]
     fn a_declared_function_is_found_by_its_name() {

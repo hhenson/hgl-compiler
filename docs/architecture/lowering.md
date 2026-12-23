@@ -69,6 +69,10 @@ Everything admission reads is known when a program is compiled, so
 | A `max_burst` is above the `max_pending` written for its channel | `admission.max_burst` | SVC-16 |
 | A run written `eval` binds a native adaptor | `admission.native_simulated` | SVC-28 |
 | The adaptors call each other in a cycle, and not every call on it is of a `request` | `admission.call_cycle` | SVC-39 |
+| A `path` is a constant that the compiler does not work out | `admission.path_unread` | SVC-3, UNIT-13 |
+
+The last is a limit of the compiler, not of the language: `Program::constant_text`
+follows a helper of `let`s and one `return`, and no other.
 
 Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have

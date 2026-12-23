@@ -366,7 +366,8 @@ impl Services {
     /// The number of the instance that a call of `callee` with `arguments`
     /// names: in a body or an entry's call, or `callee` given as a
     /// function, with no arguments then (SVC-3a). `None` where it is no
-    /// interface, and for a channel call that writes no `path`, whose
+    /// interface, where its `path` is not known ([`Sites::unread`]), which
+    /// no run with a plan reaches, and for a channel call that writes no `path`, whose
     /// graph says it ([`ServicePlan::sends`], SVC-12).
     pub fn named(
         &self,

@@ -1,5 +1,5 @@
 //! `hgl prepare` in a project: what it writes, keeps and refuses
-//! (NATIVE-4, NATIVE-7, LIB-11, LIB-12, #2353). No C++ is compiled, and
+//! (NATIVE-4, NATIVE-7, SVC-30, LIB-11, LIB-12, #2353, #2357). No C++ is compiled, and
 //! the command is given no SDK.
 
 mod common;
@@ -77,6 +77,61 @@ fn a_second_run_leaves_every_file_unchanged() {
         format!("unchanged  {HEADER}\nunchanged  {STUB}\n")
     );
     assert_eq!(tree(dir), written);
+}
+
+/// SVC-30: a native adaptor's class is in its module's one header, which a
+/// changed option, channel or struct replaces. One not written yet is a
+/// warning beside it.
+#[test]
+fn a_native_adaptor_is_in_its_modules_header() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    project(dir);
+    let source = format!(
+        "{NATIVE}struct Row {{ size: i64 }}\n\
+         channel lines(send: atomic<Row>) -> str\n\
+         channel tables() -> dict<str, i64>\n\
+         export native adaptor tail{{name: str}} serves lines\n\
+         native adaptor table serves tables\n"
+    );
+    write(dir, "src/text.hgl", &source);
+    let output = prepare(dir, &[], 0);
+    assert_eq!(
+        text(&output.stdout),
+        format!("written    {HEADER}\nwritten    {STUB}\n")
+    );
+    let error = text(&output.stderr);
+    assert!(
+        error.contains("the native adaptor `table` (a value of `dict<str, i64>`) yet"),
+        "{error}"
+    );
+    let header = read(dir, HEADER);
+    for wanted in [
+        "::hgraph::Str trim_hgl(const ::hgraph::Str& value_hgl);\n",
+        "struct Row_hgl\n{\n    ::hgraph::Int size_hgl;\n};\n",
+        "        ::hgraph::Str name_hgl;\n",
+        "static ::std::unique_ptr<tail_hgl> make(const options& given, connector& out);\n",
+    ] {
+        assert!(header.contains(wanted), "{wanted} in {header}");
+    }
+    let again = prepare(dir, &[], 0);
+    assert_eq!(
+        text(&again.stdout),
+        format!("unchanged  {HEADER}\nunchanged  {STUB}\n")
+    );
+    for (now, then) in [
+        ("name: str", "name: str, from: i64 = 0"),
+        ("-> str\nchannel t", "\nchannel t"),
+        ("size: i64", "size: f64"),
+    ] {
+        write(dir, "src/text.hgl", &source.replace(now, then));
+        let output = prepare(dir, &[], 0);
+        assert!(
+            text(&output.stdout).contains(&format!("written    {HEADER}\n")),
+            "{then}: {output:?}"
+        );
+        assert_ne!(read(dir, HEADER), header, "{then}");
+    }
 }
 
 /// A changed declaration replaces the header, and so does an edit of a

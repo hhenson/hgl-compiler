@@ -9,6 +9,9 @@
 //! | The adaptor of a generic binding does not admit the generic arguments in use | SVC-35 |
 //! | A `max_burst` is above the `max_pending` its channel's binding writes | SVC-16 item 4 |
 //! | A run written `eval` binds a native adaptor | SVC-28 |
+//! | A `path` is a constant the compiler does not work out | SVC-3 item 2, UNIT-13 |
+//!
+//! The last is a limit of this compiler: the language takes the constant.
 //!
 //! What only evaluating an option shows is left in the plan for the
 //! target ([`Send::compared_at_start`]).
@@ -23,7 +26,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
-use super::bodies::{Bodies, BodyId, Id, Received, Sites, Table};
+use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
@@ -88,6 +91,9 @@ pub(super) struct Admission {
     /// By the number of each channel instance called, the graph that calls
     /// it and the call.
     callers: BTreeMap<usize, (usize, Location)>,
+    /// A `bind` of the run has a path that is not known, and may serve any
+    /// instance: none is then said to be unbound.
+    unread_bind: bool,
     /// Every graph is joined, and each `max_burst` held to its bound.
     finished: bool,
     /// It binds or reaches no service: there is nothing to admit.
@@ -104,7 +110,7 @@ impl Admission {
             .filter(|(_, bind)| bind.test == run.test)
             .map(|(position, _)| position)
             .collect();
-        let idle = binds.is_empty() && entry.reaches.is_empty();
+        let idle = binds.is_empty() && entry.reaches_nothing();
         let mut admission = Admission {
             plan: ServicePlan {
                 at: run.at,
@@ -120,6 +126,7 @@ impl Admission {
             next: 0,
             uses: BTreeMap::new(),
             callers: BTreeMap::new(),
+            unread_bind: false,
             finished: false,
             idle,
         };
@@ -196,6 +203,11 @@ impl Step<'_, '_, '_> {
                 self.state.failed = true;
                 continue;
             };
+            if let Path::Unread(path) = Path::of(program, bind.path.as_ref()) {
+                self.unread(path.at);
+                self.state.unread_bind = true;
+                continue;
+            }
             let (module, declaration) = bind.adaptor;
             let kind = program.modules[module].declarations[declaration].kind;
             let binding = Binding {
@@ -241,10 +253,27 @@ impl Step<'_, '_, '_> {
         bind_of(self.shared.bodies.program, self.run.module, bind)
     }
 
-    /// The path of the binding at `binding`.
+    /// The path of the binding at `binding`. One whose path is not known
+    /// is no binding of the plan ([`Step::bind`]).
     fn path(&self, binding: usize) -> Option<String> {
-        let path = self.written(binding)?.path.as_ref()?;
-        self.shared.bodies.program.constant_text(path)
+        let path = self.written(binding)?.path.as_ref();
+        Path::of(self.shared.bodies.program, path).known().ok()?
+    }
+
+    /// Reports the `path` written at `at`, a constant that is not known.
+    fn unread(&mut self, at: Location) {
+        self.fail(
+            failure(
+                codes::local::PATH_UNREAD,
+                at,
+                "this `path` is a constant that the compiler does not work out, so the instance \
+                 it names is not known"
+                    .to_string(),
+                "SVC-3",
+            )
+            .with_related(self.run.at, "the run")
+            .with_note("write the text as a literal, or as a constant whose value is one"),
+        );
     }
 
     /// "Two generic ones are two adaptors serving one instance" (SVC-3b
@@ -432,21 +461,26 @@ impl Step<'_, '_, '_> {
     /// Joins each instance that a client reaches from `root`, the entry's
     /// call or the body of the graph `graph`.
     fn join_from(&mut self, root: &Sites, graph: Option<usize>) {
-        for (instance, at) in self.reached(root) {
+        let (reached, unread) = self.reached(root);
+        for at in unread {
+            self.unread(at);
+        }
+        for (instance, at) in reached {
             self.called(instance, at, graph);
         }
     }
 
     /// Each instance whose client is reached from `root`, in the order
     /// composed, with a call that names it: the nearest one that is not in
-    /// core's own source.
-    fn reached(&self, root: &Sites) -> Vec<(usize, Location)> {
+    /// core's own source. Then each `path` reached that is not known.
+    fn reached(&self, root: &Sites) -> (Vec<(usize, Location)>, Vec<Location>) {
         let program = self.shared.bodies.program;
         let in_core = |at: Location| {
             let core = program.core().map(|core| &program.modules[core]);
             core.is_some_and(|core| core.files.iter().any(|file| file.file == at.file))
         };
         let mut found: Vec<(usize, Location)> = Vec::new();
+        let mut unread = Vec::new();
         let mut seen = BTreeSet::new();
         // Each body with the last call outside core on the way to it.
         let mut waiting = VecDeque::from([(root, None)]);
@@ -460,22 +494,26 @@ impl Step<'_, '_, '_> {
                     found.push((client.instance, place(client.at)));
                 }
             }
+            unread.extend(&sites.unread);
             for call in &sites.calls {
                 if seen.insert(call.body)
                     && let Some(sites) = self.shared.sites.get(&call.body)
-                    && !sites.reaches.is_empty()
+                    && !sites.reaches_nothing()
                 {
                     waiting.push_back((sites, Some(place(call.at))));
                 }
             }
         }
-        found
+        (found, unread)
     }
 
     /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
     fn called(&mut self, instance: usize, at: Location, graph: Option<usize>) {
+        if self.state.unread_bind {
+            return;
+        }
         if !self.state.plan.serving.contains_key(&instance) && !self.instantiate(instance, at) {
             return;
         }

@@ -1,6 +1,8 @@
 //! A project's own native value functions, from their declaration to a
 //! passing test (NATIVE-4, NATIVE-7, #2354): called, validated, compiled
-//! and linked for `hgl test`, `hgl build` and `hgl run`.
+//! and linked for `hgl test`, `hgl build` and `hgl run`. A native adaptor's
+//! provider is held to its header and linked in the same way (SVC-30, #2357);
+//! no program binds one yet (#2001).
 //!
 //! Each test has a project directory of its own and runs `hgl` in it, as a
 //! provider is found beside the manifest (LIB-12).
@@ -187,15 +189,20 @@ fn twice(body: &str) -> String {
 
 const TWICE_BODY: &str = "::hgraph::Int twice_hgl(::hgraph::Int value) { return 2 * value; }";
 
-/// Runs `hgl` in `directory` and gives its status, output and errors.
-fn hgl(directory: &Path, arguments: &[&str]) -> (Option<i32>, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+/// `hgl` with `arguments`, to be run in `directory`.
+fn command(directory: &Path, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    command
         .current_dir(directory)
         .env(super::common::PROGRESS, "off")
         .env("HGL_LIBRARY_CACHE", directory.join("libraries"))
-        .args(arguments)
-        .output()
-        .unwrap();
+        .args(arguments);
+    command
+}
+
+/// Runs `hgl` in `directory` and gives its status, output and errors.
+fn hgl(directory: &Path, arguments: &[&str]) -> (Option<i32>, String, String) {
+    let output = command(directory, arguments).output().unwrap();
     (
         output.status.code(),
         text(&output.stdout),
@@ -623,6 +630,158 @@ fn a_function_the_source_does_not_define_stops_the_build() {
     write(&root, source, &twice(TWICE_BODY));
     let (passed, said) = tested(&root);
     assert!(passed, "{said}");
+}
+
+/// SVC-30: adaptors of each direction a channel has, one with a struct.
+const WIRES: &str = "module demo.wires\n\
+    struct Order {\n    name: str\n    size: i64?\n}\n\
+    export channel lines() -> result<str?, error>\n\
+    export channel orders(send: atomic<Order>)\n\
+    export native adaptor tail{name: str, follow: bool = false} serves lines\n\
+    export native adaptor desk serves orders\n\
+    export native const fn twice(value: i64) -> i64\n\
+    test probe { assert twice(2) == 4 }\n";
+
+const WIRES_CPP: &str = r#"#include "wires.hpp"
+
+#include <atomic>
+#include <thread>
+
+namespace hgl_native::demo_hgl::wires_hgl::n_
+{
+::hgraph::Int twice_hgl(::hgraph::Int value) { return 2 * value; }
+
+namespace
+{
+struct Tail final : tail_hgl
+{
+    Tail(const options& given, connector& out) : name{given.name_hgl}, follow{given.follow_hgl}, out{out} {}
+    ~Tail() override { if (reader.joinable()) { reader.join(); } }
+    void start() override
+    {
+        reader = std::thread([this] {
+            out.send_blocking(::std::optional<::hgraph::Str>{name});
+            if (!follow) { out.send_blocking(::std::nullopt); }
+        });
+    }
+    void stop() override { stopped = true; }
+    ::hgraph::Str name;
+    bool follow;
+    connector& out;
+    std::atomic<bool> stopped{false};
+    std::thread reader;
+};
+
+struct Desk final : desk_hgl
+{
+    explicit Desk(connector& out) : out{out} {}
+    void start() override {}
+    void stop() override {}
+    void on_input(const Order_hgl& value) override
+    {
+        if (value.size_hgl.value_or(0) < 0) { out.end_failed(::hglrt::make_error(value.name_hgl)); }
+    }
+    connector& out;
+};
+}
+
+::std::unique_ptr<tail_hgl> tail_hgl::make(const options& given, connector& out)
+{
+    return ::std::make_unique<Tail>(given, out);
+}
+::std::unique_ptr<desk_hgl> desk_hgl::make(const options&, connector& out)
+{
+    return ::std::make_unique<Desk>(out);
+}
+}
+"#;
+
+/// The names of `hglrt/connector.h` a provider is written against, as #2001
+/// fixed them, until the library has its own (#2570). That one is then found
+/// first, as `-idirafter` names the last directory a compiler looks in. The
+/// flag has the runtime library built again, so it goes when #2570 lands.
+const CONNECTOR: &str = "#pragma once\n#include <hglrt/failure.h>\n#include <hglrt/values.h>\n\
+    namespace hglrt {\n\
+    struct link { virtual void end_failed(error failure) = 0; };\n\
+    template <class D> struct connector : link { virtual void send_blocking(D delta) = 0; };\n}\n";
+
+/// SVC-30, NATIVE-7, LIB-15f, LIB-15g: a native adaptor's provider is built
+/// with the module's functions. A `make` that is not defined and a header of
+/// another declaration stop the build and name the adaptor. A class that
+/// leaves out what its channel needs does not compile.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_native_adaptors_provider_is_held_to_its_declaration() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/adaptors");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    write(&root, "src/wires.hgl", WIRES);
+    write(&root, "stand-in/hglrt/connector.h", CONNECTOR);
+    prepared(&root);
+    let flags = format!(
+        "{} -idirafter {}",
+        std::env::var("HGL_CPP_FLAGS").unwrap_or_default(),
+        root.join("stand-in").display()
+    );
+    let built = || {
+        let output = command(&root, &["test", "--target", "hgraph"])
+            .env("HGL_CPP_FLAGS", &flags)
+            .output()
+            .unwrap();
+        let said = text(&output.stdout) + &text(&output.stderr);
+        (output.status.code() == Some(0), said)
+    };
+    let source = "native/hgraph/demo/wires.cpp";
+    write(&root, source, WIRES_CPP);
+    let (passed, said) = built();
+    assert!(passed, "{said}");
+
+    let refused = |wanted: &[&str]| {
+        let (passed, said) = built();
+        assert!(!passed, "{said}");
+        for wanted in wanted {
+            assert!(said.contains(wanted), "{wanted:?} in {said}");
+        }
+        assert!(!said.contains("undefined reference"), "{said}");
+    };
+    let (without, _) = WIRES_CPP
+        .split_once("::std::unique_ptr<desk_hgl> desk_hgl::make")
+        .unwrap();
+    write(&root, source, &format!("{without}}}\n"));
+    refused(&[
+        "src/wires.hgl:9:23: the native adaptor `desk` is not defined in ",
+        "static ::std::unique_ptr<desk_hgl> make(const options& given, connector& out);",
+    ]);
+    let without = WIRES_CPP.replace(
+        "void on_input(const Order_hgl& value) override",
+        "void f(const Order_hgl& value)",
+    );
+    write(&root, source, &without);
+    refused(&[
+        "abstract class type",
+        "demo/wires.cpp is the provider of module demo.wires",
+    ]);
+
+    write(&root, source, WIRES_CPP);
+    write(
+        &root,
+        "src/wires.hgl",
+        &WIRES.replace("size: i64?", "size: i64"),
+    );
+    refused(&[
+        "does not declare `struct Order_hgl` as the native adaptor `desk` of ",
+        "Run `hgl prepare`, and commit the result",
+    ]);
+    write(
+        &root,
+        "src/wires.hgl",
+        &WIRES
+            .replace("follow: bool", "follow: i64")
+            .replace("false", "0"),
+    );
+    refused(&["does not declare `struct tail_hgl` as the native adaptor `tail` of "]);
 }
 
 /// NATIVE-7, #2512: a build is not reused where its manifest has since left the native
