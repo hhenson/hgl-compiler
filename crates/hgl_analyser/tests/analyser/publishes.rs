@@ -293,7 +293,7 @@ adaptor every serves held, keyed, asked, failed, marks, recent {
     f(recent.prices)
     let statuses = held.status
     if held.status.length > 1 { let more = map(one, held.status) }
-    let each = map(fn(x) => x + 1, held.status)
+    let each = map(fn(x: i64) => x + 1, held.status)
 }
 adaptor other serves held {
     b(held.status) #! type/type.mismatch EXPR-5
