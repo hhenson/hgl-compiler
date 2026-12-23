@@ -49,9 +49,9 @@ use super::dependent_packs::PackTypes;
 use super::fit::{open, whole};
 use super::forwarded_packs::{visit_anonymous_bodies, walk_nested_calls};
 use super::inference::{fixed, mentions, placed, unsaid};
-use super::nullable_ties::PackEntry;
 use super::operands::ungrouped;
 use super::operators::{Requested, from_place, has_generic_configuration_default, unreadable};
+use super::read_state::PackEntry;
 use crate::constant::Scope;
 use crate::declared::{
     names_parameter, same_type, substitute_with_members, substitute_within, weight,

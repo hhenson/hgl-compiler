@@ -16,9 +16,9 @@ use std::path::Path;
 
 use crate::Result;
 
-/// Counts the table records without holding them down: the largest cycle may
-/// rise when a split adds a unit.
-const RECORDED: &[&str] = &["largest_cycle"];
+/// The counts that may rise by as many units as the change adds: a split inside the
+/// cycle adds its new file to it.
+const CYCLES: &[&str] = &["largest_cycle", "largest_cycle_without_doors"];
 
 /// What the comparison reads from one table.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -30,8 +30,11 @@ pub(crate) struct Summary {
     /// The uses the rows add up to.
     uses: u64,
     counts: BTreeMap<String, u64>,
-    /// Units allowed to call upward, whose calls need no row.
-    doors: BTreeSet<String>,
+    /// The rows with a use that is no door's, and those uses.
+    open_rows: u64,
+    open_uses: u64,
+    /// The upward calls that stay, each with its uses.
+    doors: BTreeMap<String, u64>,
     /// Files that hold their private children, so make one unit.
     families: BTreeSet<String>,
 }
@@ -74,6 +77,42 @@ fn names(root: &toml::Table, key: &str) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
+/// The doors, each a table of the strings `from`, `function`, `to`, `call` and `reason`
+/// and the count `uses`, none twice; absent is empty. Gives each door's uses by its name,
+/// `function of from -> call of to`, and adds them to `rows` by `(from, to)`.
+fn doors(
+    root: &toml::Table,
+    rows: &mut BTreeMap<(String, String), u64>,
+) -> Result<BTreeMap<String, u64>> {
+    let Some(value) = root.get("doors") else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for item in value.as_array().ok_or("`doors` is not a list")? {
+        let item = item.as_table().ok_or("`doors` holds a non-table")?;
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(toml::Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| format!("a door of `doors` has no `{key}`"))
+        };
+        text("reason")?;
+        let (from, to) = (text("from")?, text("to")?);
+        let name = format!(
+            "{} of {from} -> {} of {to}",
+            text("function")?,
+            text("call")?
+        );
+        let uses = item.get("uses").ok_or("a door of `doors` has no `uses`")?;
+        let uses = u64::try_from(integer(uses, "doors.uses")?)?;
+        *rows.entry((from.into(), to.into())).or_default() += uses;
+        if out.insert(name.clone(), uses).is_some() {
+            return Err(format!("`doors` names `{name}` twice").into());
+        }
+    }
+    Ok(out)
+}
+
 /// The sections of a table, and the lists. A key outside them is an error: a misspelt
 /// section would otherwise read as empty and let the totals fall unseen.
 const KEYS: &[&str] = &["families", "doors", "counts", "layers", "exceptions"];
@@ -90,8 +129,9 @@ impl Summary {
         if let Some(key) = root.keys().find(|k| !KEYS.contains(&k.as_str())) {
             return Err(format!("unknown section `{key}`").into());
         }
+        let mut by_door = BTreeMap::new();
         let mut summary = Summary {
-            doors: names(&root, "doors")?,
+            doors: doors(&root, &mut by_door)?,
             families: names(&root, "families")?,
             ..Summary::default()
         };
@@ -123,7 +163,16 @@ impl Summary {
                 summary.uses = summary.uses.checked_add(n).ok_or_else(|| {
                     format!("`{what}`: the uses add up to more than a count holds")
                 })?;
+                let own = by_door.remove(&(from.clone(), to.clone())).unwrap_or(0);
+                let open = n
+                    .checked_sub(own)
+                    .ok_or_else(|| format!("`{what}` is {n}, and its doors have {own} uses"))?;
+                summary.open_rows += u64::from(open > 0);
+                summary.open_uses += open;
             }
+        }
+        if let Some((from, to)) = by_door.keys().next() {
+            return Err(format!("a door goes from `{from}` to `{to}`, which has no row").into());
         }
         Ok(summary)
     }
@@ -162,25 +211,57 @@ impl Comparison {
                 .push(format!("{name} rose from {base} to {head}"));
         }
     }
+
+    /// Reports a largest cycle, and refuses it if it rose by more than the units `added`.
+    /// A rise within them is for the reviewer: does each new unit belong in the cycle?
+    fn cycle(&mut self, name: &str, base: u64, head: u64, added: &[&str]) {
+        self.report.push(line(name, base, head));
+        let rise = head.saturating_sub(base);
+        if rise > added.len() as u64 {
+            self.rises.push(format!(
+                "{name} rose from {base} to {head}, by more than the {} units added",
+                added.len()
+            ));
+        } else if rise > 0 {
+            self.report.push(format!(
+                "{name} rose by {rise}: the reviewer confirms that each new unit belongs in \
+                 the cycle: {}",
+                added.join(", ")
+            ));
+        }
+    }
 }
 
 /// Compares `head` with `base`. A total that rises, or a held count the head no
-/// longer has, is refused; one that falls or stays is accepted.
+/// longer has, is refused; one that falls or stays is accepted. A largest cycle may rise
+/// by as many units as `head` adds.
 pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     let mut out = Comparison::default();
     out.total("rows", base.rows, head.rows);
     out.total("uses", base.uses, head.uses);
+    // What is left for the clean-up of #1951 to bring to 0.
+    for (name, was, now) in [
+        ("rows that are not doors", base.open_rows, head.open_rows),
+        ("uses that are not doors", base.open_uses, head.open_uses),
+    ] {
+        out.report.push(line(name, was, now));
+    }
+    let added: Vec<&str> = (head.layers.keys())
+        .filter(|unit| !base.layers.contains_key(*unit))
+        .map(String::as_str)
+        .collect();
     for (name, &was) in &base.counts {
-        let held = !RECORDED.contains(&name.as_str());
         match head.counts.get(name) {
-            Some(&now) if held => out.total(name, was, now),
-            Some(&now) => out
-                .report
-                .push(format!("{} (recorded)", line(name, was, now))),
-            None if held => out
+            Some(&now) if CYCLES.contains(&name.as_str()) => out.cycle(name, was, now, &added),
+            Some(&now) => out.total(name, was, now),
+            None => out
                 .rises
                 .push(format!("count `{name}` was removed from the table")),
-            None => {}
+        }
+    }
+    for (name, now) in &head.counts {
+        if !base.counts.contains_key(name) {
+            out.report.push(format!("{name}: new, {now}"));
         }
     }
     for (unit, &layer) in &head.layers {
@@ -195,8 +276,14 @@ pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     for unit in base.layers.keys().filter(|u| !head.layers.contains_key(*u)) {
         out.report.push(format!("{unit}: removed"));
     }
-    // A door's upward calls need no row, so adding one drops rows unseen: say so.
-    out.changed("door", &base.doors, &head.doors);
+    // A new door lowers `largest_cycle_without_doors` with no change of the code: say so.
+    let names = |doors: &BTreeMap<String, u64>| -> BTreeSet<String> {
+        doors
+            .iter()
+            .map(|(door, n)| format!("{door}, {n} uses"))
+            .collect()
+    };
+    out.changed("door", &names(&base.doors), &names(&head.doors));
     out.changed("family", &base.families, &head.families);
     out
 }
@@ -325,15 +412,62 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_cycle_is_recorded_and_not_held() {
-        let base = table(LAYERS, &[], &[("largest_cycle", 100)]);
-        let head = table(LAYERS, &[], &[("largest_cycle", 101)]);
+    fn a_largest_cycle_may_rise_by_the_units_added_and_no_more() {
+        let with_new = [("a", 1), ("b", 2), ("c", 3), ("new", 1)];
+        for name in CYCLES {
+            let base = table(LAYERS, &[], &[(name, 80)]);
+            let one_more = compare(&base, &table(&with_new, &[], &[(name, 81)]));
+            assert!(one_more.rises.is_empty(), "{:?}", one_more.rises);
+            assert!(
+                (one_more.report.iter())
+                    .any(|l| l.contains(&format!("{name} rose by 1")) && l.ends_with(": new")),
+                "{:?}",
+                one_more.report
+            );
+            assert_eq!(
+                compare(&base, &table(&with_new, &[], &[(name, 82)])).rises,
+                [format!(
+                    "{name} rose from 80 to 82, by more than the 1 units added"
+                )]
+            );
+            assert_eq!(
+                compare(&base, &table(LAYERS, &[], &[(name, 81)])).rises,
+                [format!(
+                    "{name} rose from 80 to 81, by more than the 0 units added"
+                )]
+            );
+        }
+    }
+
+    /// A table with the rows `a -> b` and `a -> c`, and a door with `uses` of `a -> b`.
+    fn with_door(uses: u64) -> Result<Summary> {
+        Summary::parse(&format!(
+            "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = {uses}\n\
+             reason = \"r\"\n[exceptions.\"a\"]\n\"b\" = 2\n\"c\" = 3\n"
+        ))
+    }
+
+    #[test]
+    fn a_doors_uses_stay_in_the_totals_and_leave_the_open_ones() {
+        let all = with_door(2).unwrap();
+        assert_eq!((all.rows, all.uses), (2, 5));
+        assert_eq!((all.open_rows, all.open_uses), (1, 3));
+        let one = with_door(1).unwrap();
+        assert_eq!((one.open_rows, one.open_uses), (2, 4));
+        let error = with_door(3).unwrap_err().to_string();
+        assert!(error.contains("is 2, and its doors have 3 uses"), "{error}");
+    }
+
+    #[test]
+    fn a_count_the_base_does_not_have_is_reported() {
+        let base = table(LAYERS, &[], &[]);
+        let head = table(LAYERS, &[], &[("largest_cycle_without_doors", 81)]);
         let result = compare(&base, &head);
         assert!(result.rises.is_empty());
         assert!(
             result
                 .report
-                .contains(&"largest_cycle: 100 -> 101 (recorded)".to_string())
+                .contains(&"largest_cycle_without_doors: new, 81".to_string())
         );
     }
 
@@ -350,10 +484,21 @@ mod tests {
 
     #[test]
     fn a_door_or_a_family_added_or_removed_is_reported() {
-        let base = Summary::parse("doors = [\"a\"]\nfamilies = [\"x\"]\n").unwrap();
-        let head = Summary::parse("doors = [\"b\"]\nfamilies = [\"x\", \"y\"]\n").unwrap();
+        let table = |families: &str, call: &str| {
+            Summary::parse(&format!(
+                "families = {families}\n[[doors]]\nfrom = \"a\"\nfunction = \"h\"\nto = \"b\"\n\
+                 call = \"{call}\"\nuses = 1\nreason = \"r\"\n[exceptions.\"a\"]\n\"b\" = 1\n"
+            ))
+            .unwrap()
+        };
+        let base = table("[\"x\"]", "f");
+        let head = table("[\"x\", \"y\"]", "g");
         let report = compare(&base, &head).report;
-        for line in ["door added: b", "door removed: a", "family added: y"] {
+        for line in [
+            "door added: h of a -> g of b, 1 uses",
+            "door removed: h of a -> f of b, 1 uses",
+            "family added: y",
+        ] {
             assert!(report.contains(&line.to_string()), "{report:?}");
         }
         assert!(!report.iter().any(|l| l.contains("family removed")));
@@ -384,7 +529,20 @@ mod tests {
             ),
             ("[exceptions.\"a\"]\n", "`exceptions.a` has no row"),
             ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
-            ("doors = [\"a\", \"a\"]\n", "`doors` names `a` twice"),
+            ("doors = [\"a\"]\n", "`doors` holds a non-table"),
+            (
+                "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\n",
+                "has no `reason`",
+            ),
+            (
+                "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\nreason = \"r\"\n",
+                "from `a` to `b`, which has no row",
+            ),
+            (
+                "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\nreason = \"r\"\n\
+                 [[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\nreason = \"r\"\n",
+                "`doors` names `g of a -> f of b` twice",
+            ),
             (
                 "[exceptions.\"a\"]\n\"b\" = 9223372036854775807\n\"c\" = 9223372036854775807\n\"d\" = 9223372036854775807\n",
                 "add up to more than a count holds",

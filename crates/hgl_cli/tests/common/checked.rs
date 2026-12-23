@@ -19,7 +19,10 @@
 //!   works` and `Run it`, and shows a successful run on a target
 //!   ([`example_sections`]);
 //! * `examples/README.md` links each example once, under a feature-area
-//!   heading ([`index`]).
+//!   heading ([`index`]);
+//! * the code each table row of the cheat sheet begins with is in its
+//!   sources, and a row says "not yet" where it is only in what the
+//!   release refuses ([`table_code`]).
 //!
 //! Every check gives the problems it found, each as `path:line: what`;
 //! none is a pass. `documents.rs` runs all but [`run_commands`] for
@@ -32,7 +35,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use walkdir::WalkDir;
 
 use super::rules::{rule_parts, rules_defined};
@@ -81,12 +84,18 @@ impl Checked {
     }
 }
 
-/// Every checked document of the workspace: each example's README and
-/// each release note.
+/// Every checked document of the workspace: each example's README, each
+/// release note and the cheat sheet.
 pub fn checked_documents() -> Vec<Checked> {
     let mut documents: Vec<Checked> = example_directories().iter().map(Checked::example).collect();
     documents.extend(release_notes());
+    documents.push(cheat_sheet());
     documents
+}
+
+/// The cheat sheet, with the sources its tables take their code from.
+pub fn cheat_sheet() -> Checked {
+    Checked::new("docs/cheat-sheet.md", "docs/cheat-sheet")
 }
 
 /// Each release note, `docs/releases/VERSION.md`, with its programs in
@@ -848,6 +857,164 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
             String::from_utf8_lossy(&ran.stderr)
         )]
     }
+}
+
+/// How the name of a source begins that holds what the release refuses
+/// or cannot run: `not_yet_checked.hgl`.
+const NOT_YET: &str = "not_yet";
+
+/// A row of a table of a document.
+#[derive(Default)]
+struct Row {
+    /// The code spans of its first cell.
+    code: Vec<String>,
+    /// All its text.
+    text: String,
+    /// Its line.
+    line: usize,
+}
+
+/// The rows of the tables of `text`, their headings left out.
+fn table_rows(text: &str) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    // The cell of the row being read, from 0: none outside a row.
+    let mut cell = None;
+    // `Document::parse` reads CommonMark, which has no tables: they are
+    // an extension, asked for here alone.
+    for (event, range) in Parser::new_ext(text, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::TableRow) => {
+                cell = Some(0);
+                rows.push(Row {
+                    line: text[..range.start].matches('\n').count() + 1,
+                    ..Row::default()
+                });
+            }
+            Event::End(TagEnd::TableCell) => cell = cell.map(|cell| cell + 1),
+            Event::End(TagEnd::TableRow) => cell = None,
+            Event::Text(words) | Event::Code(words) if cell.is_some() => {
+                let row = rows.last_mut().expect("a row is being read");
+                // Only a code span's source begins with a backtick.
+                if cell == Some(0) && text[range].starts_with('`') {
+                    row.code.push(words.to_string());
+                }
+                row.text.push_str(&words);
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// Whether `code` stands in `source` as whole words, so that `day` is
+/// not found in `days`.
+fn stands_in(source: &str, code: &str) -> bool {
+    let word = |character: Option<char>| {
+        character.is_some_and(|character| character.is_alphanumeric() || character == '_')
+    };
+    source.match_indices(code).any(|(start, _)| {
+        let before = source[..start].chars().next_back();
+        let after = source[start + code.len()..].chars().next();
+        !(word(before) && word(code.chars().next())
+            || word(after) && word(code.chars().next_back()))
+    })
+}
+
+/// The cheat sheet's own check: each code span in the first cell of a
+/// table row is in a source, the line breaks and indentation of either
+/// aside, and a row says "not yet" where, and only where, its code is in
+/// no source but those named `not_yet...`.
+pub fn table_code(checked: &Checked) -> Vec<String> {
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (not_yet, held): (Vec<_>, Vec<_>) = source_files(&checked.sources)
+        .into_iter()
+        .map(|(path, text)| (path, one_line(&text)))
+        .partition(|(path, _)| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(NOT_YET))
+        });
+    let shown_in = |sources: &[(PathBuf, String)], code: &str| {
+        sources.iter().any(|(_, text)| stands_in(text, code))
+    };
+    let mut problems = Vec::new();
+    for row in table_rows(&read_text(&checked.document)) {
+        let says_not_yet = row.text.to_lowercase().contains("not yet");
+        let mut refused = false;
+        for code in row.code.iter().map(|code| one_line(code)) {
+            let problem = if shown_in(&held, &code) {
+                continue;
+            } else if !shown_in(&not_yet, &code) {
+                "is in no source"
+            } else if says_not_yet {
+                refused = true;
+                continue;
+            } else {
+                "is refused, and its row does not say \"not yet\""
+            };
+            problems.push(format!(
+                "{}:{}: `{code}` {problem}",
+                checked.name(),
+                row.line
+            ));
+        }
+        if says_not_yet && !refused {
+            problems.push(format!(
+                "{}:{}: the row says \"not yet\", and none of its code is in a source named \
+                 `{NOT_YET}...`",
+                checked.name(),
+                row.line
+            ));
+        }
+    }
+    problems
+}
+
+/// Runs the tests of the sources of `checked` on hgraph, in a copy made
+/// in `scratch`. Each passes, but those of a source named `not_yet...`,
+/// which the target declines: one that comes to run is a problem, so
+/// that the document is corrected in the change that makes it run.
+pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
+    copy_directory(&checked.sources, scratch);
+    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+        .args(["test", ".", "--target", "hgraph"])
+        .current_dir(scratch)
+        .output()
+        .expect("the hgl binary runs");
+    let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    let problems = unexpected_results(&output);
+    if problems.is_empty() {
+        return problems;
+    }
+    vec![format!(
+        "{}: {}\n{output}{}",
+        checked.name(),
+        problems.join("\n"),
+        String::from_utf8_lossy(&ran.stderr)
+    )]
+}
+
+/// The lines of `output`, what `hgl test --target hgraph` prints, that
+/// [`run_sources`] does not expect.
+pub fn unexpected_results(output: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut passed = 0;
+    for line in output.lines() {
+        let declined = line.starts_with("not run  executable ");
+        let ran = line.starts_with("passed   executable ");
+        let not_yet = line.contains(&format!(".{NOT_YET}"));
+        passed += usize::from(ran);
+        if line.starts_with("FAILED") || declined && !not_yet {
+            problems.push(format!("`{line}`: it is to pass"));
+        } else if ran && not_yet {
+            problems.push(format!(
+                "`{line}`: it runs now, and the page says \"not yet\""
+            ));
+        }
+    }
+    if passed == 0 {
+        problems.push("no test passed".to_owned());
+    }
+    problems
 }
 
 /// Every Markdown file of the workspace's architecture and reference

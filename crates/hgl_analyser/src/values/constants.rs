@@ -17,6 +17,7 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::fit::{fixed_list_for_parameter, not_null, whole};
 use super::inference::placed;
+use super::operands::{SourceUse, written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Tables, Typer, tables};
 use crate::constant::{Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
@@ -45,7 +46,7 @@ impl<'a> Typer<'a> {
                 let GenericKind::Value(expected) = &generic.kind else {
                     return None;
                 };
-                let default = generic_default(self.env.program, self.env.declaration, generic)?;
+                let default = written_generic_default(self.env.program, self.env.declaration, generic)?;
                 Some((default, expected))
             })
             .filter(|(default, _)| {
@@ -170,7 +171,8 @@ impl<'a> Typer<'a> {
                 if !parameter.has_default {
                     return None;
                 }
-                let written = default_at(self.env.program, self.env.declaration, parameter)?;
+                let written =
+                    written_default_at(self.env.program, self.env.declaration, parameter)?;
                 let reported = self.results.diagnostics.len();
                 // FN-1 has already rejected a temporal shape in a
                 // value declaration or a `const` parameter.
@@ -570,6 +572,15 @@ impl<'a> Typer<'a> {
             .and_then(|read| crate::constant::fit(read, expected, self.env.program))
     }
 
+    /// A constant argument is read in its own file.
+    pub(super) fn source_constant(
+        &self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+    ) -> Result<ConstantValue, Fault> {
+        self.read_value(node.view(), expected)
+    }
+
     /// GEN-7 (I8): a rule that rejects a constant for its value has read
     /// `value` at `node`. Where that names a generic value parameter of
     /// the declaration, the rule is not judged here (GEN-7a, condition 2)
@@ -921,7 +932,7 @@ impl<'a> Typer<'a> {
         declaration: &Declaration,
         generic: &GenericParameter,
     ) -> Option<Constant> {
-        let default = generic_default(self.env.program, declaration, generic)?;
+        let default = written_generic_default(self.env.program, declaration, generic)?;
 
         let expected = match &generic.kind {
             GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
@@ -988,7 +999,7 @@ pub(crate) fn reread_parameter_default(
             .iter()
             .enumerate()
             .find_map(|(index, parameter)| {
-                let initialized = default_at(program, declared, parameter)?;
+                let initialized = written_default_at(program, declared, parameter)?;
                 let span = initialized.span();
                 (parameter.at.file == default.value.at.file
                     && span.start <= default.value.at.span.start
@@ -1292,7 +1303,7 @@ pub(super) fn check_default_names(
                     .filter(|parameter| parameter.has_default)
                     .filter_map(|parameter| {
                         Some((
-                            default_at(program, declaration, parameter)?,
+                            written_default_at(program, declaration, parameter)?,
                             Some(&parameter.ty),
                         ))
                     }),
@@ -1323,7 +1334,10 @@ pub(super) fn check_default_names(
         let GenericKind::Value(ty) = &generic.kind else {
             return None;
         };
-        Some((generic_default(program, declaration, generic)?, Some(ty)))
+        Some((
+            written_generic_default(program, declaration, generic)?,
+            Some(ty),
+        ))
     }));
     for (default, expected) in defaults {
         let mut pending = module.paired_default_names_in(&program.body_tree, default.site());
@@ -1395,42 +1409,6 @@ pub(super) fn check_default_names(
             }
         }
     }
-}
-
-/// The default a declaration writes for its generic value parameter
-/// `generic` (GEN-2).
-pub(super) fn generic_default<'p>(
-    program: &'p Program,
-    declaration: &Declaration,
-    generic: &GenericParameter,
-) -> Option<Written<'p>> {
-    let owner = declaration.typing_owner();
-    let body = program.body_tree.owner(owner);
-    let used = crate::signatures::generic_default(body, generic)?;
-    Some(program.operand_use(owner, used))
-}
-
-/// UNIT-7: match a parameter to its binder before reading the cold default.
-pub(super) fn default_at<'p>(
-    program: &'p Program,
-    declaration: &Declaration,
-    parameter: &Parameter,
-) -> Option<Written<'p>> {
-    let owner = declaration.typing_owner();
-    let body = program.body_tree.owner(owner);
-    let binder = body
-        .declaration
-        .configuration
-        .iter()
-        .chain(&body.declaration.parameters)
-        .find(|binder| {
-            binder
-                .name
-                .as_ref()
-                .is_some_and(|name| name.span == parameter.at.span)
-        })?;
-    let default = program.operand_use(owner, binder.default?);
-    default.child_use(default.used)
 }
 
 /// TYPE-5: a field's initializer belongs to its defining struct.

@@ -167,7 +167,7 @@ impl<'a> Typer<'a> {
                 Taken::Read => Read::NullableValue,
                 Taken::ValueRead => unreachable!("handled as two reads above"),
             };
-            reports.push(super::reports::Event::Read(at, read));
+            reports.push(super::read_results::Event::Read(at, read));
         }
         Expr {
             kind,

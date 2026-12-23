@@ -133,12 +133,14 @@ pub(crate) const CONVERTED: &[&str] = &[
     "values/provisional_types.rs",
     "values/read_flow.rs",
     "values/read_results.rs",
+    "values/read_state.rs",
     "values/selection.rs",
     // Slice 6 (#1442): lexical tables.
     "values/env.rs",
     "lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
+    "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
     "instance_set.rs",
@@ -211,7 +213,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/parts.rs", 18),
     ("constant_terms.rs", 1),
     // Slice 5 (#1441), family 1 (#1546, landed before the rule).
-    ("values.rs", 2),
+    ("values.rs", 0),
     ("values/typer.rs", 0),
     ("values/modes.rs", 0),
     ("values/fit.rs", 0),
@@ -294,12 +296,15 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("values/provisional_types.rs", 0),
     ("values/read_flow.rs", 0),
     ("values/read_results.rs", 0),
+    ("values/read_state.rs", 0),
     ("values/selection.rs", 0),
     // Slice 6 (#1442): lexical tables.
     ("values/env.rs", 0),
     ("lookup.rs", 0),
     // Slice 6: instance reads.
-    ("values/tables.rs", 0),
+    // CTRL-16: an `if` a pack membership guards, as written.
+    ("values/tables.rs", 2),
+    ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
     ("instance_set.rs", 0),

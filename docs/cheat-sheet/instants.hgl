@@ -1,0 +1,60 @@
+module sheet.instants
+
+const day: date = @2026-07-24
+const noon: time = @12:00
+const instant: datetime = @2026-07-24T12:00Z
+const offset: datetime = @2026-07-24T12:00+04:00
+const civil: civil_datetime = @2026-07-24T12:00
+const zoned: zoned_datetime = @2026-07-24T12:00[Europe/London]
+const written: zoned_datetime = @2026-07-24T12:00+01:00[Europe/London]
+const zone: timezone = @[Europe/London]
+const elapsed: duration = 1h30m
+const settles: tenor = 3M
+
+test literals {
+    assert zoned == written
+    assert instant - offset == 4h
+    assert elapsed == 90m
+    assert day + settles == @2026-10-24
+    assert day + 1B == @2026-07-27
+    assert day_of_week(day) == DayOfWeek.friday
+}
+
+fn last_three(price: f64) -> rolling_window<f64, 3> {
+    when { return price }
+}
+fn from_two(price: f64) -> rolling_window<f64, 3, 2> {
+    when { return price }
+}
+fn two_seconds(price: f64) -> rolling_window<f64, 2s, 0s> {
+    when { return price }
+}
+
+const fn total(prices: list<f64>) -> f64 {
+    var sum = 0.0
+    for price in prices { sum += price }
+    return sum
+}
+fn sum_three(price: f64) -> f64 => total(last_three(price))
+fn sum_from_two(price: f64) -> f64 => total(from_two(price))
+fn sum_two_seconds(price: f64) -> f64 => total(two_seconds(price))
+
+test windows {
+    assert eval sum_three(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
+    assert eval sum_from_two(price: [1.0, 2.0, 3.0, 4.0]) == [_, 3.0, 6.0, 9.0]
+    assert eval sum_two_seconds(price: [0s: 1.0, 1s: 2.0]) == [0s: 1.0, 1s: 3.0, 2s + 1us: 2.0]
+}
+
+/** The value before this one: what other libraries call `lag`. */
+fn previous(price: f64) -> f64 {
+    state held: f64? = null
+    when {
+        let before = held
+        held = price
+        if before != null { return before }
+    }
+}
+
+test lags {
+    assert eval previous(price: [1.0, 2.0, 3.0]) == [_, 1.0, 2.0]
+}
