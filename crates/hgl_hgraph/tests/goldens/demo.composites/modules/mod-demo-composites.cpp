@@ -83,7 +83,7 @@ namespace c_
 // same(lhs: Shape, rhs: Shape) -> bool (`const fn`), module demo.composites, line 160
 ::hgraph::Bool same_hgl([[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Shape_hgl& lhs_hgl, [[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Shape_hgl& rhs_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d56_::of_1demo_1composites_1_1Shape_1hgl(lhs_hgl, rhs_hgl);
+    return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_1demo_1composites_1_1Shape_1hgl(lhs_hgl, rhs_hgl);
 }
 
 // as_base(shape: Shape) -> Base (`const fn`), module demo.composites, line 162
@@ -175,7 +175,7 @@ namespace c_
 {
     for ([[maybe_unused]] const ::hgraph::Str& member_hgl : members_hgl)
     {
-        if (::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d56_::of_str_hgl(member_hgl, wanted_hgl))
+        if (::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(member_hgl, wanted_hgl))
         {
             return true;
         }
@@ -379,7 +379,7 @@ void structs_are_values_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check([&] { const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_08_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_09_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hglrt::eq__T_T<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>(argument_08_, argument_09_); }());
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_010_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{::std::unexpect, ::hgraph::Str{"no"}}}; const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_011_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_1demo_1composites_1_1Outcome_1hgl(argument_010_, argument_011_); }());
+    ::hglrt::testing::check([&] { const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_010_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{::std::unexpect, ::hgraph::Str{"no"}}}; const ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl argument_011_ = ::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl{::std::expected<::hgraph::Int, ::hgraph::Str>{1}}; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_1demo_1composites_1_1Outcome_1hgl(argument_010_, argument_011_); }());
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64((::hgl::demo_hgl::composites_hgl::m_::Sided_hgl<::hgl::demo_hgl::composites_hgl::m_::Side_hgl::sell_hgl>{2}).count_hgl, 2, 0.0, 0.0));
 }
@@ -409,9 +409,9 @@ void a_struct_holding_nan_is_not_equal_to_itself_hgl()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Point_hgl odd_hgl = ::hgl::demo_hgl::composites_hgl::m_::Point_hgl{::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0), 0.0};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_1demo_1composites_1_1Point_1hgl(odd_hgl, odd_hgl));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_1demo_1composites_1_1Point_1hgl(odd_hgl, odd_hgl));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_1list_1demo_1composites_1_1Point_1_1hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>{odd_hgl}, ::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>{odd_hgl}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_1list_1demo_1composites_1_1Point_1_1hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>{odd_hgl}, ::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>{odd_hgl}));
 }
 
 void generic_and_abstract_structs_hgl()
@@ -423,7 +423,7 @@ void generic_and_abstract_structs_hgl()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Round_hgl round_hgl = ::hgl::demo_hgl::composites_hgl::m_::Round_hgl{1, ::hgraph::Str{"shape"}, 2.0};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d56_::of_str_hgl(::hgl::demo_hgl::composites_hgl::m_::named_hgl(round_hgl), ::hgraph::Str{"shape"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl(::hgl::demo_hgl::composites_hgl::m_::named_hgl(round_hgl), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::demo_hgl::composites_hgl::m_::same_hgl(round_hgl, ::hgl::demo_hgl::composites_hgl::m_::Round_hgl{1, ::hgraph::Str{"shape"}, 2.0}));
     ::hglrt::testing::statement();
@@ -437,7 +437,7 @@ void generic_and_abstract_structs_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::composites_hgl::m_::base_id_hgl(round_hgl), 1, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d56_::of_str_hgl((::hglrt::item(::hgl::demo_hgl::composites_hgl::m_::as_shapes_hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>{round_hgl}), 0)).name_hgl(), ::hgraph::Str{"shape"}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d60_::of_str_hgl((::hglrt::item(::hgl::demo_hgl::composites_hgl::m_::as_shapes_hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>{round_hgl}), 0)).name_hgl(), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::std::array<::hgraph::Int, 2>>(::hgl::demo_hgl::composites_hgl::m_::held_hgl(::hgl::demo_hgl::composites_hgl::m_::Pair_hgl{::std::array<::hgraph::Int, 2>{1, 2}}), ::std::array<::hgraph::Int, 2>{1, 2}));
 }
@@ -457,7 +457,7 @@ void sets_have_no_order_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Int>>(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2, 3}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_1set_1i64_1_1hgl(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_1set_1i64_1_1hgl(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2}));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgraph::Str> empty_hgl = ::hglrt::set<::hgraph::Str>{};
     ::hglrt::testing::statement();
@@ -519,7 +519,7 @@ void dictionaries_read_add_and_loop_hgl()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Float> odd_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Float>({{::hgraph::Str{"n"}, ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0)}});
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_1dict_1str_1_1f64_1_1hgl(odd_hgl, odd_hgl));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_1dict_1str_1_1f64_1_1hgl(odd_hgl, odd_hgl));
 }
 
 void a_missing_key_fails_hgl()
@@ -638,7 +638,7 @@ void enums_zones_and_nullables_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_02_ = ::hgl::demo_hgl::composites_hgl::m_::opening_hgl(); const ::hgraph::ZonedTime argument_03_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "Europe/London"); return ::hglrt::eq__T_T<::hgraph::ZonedTime>(argument_02_, argument_03_); }());
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_04_ = ::hgl::demo_hgl::composites_hgl::m_::opening_hgl(); const ::hgraph::ZonedTime argument_05_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "UTC"); return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_zoned_time_hgl(argument_04_, argument_05_); }());
+    ::hglrt::testing::check([&] { const ::hgraph::ZonedTime argument_04_ = ::hgl::demo_hgl::composites_hgl::m_::opening_hgl(); const ::hgraph::ZonedTime argument_05_ = ::hglrt::zoned_time_literal(::hgraph::time_of_day(9, 30, 0, 0), "UTC"); return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_zoned_time_hgl(argument_04_, argument_05_); }());
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::demo_hgl::composites_hgl::m_::is_one_hgl(1));
     ::hglrt::testing::statement();

@@ -21,14 +21,14 @@ struct impl_
                 ::hglrt::publish(out_, ::hglrt::list<::hgraph::Int>{});
                 return;
             }
-            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(::hglrt::checked_value(count_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(::hglrt::checked_value(count_hgl), 0))
             {
                 ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_value(count_hgl)));
                 return;
             }
             [[maybe_unused]] ::hglrt::list<::hgraph::Int> made_hgl = ::hglrt::list<::hgraph::Int>{};
             [[maybe_unused]] ::hgraph::Int next_hgl = 0;
-            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(next_hgl, ::hglrt::checked_value(count_hgl)))
+            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(next_hgl, ::hglrt::checked_value(count_hgl)))
             {
                 ::hglrt::fn_append<::hgraph::Int>(made_hgl, ::hglrt::add__i64_i64(next_hgl, 1));
                 next_hgl = ::hglrt::add__i64_i64(next_hgl, 1);

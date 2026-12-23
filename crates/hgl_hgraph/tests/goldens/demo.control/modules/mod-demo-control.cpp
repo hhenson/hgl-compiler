@@ -992,7 +992,7 @@ struct impl_
         static constexpr auto name = "demo.control:gt_";
         static void eval([[maybe_unused]] ::hgraph::In<"lhs", ::hgraph::TS<::hgraph::Int>> lhs_hgl, [[maybe_unused]] ::hgraph::Scalar<"rhs", ::hgraph::Int> rhs_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
         {
-            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d62_::of_i64_hgl(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
+            out_.set(::hgl::core_hgl::m_::c_::i_::gt_1_1T_1T_1hgl_d66_::of_i64_hgl(::hglrt::checked_value(lhs_hgl), rhs_hgl.value()));
             return;
         }
     };
