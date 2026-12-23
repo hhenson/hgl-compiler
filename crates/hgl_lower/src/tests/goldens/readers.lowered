@@ -439,5 +439,6 @@
                   defer_pack_members: false,
                   contextual: [],
                   test_candidates: None,
+                  options: None,
                 }
       return: error = captured %0 error @0:299..333

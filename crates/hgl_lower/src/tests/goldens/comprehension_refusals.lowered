@@ -487,6 +487,7 @@
               defer_pack_members: false,
               contextual: [],
               test_candidates: None,
+              options: None,
             }
           [1] value:
             Expr {

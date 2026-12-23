@@ -115,6 +115,7 @@ mod program_tables;
 mod read;
 mod resolve;
 pub mod selections;
+mod service_instances;
 mod services;
 mod signals;
 mod signatures;
@@ -146,6 +147,7 @@ pub use program::{
     INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
     NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, Role, Test,
 };
+pub use service_instances::ServedInstance;
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
     EnumOf, EnumType, Field, FieldRef, FunctionParameter, FunctionType, GenericKind,

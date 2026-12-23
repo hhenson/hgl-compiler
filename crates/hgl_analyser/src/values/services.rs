@@ -14,14 +14,14 @@ use crate::body::terms::{NameKey, Term};
 use crate::body::{Site, Slot, TokenSite};
 use crate::constant::Fault;
 use crate::hir::{
-    Expr, ExprKind, ServiceMember, ServiceOptions, Stmt, TypePackArgument, ValueCategory,
+    Expr, ExprKind, ServiceMember, ServiceOptions, Stmt, TypePackArgument, Value, ValueCategory,
 };
 use crate::pack_types::PackTypes;
 use crate::program::{
     Binding, DeclarationKind, INTERFACE_PATH, InterfaceKind, Program, REQUEST_TIMEOUT, Served,
 };
 use crate::services::{self, kind_of, sent, signature_of, value_type};
-use crate::types::{Argument, GenericKind, NamedKind, Parameter, Signature, Type};
+use crate::types::{Argument, ConstantValue, GenericKind, NamedKind, Parameter, Signature, Type};
 use crate::{codes, error, local_error};
 
 /// An interface: its module and its declaration there.
@@ -30,19 +30,19 @@ type Id = (usize, usize);
 /// The generic arguments a `serves` gives an interface: one for each of
 /// its parameters, with those of its type pack apart, as a call resolves
 /// them.
-struct ServedArguments {
+pub(crate) struct ServedArguments {
     /// One for each generic parameter. A pack's own place holds
     /// [`Type::Unknown`], as it does in a call.
-    generics: Vec<Argument>,
+    pub(crate) generics: Vec<Argument>,
     /// The types of its type pack.
-    type_packs: Vec<TypePackArgument>,
+    pub(crate) type_packs: Vec<TypePackArgument>,
 }
 
 impl ServedArguments {
     /// The arguments `served` writes for the interface `signature` is of;
     /// `None` where they do not match its parameters, which is reported
     /// where the adaptor is declared (SVC-35).
-    fn of(served: &Served, signature: &Signature) -> Option<Self> {
+    pub(crate) fn of(served: &Served, signature: &Signature) -> Option<Self> {
         let given = || served.arguments.iter().map(|(_, argument)| argument);
         let pack = signature
             .generics
@@ -690,13 +690,24 @@ impl<'a> Typer<'a> {
             }
             self.service_option(parameter, &read, &value);
             if word == INTERFACE_PATH {
-                options.path = Some(read);
+                options.path = Some(self.settled_path(read, parameter, &value));
             } else {
                 options.timeout = Some(read);
             }
         }
         (self.results.diagnostics.len() == reported)
             .then(|| (!given.is_empty()).then(|| Box::new(options)))
+    }
+
+    /// The `path` `read` from `node`, written out where it is known here.
+    /// It is part of what the function is (SVC-3a item 3), so what tells
+    /// two functions apart reads it with no evaluation. One that names a
+    /// generic parameter is written out in each instance.
+    fn settled_path(&mut self, mut read: Expr, parameter: &Parameter, node: &SourceUse) -> Expr {
+        if let Ok(ConstantValue::Str(text)) = self.source_constant(node, Some(&parameter.ty)) {
+            read.kind = ExprKind::Literal(Value::Str(text));
+        }
+        read
     }
 
     /// Reports `node`, given to a parameter that takes a function, where

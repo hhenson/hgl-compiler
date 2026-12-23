@@ -597,6 +597,27 @@ impl Program {
         });
     }
 
+    /// Writes out the `path` a service is given with where only the
+    /// instance knows it, `quotes{path: P}` (SVC-3 item 2, SVC-3a item 3).
+    fn place_path(
+        &self,
+        callee: &mut Callee,
+        instance: &InstanceArguments<'_>,
+        functions: &[(usize, Callee)],
+    ) {
+        let path = callee
+            .service_options_mut()
+            .and_then(|options| options.path.as_mut());
+        if let Some(path) = path
+            && !matches!(path.kind, ExprKind::Literal(_))
+        {
+            path.walk_mut(&mut |inner| self.place(inner, instance, functions));
+            if let Some(text) = self.constant_text(path) {
+                path.kind = ExprKind::Literal(Value::Str(text));
+            }
+        }
+    }
+
     /// FN-20: a declaration's `expect` `lines` as one instance reads
     /// them (`values::reread_instance_expectations`), placed as its body
     /// is ([`Program::place_body`]): each call a membership authorises
@@ -748,7 +769,10 @@ impl Program {
             } => {
                 **expected = substitute_within(expected, instance.types);
             }
-            ExprKind::StaticCallable(callee) => self.place_target(callee, instance, functions),
+            ExprKind::StaticCallable(callee) => {
+                self.place_target(callee, instance, functions);
+                self.place_path(callee, instance, functions);
+            }
             _ => {}
         }
     }

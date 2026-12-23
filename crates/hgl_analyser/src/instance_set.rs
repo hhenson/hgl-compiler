@@ -28,7 +28,7 @@ use hgl_diagnostics::{Diagnostics, Location, Severity};
 use crate::canonical::{canonical, canonical_argument};
 use crate::hir::{
     Answer, Body, Callee, Expectations, Expr, ExprKind, PackInput, PackKey, TypePackArgument,
-    needs_pack_inputs, walk_statements,
+    Value, needs_pack_inputs, walk_statements,
 };
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
@@ -691,14 +691,12 @@ fn declared_key(program: &Program, target: &Callee) -> FunctionKey {
     let options = match target.service_options() {
         None => None,
         Some(given) => {
-            let path = match &given.path {
+            let path = match given.path.as_ref().map(|path| &path.kind) {
                 None => None,
+                Some(ExprKind::Literal(Value::Str(path))) => Some(path.clone()),
                 // A path that names a generic parameter is known only in
-                // an instance.
-                Some(path) => match program.constant_text(path) {
-                    Some(path) => Some(path),
-                    None => return FunctionKey::Open(format!("{target:?}")),
-                },
+                // an instance, which writes it out.
+                Some(_) => return FunctionKey::Open(format!("{target:?}")),
             };
             Some(OptionsKey {
                 path,
