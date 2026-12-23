@@ -622,6 +622,44 @@ TEST_CASE("RED-5, FN-14, CTRL-2: a fold in a branch captures the branch's own in
           Recorded<i64>{{start + 0us, 235}, {start + 1us, 265}, {start + 2us, 465}});
 }
 
+/// `fn(acc: i64, m: i64) => m` where `whole` is present, else -1.
+struct FoldPresentNode {
+    static constexpr auto name = "test::fold_present";
+
+    static void eval(hgraph::In<"member", TS<i64>> member,
+                     hgraph::In<"whole", hgraph::REF<PairBundle>, hgraph::InputValidity::Unchecked> whole,
+                     hgraph::Out<TS<i64>> out) {
+        out.set(hglrt::fn_valid(whole) ? member.value() : i64{-1});
+    }
+};
+
+struct FoldPresent {
+    using captures_type = hglrt::captures<Port<hgraph::REF<PairBundle>>>;
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>>, Port<TS<i64>> member,
+                                 hgraph::Scalar<"captures", captures_type> captures) {
+        return hgraph::wire<FoldPresentNode>(wiring, member, std::get<0>(captures.value()));
+    }
+};
+
+TEST_CASE("RED-5, FN-14, EXPR-15, TIME-10: a fold captures the designation of separate connections") {
+    const auto entry = [](hgraph::Wiring& wiring, datetime) {
+        const auto items = list_from(wiring, {whole({1}), whole({2}), whole({3})});
+        const auto seed = seed_from(wiring, Dense<i64>{5});
+        // The parts tick after the step starts: the designation is there before.
+        const Port<PairBundle> pair{
+            wiring, hgraph::WiringPortRef::structural_source(
+                        hgraph::schema_descriptor<PairBundle>::ts_meta(),
+                        {replayed(wiring, Dense<i64>{std::nullopt, 7}).erased(),
+                         replayed(wiring, Dense<i64>{std::nullopt, std::nullopt, 9}).erased()})};
+        const auto folded = hglrt::ordered_list_reduce<FoldPresent>(
+            wiring, items, seed, FoldPresent::captures_type{pair.as<hgraph::REF<PairBundle>>()});
+        hgraph::wire<hglrt_test::Record>(wiring, folded, hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries ==
+          Recorded<i64>{{start + 0us, 1}, {start + 1us, 2}, {start + 2us, 3}});
+}
+
 TEST_CASE("RED-2, END-7: a bundle accumulator with no valid fields stops the fold step") {
     bundle_combiner_calls = 0;
     const auto entry = [](hgraph::Wiring& wiring, datetime) {
