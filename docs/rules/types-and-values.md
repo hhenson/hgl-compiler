@@ -500,8 +500,9 @@ parser: done
 analyser: partial
 
 - `list<f64?>` and `list<f64>?` are two types
-- A published scalar null takes the null branch. Invalidation and silence in
-  `demo.nullable_branches` exercise separate observations (TIME-1, ERR-12).
+- A published scalar null takes the null branch. Invalidation, which reads
+  as null (FN-11), and silence in `demo.nullable_branches` exercise separate
+  observations (TIME-1, ERR-12).
 
 lowering: partial
 
@@ -514,7 +515,7 @@ hgraph: partial
   connections. A supported bundle's absent optional field reads as null.
 - A graph's comparison of a nullable scalar or tuple connection with null
   publishes a Boolean on each input publication, including a published null
-  (#1777).
+  (#1777), and reads one that loses its value as null (FN-11, #2584).
 - A graph's comparison of two connections of one nullable type publishes a
   Boolean on each publication of either, two nullables compared whole, as a
   lifted `eq_<T>` does.
