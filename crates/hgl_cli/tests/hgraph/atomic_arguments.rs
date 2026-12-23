@@ -28,7 +28,7 @@ fn generic_structs_of_an_atomic_struct_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.contains("executable cases: 4 passed, 0 failed, 0 not run"),
+        stdout.contains("executable cases: 5 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 }

@@ -110,6 +110,16 @@ fn desk(order: atomic<Order>) -> Desk {
     when { return Desk(box: Box<Order>(value: order, count: 1), open: true) }
 }
 
+# Its other fields keep their own forms, a tuple among them.
+struct Ticket {
+    box: Box<atomic<Order>>
+    place: tuple<i64, Order>
+}
+
+fn ticket(order: atomic<Order>) -> Ticket {
+    when { return Ticket(box: Box<Order>(value: order, count: 1), place: (7, order)) }
+}
+
 # GEN-8: a value argument beside the atomic one.
 struct Sized<T, const N: i64> {
     value: T
@@ -152,12 +162,33 @@ test held {
         [Desk(box: Box<Order>(value: Order(id: "a", lots: 2), count: 1), open: true)]
     assert eval desk(order: [Order(id: "a", lots: 2)]) ==
         [delta<Desk>(box: delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2), count: 1), open: true)]
+    assert eval ticket(order: [Order(id: "a", lots: 2)]) ==
+        [Ticket(box: Box<Order>(value: Order(id: "a", lots: 2), count: 1), place: (7, Order(id: "a", lots: 2)))]
     assert eval sized(order: [Order(id: "a", lots: 2)]) == [Sized<Order, 3>(value: Order(id: "a", lots: 2))]
     assert eval orders(order: [Order(id: "a", lots: 2)]) ==
         [Pair<Order>(first: Order(id: "a", lots: 2), second: Box<Order>(value: Order(id: "a", lots: 2), count: 1))]
     assert eval counts(count: [3]) == [Pair<i64>(first: 3, second: Box<i64>(value: 3, count: 1))]
     assert eval listed(order: [Order(id: "a", lots: 2)]) == [[Box<Order>(value: Order(id: "a", lots: 2), count: 1)]]
     assert eval paired(order: [Order(id: "a", lots: 2)]) == [(1, Box<Order>(value: Order(id: "a", lots: 2), count: 1))]
+}
+
+# TYPE-6: a generic struct that holds itself has no delta of its own, and a
+# generic struct holds a list or a dictionary of it.
+struct Tree<T> {
+    value: T
+    next: Tree<T>?
+}
+
+struct Forest<T> {
+    trees: list<Tree<T>>
+    named: dict<str, Tree<T>>
+}
+
+const fn planted(forest: Forest<i64>) -> i64 => forest.trees[0].value + forest.named["a"].value
+
+test trees {
+    let tree = Tree<i64>(value: 3, next: null)
+    assert planted(Forest<i64>(trees: [tree], named: ["a": tree])) == 6
 }
 
 # CSVC-7, SVC-6, SVC-42: a request of a struct. Its `response` holds the

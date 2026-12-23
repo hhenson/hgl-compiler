@@ -201,6 +201,10 @@ fn delta_argument(program: &Program, ty: &Type, within: Option<Declaring>) -> Op
 /// * A field written `T?` whose `T` is given an atomic: the `?` then marks
 ///   a field that may be left out and is no part of its delta (TYPE-16),
 ///   where the template's delta would be the nullable's.
+/// * An argument that holds an atomic, of a struct with a list or a
+///   dictionary whose member's delta has no C++ type, `list<Tree<T>>` of a
+///   `Tree` that holds itself (TYPE-6): the template takes the library's
+///   default there (`member_delta`), which is of the value the atomic holds.
 /// * A window in a type argument becomes a list of samples in C++.
 ///   This loses the window's bounds (TYPE-3, TYPE-11) and gives the
 ///   template a list delta where HGL requires the arrival (TYPE-16).
@@ -332,6 +336,30 @@ fn template_keeps(
             _ => {}
         });
         if !kept {
+            return false;
+        }
+    }
+    if arguments
+        .iter()
+        .any(|argument| matches!(argument, GenericArgument::Type(ty) if holds_atomic(ty)))
+    {
+        let queries = layout_queries(program, struct_of);
+        let within = Declaring {
+            queries: &queries,
+            delta: true,
+        };
+        let mut written = true;
+        for member in members {
+            walk_types(&member.ty, &mut |part| {
+                if let Type::List { element: of, .. } | Type::Dict { value: of, .. } = part
+                    && changes_whole(of)
+                {
+                    let delta = Type::delta((**of).clone());
+                    written &= cpp_type_in(program, &delta, Some(within)).is_some();
+                }
+            });
+        }
+        if !written {
             return false;
         }
     }

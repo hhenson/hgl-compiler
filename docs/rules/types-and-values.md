@@ -67,7 +67,8 @@ hgraph: partial
 - Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
-  in a `delta<T>` field, or an atomic argument where it has one of `T?` (#2593).
+  in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
+  itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
   struct pack other than a last one that fields name as a tuple's position (GEN-10).
 
@@ -247,7 +248,9 @@ hgraph: partial
 - Writes a generic struct applied to an atomic struct, `Box<atomic<S>>`, as
   hgraph's held form of the `Box<S>` that a value of it is, each field of `T` one
   endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
-  in the same program (#2593).
+  in the same program (#2593). Left: a struct whose tuple field holds one,
+  `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
+  takes no such field.
 - Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each

@@ -419,7 +419,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// generic struct applied to an atomic, whose field is one endpoint where
 /// the same struct applied to the plain value has a child of each field
 /// (TYPE-3, TYPE-9), or a field of it, or of a list or a tuple in it, is of
-/// such a struct.
+/// such a struct. Of a tuple or a list, true where a part of it is one.
 fn held_form(program: &Program, ty: &Type) -> bool {
     fn part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
         match ty {
@@ -448,6 +448,21 @@ fn held_form(program: &Program, ty: &Type) -> bool {
         }
     }
     part(program, ty, &mut Vec::new())
+}
+
+/// True where `field`, a field of a struct, is a tuple that a part of
+/// [`held_form`] stands in, or a list or a dictionary of one. The struct's
+/// own held form then has the tuple's held bundle where its ordinary bundle
+/// has the tuple's `hglrt::tuple_value`, and hgraph's `projected_bundle`
+/// takes no such pair: it fails as the graph is made. A tuple of its own,
+/// which no struct holds, has no ordinary form to keep.
+fn held_in_tuple(program: &Program, field: &Type) -> bool {
+    match field {
+        Type::Tuple(_) => held_form(program, field),
+        Type::List { element, .. } => held_in_tuple(program, element),
+        Type::Dict { value, .. } => held_in_tuple(program, value),
+        _ => false,
+    }
 }
 
 /// Whether a tuple constant would need to publish an empty tuple endpoint
@@ -499,6 +514,12 @@ impl Family for Structs {
             Form::Struct(written) => {
                 let program = emitter.program;
                 let fields = fields_of(program, ty)?;
+                if fields
+                    .iter()
+                    .any(|(_, field)| held_in_tuple(program, field))
+                {
+                    return None;
+                }
                 let mut parts = Vec::new();
                 // Whether every field's form is the one hgraph's own mapping
                 // of the aggregate gives it (`NativeTSB`): a `TS` of the

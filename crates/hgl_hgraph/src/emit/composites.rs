@@ -166,14 +166,19 @@ fn collection_of(ty: &Type) -> &Type {
 /// own, an optional, with the property `value`, a `W?`", where the C++
 /// member, the value the atomic holds, has a delta of its own. A window's
 /// delta is its arrival, even though its C++ value holds a list (TYPE-11).
+///
+/// In a generic struct's declaration, a member whose delta has no C++ type,
+/// that of a `Tree<T>` that holds itself (TYPE-6) among them, takes the
+/// default too: an application that gives it an atomic is declined
+/// (`template_keeps`).
 fn member_delta(program: &Program, member: &Type, within: Option<Declaring>) -> Option<String> {
     if !changes_whole(member) {
         return Some(String::new());
     }
-    Some(format!(
-        ", {}",
-        cpp_type_in(program, &Type::delta(member.clone()), within)?
-    ))
+    match cpp_type_in(program, &Type::delta(member.clone()), within) {
+        Some(delta) => Some(format!(", {delta}")),
+        None => within.is_some().then(String::new),
+    }
 }
 
 /// True where `ty`, a dictionary's value or a list's element, is an
