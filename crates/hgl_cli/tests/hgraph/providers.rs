@@ -2,7 +2,7 @@
 //! passing test (NATIVE-4, NATIVE-7, #2354): called, validated, compiled
 //! and linked for `hgl test`, `hgl build` and `hgl run`. A native adaptor's
 //! provider is held to its header and linked in the same way (SVC-30, #2357);
-//! no program binds one yet (#2001).
+//! `channels` binds one and runs it.
 //!
 //! Each test has a project directory of its own and runs `hgl` in it, as a
 //! provider is found beside the manifest (LIB-12).
@@ -696,15 +696,6 @@ struct Desk final : desk_hgl
 }
 "#;
 
-/// The names of `hglrt/connector.h` a provider is written against, as #2001
-/// fixed them, until the library has its own (#2570). That one is then found
-/// first, as `-idirafter` names the last directory a compiler looks in. The
-/// flag has the runtime library built again, so it goes when #2570 lands.
-const CONNECTOR: &str = "#pragma once\n#include <hglrt/failure.h>\n#include <hglrt/values.h>\n\
-    namespace hglrt {\n\
-    struct link { virtual void end_failed(error failure) = 0; };\n\
-    template <class D> struct connector : link { virtual void send_blocking(D delta) = 0; };\n}\n";
-
 /// SVC-30, NATIVE-7, LIB-15f, LIB-15g: a native adaptor's provider is built
 /// with the module's functions. A `make` that is not defined and a header of
 /// another declaration stop the build and name the adaptor. A class that
@@ -718,28 +709,14 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
     let root = scratch("providers/adaptors");
     write(&root, "hgl.toml", "source = ['src']\n");
     write(&root, "src/wires.hgl", WIRES);
-    write(&root, "stand-in/hglrt/connector.h", CONNECTOR);
     prepared(&root);
-    let flags = format!(
-        "{} -idirafter {}",
-        std::env::var("HGL_CPP_FLAGS").unwrap_or_default(),
-        root.join("stand-in").display()
-    );
-    let built = || {
-        let output = command(&root, &["test", "--target", "hgraph"])
-            .env("HGL_CPP_FLAGS", &flags)
-            .output()
-            .unwrap();
-        let said = text(&output.stdout) + &text(&output.stderr);
-        (output.status.code() == Some(0), said)
-    };
     let source = "native/hgraph/demo/wires.cpp";
     write(&root, source, WIRES_CPP);
-    let (passed, said) = built();
+    let (passed, said) = tested(&root);
     assert!(passed, "{said}");
 
     let refused = |wanted: &[&str]| {
-        let (passed, said) = built();
+        let (passed, said) = tested(&root);
         assert!(!passed, "{said}");
         for wanted in wanted {
             assert!(said.contains(wanted), "{wanted:?} in {said}");
@@ -759,8 +736,10 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
         "void f(const Order_hgl& value)",
     );
     write(&root, source, &without);
+    // GCC and Apple clang both call the class abstract. What else they say
+    // differs, and a report is shown only up to a number of lines.
     refused(&[
-        "abstract class type",
+        "abstract class",
         "demo/wires.cpp is the provider of module demo.wires",
     ]);
 

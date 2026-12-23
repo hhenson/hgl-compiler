@@ -1,7 +1,7 @@
 //! Resolve graph calls in lowering. Visit arguments in written order,
 //! then omitted parameters in declaration order (EXPR-2, UNIT-8).
 
-use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, Value};
+use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
     DeclarationKind, Detail, INTERFACE_PATH, InterfaceKind, Parameter, REQUEST_TIMEOUT, Type,
     interface_signature,
@@ -9,13 +9,14 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use super::{
-    Builder, Call, Held, Input, Operand, Unwritten, Wired, anonymous_arguments,
+    Builder, Call, Held, Input, Operand, Output, Step, Unwritten, Wire, Wired, anonymous_arguments,
     anonymous_signature, reader_operand,
 };
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
 use crate::instances::Instance;
 use crate::reasons::{self, Reason};
 use crate::selection::bind_expression;
+use crate::services::ChannelInput;
 use crate::types::unwidened;
 
 /// EXPR-2: sequence even one argument that runs statements (EXPR-3).
@@ -42,9 +43,11 @@ impl Order {
 /// that calls or serves it gets. `None` for a kind that is written.
 pub fn unwritten_interface(kind: InterfaceKind) -> Option<&'static Reason> {
     match kind {
-        InterfaceKind::Channel => Some(&reasons::CHANNELS),
         InterfaceKind::Publish => Some(&reasons::PUBLISHES),
-        InterfaceKind::Feed | InterfaceKind::Subscribe | InterfaceKind::Request => None,
+        InterfaceKind::Feed
+        | InterfaceKind::Subscribe
+        | InterfaceKind::Request
+        | InterfaceKind::Channel => None,
     }
 }
 
@@ -86,13 +89,20 @@ impl Builder<'_, '_> {
                     if let Some(reason) = unwritten_interface(kind) {
                         return Err(Unwritten::new(expr.at, reason));
                     }
-                    signature = interface_signature(
+                    let mut taken = interface_signature(
                         program,
                         (module, declaration),
                         callee.generics(),
                         callee.type_packs(),
                     )
                     .ok_or_else(unknown)?;
+                    if kind == InterfaceKind::Channel {
+                        // SVC-12: an adaptor's body gives its call the
+                        // instance. Only such a body calls one (SVC-13).
+                        let inputs = ChannelInput::ALL.map(|input| input.parameter(expr.at));
+                        taken.parameters.extend(inputs);
+                    }
+                    signature = taken;
                     return self.call_with(
                         expr,
                         held,
@@ -132,6 +142,27 @@ impl Builder<'_, '_> {
         self.call_with(expr, held, callee, parameters, arguments, instance)
     }
 
+    /// Lowers `call`, a channel call received in `form` (SVC-16), as the
+    /// whole expression `expr`.
+    pub(super) fn receive(
+        &mut self,
+        expr: &Expr,
+        form: ReceivingForm,
+        call: &Expr,
+    ) -> Result<Operand, Unwritten> {
+        let received = self.call(call, Held::default())?;
+        if let Some(Step::Wire(Wire {
+            what: Wired::Call { call },
+            gives: Some(Output::Value { ty, .. }),
+            ..
+        })) = self.steps.last_mut()
+        {
+            call.received = Some(form);
+            ty.clone_from(&expr.ty);
+        }
+        Ok(received)
+    }
+
     /// Lowers the call `expr` of `callee`, whose signature has
     /// `parameters`, given `arguments`: those of `instance` where it is a
     /// generic declaration's.
@@ -146,10 +177,11 @@ impl Builder<'_, '_> {
     ) -> Result<Operand, Unwritten> {
         let site = self.site;
         let program = site.program;
-        let service = callee.declaration().is_some_and(|(module, declaration)| {
+        let interface = callee.declaration().and_then(|(module, declaration)| {
             let kind = &program.modules[module].declarations[declaration].kind;
-            kind.interface().is_some()
+            kind.interface()
         });
+        let service = interface.is_some();
         // SVC-3: a `path` says which instance the call names, and is known
         // where the program is lowered. It is no input of the call.
         let names_instance = |parameter: &Parameter| {
@@ -261,6 +293,11 @@ impl Builder<'_, '_> {
             inputs[index] = Some(input);
         }
         for (index, parameter) in parameters.iter().enumerate() {
+            // What a channel call leaves out it does not have: a `reset`
+            // (SVC-47), or what is sent beside the child it stands in.
+            if interface == Some(InterfaceKind::Channel) {
+                break;
+            }
             if matches!(parameter.ty, Type::Function(_))
                 || inputs[index].is_some()
                 || names_instance(parameter)
@@ -297,6 +334,7 @@ impl Builder<'_, '_> {
             variant: variant.map(|(number, _)| number),
             publishes: Vec::new(),
             path,
+            received: None,
         };
         Ok(self.push(
             expr.at,

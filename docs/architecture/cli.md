@@ -177,6 +177,29 @@ Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
 
+## Build jobs
+
+`hgl build`, `hgl run` and `hgl test`, the commands that can build C++,
+take `-j N`, or `--jobs N`: N C++ compiles at once at most, where N is a
+whole number from 1. Another value is a command-line error, with status 2.
+`check`, `emit`, `prepare` and the other commands compile no C++ on any
+target and do not take it. `test` with no `--target` takes it and builds
+nothing.
+
+| The number is that of | |
+| --- | --- |
+| `--jobs N` | where it is given |
+| `CMAKE_BUILD_PARALLEL_LEVEL` | otherwise, where it is set and not empty |
+| the build tool's own choice | otherwise: Ninja takes about one job for each core |
+
+- It bounds everything one command builds at once: the runtime library,
+  built once for each toolchain, and then the program's modules, tests
+  and applications.
+- `test` also runs at most N test executables at once; with neither, one
+  for each core.
+- It is no part of a build's identity: another number builds nothing again.
+- It is not a limit across commands: two commands run at once each take N.
+
 ## Running an application
 
 `hgl run ROOT... [--application PATH] [--arg NAME=VALUE]... [--config

@@ -28,7 +28,9 @@ use std::borrow::Cow;
 
 use crate::reasons::{self, Reason, SELECTION};
 use crate::selection::{self, Output, Site, Step};
-use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, Stmt};
+use hgl_analyser::hir::{
+    Argument, Callee, DefaultExpr, Expr, ExprKind, LocalId, ReceivingForm, Stmt,
+};
 use hgl_analyser::{LocalKind, Program, Role, Type};
 use hgl_diagnostics::Location;
 
@@ -219,6 +221,9 @@ pub struct Call {
     /// constant. It says which instance the call names
     /// ([`Services::called`](crate::services::Services::called)).
     pub path: Option<Box<Expr>>,
+    /// SVC-16: the form in which a channel call receives its arrivals.
+    /// `None` for one in a cycle, and for any other call.
+    pub received: Option<ReceivingForm>,
 }
 
 impl Call {
@@ -416,6 +421,11 @@ fn lower_statement(
                 Some(Output::Returned(result.clone())),
             )
         }
+        // SVC-16: what a receiving form gives, which nothing reads.
+        Stmt::Expr(value) if matches!(value.kind, ExprKind::Receive { .. }) => {
+            discarded = true;
+            (value.at, builder.port(value)?, None)
+        }
         Stmt::Expr(value) => {
             let ExprKind::Call { callee, .. } = &value.kind else {
                 return Ok(None);
@@ -611,6 +621,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                 .list(expr, entries)
                 .ok_or_else(|| Unwritten::new(expr.at, &reasons::WIRE_SEQUENCE)),
             ExprKind::Capture(call) => self.capture(expr, call),
+            ExprKind::Receive { form, call, .. } => self.receive(expr, *form, call),
             ExprKind::Captured { capture, error } => {
                 let capture = match capture.kind {
                     ExprKind::Local(id) | ExprKind::Narrowed(id) if (site.is_connection)(id) => {

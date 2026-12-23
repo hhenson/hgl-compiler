@@ -2,6 +2,7 @@
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::ffi::OsString;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -67,6 +68,8 @@ pub struct BuildArgs {
     pub config: Vec<Replacement>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The most jobs the native build runs at once, where the command gives it.
+    pub jobs: Option<NonZeroUsize>,
 }
 
 /// How a target describes build results.
@@ -93,6 +96,8 @@ pub struct RunArgs {
     pub keep: Option<PathBuf>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The most jobs the native build runs at once, where the command gives it.
+    pub jobs: Option<NonZeroUsize>,
 }
 
 /// The build inputs for a run of the selected test cases.
@@ -105,6 +110,8 @@ pub struct TestArgs {
     pub keep: Option<PathBuf>,
     /// Limits for reading the program's sources.
     pub limits: LimitArgs,
+    /// The most jobs the native build runs at once, where the command gives it.
+    pub jobs: Option<NonZeroUsize>,
 }
 
 /// The target operations used by the CLI. Each driver reports its command's

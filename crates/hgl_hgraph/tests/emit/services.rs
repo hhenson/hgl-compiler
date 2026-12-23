@@ -1,10 +1,11 @@
 //! A program that reaches a service (SVC-4 to SVC-11): what the hgraph
-//! target writes for the clients, the adaptors and a run, and the channels
-//! and native adaptors that it writes none of yet, which it says once
-//! (SVC-12, hgl-compiler#2000). A run that fails admission is reported by
+//! target writes for the clients, the adaptors, a run and the channels that
+//! native adaptors serve (SVC-12 to SVC-20), and the adaptor of HGL that
+//! serves a channel, which it does not write yet and says once (SVC-32,
+//! hgl-compiler#2000). A run that fails admission is reported by
 //! lowering. What the programs do when they run is tested with `hgl_cli`.
 
-use super::{Emitted, emit_with};
+use super::{Emitted, analysed, emit_with};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -221,14 +222,15 @@ test settled {
 
 /// The report at `place` of `m.hgl`.
 fn refused(place: &str) -> String {
-    let form = hgl_lower::reasons::CHANNELS.text;
+    let form = "an adaptor of HGL that serves a channel";
     format!("m.hgl:{place} the hgraph target does not write {form} yet")
 }
 
-/// SVC-12: a program is told once, however many of its runs reach a
-/// channel, and none of them is run. A test that reaches none is written.
+/// SVC-32: a program is told once, however many of its runs bind an adaptor
+/// of HGL that serves a channel, and none of them is run. A test that binds
+/// none is written.
 #[test]
-fn a_channel_is_refused_once() {
+fn a_stub_of_a_channel_is_refused_once() {
     let emitted = emit(
         "fn read() -> i64 => market::heard()
 fn plain() -> i64 => market::ticks()
@@ -249,7 +251,7 @@ test neither {
 }
 ",
     );
-    let told = refused("7:5");
+    let told = refused("8:5");
     assert_eq!(emitted.reported, [told.as_str()]);
     assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
     assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
@@ -301,27 +303,64 @@ fn plain(x: i64) -> i64 => x + 1
     }
 }
 
-/// SVC-11: an application that binds a native adaptor is not run without it.
+/// What the target makes of an application that has `bind` beside [`MARKET`],
+/// whose providers are where `root` says.
+fn application(bind: &str, root: hgl_hgraph::provider::ProviderRoot) -> (Vec<String>, String) {
+    let live = format!(
+        "application live\nuse market as market\nfn strategy() -> i64 => market::heard()\nbind market::linked\n{bind}\nrun strategy()\n"
+    );
+    let (_, program, mut diagnostics) = analysed(&[("market.hgl", MARKET), ("m.hgl", &live)]);
+    let before = diagnostics.len();
+    let lowered = hgl_lower::lower(&program, hgl_hgraph::CALLABLE_LIMITS, &mut diagnostics);
+    let name = |_: hgl_diagnostics::Location| String::new();
+    let output = hgl_hgraph::transpile(&lowered, &name, root, &mut diagnostics);
+    let told = diagnostics.as_slice()[before..].iter();
+    let told: Vec<String> = told.map(|one| one.message.clone()).collect();
+    assert_eq!(output.applications[0].blocked.is_some(), !told.is_empty());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    (told, files.join("\n"))
+}
+
+/// SVC-11, NATIVE-7: an application that binds a native adaptor is not run
+/// without its provider, and is told why it has none.
 #[test]
-fn an_application_that_binds_a_native_adaptor_is_refused() {
-    let application = |bind: &str| {
-        emit_with(
-            &[
-                ("market.hgl", MARKET),
-                (
-                    "m.hgl",
-                    &format!(
-                        "application live\nuse market as market\nfn strategy() -> i64 => 1\n{bind}\nrun strategy()\n"
-                    ),
-                ),
-            ],
-            &|_| true,
-        )
-    };
-    let emitted = application("bind market::socket");
-    assert_eq!(emitted.reported, [refused("4:1")]);
-    assert!(emitted.output.applications[0].blocked.is_some());
-    let emitted = application("bind market::steady{level: 1}");
-    assert_eq!(emitted.reported, [""; 0]);
-    assert!(emitted.output.applications[0].blocked.is_none());
+fn a_native_adaptor_with_no_provider_is_refused() {
+    let (told, _) = application("bind market::socket", &hgl_hgraph::provider::no_provider);
+    let wanted = "the hgraph target does not write a provider of the native adaptor `socket` (a source root given has no hgl.toml to keep its provider beside) yet";
+    assert!(told.iter().any(|one| one == wanted), "{told:?}");
+}
+
+/// SVC-12, SVC-20, SVC-30, SVC-44: the run holds the adaptors before it is
+/// composed, evaluates the bounds in the order written, opens the instance
+/// and gives its name and its wake to the graph that calls it.
+#[test]
+fn a_native_adaptor_serves_the_channel_a_graph_calls() {
+    let (told, text) = application(
+        "bind{max_status_pending: 6, max_pending: 5} market::socket",
+        &|_| Ok("native/hgraph".to_string()),
+    );
+    assert_eq!(told, [""; 0]);
+    in_order(
+        &text,
+        &[
+            "#include <hglrt/channel_calls.h>",
+            "::hglrt::channels::receives(wire_called_hgl, ::hglrt::channels::Form::plain);",
+            "::hglrt::channels::Call<::hglrt::channels::Form::plain, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>, true, false>{}(wiring_, ",
+            "wire_called_hgl, wire_wake_hgl)",
+        ],
+    );
+    in_order(
+        &text,
+        &[
+            "::hglrt::channels::Adaptors adaptors_;",
+            " = 6;",
+            " = 5;",
+            "const ::hglrt::services::Composing services_;",
+            "::hglrt::channels::serve<::hgl_native::market_hgl::n_::socket_hgl, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>(wiring_, adaptors_, \"market::wire\", ",
+            "{.names = {\"socket\", \"wire\", \"\"}, .max_pending = ",
+            ".max_status_pending = ",
+            "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
+            ".wake)",
+        ],
+    );
 }

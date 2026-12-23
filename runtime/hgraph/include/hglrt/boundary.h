@@ -10,6 +10,7 @@
 #pragma once
 
 #include <hglrt/control.h>
+#include <hglrt/references.h>
 
 #include <hgraph/types/generated.h>
 
@@ -69,6 +70,32 @@ struct sourced<G, hgraph::Port<S> (*)(hgraph::Wiring&, P...)> {
     };
 };
 } // namespace detail
+
+namespace detail {
+/// Publishes in a child graph the designation a map gives it.
+template <class S>
+struct WholeInput {
+    static constexpr auto name = "hgl.whole_input";
+
+    static void eval(hgraph::In<"whole", hgraph::REF<S>, hgraph::InputValidity::Unchecked> whole,
+                     hgraph::Out<hgraph::REF<S>> out) {
+        follow_designation(whole, out);
+    }
+};
+} // namespace detail
+
+/// MAP-2, FN-14, EXPR-7: an input a map gives whole to its child, as the
+/// child reads it. hgraph gives one made of `separate` connections as one
+/// reference, `REF<S>`, and binds no part of a child's input through it. The
+/// child then reads the parts from a node of its own. One with a single output
+/// is the child's input as it is.
+template <class S>
+hgraph::Port<S> whole_input(hgraph::Wiring& wiring, const hgraph::Port<S>& input, bool separate) {
+    if (!separate) {
+        return input;
+    }
+    return hgraph::wire<detail::WholeInput<S>>(wiring, input).template as<S>();
+}
 
 /// A child graph and the connections it is given, in the order of its inputs.
 struct ShapedChild {

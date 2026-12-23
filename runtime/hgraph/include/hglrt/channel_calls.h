@@ -1,0 +1,260 @@
+// A call of a channel as the compiler writes it (the language's SVC-12 to
+// SVC-17, SVC-25, SVC-40, SVC-47), over the instances and nodes of channels.h.
+//
+// An adaptor's graph is written once and may be bound at several paths, to
+// providers of several types. So it knows a channel instance by its name and
+// by the forms of what is sent and received, `End<R, S>`, and not by what
+// serves it:
+//
+//     ::hglrt::channels::Adaptors adaptors_;             // before the run
+//     // in the run's entry, within its `services::Composing`
+//     const auto wire_ = ::hglrt::channels::serve<wire_hgl, R, S>(wiring_, adaptors_, "m::wire", ...);
+//     w_::listener(wiring_, "m::wire", wire_.wake, wire_.status);
+//     // in the adaptor's graph
+//     ::hglrt::channels::receives(wire_called, ::hglrt::channels::Form::burst, 500);
+//     auto heard = ::hglrt::channels::Call<Form::burst, R, S, true, false>{}(wiring_, sent, wire_called, wire_wake);
+//
+// R and S are the forms of the channel's result and of its parameter, each
+// void where it has none.
+#pragma once
+
+#include <hglrt/channels.h>
+#include <hglrt/services.h>
+
+#include <cstddef>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <typeindex>
+#include <utility>
+
+namespace hglrt::channels {
+
+/// What stands for the value of a form that a channel does not have.
+struct Absent {};
+
+/// What the enum To has for `value`, a member of From: a provider's header
+/// declares each enum again, and `members` pairs the two (NATIVE-7).
+template <class From, class To, std::size_t N>
+[[nodiscard]] To member(From value, const std::pair<From, To> (&members)[N]) {
+    for (const auto& [from, to] : members) {
+        if (from == value) {
+            return to;
+        }
+    }
+    fail_uncoded("a channel's value has an enum value that is none of its members");
+}
+
+/// `value` with `convert` applied to what it holds, where it holds any.
+template <class V, class F>
+[[nodiscard]] auto within(const std::optional<V>& value, F convert)
+    -> std::optional<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> {
+    if (!value.has_value()) {
+        return std::nullopt;
+    }
+    return convert(*value);
+}
+template <class V, class F>
+[[nodiscard]] auto within(const result<V>& value, F convert)
+    -> result<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> {
+    if (!value.has_value()) {
+        return std::unexpected(value.error());
+    }
+    return convert(*value);
+}
+template <class V, class F>
+[[nodiscard]] auto within(const list<V>& value, F convert)
+    -> list<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> {
+    list<std::remove_cvref_t<std::invoke_result_t<F&, const V&>>> all;
+    for (const auto& element : value) {
+        all.push_back(convert(element));
+    }
+    return all;
+}
+
+namespace detail {
+template <class Schema>
+struct carried {
+    using type = schema_value_t<Schema>;
+};
+template <>
+struct carried<void> {
+    using type = Absent;
+};
+} // namespace detail
+
+/// A channel instance as its call has it, whatever serves it. The nodes of
+/// channels.h take it as they do a `Channel`.
+template <class R, class S>
+class End {
+  public:
+    /// `delta<R>`, which is a value of R (hgl-compiler#2483).
+    using result_delta = typename detail::carried<R>::type;
+    using parameter = typename detail::carried<S>::type;
+
+    explicit End(Instance& instance) : instance_(instance) {}
+    End(const End&) = delete;
+    End& operator=(const End&) = delete;
+    virtual ~End() = default;
+
+    [[nodiscard]] Instance& instance() const noexcept { return instance_; }
+    void live(bool is_live, datetime now) { instance_.live(is_live, now); }
+    void sends_beside(services::detail::Wake node) { instance_.sends_beside(node); }
+    [[nodiscard]] bool sends(bool ticked, datetime now) { return instance_.sends(ticked, now); }
+
+    /// As `Receiving` has them.
+    [[nodiscard]] virtual std::optional<result_delta> take() = 0;
+    [[nodiscard]] virtual list<result_delta> take_burst() = 0;
+
+    /// As `Channel` has it.
+    template <class Schema>
+    void give(const parameter& value, datetime now) {
+        static_assert(std::is_same_v<Schema, S>, "hglrt: a call sends the channel's parameter");
+        send(value, now);
+    }
+
+  private:
+    virtual void send(const parameter& value, datetime now) = 0;
+
+    Instance& instance_;
+};
+
+namespace detail {
+
+/// The end of a channel that the provider P serves. `Received` makes the
+/// result's delta of what P offers, and `Sent` what P is given of a value sent:
+/// a provider's header declares structs and enums of its own.
+template <class P, class R, class S, class Received, class Sent>
+class Served final : public End<R, S> {
+    using Base = End<R, S>;
+    using Serving = Channel<P, std::conditional_t<std::is_void_v<S>, void, typename Base::parameter>>;
+
+  public:
+    Served(Serving& channel, Received received, Sent sent)
+        : Base(channel), channel_(channel), received_(std::move(received)), sent_(std::move(sent)) {}
+
+    [[nodiscard]] std::optional<typename Base::result_delta> take() override {
+        if constexpr (!std::is_void_v<R>) {
+            if (auto taken = channel_.take(); taken.has_value()) {
+                return received_(std::move(*taken));
+            }
+        }
+        return std::nullopt;
+    }
+    [[nodiscard]] list<typename Base::result_delta> take_burst() override {
+        list<typename Base::result_delta> all;
+        if constexpr (!std::is_void_v<R>) {
+            for (auto& taken : channel_.take_burst()) {
+                all.push_back(received_(std::move(taken)));
+            }
+        }
+        return all;
+    }
+
+  private:
+    void send(const typename Base::parameter& value, datetime now) override {
+        if constexpr (!std::is_void_v<S>) {
+            channel_.template give<S>(value, now, sent_);
+        }
+    }
+
+    Serving& channel_;
+    Received received_;
+    Sent sent_;
+};
+
+/// Adds the channel instance `name` to the run being composed on this thread.
+void opened(std::string_view name, std::type_index types, void* end, Instance& instance);
+/// The instance `name`, which was opened as `types`.
+services::detail::ChannelSite& found(std::string_view name, std::type_index types);
+/// The same, whose one call is composed (SVC-13, item 2): a second call in one
+/// graph fails its construction (RUN-4), and a child that starts again composes
+/// the one call again (SVC-40, item 1).
+services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::string_view name,
+                                        std::type_index types);
+
+template <class R, class S>
+End<R, S>& end_of(const services::detail::ChannelSite& site) {
+    return *static_cast<End<R, S>*>(site.end);
+}
+
+} // namespace detail
+
+/// What the graph that calls a channel is given of its instance.
+struct Opened {
+    /// Ticks where the call may have something to take.
+    hgraph::Port<hgraph::TS<i64>> wake;
+    hgraph::Port<hgraph::TS<channel_status>> status;
+    hgraph::Port<hgraph::TS<hglrt::error>> error;
+};
+
+/// Has the provider P serve the channel instance `name` of the run being
+/// composed, on its root graph. The instances of `adaptors` start in the order
+/// of these calls (CSVC-18).
+template <class P, class R, class S, class Received = std::identity, class Sent = std::identity>
+Opened serve(hgraph::Wiring& wiring, Adaptors& adaptors, std::string_view name, typename P::options options,
+             Settings settings, Received received = {}, Sent sent = {}) {
+    using End = channels::End<R, S>;
+    settings.form = Form::uncalled;
+    auto& channel = adaptors.bind<P, std::conditional_t<std::is_void_v<S>, void, typename End::parameter>>(
+        std::move(options), std::move(settings));
+    auto end = std::make_shared<detail::Served<P, R, S, Received, Sent>>(channel, std::move(received),
+                                                                         std::move(sent));
+    detail::opened(name, typeid(End), static_cast<End*>(end.get()), channel);
+    adaptors.keep(std::move(end));
+    const auto wake = adaptors.wake(wiring, channel);
+    const Opened opened{wake, status(wiring, wake, channel), status_error(wiring, wake, channel)};
+    // The status has the run's first cycle run, read or not (CSVC-22).
+    services::detail::add<services::detail::Kept<hgraph::TS<channel_status>>>(wiring, opened.status);
+    return opened;
+}
+
+/// Says how the call of the channel `name` in the graph being composed
+/// receives (SVC-16), whether or not that call is then composed: `max_burst`
+/// is judged before the run wherever the call stands.
+void receives(std::string_view name, Form form, std::optional<i64> max_burst = {});
+
+/// A channel call, as what the compiler calls a graph with. It is given what it
+/// sends, where `Sends`, its `reset`, where `Resets`, and then the name of the
+/// instance and its wake.
+template <Form F, class R, class S, bool Sends, bool Resets>
+struct Call {
+    template <class... Inputs>
+    auto operator()(hgraph::Wiring& wiring, const Inputs&... inputs) const {
+        static_assert(sizeof...(Inputs) == 2 + Sends + Resets);
+        using End = channels::End<R, S>;
+        const auto given = std::tie(inputs...);
+        const std::string_view name = std::get<sizeof...(Inputs) - 2>(given);
+        const hgraph::Port<hgraph::TS<i64>>& wake = std::get<sizeof...(Inputs) - 1>(given);
+        End& end = detail::end_of<R, S>(detail::composed(wiring, name, typeid(End)));
+        const Handle<End> handle{&end};
+        if constexpr (Resets) {
+            reset(wiring, std::get<Sends>(given), end.instance());
+        }
+        if constexpr (Sends) {
+            const hgraph::Port<S>& value = std::get<0>(given);
+            hgraph::wire<Give<S, End>>(wiring, value, handle);
+        }
+        if constexpr (std::is_void_v<R>) {
+            hgraph::wire<Live<End>>(wiring, handle);
+        } else {
+            return hgraph::wire<Take<F, R, End>>(wiring, wake, handle);
+        }
+    }
+};
+
+/// What a channel call in a child sends, where it is made outside that child
+/// (SVC-25): composed before the child, which `services::holding` then names.
+template <class R, class S>
+struct Beside {
+    void operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& value, std::string_view name) const {
+        services::detail::ChannelSite& site = detail::found(name, typeid(End<R, S>));
+        site.beside = give_beside(wiring, value, detail::end_of<R, S>(site));
+    }
+};
+
+} // namespace hglrt::channels

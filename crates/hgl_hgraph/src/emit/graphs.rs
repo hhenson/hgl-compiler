@@ -29,7 +29,7 @@ use hgl_lower::calls::DefaultValue;
 use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
-use hgl_lower::services::ServedBody;
+use hgl_lower::services::AdaptorBody;
 use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
 
 use super::Emitter;
@@ -95,11 +95,12 @@ impl Emitter<'_> {
         body: &Body,
         shown: &str,
     ) {
-        self.graph_serving(index, instance, signature, body, shown, &[]);
+        self.graph_serving(index, instance, signature, body, shown, None);
     }
 
-    /// [`Emitter::graph`], or the graph of an adaptor, whose body has what
-    /// `serves` says it gives to instances of services (SVC-10).
+    /// [`Emitter::graph`], or the graph of `adaptor`, which says what its
+    /// body gives to instances of services (SVC-10) and calls of channels
+    /// (SVC-12).
     pub(super) fn graph_serving(
         &mut self,
         index: usize,
@@ -107,7 +108,7 @@ impl Emitter<'_> {
         signature: &Signature,
         body: &Body,
         shown: &str,
-        serves: &[ServedBody],
+        adaptor: Option<&AdaptorBody>,
     ) {
         let instances = self.instances.declared(self.module, index);
         let made = instances
@@ -117,7 +118,7 @@ impl Emitter<'_> {
             .services
             .sites(super::services::body_id(self.module, index, made));
         self.with_sites(sites, |emitter| {
-            emitter.graph_text(index, instance, signature, body, shown, serves);
+            emitter.graph_text(index, instance, signature, body, shown, adaptor);
         });
     }
 
@@ -128,7 +129,7 @@ impl Emitter<'_> {
         signature: &Signature,
         body: &Body,
         shown: &str,
-        serves: &[ServedBody],
+        adaptor: Option<&AdaptorBody>,
     ) {
         let program = self.program;
         let declaration = &program.modules[self.module].declarations[index];
@@ -148,7 +149,7 @@ impl Emitter<'_> {
             (at, end),
             expectations,
             None,
-            serves,
+            adaptor,
         ) else {
             return;
         };
@@ -171,7 +172,7 @@ impl Emitter<'_> {
                 (at, end),
                 expectations,
                 Some(&routes),
-                serves,
+                adaptor,
             ) else {
                 return;
             };
@@ -312,7 +313,7 @@ impl Emitter<'_> {
             (at, end),
             None,
             split,
-            &[],
+            None,
         )
     }
 
@@ -322,7 +323,8 @@ impl Emitter<'_> {
     /// (FN-20): "A graph's are checked where the graph is built", a
     /// failure of its building. A condition reads only what is fixed
     /// then (FN-1), so it is written as value code, before the wiring.
-    /// Its last statements give what its body assigned to `serves`.
+    /// The body of an `adaptor` starts with how its channel calls receive,
+    /// and ends with what gives what it assigned to the services it serves.
     #[allow(clippy::too_many_arguments)]
     fn guarded_definition(
         &mut self,
@@ -332,7 +334,7 @@ impl Emitter<'_> {
         (at, end): (hgl_diagnostics::Location, u32),
         expectations: Option<&hgl_analyser::hir::Expectations>,
         split: Option<&hgl_lower::references::GraphRoutes>,
-        serves: &[ServedBody],
+        adaptor: Option<&AdaptorBody>,
     ) -> Option<String> {
         let program = self.program;
         // Expansion makes nested selection calls from a flat source range.
@@ -416,7 +418,21 @@ impl Emitter<'_> {
                 &mut statements,
             );
         }
-        let served = self.serve_outputs(serves, body, &local_names, at)?;
+        let mut served = Vec::new();
+        let mut channels = Vec::new();
+        if let Some(adaptor) = adaptor {
+            served = self.serve_outputs(adaptor, body, &local_names, at)?;
+            for line in self.received(adaptor, &local_names) {
+                let line = super::tests::indented(&line, &INDENT.repeat(2));
+                statements.push_str(&self.debug_stamp(at, line));
+            }
+            channels = adaptor
+                .calls
+                .iter()
+                .map(|called| local_names.local(&body.locals, called.name))
+                .collect();
+        }
+        let outer = std::mem::replace(&mut self.called, channels);
         let mut scope = Scope::with_names(program, body, local_names);
         if let Some(routes) = split {
             scope.ref_ports = ref_ports;
@@ -425,6 +441,7 @@ impl Emitter<'_> {
         self.in_context(&mut context, |emitter| {
             emitter.statements(&mut scope, &body.statements, 2, &mut statements);
         });
+        self.called = outer;
         for line in served {
             let line = format!("{INDENT}{INDENT}{line}\n");
             statements.push_str(&self.debug_stamp(at, line));
@@ -528,7 +545,7 @@ impl Emitter<'_> {
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
         }
-        if [&lowering::CHANNELS, &lowering::PUBLISHES].contains(&error.reason) {
+        if error.reason == &lowering::PUBLISHES {
             self.refuse_interface(error.at, error.reason);
             return "0".to_string();
         }

@@ -80,6 +80,10 @@
 #include <utility>
 #include <vector>
 
+namespace hglrt::channels {
+class Instance;
+}
+
 namespace hglrt::services {
 
 /// The code of a time-out's `err` (CSVC-16).
@@ -378,10 +382,31 @@ struct Instance {
     bool closed = false;
 };
 
+/// A channel instance as the graph that calls it finds it (channel_calls.h).
+struct ChannelSite {
+    /// The type of `end`, a `channels::End`, which outlives the run.
+    std::type_index types;
+    void* end = nullptr;
+    channels::Instance* instance = nullptr;
+    /// Says to the instance that the run has a call of it, and how that
+    /// receives (SVC-16). A run whose graphs compose none never says it.
+    std::function<void()> called{};
+    /// The outermost child that holds the call, and the node that sends
+    /// beside it (SVC-25).
+    const hgraph::WiringInstance* child = nullptr;
+    const hgraph::WiringInstance* beside = nullptr;
+    /// The composition (`Set::compositions`) that last composed the call.
+    std::size_t composed_in = 0;
+};
+
 /// The instances of a run, by name, and its ids.
 struct Set {
     std::shared_ptr<Ids> ids = std::make_shared<Ids>();
     std::map<std::string, Instance, std::less<>> instances{};
+    std::map<std::string, ChannelSite, std::less<>> channels{};
+    /// How often graphs of the run began to be composed: once before it, and
+    /// once for each child composed while it is under way.
+    std::size_t compositions = 0;
 };
 
 /// The set of the run being composed on this thread; none outside one.
@@ -906,15 +931,16 @@ struct Request {
 };
 
 /// Names `child`, a node of the root graph, as the outermost child that holds
-/// a client of each of `names`, at any depth.
-void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names);
+/// a client of each of `names`, at any depth, or the call of a channel.
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
+           std::initializer_list<std::string_view> names);
 
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
 /// graph: a child of a child is within one that is named. Gives `result`.
 template <class P>
-P holding(const hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+P holding(hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
-        holds(result.node(), names);
+        holds(wiring, result.node(), names);
     }
     return result;
 }

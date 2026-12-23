@@ -89,3 +89,4 @@ services::windows_of_a_subscription_run_on_the_sdk
 services::a_sampled_window_loses_nothing_on_the_sdk
 services::an_application_binds_an_adaptor_on_the_sdk
 services::services_run_in_real_time_on_the_sdk
+channels::native_adaptors_run_in_real_time_on_the_sdk

@@ -485,7 +485,7 @@ fn preludes(scope: &mut Scope, outer: usize, indent: &str) -> String {
 }
 
 /// The lines of `text`, each at `indent`.
-fn indented(text: &str, indent: &str) -> String {
+pub(super) fn indented(text: &str, indent: &str) -> String {
     text.lines()
         .map(|line| format!("{indent}{line}\n"))
         .collect()

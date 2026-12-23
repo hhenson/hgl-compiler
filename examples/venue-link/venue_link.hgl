@@ -1,0 +1,51 @@
+module examples.venue_link
+
+export struct Quote {
+    symbol: str
+    bid: f64
+    ask: f64
+}
+
+# What crosses to the venue and back: a symbol asked for, and its quotes.
+channel venue(symbol: str) -> atomic<Quote>
+
+# The link itself, in C++: native/hgraph/examples/venue_link.cpp.
+export native adaptor simulated_venue{first: f64, quotes: i64 = 3} serves venue
+
+export feed mid() -> f64
+export feed link() -> str
+
+fn midpoint(quote: atomic<Quote>) -> f64 {
+    when { return (quote.bid + quote.ask) / 2.0 }
+}
+
+fn described(status: channel_status) -> str {
+    when { return convert<str>(status) }
+}
+
+# The one place that calls the channel. Its clients see two feeds.
+export adaptor quoted{symbol: str} serves mid, link {
+    mid = midpoint(venue(symbol))
+    link = described(venue.status)
+}
+
+export fn mids() -> f64 => mid()
+export fn links() -> str => link()
+
+# What a run published, without its instants.
+const fn prices(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in seen: cell[1]]
+const fn texts(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
+
+integration_test each_quote_arrives_in_a_cycle_of_its_own {
+    bind quoted{symbol: "VOD.L"}
+    bind{max_pending: 100} simulated_venue{first: 100.0}
+    let seen = run{length: 500ms} mids()
+    assert prices(seen) == [100.0, 100.5, 101.0]
+}
+
+integration_test the_link_says_how_it_is {
+    bind quoted{symbol: "VOD.L"}
+    bind simulated_venue{first: 100.0}
+    let seen = run{length: 500ms} links()
+    assert texts(seen) == ["not_connected", "connecting", "connected"]
+}
