@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{CallId, Id};
+use super::{CallId, Id, PASSES};
 
 /// Where a connection that a graph reads comes from, as [`Flow`] tells
 /// one from another.
@@ -299,6 +299,33 @@ impl Shape {
                 .reduce(|a, b| Join::Choice.shape(a, b))
                 .unwrap_or_default(),
             _ => self.part(0),
+        }
+    }
+
+    /// The shape with `child` in the place of the one at `index`, of
+    /// `count`. Past [`PASSES`] children that are not told apart it is not
+    /// said which one it is.
+    pub(super) fn with_part(self, index: usize, count: usize, child: Shape) -> Shape {
+        if count as u64 > PASSES && !matches!(self, Shape::Parts(_)) {
+            return self.with_some_part(&mut |_| child.clone());
+        }
+        let mut parts = match self {
+            Shape::Parts(parts) => parts,
+            other => vec![other.part(0); count],
+        };
+        if let Some(part) = parts.get_mut(index) {
+            *part = child;
+        }
+        Shape::parts(parts)
+    }
+
+    /// The shape with one of its children changed, where which one is not
+    /// known: each is what it was or what `change` makes of it.
+    pub(super) fn with_some_part(self, change: &mut dyn FnMut(Shape) -> Shape) -> Shape {
+        let mut either = |part: Shape| Join::Choice.shape(part.clone(), change(part));
+        match self {
+            Shape::Parts(parts) => Shape::parts(parts.into_iter().map(either).collect()),
+            other => Shape::each(either(other.part(0))),
         }
     }
 
