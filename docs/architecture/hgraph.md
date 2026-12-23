@@ -98,6 +98,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | `all_valid`, a publication, `delta_value` of one (TIME-9, TYPE-16) | `::hglrt::fn_all_valid`, one level deep, an optional field aside; `::hglrt::publish(out_, value);` of a whole value or a delta; `::hglrt::fn_delta_value`, each field that published |
 | A temporal nullable scalar or enum (TYPE-14, TYPE-15) | `TS<Optional<T>>`; read `::hglrt::nullable_value(view)`, an optional, `::hglrt::nullable_payload` where a test has proved it holds a value; published `::hglrt::publish_nullable(out_, value);` |
 | A temporal value of `set<K>`, `dict<K, V>` (TYPE-9, TIME-1, TIME-7, TIME-9, END-3, END-4) | The `keyed` family: hgraph's `TSS<K>`, `TSD<K, V'>`, `V'` the form of `V`, a scalar, a set, a dictionary, an atomic struct's `TS<S>`, whose entry's delta is the whole struct (`dict_delta<K, S, S>`, TYPE-16), or a tuple of such positions (the `structs` family's, an entry read whole as a tuple is), and K a scalar; read whole with `::hglrt::keyed_value(view)`; `return value`, `out = value` as `::hglrt::keyed_publish(view, value)`, hgraph's whole write of a value and its write of a delta (`apply_current_value`, `apply_delta`); a node that can write eligible keyed deltas more than once uses `KeyedEvaluation`, which tracks the touched keys and drops cancelled changes before publication; `delta_value` an `::hglrt::set_delta` or `dict_delta`; `all_valid` of a dictionary `::hglrt::fn_all_valid`; an entry of a dictionary input in a hook, `book[key]`, read checked as `::hglrt::keyed_entry_value(book, key)` (`keyed_entry_result` into a `result`), and given to `valid`, `modified`, `last_modified` and `delta_value` as `keyed_entry_valid(book, key)` and the like, a key the dictionary does not hold an entry that is not valid; a nested entry follows the `endpoints` family's recursive `keyed_child` view and reads with `checked_whole`, or `read_bound_child` of `checked_whole_result` for a bound child, preserving the read's HGL location (TIME-1, EXPR-7, ERR-14); a trace's cell written whole `::hglrt::testing::Whole<T>{...}`, replayed as its change from the cells before it; a trace of a dictionary of atomic structs is reported (`Family::untraced`, #1429) |
+| A temporal value of `atomic<list<T>>`, `atomic<set<K>>`, `atomic<dict<K, V>>` (TYPE-9), which a `burst` gives (SVC-16) | The `wholes` family: hgraph's `TS` of the library's collection, one endpoint with no child; read with `::hglrt::checked_value(view)`, published with `set`, its `delta_value` the whole collection; a trace of `::hglrt::atomic_trace` of it. A part of it, `x[0]`, is a part of the value read, and is kept by value (`Emitter::refers`). One inside another temporal type is not written (#1396) |
 | A constant set or dictionary connection (FN-3) | `::hglrt::constant<T, Schema>` publishes an ordinary value once at graph start. The keyed publisher handles empty and nested supported forms. |
 | A temporal `list<V>`, `list<V, N>` (TYPE-9, TYPE-10; `emit/lists.rs`) | hgraph's `TSL<S>`, `TSL<S, N>`, each part of its own form, asked of its own family: a scalar's, a nullable's, a list's, a struct's or a tuple's (`structs`), read and published through it (`endpoints.h`'s `whole` and `publisher`); a part a set, a dictionary, a window or an atomic struct is not written yet, nor a child of a list of structs or tuples named in a hook |
 | Its read in a hook, and what a lifted helper is given (TIME-1, FN-12) | `::hglrt::checked_whole(view)`: a growing list needs `valid`, a position that holds no value read as NaN for an `f64` and null for a `V?`, and the read failing for any other; a fixed list needs `all_valid`, which a lifted call's node asks before it calls its helper (FN-11, `lifting`) |
@@ -397,8 +398,33 @@ A client of a `subscribe` follows its entry with the node that
 `dictionary[key]` has in a graph (SVC-37, TIME-10), so sampling, a missing
 key and a window follow one rule in both.
 
-A channel (#2000) and a native adaptor (#2001) are not written. A program
-that reaches one is refused once, at the first, and its other tests run.
+A channel is one more object of a run (`service_channels.h`, SVC-12). Its
+nodes, for one that an adaptor of HGL serves:
+
+| Node | Where | What it does |
+| --- | --- | --- |
+| `Take` | At the call | Marks the call live, and publishes what waits, in the form of the call (SVC-16) |
+| `Give` | At the call | Sends the argument where it is readable whole (CSVC-20) |
+| `GiveBeside` | Beside the child of the call | The same, for an argument made outside the child |
+| `Sent` | At the serving adaptor | What was sent last, which that adaptor reads (CSVC-33) |
+| `Arrive` | At the serving adaptor | Makes an arrival of each tick of what it assigns (CSVC-12) |
+| `ChannelClose` | After these | Has the call take one smallest step later, where it is live and something waits |
+| `Status`, `StatusError`, `SetStatus` | At the instance | The settings, delivered one smallest step later (CSVC-38) |
+
+`Take` and `Give` have no edge and no rank between them: what is sent may be
+made of what is taken (SVC-25). A temporal child is one node to hgraph, so an
+argument made outside it would rank before all in it. `services::flow` says
+which calls that is so of, and `AdaptorBody` moves the argument out
+(`services::beside`). `GiveBeside` ranks after the child, as it asks whether
+the call is live.
+
+An adaptor's body is written once and bound at many paths. So its calls name
+the channel, and the run says which instance that is while it composes the
+graph (`Calling`, `called`). A child composed while the run is under way keeps
+what was said.
+
+A native adaptor (#2001) is not written. A program that binds one is refused
+once, at the first, and its other tests run.
 
 ## The build driver
 
@@ -804,6 +830,7 @@ fails where a public header brings it in.
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a deferred child's pass-through or forwarding result a child-owned terminal | CTRL-3, CTRL-6, CTRL-13, FN-9 |
 | `service_ids.h` | `requestor_id` and `request_id`, with their name, hash, text and `convert<str>`: types that any declaration may name, so `hglrt.h` includes this header | CSVC-6, CSVC-14, CSVC-23 |
 | `services.h` | The services an adaptor of HGL serves (#1999), on ordinary nodes and without hgraph's service runtime: `services::Composing`, the run's set of instances, which `services::deferred_composer` gives a child composed later; `open_feed`, `open_subscribe`, `open_request`, told what crosses a feedback; `serve_feed`, `serve_subscribe`, `serve_request`; a call, `feed`, `subscribe`, `request`, and `Feed`, `Subscribe`, `Request`, the same as what generated code calls a graph with; `holds`, which names the outermost child that holds a client, `holding`, which does so for the child that gives a port, and `Sink` with `holding_sink`, for a child with no result; `close`, which ranks an instance's nodes against its clients. A client in a child shares the run's object of the instance and gives the child no input or result. Only units that use a service include the header | SVC-3 to SVC-9, SVC-22 to SVC-24, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 |
+| `service_channels.h` | The channels an adaptor of HGL serves (#2000), on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, `Channel` in one of three `Form`s and `send_beside` for the end that calls. Under `conflate` the deltas of a structured result are kept until the call takes them, so an instance whose call is long not selected holds them all | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
 | `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port` through `hgraph::tsl_element`). A tuple's form is `structs.h`'s. A native fixed `TSL` of size zero has no child to tick it. Its publisher marks an empty delta when the list is invalid. Bundle fields keep the same extent in `list_value<E, N>`. Growing lists and duration windows use `list_value<E>` | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
 | `sources.h` | `constant`, a node that publishes a value once at the start, each a node of its own (hgraph would intern two whose values are equal under `==`, `0.0` and `-0.0` among them); `resume`, which drives a source's body under the timing of `yield` | FN-3, SOURCE-1 to SOURCE-4 |
 | `references.h` | `designation`, what a `REF` input designates now, or the empty reference: what a `ref` result is given; `designated_position`, an index of a fixed list a `ref` result designates, checked, and `designation_of`, the position it names; `select_entry`, a dictionary's entry a key selects in a graph, designated; `publish_element`, a position of a growing list, designated, and `select_element`, the child of a growing list an index names, counted from the current end where it is below zero, designated, for a graph and for a `ref` result; `ReferenceChild`, a child of a reference, whose endpoint operations observe the reference | FN-16, TIME-10, END-10, EXPR-3, EXPR-7 |

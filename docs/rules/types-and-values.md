@@ -234,6 +234,9 @@ hgraph: partial
   and scalar or enum dictionary entries, using hgraph's `Set` and `Map` value
   schemas. The same-module tests cover lifting over the three collection
   fields and a source-located diagnostic for an unsupported dictionary field.
+- Writes an atomic of a list, a set or a dictionary, `atomic<list<i64>>`, as one
+  endpoint of the whole collection (`emit/wholes.rs`), which a `burst` gives
+  (SVC-16). One inside another temporal type is #1396's.
 - Boolean membership reads typed SDK proxies as Boolean values, including temporal
   set inputs/results and a dictionary's Boolean key set (TIME-1, SET-1).
 - Gives concrete struct applications with supported type and value arguments (`i64`,

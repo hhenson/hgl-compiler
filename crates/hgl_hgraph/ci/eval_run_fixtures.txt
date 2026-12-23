@@ -19,7 +19,7 @@ crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder g
 crates/hgl_cli/tests/fixtures/demo.atomic_collections.hgl	12	compiler	Hgraph one-endpoint form of an atomic list, set or dictionary, and parts read of its held copy (SVC-16, #2000)
 crates/hgl_cli/tests/fixtures/demo.atomic_fields.hgl	11	compiler	Hgraph reads, writes and `let` bindings of a struct's atomic field, and of a bound atomic entry #2433
 crates/hgl_cli/tests/fixtures/demo.channel_failure.hgl	1	compiler	The failure that the emitted status setter reports (SVC-49, #2000)
-crates/hgl_cli/tests/fixtures/demo.channels.hgl	30	compiler	The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status and children (SVC-12, #2000)
+crates/hgl_cli/tests/fixtures/demo.channels.hgl	35	compiler	The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status and children (SVC-12, #2000)
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.constant_parts.hgl	4	compiler	the instance, tuple element, `switch` case and candidate that a constant's part or a pack key selects in the C++ (#2396, #2405)
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504

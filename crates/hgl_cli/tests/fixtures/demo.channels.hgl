@@ -434,3 +434,49 @@ test a_call_in_a_switch {
     bind echo
     assert eval groups_of() == [_, _, _, [3]]
 }
+
+# ---- Where a call stands (SVC-13, SVC-40) ---------------------------------------------
+
+adaptor nested serves heard {
+    let outer = opens()
+    let inner = later()
+    let number = numbers()
+    heard = if outer { if inner { wire(number) } }
+}
+test a_child_of_a_child {
+    bind nested
+    bind echo
+    assert eval hears() == [_, _, _, _, _, _, 3, 4]
+}
+
+adaptor built{on: bool} serves heard {
+    let number = numbers()
+    heard = if on { wire(number) } else { 0 }
+}
+test a_branch_that_the_build_chooses {
+    bind built{on: true}
+    bind echo
+    assert eval hears() == [_, 1, 2, 3, _, _, _, 4]
+}
+test a_call_that_the_build_leaves_out {
+    bind built{on: false}
+    bind echo
+    assert eval hears() == [0]
+}
+
+# ---- A generic channel (SVC-3b, SVC-35) -------------------------------------------------
+
+channel same<T>(send: T) -> T
+adaptor mirror<T> serves same<T> { same = same.send }
+adaptor speaks serves told { told = same(named(numbers())) }
+fn named(value: i64) -> str { when modified(value) { return format("n{}", value) } }
+test a_generic_channel {
+    bind speaks
+    bind mirror
+    assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
+}
+test a_generic_channel_bound_with_its_type {
+    bind speaks
+    bind mirror<str>
+    assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
+}

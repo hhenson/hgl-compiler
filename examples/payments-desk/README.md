@@ -167,7 +167,7 @@ ran examples.payments_desk.backtest on hgraph: 3 publications
 ### Left out
 
 - A treasury in another system. A `channel` with a native adaptor connects
-  one (hgl-compiler#2000, hgl-compiler#2001).
+  one (hgl-compiler#2001).
 - A request of a whole struct, `reserve(order)` (hgl-compiler#2593).
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md

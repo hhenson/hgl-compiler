@@ -1795,7 +1795,8 @@ hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
 - The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending.
-- Left: the code that uses it (#2001).
+- Of a channel that an HGL adaptor serves: a cycle one smallest step later for what a cycle leaves pending (CSVC-12).
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-2
 
@@ -1811,7 +1812,8 @@ hgraph: partial
 
 - Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
 - The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms.
-- Left: the code that uses it (#2001), and a delta that is not its value (#2483).
+- Of a channel that an HGL adaptor serves: each form, with deltas of every result type.
+- Left: the use of it for a native adaptor (#2001), and a delta that is not its value (#2483).
 
 ## CSVC-4
 
@@ -1823,14 +1825,15 @@ hgraph: partial
 
 - Publishes and maintains `channel_status` per channel instance.
 - The runtime library's part: the nodes `status` and `status_error`.
-- Left: the code that uses it (#2001).
+- Of a channel that an HGL adaptor serves: its status, and the error beside a `failed`.
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-5
 
 hgraph: partial
 
 - `services.h` carries `keys`, `requests` and responses across a feedback in the next cycle, which it schedules only where something crosses.
-- Left: the feedbacks of a `publish` (#2012) and of channels (#2000, #2001). hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
+- Left: the feedbacks of a `publish` (#2012). The arrivals of a channel are CSVC-12's. hgl_core#636 tracks a window's coincident arrivals (item 6 and TYPE-11).
 
 ## CSVC-6
 
@@ -1858,7 +1861,8 @@ hgraph: partial
 hgraph: partial
 
 - Runs an adaptor that calls no channel alike in simulation and in real time.
-- Left: a channel that an HGL adaptor serves (#2000).
+- Runs a channel that an HGL adaptor serves alike in both.
+- Left: a native adaptor (#2001).
 
 ## CSVC-9
 
@@ -1882,13 +1886,14 @@ hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
 - The runtime library's part, for a type whose delta is its value.
-- Left: the code that uses it (#2001) and the merging of other deltas (#2483).
+- Of a channel that an HGL adaptor serves: merges deltas of every result type, and keeps what is assigned while a candidate waits beside it. Of a structured type it keeps the deltas until the call takes them, and merges them then.
+- Left: the use of it for a native adaptor (#2001) and the merging of other deltas (#2483).
 
 ## CSVC-12
 
-hgraph: planned
+hgraph: done
 
-- An HGL adaptor's arrival is pending from the end of the cycle it is made in without a `max_pending` bound.
+- `service_channels.h`: an arrival is pending from the end of the cycle it is made in, unbounded, and a cycle one smallest step later is scheduled while the call is live and one is pending.
 
 ## CSVC-13
 
@@ -1896,7 +1901,8 @@ hgraph: partial
 
 - Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
 - The runtime library's part: one setting in a cycle, its wake, and a reset.
-- Left: the code that uses it (#2001).
+- Of a channel that an HGL adaptor serves: each setting in the next cycle, and no reset.
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-14
 
@@ -1936,7 +1942,8 @@ hgraph: partial
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
 - The runtime library's part: a call is live while its child is.
-- Left: the code that uses it (#2001).
+- Of a channel that an HGL adaptor serves: what a call that is not live leaves pending, sends and takes.
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-20
 
@@ -1944,7 +1951,8 @@ hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
 - The whole-value test of a send, and a queue of values.
-- Left: the code that uses it (#2001) and the collapsing of deltas (#2483).
+- Of a channel that an HGL adaptor serves: an arrival is the delta of its tick, and is joined with no other. An argument is sent where it is readable whole.
+- Left: the use of it for a native adaptor (#2001) and the collapsing of deltas (#2483).
 
 ## CSVC-21
 
@@ -2028,7 +2036,8 @@ hgraph: partial
 
 - Retains a separate last-sent connection per instance of a channel with a parameter.
 - The runtime library's part: a send equal to the last one given is not given again.
-- Left: the code that uses it (#2001).
+- Of a channel that an HGL adaptor serves: one connection of what is sent, which a value that changes nothing does not tick.
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-34
 
@@ -2052,9 +2061,9 @@ hgraph: done
 
 ## CSVC-38
 
-hgraph: planned
+hgraph: done
 
-- Delivers an HGL adaptor's status setting one smallest step later, at most one per cycle.
+- `service_channels.h`: delivers a setting one smallest step after it is made.
 
 ## CSVC-39
 
@@ -2062,7 +2071,8 @@ hgraph: partial
 
 - Drops offers and HGL assignments to an instance named by no channel call.
 - The runtime library drops the offers of a native adaptor.
-- Left: the code that uses it (#2001) and an HGL adaptor's assignments.
+- What an HGL adaptor assigns to such an instance makes no arrival.
+- Left: the use of it for a native adaptor (#2001).
 
 ## CSVC-40
 

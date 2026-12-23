@@ -431,7 +431,7 @@ struct is_list<hgraph::TSL<C, N>> : std::true_type {};
 /// The instance `name` of the thread's set, a channel from `S` to `R`.
 template <class S, class R>
 Instance& found_channel(std::string_view name) {
-    return found(name, Kind::channel, typeid(std::tuple<S*, R*>*));
+    return found(name, Kind::channel, typeid(Types<S, R>));
 }
 template <class S, class R>
 Shared<ChannelBook<S, R>> channel_of(const Instance& instance) {
@@ -469,7 +469,7 @@ struct ChannelPorts {
 template <class S, class R>
 ChannelPorts<S> open_channel(hgraph::Wiring& wiring, std::string_view name, bool called) {
     detail::Instance& instance =
-        detail::opened(name, detail::Kind::channel, typeid(std::tuple<S*, R*>*));
+        detail::opened(name, detail::Kind::channel, typeid(detail::Types<S, R>));
     const auto book = std::make_shared<detail::ChannelBook<S, R>>(called);
     instance.channel = book;
     const detail::Shared<detail::LinkBook> link{book};
