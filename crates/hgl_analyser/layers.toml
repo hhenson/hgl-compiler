@@ -10,57 +10,97 @@
 families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written"]
 
 # Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
-# R3 of #1951), one by one, each with its reason. A door's uses keep their row below;
-# only `largest_cycle_without_doors` leaves them out. A new door needs the architect.
+# R3 of #1951), one by one: the function that calls, what it calls, how often, and why.
+# A door's uses keep their row below; only `largest_cycle_without_doors` leaves them
+# out. A new door, or a new use of one, needs the architect.
+[[doors]]
+from = "constant"
+function = "value"
+to = "values/type_queries"
+call = "query_type_of"
+uses = 1
+reason = "R3: a constant can hold `type(e)`, and needs the type of any expression `e` at that point (TYPE-18)"
+
+[[doors]]
+from = "declared"
+function = "Program::resolve_instance_type"
+to = "values/type_queries"
+call = "Program::instance_query_type"
+uses = 1
+reason = "R3: a type being specialised can hold `type(e)`, whose type depends on the instance's arguments (TYPE-18)"
+
+[[doors]]
+from = "declared"
+function = "Program::specialize_query"
+to = "values/type_queries"
+call = "Program::instance_query_type"
+uses = 1
+reason = "R3: a constant argument can hold `type(e)`, whose type depends on the instance's arguments (TYPE-18)"
+
 [[doors]]
 from = "values/operands"
+function = "Typer::read_source"
 to = "values/expressions"
 call = "Typer::expression"
-reason = "R1: a call reads an operand again for each candidate (GEN-5, EXPR-5); `read_source` forwards it"
+uses = 1
+reason = "R1: a call reads an operand again for each candidate (GEN-5, EXPR-5)"
 
 [[doors]]
 from = "values/lifting"
+function = "record_with"
 to = "values/calls"
 call = "Typer::settle_function_call"
+uses = 1
 reason = "R2: a function call whose types a graph left open is chosen once they settle (FN-3)"
 
 [[doors]]
 from = "values/lifting"
+function = "record_with"
 to = "values/operators"
 call = "Typer::settle_operator"
+uses = 1
 reason = "R2: an operator call left open is chosen once its operands settle (FN-3)"
 
 [[doors]]
 from = "values/lifting"
+function = "record_with"
 to = "values/symbols"
 call = "Typer::settle_symbol"
+uses = 1
 reason = "R2: a symbol's operator left open is chosen once its operands settle (FN-3)"
 
 [[doors]]
 from = "values/lifting"
+function = "record_with"
 to = "values/members"
 call = "Typer::settle_member"
+uses = 1
 reason = "R2: a member left open is read once its base settles (FN-3)"
 
 [[doors]]
 from = "values/lifting"
+function = "settled_type"
 to = "values/arguments"
 call = "Typer::infer_settled_fields"
+uses = 1
 reason = "R2: a struct's types left open are inferred once its fields settle (FN-3)"
 
 [[doors]]
 from = "values/instance_requests"
+function = "Program::make_instance"
 to = "instance"
 call = "Program::checked_instance"
-reason = "R3: a generic declaration is read again for each instance (GEN-7); `make_instance` asks once for a key"
+uses = 1
+reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 
-# Counts held. Each falls, never rises.
+# Counts held. Each falls, never rises, but for the two cycles: each may rise by as many
+# units as the change adds.
 [counts]
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
 largest_cycle = 84
-largest_cycle_without_doors = 83
+largest_cycle_without_doors = 61
 modes_writers = 14
 program_writers = 23
 results_writers = 12

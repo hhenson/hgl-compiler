@@ -24,17 +24,28 @@ pub(crate) const LAYERS: u32 = 17;
 pub(crate) struct Door {
     /// The unit that calls.
     pub(crate) from: String,
+    /// The function of it that calls, named as `call` is.
+    pub(crate) function: String,
     /// The unit that defines what is called.
     pub(crate) to: String,
     /// What is called: `Type::method`, or `function`.
     pub(crate) call: String,
+    /// How many times it is called there.
+    pub(crate) uses: u64,
     /// Why the call must go up.
     pub(crate) reason: String,
 }
 
 impl fmt::Display for Door {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "`{}` -> `{}` in `{}`", self.from, self.call, self.to)
+        let Door {
+            from,
+            function,
+            to,
+            call,
+            ..
+        } = self;
+        write!(f, "`{function}` in `{from}` -> `{call}` in `{to}`")
     }
 }
 
@@ -123,42 +134,38 @@ impl Table {
     }
 }
 
-/// The doors: each a table of the four strings of a [`Door`], none empty, and no call
-/// of a unit twice.
+/// The doors: each a table of the fields of a [`Door`], none empty, and no call of a
+/// function twice.
 fn doors(value: &toml::Value) -> Result<Vec<Door>, String> {
     let array = value.as_array().ok_or("`doors` is not a list")?;
     let mut out: Vec<Door> = Vec::new();
     for item in array {
         let item = item.as_table().ok_or("`doors` holds a non-table")?;
-        let mut door = Door::default();
-        for (key, text) in item {
-            let field = match key.as_str() {
-                "from" => &mut door.from,
-                "to" => &mut door.to,
-                "call" => &mut door.call,
-                "reason" => &mut door.reason,
-                other => return Err(format!("`doors` has an unknown key `{other}`")),
-            };
-            *field = text
-                .as_str()
-                .ok_or(format!("`doors.{key}` is not a string"))?
-                .trim()
-                .to_string();
+        const KEYS: [&str; 6] = ["from", "function", "to", "call", "uses", "reason"];
+        if let Some(key) = item.keys().find(|key| !KEYS.contains(&key.as_str())) {
+            return Err(format!("`doors` has an unknown key `{key}`"));
         }
-        for (key, text) in [
-            ("from", &door.from),
-            ("to", &door.to),
-            ("call", &door.call),
-            ("reason", &door.reason),
-        ] {
-            if text.is_empty() {
-                return Err(format!("`doors`: {door} has no `{key}`"));
-            }
-        }
-        if out
-            .iter()
-            .any(|d| d.from == door.from && d.to == door.to && d.call == door.call)
-        {
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(toml::Value::as_str)
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty())
+                .ok_or(format!("a door of `doors` has no `{key}`: {item}"))
+        };
+        let door = Door {
+            from: text("from")?,
+            function: text("function")?,
+            to: text("to")?,
+            call: text("call")?,
+            uses: item
+                .get("uses")
+                .and_then(toml::Value::as_integer)
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or(format!("a door of `doors` has no `uses`: {item}"))?,
+            reason: text("reason")?,
+        };
+        if out.iter().any(|d| d.to_string() == door.to_string()) {
             return Err(format!("`doors` names {door} twice"));
         }
         out.push(door);

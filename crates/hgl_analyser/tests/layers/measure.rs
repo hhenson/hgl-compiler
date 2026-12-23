@@ -120,20 +120,25 @@ fn without_doors(
     let mut uses = facts.uses.clone();
     for door in doors {
         let mut calls = 0;
-        for (&(from, def), &n) in &facts.named {
-            let to = krate.modules[krate.defs[def].module].unit;
-            if krate.units[from] == door.from
+        for ((from, function, def), &n) in &facts.named {
+            let to = krate.modules[krate.defs[*def].module].unit;
+            if krate.units[*from] == door.from
+                && *function == door.function
                 && krate.units[to] == door.to
-                && matches!(krate.defs[def].kind, Kind::Fn | Kind::Method)
-                && called(krate, def) == door.call
+                && matches!(krate.defs[*def].kind, Kind::Fn | Kind::Method)
+                && called(krate, *def) == door.call
             {
                 calls += n;
-                let left = uses.get_mut(&(from, to)).expect("a named use is a use");
-                *left -= n;
+                *uses.get_mut(&(*from, to)).expect("a named use is a use") -= n;
             }
         }
         if calls == 0 {
             problems.push(format!("doors: {door}: no such call: remove the door"));
+        } else if calls != door.uses {
+            problems.push(format!(
+                "doors: {door}: {calls} uses found, the door says {}: a new use needs the architect",
+                door.uses
+            ));
         }
     }
     uses.retain(|_, n| *n > 0);

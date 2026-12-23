@@ -46,8 +46,8 @@ struct Report {
     /// Uses by the names of the units, for every pair of units.
     uses: BTreeMap<(String, String), u64>,
     units: Vec<String>,
-    /// What each unit uses by name: unit using, unit used, definition, uses.
-    named: Vec<(String, String, String, u64)>,
+    /// What each unit uses by name: unit and function using, unit and definition used, uses.
+    named: Vec<([String; 4], u64)>,
     /// Calls on a value of unknown type that more than one unit could define.
     left_out: u64,
 }
@@ -95,10 +95,11 @@ fn guard(files: &BTreeMap<String, String>, table_text: &str, foreign: &Foreign) 
     let named = facts
         .named
         .iter()
-        .map(|(&(from, def), &n)| {
-            let to = krate.modules[krate.defs[def].module].unit;
-            let name = measure::called(&krate, def);
-            (krate.units[from].clone(), krate.units[to].clone(), name, n)
+        .map(|((from, function, def), &n)| {
+            let (from, to) = (*from, krate.modules[krate.defs[*def].module].unit);
+            let (from, to) = (krate.units[from].clone(), krate.units[to].clone());
+            let call = measure::called(&krate, *def);
+            ([from, function.clone(), to, call], n)
         })
         .collect();
     Report {
@@ -208,10 +209,10 @@ fn print_table() {
     println!("left out: {}", report.left_out);
     println!("{}", table::render(&report.found));
     println!("# what each row uses");
-    for (from, to, name, n) in &report.named {
+    for ([from, function, to, call], n) in &report.named {
         let row = (from.clone(), to.clone());
         if report.found.exceptions.contains_key(&row) {
-            println!("{from} -> {to}: {name} {n}");
+            println!("{from} -> {to}: {function} uses {call} {n}");
         }
     }
     println!("{}", report.units.join("\n"));
@@ -372,10 +373,11 @@ fn cycle_sources(low: &str) -> BTreeMap<String, String> {
     ])
 }
 
-/// [`table_text`] with the door `low` -> `call` in `high`.
-fn with_door(table: &str, call: &str) -> String {
+/// [`table_text`] with the door `function` of `low` -> `call` of `high`, used once.
+fn with_door(table: &str, function: &str, call: &str) -> String {
     let door = format!(
-        "[[doors]]\nfrom = \"low\"\nto = \"high\"\ncall = \"{call}\"\nreason = \"a recursion\"\n"
+        "[[doors]]\nfrom = \"low\"\nfunction = \"{function}\"\nto = \"high\"\ncall = \"{call}\"\n\
+         uses = 1\nreason = \"a recursion\"\n"
     );
     table.replace("doors = []\n", &door)
 }
@@ -392,10 +394,15 @@ fn a_door_leaves_only_the_second_cycle_and_keeps_its_row() {
             &rows,
             &[("largest_cycle", 2), ("largest_cycle_without_doors", 1)],
         ),
+        "up",
         "top",
     );
     assert_eq!(problems(&files, &one), Vec::<String>::new());
-    let no_row = with_door(&table_text(UP_LAYERS, &[], &[("largest_cycle", 2)]), "top");
+    let no_row = with_door(
+        &table_text(UP_LAYERS, &[], &[("largest_cycle", 2)]),
+        "up",
+        "top",
+    );
     assert!(has(&problems(&files, &no_row), "no row"));
 }
 
@@ -404,7 +411,11 @@ fn a_door_does_not_hide_another_use_of_the_same_unit() {
     let files =
         cycle_sources("pub fn up() {\n    crate::high::top();\n    crate::high::other();\n}\n");
     let cycle = [("largest_cycle", 2)];
-    let table = with_door(&table_text(UP_LAYERS, &[("low", "high", 2)], &cycle), "top");
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 2)], &cycle),
+        "up",
+        "top",
+    );
     assert_eq!(problems(&files, &table), Vec::<String>::new());
 }
 
@@ -415,18 +426,42 @@ fn a_door_names_a_method_with_its_type() {
     let cycle = [("largest_cycle", 2)];
     let table = table_text(UP_LAYERS, &[("low", "high", 2)], &cycle);
     assert_eq!(
-        problems(&files, &with_door(&table, "T::back")),
+        problems(&files, &with_door(&table, "m", "T::back")),
         Vec::<String>::new()
     );
     assert!(has(
-        &problems(&files, &with_door(&table, "back")),
-        "`low` -> `back` in `high`: no such call"
+        &problems(&files, &with_door(&table, "m", "back")),
+        "`m` in `low` -> `back` in `high`: no such call"
+    ));
+}
+
+#[test]
+fn a_door_is_one_function_and_an_exact_number_of_uses() {
+    let twice = "pub fn up() {\n    crate::high::top();\n    crate::high::top();\n}\n";
+    let table = table_text(UP_LAYERS, &[("low", "high", 2)], &[("largest_cycle", 2)]);
+    let found = problems(&cycle_sources(twice), &with_door(&table, "up", "top"));
+    assert!(has(&found, "2 uses found, the door says 1"), "{found:?}");
+    let elsewhere = "pub fn up() { crate::high::top(); }\npub fn b() { crate::high::top(); }\n";
+    let table = with_door(&table, "up", "top");
+    // `b` makes the same call and is no door, so the units stay in a cycle.
+    assert_eq!(
+        problems(&cycle_sources(elsewhere), &table),
+        Vec::<String>::new()
+    );
+    let table = table.replace("function = \"up\"", "function = \"c\"");
+    assert!(has(
+        &problems(&cycle_sources(elsewhere), &table),
+        "no such call"
     ));
 }
 
 #[test]
 fn a_door_to_no_unit_or_to_a_lower_layer_fails() {
-    let table = with_door(&table_text(UP_LAYERS, &[("low", "high", 1)], &[]), "top");
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &[]),
+        "up",
+        "top",
+    );
     assert_eq!(problems(&up_sources(), &table), Vec::<String>::new());
     let found = problems(
         &up_sources(),
@@ -436,7 +471,7 @@ fn a_door_to_no_unit_or_to_a_lower_layer_fails() {
     let down = [("lib", 3), ("low", 2), ("high", 1)];
     let found = problems(
         &up_sources(),
-        &with_door(&table_text(&down, &[], &[]), "top"),
+        &with_door(&table_text(&down, &[], &[]), "up", "top"),
     );
     assert!(has(&found, "does not go to a higher layer"), "{found:?}");
 }
@@ -869,17 +904,21 @@ fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
         ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
         ("doors = [\"a\"]\n", "`doors` holds a non-table"),
         (
-            "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\n",
-            "`a` -> `f` in `b` has no `reason`",
+            "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\n",
+            "has no `reason`",
+        ),
+        (
+            "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 0\nreason = \"r\"\n",
+            "has no `uses`",
         ),
         (
             "[[doors]]\nfrom = \"a\"\nunits = \"b\"\n",
             "unknown key `units`",
         ),
         (
-            "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"r\"\n\
-             [[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"s\"\n",
-            "names `a` -> `f` in `b` twice",
+            "[[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 1\nreason = \"r\"\n\
+             [[doors]]\nfrom = \"a\"\nfunction = \"g\"\nto = \"b\"\ncall = \"f\"\nuses = 2\nreason = \"s\"\n",
+            "names `g` in `a` -> `f` in `b` twice",
         ),
     ];
     for (text, wanted) in cases {

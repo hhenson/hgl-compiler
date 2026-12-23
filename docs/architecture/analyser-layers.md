@@ -27,7 +27,10 @@ down, as `WRITTEN_FORMS` is. Test code is not read.
 
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table
 with the base's, in CI and in the gate's build: the number of rows, the number
-of uses and each held count may not rise. It prints each unit whose layer
+of uses and each count may not rise. The two largest cycles may rise by as many
+units as the change adds, as a split inside the cycle adds its new file to it;
+the command prints the rise and the new units, and the reviewer confirms that
+each belongs in the cycle. It prints each unit whose layer
 changed, and each door or family added or removed (a new door lowers
 `largest_cycle_without_doors` with no change of the code). It compares totals, not rows: moving a thing down turns its own upward
 uses into rows of its new file, so a rule of "no new row" would refuse the
@@ -69,16 +72,20 @@ that they need are plain calls, and the table lists each as a door:
 ```toml
 [[doors]]
 from = "values/instance_requests"      # the unit that calls
+function = "Program::make_instance"    # the function of it that calls
 to = "instance"                        # the unit that defines what is called
 call = "Program::checked_instance"     # `Type::method`, or `function`
+uses = 1                               # exactly
 reason = "R3: ..."
 ```
 
 A door's uses keep their row and stay in every total but one:
 `largest_cycle_without_doors` leaves them out, so it shows what moving code can
 still fix. A dependency is left out only when all its uses are doors' calls. The
-guard fails where a door's call is no longer made, or does not go to a higher
-layer. A new door needs the architect.
+guard fails where a door's call is no longer made, is made more often, or does
+not go to a higher layer; the same call from another function is no door. A new
+door, or a new use of one, needs the architect. `check-analyser-layers` also
+prints the rows and uses that are not doors, which the clean-up brings to 0.
 
 ## What the guard sees
 

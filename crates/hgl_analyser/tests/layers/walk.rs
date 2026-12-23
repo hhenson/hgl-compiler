@@ -261,8 +261,10 @@ const MUTATORS: &[&str] = &[
 pub(crate) struct Facts {
     /// Uses by `(unit using, unit used)`, units named by index.
     pub(crate) uses: BTreeMap<(usize, usize), u64>,
-    /// The same uses by `(unit using, definition used)`: what a door is matched with.
-    pub(crate) named: BTreeMap<(usize, DefId), u64>,
+    /// The same uses by `(unit using, function using, definition used)`: what a door is
+    /// matched with. The function is named as [`super::measure::called`] names one, and is
+    /// empty for a use outside every function.
+    pub(crate) named: BTreeMap<(usize, String, DefId), u64>,
     /// For each type, the units that write one of its fields.
     pub(crate) writers: BTreeMap<DefId, BTreeSet<usize>>,
     /// Method calls on a value of unknown type that several units could define: not counted.
@@ -277,6 +279,8 @@ struct Walker<'c, 'a> {
     facts: &'c mut Facts,
     module: ModId,
     self_ty: Option<DefId>,
+    /// The function being read, as a door names it; empty outside one.
+    function: String,
     /// Local names and what is known of their types, innermost last.
     scopes: Vec<HashMap<String, Ty>>,
     /// `use` declarations of the blocks being read, innermost last.
@@ -288,7 +292,10 @@ impl<'a> Crate<'a> {
     pub(crate) fn walk(&self) -> Facts {
         let mut facts = Facts::default();
         for b in &self.bodies {
-            Walker::new(self, &mut facts, b.module, b.self_ty).walk_fn(b.sig, b.block);
+            let mut w = Walker::new(self, &mut facts, b.module, b.self_ty);
+            let owner = b.self_ty.map(|t| format!("{}::", self.defs[t].name));
+            w.function = format!("{}{}", owner.unwrap_or_default(), b.sig.ident);
+            w.walk_fn(b.sig, b.block);
         }
         for t in &self.type_items {
             let mut w = Walker::new(self, &mut facts, t.module, Some(t.def));
@@ -340,6 +347,7 @@ impl<'c, 'a> Walker<'c, 'a> {
             facts,
             module,
             self_ty,
+            function: String::new(),
             scopes: vec![HashMap::new()],
             overlays: Vec::new(),
         }
@@ -355,7 +363,8 @@ impl<'c, 'a> Walker<'c, 'a> {
         let unit = self.cx.modules[self.cx.defs[to].module].unit;
         if from != unit {
             *self.facts.uses.entry((from, unit)).or_default() += 1;
-            *self.facts.named.entry((from, to)).or_default() += 1;
+            let use_of = (from, self.function.clone(), to);
+            *self.facts.named.entry(use_of).or_default() += 1;
         }
     }
 
