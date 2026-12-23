@@ -206,6 +206,46 @@ result<schema_value_t<schema_of<E>>> checked_whole_result(const E& endpoint) {
     return std::move(*read);
 }
 
+namespace detail {
+/// Whether the optional child `endpoint` is not valid and is null in its
+/// parent's whole value (TIME-1, TIME-9): a field or a position the parent
+/// holds, and not a dictionary's entry.
+template <class E>
+bool absent_optional(const E& endpoint) {
+    return present(endpoint) && !entry(endpoint) && !endpoint.valid();
+}
+} // namespace detail
+
+/// The value of the child `endpoint` whose read is admitted where the
+/// program is compiled, as by `all_valid` of its parent (TIME-1). TIME-9:
+/// "Read as the child under `all_valid`, `order.note`, an optional child that
+/// is not valid is null, as it is in the whole value." A child the whole value
+/// does not hold is no such child: a position past the end of a growing list,
+/// and a dictionary's entry that is missing or not valid (TIME-1). It fails as
+/// `checked_whole` has it, and so does any child that is not optional.
+template <class E>
+schema_value_t<schema_of<E>> admitted_value(const E& endpoint,
+                                            std::source_location where = std::source_location::current()) {
+    if constexpr (detail::nullable_schema<schema_of<E>>::value) {
+        if (detail::absent_optional(endpoint)) {
+            return {};
+        }
+    }
+    return checked_whole(endpoint, where);
+}
+
+/// The same read where a failure is raised by its caller, with the place an
+/// inferred `let` is used (ERR-14, `read_bound_child`).
+template <class E>
+result<schema_value_t<schema_of<E>>> admitted_result(const E& endpoint) {
+    if constexpr (detail::nullable_schema<schema_of<E>>::value) {
+        if (detail::absent_optional(endpoint)) {
+            return schema_value_t<schema_of<E>>{};
+        }
+    }
+    return checked_whole_result(endpoint);
+}
+
 // ---- Validity and deltas (TIME-9, TYPE-16; core's END-3, END-7) ------------
 
 namespace detail {

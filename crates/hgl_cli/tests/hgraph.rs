@@ -88,6 +88,8 @@ mod nullable_default;
 mod nullable_dict;
 #[path = "hgraph/nullable_struct_fields.rs"]
 mod nullable_struct_fields;
+#[path = "hgraph/optional_children.rs"]
+mod optional_children;
 #[path = "hgraph/own_validity.rs"]
 mod own_validity;
 #[path = "hgraph/parent_order.rs"]

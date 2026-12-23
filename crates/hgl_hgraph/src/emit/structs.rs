@@ -55,7 +55,7 @@ use hgl_analyser::{
 use hgl_lower::types::{fields_of, fixed_list_size, inherited};
 
 use super::Emitter;
-use super::endpoints::declared_child;
+use super::endpoints::{declared_child, optional_child};
 use super::forms::Family;
 use super::graphs::{Printer, WIRING};
 use super::names;
@@ -703,13 +703,22 @@ impl Family for Structs {
                     let view = emitter.read_endpoint_view(scope, value)?;
                     scope.read = true;
                     scope.acted = true;
-                    return Some(format!("::{}::checked_whole({view})", runtime::NAMESPACE));
+                    let native = if optional_child(emitter, scope, value) {
+                        "admitted_value"
+                    } else {
+                        "checked_whole"
+                    };
+                    return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 };
                 if out {
                     return Some(emitter.missing(value.at, "a read of a part of `out`"));
                 }
                 scope.read = true;
                 scope.acted = true;
+                // TIME-9: an optional child that is not valid is null.
+                if optional_child(emitter, scope, value) {
+                    return Some(format!("::{}::admitted_value({view})", runtime::NAMESPACE));
+                }
                 let ty = child_type(emitter, scope, value);
                 Some(emitter.temporal_read(&ty, &view, value.at))
             }
