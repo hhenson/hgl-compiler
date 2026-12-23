@@ -234,7 +234,7 @@ impl<'a> Typer<'a> {
             let map: Vec<(Location, &Argument)> =
                 own.iter().copied().zip(&given.generics).collect();
             let packs = PackTypes::new(&signature.generics, &given.type_packs);
-            self.served_deltas((served.at, interface), |ty| packs.project(ty, &map).ok());
+            self.served_deltas((at, interface), |ty| packs.project(ty, &map).ok());
             if self.results.diagnostics.len() != reported {
                 continue;
             }
@@ -244,7 +244,7 @@ impl<'a> Typer<'a> {
                 interface.1,
                 &map,
             ) {
-                self.pack_member_fault(served.at, &missing);
+                self.pack_member_fault(at, &missing);
                 continue;
             }
             if given.type_packs.is_empty() {
@@ -256,7 +256,7 @@ impl<'a> Typer<'a> {
     }
 
     /// Tests the operand of each `delta` the interface `id` writes, as
-    /// `project` gives it for the `serves` at `at`: a value that holds a
+    /// `project` gives it for the `serves` or the `bind` at `at`: a value that holds a
     /// `Type` has no delta (TYPE-16, TYPE-18, Proposed). The interface's
     /// types are normalized, and an operand is read as it was written.
     fn served_deltas(&mut self, (at, id): (Location, Id), project: impl Fn(&Type) -> Option<Type>) {
