@@ -39,6 +39,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -111,6 +112,12 @@ auto value_of(const E& view);
 /// Publishes `value`, a whole value or a delta, to the child output `view`.
 template <class E, class V>
 void publish_part(const E& view, const V& value, std::source_location where);
+
+/// CTRL-13: where `whole` is what a runtime selection gives (control.h), the
+/// `child` of what it selects, with the same samples. Nothing for another port.
+std::optional<hgraph::WiringPortRef>
+selected_child(hgraph::Wiring& wiring, const hgraph::WiringPortRef& whole,
+               const std::function<hgraph::WiringPortRef(hgraph::WiringPortRef)>& child);
 
 // EXPR-7, FN-16, TIME-10: a path through a REF to a tuple must follow
 // the selected tuple's own children. Projecting several positions through
@@ -199,8 +206,17 @@ hgraph::Port<typename detail::field_of<I, S>::schema> field_port(const hgraph::P
         if (port.node() && port.path().empty() && port.output_kind() == hgraph::GraphEdgeSourceKind::Output) {
             const auto* type = port.node()->builder.type().schema();
             if (type && type->output_schema == hgraph::schema_descriptor<hgraph::REF<S>>::ts_meta()) {
-                return hgraph::wire<detail::TupleChildReference<I, S>>(port.checked_wiring(), port)
-                    .template as<Field>();
+                auto& wiring = port.checked_wiring();
+                const auto child = [&wiring](const hgraph::Port<S>& whole) {
+                    return hgraph::wire<detail::TupleChildReference<I, S>>(wiring, whole).template as<Field>();
+                };
+                // CTRL-13: the child has the samples of a selection's result.
+                if (auto selected = detail::selected_child(wiring, port.erased(), [&](hgraph::WiringPortRef whole) {
+                        return child(hgraph::Port<S>{wiring, std::move(whole)}).erased();
+                    })) {
+                    return hgraph::Port<Field>{wiring, std::move(*selected)};
+                }
+                return child(port);
             }
         }
     }

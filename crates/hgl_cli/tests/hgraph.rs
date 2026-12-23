@@ -21,6 +21,8 @@ mod atomic_field_constructors;
 #[path = "hgraph/atomic_struct_dict.rs"]
 mod atomic_struct_dict;
 #[cfg(unix)]
+#[path = "hgraph/branch_samples.rs"]
+mod branch_samples;
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
 #[path = "hgraph/captured_functions.rs"]

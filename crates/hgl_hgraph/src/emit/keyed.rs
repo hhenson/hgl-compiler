@@ -650,7 +650,7 @@ impl Family for Keyed {
             }
             // END-1 to END-3, END-6 of an entry (TIME-9).
             ExprKind::ChildEndpoint { operation, child }
-                if !nested_dictionary_entry(emitter, child) =>
+                if !nested_dictionary_entry(emitter, scope, child) =>
             {
                 let (view, key) = match entry_of(emitter, scope, child)? {
                     Ok(entry) => entry,
@@ -686,7 +686,7 @@ impl Family for Keyed {
                 else {
                     return None;
                 };
-                if nested_dictionary_entry(emitter, child) {
+                if nested_dictionary_entry(emitter, scope, child) {
                     return None;
                 }
                 let (view, key) = match entry_of(emitter, scope, child)? {
@@ -700,7 +700,11 @@ impl Family for Keyed {
             }
             // TIME-1, EXPR-7: the endpoints family reads the selected nested
             // child through its recursive view, without reading its parent.
-            ExprKind::CheckedChild { read, .. } if nested_dictionary_entry(emitter, read) => None,
+            ExprKind::CheckedChild { read, .. }
+                if nested_dictionary_entry(emitter, scope, read) =>
+            {
+                None
+            }
             // TIME-1: "a child that is not valid fails it
             // (`value.unset_read`), or gives an `err` where its place takes
             // a `result`": a read named when compiled is checked too.
@@ -718,7 +722,7 @@ impl Family for Keyed {
                 };
                 Some(format!("::{library}::{native}({view}, {key})"))
             }
-            ExprKind::Index { .. } if nested_dictionary_entry(emitter, value) => {
+            ExprKind::Index { .. } if nested_dictionary_entry(emitter, scope, value) => {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
                 scope.read = true;
@@ -741,11 +745,14 @@ impl Family for Keyed {
 
 /// A nested dictionary entry rooted at an input uses the endpoint family's
 /// recursive view, which also represents a missing parent (TIME-1, EXPR-7,
-/// END-8). A bound child stays with that family's own read path (ERR-14).
-fn nested_dictionary_entry(emitter: &Emitter, child: &Expr) -> bool {
+/// END-8). A bound child stays with that family's own read path (ERR-14), and
+/// what an atomic holds has no child (TYPE-9).
+fn nested_dictionary_entry(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     matches!(
         child.place_root().kind,
-        ExprKind::Local(local) | ExprKind::Narrowed(local) if emitter.role(local) == Role::Input
+        ExprKind::Local(local) | ExprKind::Narrowed(local)
+            if emitter.role(local) == Role::Input
+                && !matches!(scope.body.locals[local].ty, Type::Atomic(_))
     ) && matches!(
         &child.kind,
         ExprKind::Index { base, .. }

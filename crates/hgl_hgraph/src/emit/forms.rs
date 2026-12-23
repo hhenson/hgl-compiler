@@ -187,6 +187,7 @@ pub(super) trait Family: Sync {
 static FAMILIES: &[&dyn Family] = &[
     &super::nullables::Nullables,
     &super::structs::Structs,
+    &super::wholes::Wholes,
     &super::keyed::Keyed,
     &super::windows::Windows,
     &super::references::References,

@@ -434,8 +434,8 @@ impl Emitter<'_> {
         // TYPE-11: a window's value is read as an ordinary `list<V>` it
         // holds, no list whose children are endpoints: an index of it
         // reads that ordinary list (`windows`, `expressions`), and is no
-        // child of an input of this family's form. So is an atomic list's,
-        // which has one endpoint (TYPE-9, `structs`).
+        // child of an input of this family's form. TYPE-9: nor is an element
+        // of the list that an atomic holds (`wholes`).
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
