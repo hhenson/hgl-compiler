@@ -27,7 +27,8 @@
 //!
 //! Once admitted, a run is timed: what its graphs depend on ([`flow`])
 //! says where a feedback stands and which adaptor is ranked first
-//! (SVC-22 to SVC-24, SVC-39 item 4).
+//! (SVC-22 to SVC-24, SVC-39 item 4). What is left has no cycle of
+//! connections (SVC-39).
 //!
 //! ```text
 //! ServicePlan and Flows --[timing]--> its feedbacks and order, or a report
@@ -49,6 +50,7 @@ use crate::wire::Call;
 mod adaptor;
 mod admission;
 mod bodies;
+mod connections;
 pub mod flow;
 mod timing;
 
@@ -77,7 +79,7 @@ pub struct Services {
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
     /// The report of each run that passes admission and is not written yet
-    /// (#2592), by where the run is.
+    /// (#2592, #2601), by where the run is.
     unwritten: Vec<(Location, Diagnostic)>,
 }
 
@@ -544,6 +546,14 @@ fn options(program: &Program, bind: &Bind, locals: &[Local]) -> Vec<(LocalId, Rc
         }
     }
     known
+}
+
+/// The instance that `call` names. `None` for a call of a channel that
+/// writes no path where the default instance has no number: its graph says
+/// which it is ([`ServicePlan::sends`]), and is asked first.
+fn instance_of(program: &Program, table: &Table, call: &flow::ServiceCall) -> Option<usize> {
+    let arguments = (&call.generics[..], &call.type_packs[..]);
+    table.find(program, call.interface, arguments, call.path.clone())
 }
 
 /// An instance as a report names it: `` `quotes` at "venue.b" ``.

@@ -336,3 +336,223 @@ fn what_only_wiring_decides_is_not_written_yet() {
         assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
     }
 }
+
+/// The functions of the two adaptors `spy` and `caller` of SVC-39's fifth
+/// rejection, with the `client` that `body` is.
+fn spied(body: &str) -> String {
+    let adaptors = format!(
+        "feed echo_sent() -> i64
+adaptor spy serves wire, echo_sent {{
+    wire = 0
+    echo_sent = wire.send + 1
+}}
+adaptor caller serves ask {{ ask = acks(wire(total_of(ask.requests))) }}
+fn on(n: i64) -> bool {{ when valid(n) {{ return n > 0 }} }}
+fn client(y: i64) -> i64 {{
+{body}
+}}"
+    );
+    text(&adaptors, "spy, caller", "client([1])")
+}
+
+const CYCLE: &str = "admission.connection_cycle SVC-39";
+const FORM: &str = "the connections of this run form a cycle, and no feedback stands on it";
+
+/// SVC-39 items 1 to 3: the rejections of the table that are a cycle of
+/// connections and none of calls.
+#[test]
+fn a_cycle_of_connections_with_no_feedback_fails() {
+    assert_eq!(
+        failed(
+            "adaptor caller serves s1 { s1 = known(wire(count_of(s1.keys))) }
+adaptor stub serves wire { wire = s1(wire.send) }",
+            "caller, stub"
+        ),
+        [format!(
+            "{CYCLE} `wire(count_of(s1.keys))`: {FORM}: the keys of `s1`, what is sent on `wire`, \
+             and back to the keys of `s1`"
+        )]
+    );
+    assert_eq!(
+        failures(&[("m.hgl", &spied("    return ask(echo_sent()).request"))]),
+        [format!(
+            "{CYCLE} `ask(echo_sent())`: {FORM}: what `echo_sent` gives, the requests of `ask`, \
+             what is sent on `wire`, and back to what `echo_sent` gives"
+        )]
+    );
+    // The same two adaptors with a client that closes nothing.
+    let open = spied("    return ask(y).request + echo_sent()");
+    assert!(reports(&[("m.hgl", &open)]).is_empty());
+}
+
+/// SVC-39 item 5: "A cycle through a `request` that no feedback breaks is
+/// a cycle as any other is", here through two outputs that depend on no
+/// request.
+#[test]
+fn a_cycle_through_the_responses_of_two_requests_fails() {
+    assert_eq!(
+        failed(
+            "request other{timeout: duration = 1s}(n: i64) -> response<i64, i64>
+adaptor first serves ask { ask = acks(read(other(1).outcome)) }
+adaptor second serves other { other = acks(read(ask(1).outcome)) }",
+            "first, second"
+        ),
+        [format!(
+            "{CYCLE} `ask = acks(read(other(1).outcome))`: {FORM}: what `other` gives, what `ask` \
+             gives, and back to what `other` gives"
+        )]
+    );
+}
+
+/// SVC-39 item 3, FN-3: every branch is laid out in wiring, so a cycle that
+/// needs two branches of one `if`, or its condition, is one.
+#[test]
+fn a_cycle_through_the_branches_of_an_if_fails() {
+    for body in [
+        "    if on(echo_sent()) { return ask(y).request }
+    return 0",
+        "    var x = y
+    if on(y) { x = echo_sent() }
+    return ask(x).request",
+    ] {
+        let failed = failures(&[("m.hgl", &spied(body))]);
+        assert_eq!(failed.len(), 1, "{failed:#?}");
+        assert!(failed[0].starts_with(CYCLE), "{failed:#?}");
+    }
+}
+
+/// SVC-39 item 1, SVC-49 item 7: a feedback, an arrival and a `status` are
+/// no steps.
+#[test]
+fn what_arrives_later_closes_no_cycle() {
+    for adaptors in [
+        // The fed-back `keys` of `s1`.
+        "adaptor x serves s1 { s1 = known(count_of(s1.keys)) }
+adaptor stub serves wire { wire = 0 }",
+        // The arrival at `wire`'s call.
+        "adaptor x serves a { a = wire(b()) }
+adaptor stub serves wire, b {
+    wire = wire.send
+    b = 1
+}",
+        // The status that `stub` sets.
+        "adaptor x serves a { a = wire(told(wire.status)) }
+adaptor stub serves wire {
+    wire = 0
+    wire.status = linked(wire.send)
+}
+fn told(s: channel_status) -> i64 { when valid(s) { return 1 } }
+fn linked(sent: i64) -> result<channel_status, error> { when valid(sent) { } }",
+    ] {
+        let text = text(adaptors, "x, stub", "one()");
+        let found = reports(&[("m.hgl", &text)]);
+        assert!(found.is_empty(), "{adaptors}: {found:#?}");
+    }
+}
+
+/// SVC-12, SVC-39: two instances at two paths are two, and a cycle is
+/// named by its path.
+#[test]
+fn a_cycle_is_of_instances() {
+    let adaptors = "adaptor caller serves s1 { s1 = known(wire(count_of(s1.keys))) }
+adaptor stub{from: i64 = 0} serves wire { wire = s1{path: \"b\"}(wire.send) }";
+    let run = |binds: &str| failures(&[("m.hgl", &text(adaptors, binds, "one()"))]);
+    let quiet = "adaptor quiet serves wire { wire = 0 }\n";
+    let two = text(
+        &format!("{quiet}{adaptors}"),
+        "caller, stub, caller at \"b\", quiet at \"b\"",
+        "one()",
+    );
+    assert!(failures(&[("m.hgl", &two)]).is_empty());
+    assert_eq!(
+        run("caller at \"b\", stub at \"b\""),
+        [format!(
+            "{CYCLE} `wire(count_of(s1.keys))`: {FORM}: the keys of `s1` at \"b\", what is sent on \
+             `wire` at \"b\", and back to the keys of `s1` at \"b\""
+        )]
+    );
+}
+
+/// A cycle that hangs on a value only the building of the graph has is
+/// admitted, and not written yet (hgl-compiler#2592).
+#[test]
+fn a_cycle_that_only_wiring_decides_is_not_written_yet() {
+    let text = spied(
+        "    var x = y
+    for i in 0..<size() { x = echo_sent() }
+    return ask(x).request",
+    );
+    let text = format!(
+        "{text}const fn size() -> i64 {{
+    var n = 0
+    while n < 1_000_000 {{ n += 1 }}
+    return n
+}}
+"
+    );
+    let found = reports(&[("m.hgl", &text)]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].starts_with(
+            "services.wired_timing SVC-39 `ask(x)`: whether the connections of this run form a \
+             cycle (what `echo_sent` gives, the requests of `ask`, what is sent on `wire`, and \
+             back to what `echo_sent` gives) is known only as the graph is built"
+        ),
+        "{found:#?}"
+    );
+    assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
+}
+
+/// A target ranks a temporal child as one node: where that alone closes a
+/// cycle the run is admitted (SVC-39), and not written yet
+/// (hgl-compiler#2601).
+#[test]
+fn a_cycle_through_a_child_as_one_node_is_not_written_yet() {
+    let one_child = spied(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let files = [("m.hgl", &*one_child)];
+    assert_eq!(
+        reports(&files),
+        [
+            "services.child_cycle SVC-39 `ask(y)`: a part of this run that is built while it runs, a \
+          branch of an `if` or a member of a `map` say, both sends and reads on a cycle: what \
+          `echo_sent` gives, the requests of `ask`, what is sent on `wire`, and back to what \
+          `echo_sent` gives. The compiler does not write such a run yet (#2601)"
+        ]
+    );
+    assert!(failures(&files).is_empty(), "admitted");
+    // Two children, one after the other, are two nodes.
+    let two_children = spied(
+        "    var sent = one()
+    var read = one()
+    if on(y) { sent = ask(y).request }
+    if on(y) { read = echo_sent() }
+    return sent + read",
+    );
+    assert!(reports(&[("m.hgl", &two_children)]).is_empty());
+}
+
+/// The target puts the send of a channel call beside the child it stands
+/// in, where its argument is made outside the child.
+#[test]
+fn a_send_from_outside_a_child_closes_no_cycle_through_it() {
+    let run = |sent: &str| {
+        let adaptors = format!(
+            "adaptor x serves a {{
+    let y = one()
+    a = if y > 0 {{ wire({sent}) + b() }} else {{ 0 }}
+}}
+adaptor stub serves wire, b {{
+    wire = 0
+    b = wire.send
+}}"
+        );
+        reports(&[("m.hgl", &text(&adaptors, "x, stub", "one()"))])
+    };
+    assert!(run("y").is_empty());
+    let inside = run("y + 1");
+    assert_eq!(inside.len(), 1, "{inside:#?}");
+    assert!(inside[0].starts_with("services.child_cycle"), "{inside:#?}");
+}

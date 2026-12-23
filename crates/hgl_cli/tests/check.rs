@@ -1139,4 +1139,19 @@ fn the_services_of_each_run_are_admitted() {
         reports.contains("error[phase/admission.bound_twice]"),
         "{reports}"
     );
+    // SVC-39: a cycle through two adaptors.
+    let module = module.replace("wire(7)", "wire(sent())")
+        + "export feed sent() -> i64\n\
+           export adaptor spy serves wire, sent {\n    wire = 0\n    sent = wire.send\n}\n";
+    let root = scratch("services-cycle");
+    write(&root, "m.hgl", &module);
+    let application = "application a\nuse m as m\nbind m::listener\nbind m::spy\neval m::entry()\n";
+    write(&root, "a.hgl", application);
+    let output = hgl(&["check", &argument(&root)]);
+    let reports = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{reports}");
+    assert!(
+        reports.contains("error[phase/admission.connection_cycle]"),
+        "{reports}"
+    );
 }

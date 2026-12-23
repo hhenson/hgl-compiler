@@ -69,9 +69,10 @@ Everything admission reads is known when a program is compiled, so
 | A `max_burst` is above the `max_pending` written for its channel | `admission.max_burst` | SVC-16 |
 | A run written `eval` binds a native adaptor | `admission.native_simulated` | SVC-28 |
 | The adaptors call each other in a cycle, and not every call on it is of a `request` | `admission.call_cycle` | SVC-39 |
+| The connections of the run form a cycle that no feedback breaks | `admission.connection_cycle` | SVC-39 |
 | A `path` is a constant that the compiler does not work out | `admission.path_unread` | SVC-3, UNIT-13 |
 
-The last is a limit of the compiler, not of the language: `Program::constant_text`
+`admission.path_unread` is a limit of the compiler, not of the language: `Program::constant_text`
 follows a helper of `let`s and one `return`, and no other.
 
 Generic arguments that a generic binding's adaptor does not admit are
@@ -90,10 +91,19 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 | `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
 
 Where a value that only the building of the graph has decides one of
-these, the run is not written yet (`services.wired_timing`, #2592).
-`hgl check` admits it. It has no plan, and `Services::unwritten`
-keeps its report, with which a target leaves that run out and writes the
-others.
+these, or whether the connections form a cycle, the run is not written
+yet (`services.wired_timing`, #2592).
+
+The cycle check is over the whole run (`services::connections`): each
+instance is where its clients send and where they read, and what `flow`
+says of the entry and of each graph is the steps between. A target may
+rank a temporal child as one node, so the check is made again with each
+outermost child as one vertex. A cycle that is only there is not written
+yet (`services.child_cycle`, #2601).
+
+`hgl check` admits a run that is only not written yet. It has no plan,
+and `Services::unwritten` keeps its report, with which a target leaves that
+run out and writes the others.
 
 ## Printed form, checker and goldens
 
