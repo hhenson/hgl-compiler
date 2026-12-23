@@ -252,6 +252,11 @@ project's, a path library's or a fetched one's. Nothing is written there.
    header declares.
 4. It is linked into each executable that links the module or calls it.
 
+A build is reused only while every file under each tree's `native/hgraph/` is
+as it was, links followed as the compiler follows them, and the directory and
+each link lead where they did. What a build writes, in a build directory or
+the cache, is not read.
+
 | What is wrong | What is said |
 | --- | --- |
 | No header, or no source | The file, and the first native function it is for |
