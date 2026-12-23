@@ -141,6 +141,7 @@ mod values;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
+pub use channels::{AdaptorChannel, adaptor_channel};
 pub use declared::substitute_within;
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,

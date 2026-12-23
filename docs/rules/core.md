@@ -1788,21 +1788,27 @@ hgraph: planned
 
 ## CSVC-1
 
-hgraph: planned
+hgraph: partial
 
 - Channel arrivals never join an active cycle, preserve arrival order per instance, and wake real-time runs.
+- The runtime library's part (`channels.h`): the wake of a real-time run, and a cycle for what one leaves pending.
+- Left: the code that uses it (#2001).
 
 ## CSVC-2
 
-hgraph: planned
+hgraph: partial
 
 - Native adaptor connector queue holds pending arrivals per instance bounded by `max_pending`.
+- The runtime library's connector (`connector.h`) holds the queue, and its bound with both forms of offer.
+- Left: the code that uses it (#2001).
 
 ## CSVC-3
 
-hgraph: planned
+hgraph: partial
 
 - Channel call takes pending arrivals as the cycle begins and publishes its result in that cycle; `burst`'s list holds deltas.
+- The runtime library's part: what a cycle takes is marked as it begins, and `take` publishes it in the plain, `burst` and `conflate` forms.
+- Left: the code that uses it (#2001), and a delta that is not its value (#2483).
 
 ## CSVC-4
 
@@ -1810,9 +1816,11 @@ analyser: partial
 
 - Binds the `channel_status` enum. `wire.status` in the calling adaptor is a connection of it (SVC-17, SVC-48).
 
-hgraph: planned
+hgraph: partial
 
 - Publishes and maintains `channel_status` per channel instance.
+- The runtime library's part: the nodes `status` and `status_error`.
+- Left: the code that uses it (#2001).
 
 ## CSVC-5
 
@@ -1851,21 +1859,27 @@ hgraph: planned
 
 ## CSVC-9
 
-hgraph: planned
+hgraph: partial
 
 - Instantiates a target native adaptor once per served channel instance with direction-specific entry and offer hooks.
+- The runtime library's part: one adaptor for each instance, its input entry and its offers.
+- Left: the code that uses it (#2001) and the provider's header (#2357).
 
 ## CSVC-10
 
-hgraph: planned
+hgraph: partial
 
 - A native adaptor without `max_pending` defaults to a bound of `10_000` pending arrivals.
+- The runtime library's default.
+- Left: the code that uses it (#2001).
 
 ## CSVC-11
 
-hgraph: planned
+hgraph: partial
 
 - A `conflate` channel call holds at most one pending arrival as each cycle begins, merging newer arrivals.
+- The runtime library's part, for a type whose delta is its value.
+- Left: the code that uses it (#2001) and the merging of other deltas (#2483).
 
 ## CSVC-12
 
@@ -1875,9 +1889,11 @@ hgraph: planned
 
 ## CSVC-13
 
-hgraph: planned
+hgraph: partial
 
 - Delivers each status setting in order, one per cycle, waking real-time runs on native adaptor settings.
+- The runtime library's part: one setting in a cycle, its wake, and a reset.
+- Left: the code that uses it (#2001).
 
 ## CSVC-14
 
@@ -1909,21 +1925,27 @@ hgraph: partial
 
 ## CSVC-18
 
-hgraph: planned
+hgraph: partial
 
 - Calls native adaptor `start` after graph start and `stop` before node stop on teardown.
+- The runtime library calls both, around the nodes of the run's graph.
+- Left: the code that uses it (#2001).
 
 ## CSVC-19
 
-hgraph: planned
+hgraph: partial
 
 - A non-live channel call in an unselected branch takes and sends nothing in that cycle.
+- The runtime library's part: a call is live while its child is.
+- Left: the code that uses it (#2001).
 
 ## CSVC-20
 
-hgraph: planned
+hgraph: partial
 
 - A native adaptor's queue collapses deltas as it fills; no take merges. The whole-value test is of a send only.
+- The whole-value test of a send, and a queue of values.
+- Left: the code that uses it (#2001) and the collapsing of deltas (#2483).
 
 ## CSVC-21
 
@@ -1933,9 +1955,11 @@ hgraph: planned
 
 ## CSVC-22
 
-hgraph: planned
+hgraph: partial
 
 - Publishes `not_connected` at graph start for a native-served channel instance.
+- The runtime library's part.
+- Left: the code that uses it (#2001).
 
 ## CSVC-23
 
@@ -1985,15 +2009,19 @@ hgraph: partial
 
 ## CSVC-30
 
-hgraph: planned
+hgraph: partial
 
 - Propagates native adaptor `start`, input-entry and `stop` failures with adaptor and channel context.
+- The runtime library's part: the failure names the adaptor, the channel, the path and the phase.
+- Left: the code that uses it (#2001).
 
 ## CSVC-31
 
-hgraph: planned
+hgraph: partial
 
 - Tracks native-served instance open/closed lifetime between `start` and `stop` or `start` failure.
+- The runtime library's part.
+- Left: the code that uses it (#2001).
 
 ## CSVC-32
 
@@ -2004,15 +2032,19 @@ hgraph: partial
 
 ## CSVC-33
 
-hgraph: planned
+hgraph: partial
 
 - Retains a separate last-sent connection per instance of a channel with a parameter.
+- The runtime library's part: a send equal to the last one given is not given again.
+- Left: the code that uses it (#2001).
 
 ## CSVC-34
 
-hgraph: planned
+hgraph: partial
 
 - Bounds pending status changes by `max_status_pending` (default 100) and stops on overflow.
+- The runtime library's part, with its default.
+- Left: the code that uses it (#2001).
 
 ## CSVC-35
 
@@ -2036,21 +2068,27 @@ hgraph: planned
 
 ## CSVC-39
 
-hgraph: planned
+hgraph: partial
 
 - Drops offers and HGL assignments to an instance named by no channel call.
+- The runtime library drops the offers of a native adaptor.
+- Left: the code that uses it (#2001) and an HGL adaptor's assignments.
 
 ## CSVC-40
 
-hgraph: planned
+hgraph: partial
 
 - Two terminal `failed`s, the guard's and a native adaptor's own: a terminal `failed` discards queued settings, drops sends while closed, keeps prior arrivals pending, and starts a later reset with an empty status queue.
+- A native adaptor's own terminal `failed` and the one of `CSVC-34`, in the runtime library.
+- Left: the code that uses it (#2001).
 
 ## CSVC-42
 
-hgraph: planned
+hgraph: partial
 
 - Specifies when `stop` and a reset's `start` run around a terminal `failed` and how cycle-of-reset sends and `CSVC-33` connections behave.
+- The runtime library's part: `stop` and a reset's `start` run as the cycle ends.
+- Left: the code that uses it (#2001).
 
 ## CSVC-43
 

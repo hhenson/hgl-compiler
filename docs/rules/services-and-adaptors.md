@@ -306,6 +306,11 @@ analyser: done
 - Its implementation lists `start` and `stop` once each, `when` once where the channel has a parameter, and injects nothing (local `adaptor.implementation`; `native.duplicate_hook` for a second).
 - Item 4: it completes the declaration whose options, channel and generic arguments it repeats (`native.missing_declaration`, `native.signature`, NATIVE-2).
 
+hgraph: partial
+
+- Item 5: `hgl prepare` writes the class a provider implements from the adaptor's options and its channel's types, and a build holds the provider to it, compiles and links it.
+- Left: the generated program makes none and gives none its connector (#2001). A generic adaptor and a result whose delta is a type of its own have no class yet (#2483).
+
 ## SVC-31
 
 hgraph: planned

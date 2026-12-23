@@ -18,9 +18,11 @@
 // windows (windows.h), whether an input holds what a lifted call reads
 // (admitted.h), what a `ref` parameter designates (references.h), the
 // branches control flow over a connection wires where the language gives
-// none (control.h), the test host (testing.h), and the run of an application
-// (application.h). It is built on hgraph's runtime and wiring libraries
-// alone: nothing of hgraph's standard library is used (docs/hgraph-target.md).
+// none (control.h), the test host (testing.h), the run of an application
+// (application.h), and core's `channel_status` (connector.h), an enum that a
+// module may name though it has no channel. It is built on hgraph's runtime and
+// wiring libraries alone: nothing of hgraph's standard library is used
+// (docs/hgraph-target.md).
 #pragma once
 
 #include <hglrt/admitted.h>
@@ -32,6 +34,7 @@
 #include <hglrt/checked.h>
 #include <hglrt/collections.h>
 #include <hglrt/composing.h>
+#include <hglrt/connector.h>
 #include <hglrt/control.h>
 #include <hglrt/conversions.h>
 #include <hglrt/endpoints.h>
