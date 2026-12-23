@@ -5,7 +5,7 @@
 //! hgl-compiler#2000). A run that fails admission is reported by
 //! lowering. What the programs do when they run is tested with `hgl_cli`.
 
-use super::{CALLABLE_LIMITS, Emitted, analysed, emit_with, read_program, transpile_for};
+use super::{Emitted, analysed, emit_with};
 
 /// The interfaces a program below reaches, and what serves them.
 const MARKET: &str = "module market
@@ -258,62 +258,49 @@ test neither {
     assert_eq!(emitted.blocked("neither"), None);
 }
 
-/// SVC-50, SVC-51, #2010: analysis says that a `publish` served or called is
-/// not supported yet, so no run of one reaches the target. Were one to, the
-/// target says the same in its place: it is no channel, and it is not left
-/// out with nothing said.
+/// SVC-50: a program that calls a `publish`, gives one as a function or
+/// binds an adaptor of one is told so (hgl-compiler#2012). A run that
+/// reaches none is written.
 #[test]
-fn a_publish_is_not_supported_yet() {
-    let text = "module m
-publish trades(price: i64)
-feed level() -> i64
-adaptor book serves trades, level { level = 1 }
-adaptor flat serves level { level = 1 }
-fn read() -> i64 => level()
-fn told(x: i64) -> i64 {
-    trades(x)
-    x
-}
-test serves {
-    bind book
-    assert eval read() == [1]
-}
-test calls {
-    bind book
-    assert eval told([1]) == [1]
-}
-test neither {
-    bind flat
-    assert eval read() == [1]
-}
+fn a_publish_is_refused() {
+    const SHARED: &str = "publish audit(event: i64)
+feed seen() -> i64
+fn size(events: dict<requestor_id, i64>) -> i64 { when { } }
+adaptor journal serves audit, seen { seen = size(audit.event) }
+adaptor silent serves audit { }
+fn each(f: fn(i64), x: i64) { f(x) }
+fn plain(x: i64) -> i64 => x + 1
 ";
-    let files = [("m.hgl", text)].into_iter();
-    let (sources, program, rejected) = read_program(files.chain(hgl_analyser::CORE_FILES));
-    let rejected = rejected.as_slice().iter().map(|told| &*told.message);
-    let rejected: Vec<_> = rejected.collect();
-    assert_eq!(
-        rejected,
-        [
-            "a `serves` of a `publish` is not supported yet (hgl-compiler#2010)",
-            "a call of a `publish` is not supported yet (hgl-compiler#2010)",
-        ]
-    );
-    let mut told = hgl_diagnostics::Diagnostics::new();
-    let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, &mut told);
-    let output = transpile_for(&lowered, &|_| true, None, &mut told);
-    let reported = told.as_slice().iter().map(|told| told.message.clone());
-    let emitted = Emitted {
-        reported: reported.collect(),
-        sources,
-        output,
-    };
     let form = hgl_lower::reasons::PUBLISHES.text;
-    let told = format!("the hgraph target does not write {form} yet");
-    assert_eq!(emitted.reported, [told.as_str()]);
-    let told = format!("m.hgl:8:5 {told}");
-    assert_eq!(emitted.blocked("serves").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("calls").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("neither"), None);
+    for (reaches, at) in [
+        (
+            "fn client(x: i64) -> i64 {\n    audit(x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
+            "11:5",
+        ),
+        (
+            "fn client(x: i64) -> i64 {\n    each(audit, x)\n    return x\n}\ntest reaches {\n    bind silent\n    assert eval client([1]) == [1]\n}\n",
+            "",
+        ),
+        (
+            "test reaches {\n    bind silent\n    assert eval plain([1]) == [2]\n}\n",
+            "11:5",
+        ),
+        (
+            "test reaches {\n    bind journal\n    assert eval seen() == [1]\n}\n",
+            "11:5",
+        ),
+    ] {
+        let emitted = emit(&format!(
+            "{SHARED}{reaches}test neither {{ assert eval plain([1]) == [2] }}\n"
+        ));
+        let [told] = &emitted.reported[..] else {
+            panic!("{reaches}: {:?}", emitted.reported);
+        };
+        assert!(told.starts_with(&format!("m.hgl:{at}")), "{told}");
+        assert!(told.contains(form), "{told}");
+        assert_eq!(emitted.blocked("reaches").as_deref(), Some(told.as_str()));
+        assert_eq!(emitted.blocked("neither"), None);
+    }
 }
 
 /// What the target makes of an application that has `bind` beside [`MARKET`],

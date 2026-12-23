@@ -248,6 +248,7 @@ impl Connections<'_, '_> {
             Vertex::Sent(instance) => match self.kind(instance) {
                 InterfaceKind::Channel => format!("what is sent on {}", of(instance)),
                 InterfaceKind::Request => format!("the requests of {}", of(instance)),
+                InterfaceKind::Publish => format!("what is published to {}", of(instance)),
                 _ => format!("the keys of {}", of(instance)),
             },
             Vertex::Given(instance) => format!("what {} gives", of(instance)),

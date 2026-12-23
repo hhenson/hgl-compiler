@@ -21,8 +21,7 @@
 //!
 //! `channels` writes the calls of channels and the native adaptors a run
 //! binds. An adaptor of HGL that serves a channel is not written yet
-//! (#2000), and is reported once for a program. So is a `publish` (#2010),
-//! which analysis rejects before it gets here.
+//! (#2000), and is reported once for a program. So is a `publish` (#2012).
 
 use std::collections::BTreeMap;
 
@@ -357,7 +356,7 @@ impl<'a> Emitter<'a> {
         };
         let program = self.program;
         let services = self.services;
-        // #2000: an adaptor of HGL that serves a channel. #2010: a `publish`
+        // #2000: an adaptor of HGL that serves a channel. #2012: a `publish`
         // served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let own = plan.graphs.iter().filter(|graph| graph.binding == number);
