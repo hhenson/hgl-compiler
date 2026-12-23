@@ -44,7 +44,8 @@ The integration test `target_boundary` checks filenames and contents under
 ## Preparing providers
 
 `hgl prepare [--target NAME]` writes what the author of the project's native
-value functions implements for a target (NATIVE-4, NATIVE-7), under
+value functions and native adaptors implements for a target (NATIVE-4,
+NATIVE-7, SVC-30), under
 `native/NAME/` beside `hgl.toml`. It finds the project as `build` does and
 reads the same roots, checks the program, and needs no C++ compiler and no
 SDK. [Providers](../hgraph-target.md#providers) says what the files hold.

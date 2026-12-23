@@ -532,10 +532,10 @@ The version 1 JSON description includes its absolute path as
 database without compiling. An unchanged database keeps its timestamp,
 and a command without the flag leaves it alone.
 
-The providers of the program's own native functions
+The providers of the program's own native functions and adaptors
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
-of each function. A unit that calls one includes the author's header by its
+of each function its author defines, an adaptor's `make` among them. A unit that calls one includes the author's header by its
 absolute path (LIB-15f), and repeats its declarations in a comment, so that
 it is compiled again when one changes. The driver (`hgraph/providers.rs`)
 validates the author's files, and writes

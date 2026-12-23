@@ -51,8 +51,8 @@ hgraph: partial
 - Selects the bundled C++ runtime bindings by core identity and signature, checking for
   a provider before emitting a native call.
 - Writes a deterministic provider header for a module's native value functions of
-  scalars, nullables and growing lists, calls its functions as values and lifted
-  (FN-6), and links the providers an executable needs.
+  scalars, nullables and growing lists, and its native adaptors (SVC-30), calls its
+  functions as values and lifted (FN-6), and links the providers an executable needs.
 - Left: Selection and matching of user native implementation parts, including native
   temporal hooks, remains pending.
 

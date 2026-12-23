@@ -1,4 +1,4 @@
-//! The providers of the program's own native functions in a build
+//! The providers of the program's own native functions and adaptors in a build
 //! (LIB-15, NATIVE-4, NATIVE-7): the header and the source a library's author keeps
 //! under `native/hgraph/` beside its manifest.
 //!
@@ -6,7 +6,7 @@
 //! (`hgl_hgraph::Native`). This module holds the author's files to it, in
 //! two steps. Before any C++ is compiled, each header is compared byte for
 //! byte with what the declarations give (LIB-15f). Before anything is linked, each
-//! source's object is asked for the functions the header declares, so that
+//! source's object is asked for the functions its author defines, so that
 //! what is missing is said of the HGL declaration and not in the linker's
 //! words. Nothing here writes outside the build's workspace.
 
@@ -390,8 +390,8 @@ impl Providers {
     }
 
     /// Asks the object of each provider at `chosen` for the functions its
-    /// header declares. `object` gives the path of an object by its
-    /// source's.
+    /// author defines: an adaptor's is its `make` (SVC-30). `object` gives the
+    /// path of an object by its source's.
     pub(super) fn check_objects(
         &self,
         chosen: &BTreeSet<usize>,
@@ -405,7 +405,8 @@ impl Providers {
             for (function, at) in functions.iter().zip(&planned.places) {
                 if let Some(what) = lacking(function, &needed, &given) {
                     wrong.push(format!(
-                        "{at}: the native function `{}` {what} {}. Its header declares\n    {}",
+                        "{at}: the native {} `{}` {what} {}. Its header declares\n    {}",
+                        function.kind,
                         function.name,
                         planned.native.source(),
                         function.prototype
@@ -503,7 +504,7 @@ impl Symbols {
 }
 
 impl Planned {
-    /// The first native function the provider is for, and how many more, as
+    /// The first native declaration the provider is for, and how many more, as
     /// it follows what is wrong with one of its files.
     fn whose(&self) -> String {
         let functions = &self.native.provider.functions;
@@ -515,8 +516,8 @@ impl Planned {
             more => format!(" and {more} more"),
         };
         format!(
-            ", and is for the native function `{}` of {at}{more}",
-            function.name
+            ", and is for the native {} `{}` of {at}{more}",
+            function.kind, function.name
         )
     }
 
@@ -528,17 +529,28 @@ impl Planned {
             return format!("was not written by hgl prepare{}", self.whose());
         }
         let text = String::from_utf8_lossy(found);
-        let lines: BTreeSet<&str> = text.lines().collect();
-        let differs = provider
-            .functions
-            .iter()
-            .zip(&self.places)
-            .find(|(function, _)| !lines.contains(function.prototype.as_str()));
-        if let Some((function, at)) = differs {
-            return format!(
-                "does not declare the native function `{}` of {at} as `{}`",
-                function.name, function.prototype
-            );
+        // Each part is whole lines, wherever they stand.
+        let lines = format!("\n{}", text.replace("\r\n", "\n"));
+        let lacks = |part: &&String| !lines.contains(&format!("\n{part}"));
+        let functions = provider.functions.iter().zip(&self.places);
+        for (function, at) in functions {
+            if let Some(part) = function.declared.iter().find(lacks) {
+                // An adaptor's part is a class or a type, whose line comes
+                // after its namespace's where it is another module's.
+                let line = part
+                    .lines()
+                    .find(|line| line.starts_with("struct ") || line.starts_with("enum "));
+                let (kind, name) = (function.kind, &function.name);
+                return match line {
+                    Some(line) => format!(
+                        "does not declare `{line}` as the native {kind} `{name}` of {at} gives it"
+                    ),
+                    None => format!(
+                        "does not declare the native {kind} `{name}` of {at} as `{}`",
+                        function.prototype
+                    ),
+                };
+            }
         }
         // Every declaration is there: it has more, or something else differs.
         let line = text
@@ -640,10 +652,13 @@ mod tests {
         let file = sources.add("m.hgl".to_string(), "module m\n");
         let file = file.unwrap_or_else(|_| panic!("the source is read"));
         let function = |name: &str| Function {
+            kind: "function",
             name: name.to_string(),
             at: Location::new(file, Span::new(0, 0)),
             prototype: format!("int {name}_hgl();"),
+            declared: vec![format!("int {name}_hgl();\n")],
             identifier: format!("{name}_hgl"),
+            defined: format!("{name}_hgl"),
             symbol: format!("_ZN1m{}{name}_hgl", name.len() + 4),
         };
         Planned {
@@ -698,6 +713,37 @@ mod tests {
         ] {
             let said = planned.difference(found.as_bytes());
             assert!(said.contains(wanted), "{wanted:?} in {said:?}");
+        }
+    }
+
+    /// LIB-15f, SVC-30: an adaptor is declared by many lines, and by those of
+    /// the types it names. The class or type that differs is named.
+    #[test]
+    fn what_differs_in_an_adaptor_is_named() {
+        let mark = "// Written by hgl prepare, format 1: the provider of module m for hgraph. Do \
+                    not edit.";
+        let row = "namespace m_::a::t_\n{\nstruct Row\n{\n    int a;\n};\n}\n";
+        let class = "struct wire\n{\n};\n";
+        let right = format!("{mark}\n{row}\n{class}");
+        let mut planned = planned(&right);
+        let functions = &mut planned.native.provider.functions;
+        functions.truncate(1);
+        functions[0].kind = "adaptor";
+        functions[0].declared = vec![row.to_string(), class.to_string()];
+        let whose = "as the native adaptor `trim` of m.hgl:2:1 gives it";
+        for (found, wanted) in [
+            (
+                right.replace("int a", "long a"),
+                format!("does not declare `struct Row` {whose}"),
+            ),
+            (
+                right.replace("wire\n{", "wire {"),
+                format!("does not declare `struct wire` {whose}"),
+            ),
+            (right.replace('\n', "\r\n"), "other line ends".to_string()),
+        ] {
+            let said = planned.difference(found.as_bytes());
+            assert!(said.contains(&wanted), "{wanted:?} in {said:?}");
         }
     }
 

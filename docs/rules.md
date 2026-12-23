@@ -26,7 +26,7 @@ checks (#1936) and `hgl libraries` (#1926). LIB-15 is partial: `hgl prepare`
 writes [a provider's header](architecture/cli.md#preparing-providers)
 (LIB-15e), and a build validates, compiles and links
 [the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
-LIB-15g), for value functions. External packages (LIB-15c, #2355) and the
+LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
 digest in `hgl.lock` (LIB-15d, #2356) are left.
 
 ## Stages

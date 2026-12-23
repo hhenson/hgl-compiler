@@ -669,8 +669,10 @@ fn provider_include(native: &Native) -> String {
         module, functions, ..
     } = &native.provider;
     let mut text = format!("// The provider of module {module}, which declares:\n");
-    for function in functions {
-        text.push_str(&format!("//   {}\n", function.prototype));
+    let declared: Vec<&String> = functions.iter().flat_map(|it| &it.declared).collect();
+    for line in declared.iter().flat_map(|part| part.lines()) {
+        text.push_str(format!("//   {line}").trim_end());
+        text.push('\n');
     }
     text.push_str(&format!("#include \"{}\"\n", native.header()));
     text
@@ -686,13 +688,13 @@ fn provider_check(native: &Native) -> File {
     } = &native.provider;
     let mut text = format!(
         "{GENERATED_HEADER}\n// The address of each function the provider of module {module} \
-         declares: this\n// object needs what the provider's has to define.\n{}\nnamespace\n{{\n",
+         defines: this\n// object needs what the provider's has to define.\n{}\nnamespace\n{{\n",
         provider_include(native)
     );
     for (index, function) in functions.iter().enumerate() {
         text.push_str(&format!(
             "[[gnu::used]] auto* const needed_{index}_ = &::{namespace}::{};\n",
-            function.identifier
+            function.defined
         ));
     }
     text.push_str("}\n");

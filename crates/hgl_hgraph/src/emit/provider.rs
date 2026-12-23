@@ -1,6 +1,7 @@
 //! Writes the header and the first source of a module's provider: the C++
-//! a library's author supplies for the native value functions the module
-//! declares (NATIVE-4, NATIVE-7). Part of the transpiler, the last stage.
+//! a library's author supplies for the native value functions and the native
+//! adaptors the module declares (NATIVE-4, NATIVE-7, SVC-30). Part of the
+//! transpiler, the last stage.
 //!
 //! The author commits the header beside the provider, and a build compares
 //! it byte for byte with what [`providers`] gives. So the text hangs on the
@@ -9,8 +10,11 @@
 //!
 //! A function is named by [`identifier`] and its types are those of any
 //! value function (`types`). What is written so far is a `native const fn`
-//! of scalars, a nullable of one or a growing list of one. Every other
-//! native declaration is reported, and the rest of its module is written.
+//! of scalars, a nullable of one or a growing list of one, and a native
+//! adaptor of the types `adaptors` takes. Every other native declaration is
+//! reported, and the rest of its module is written.
+
+mod adaptors;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +30,9 @@ use super::values::parameter_type;
 
 /// The number of the header's format, which its first line gives. What is
 /// written for an unchanged declaration changes only with a new number,
-/// and a later compiler still accepts a header of an earlier one.
+/// and a later compiler still accepts a header of an earlier one. Native
+/// adaptors are of format 1 too: every release that wrote it without them
+/// rejects a module that declares one, so no header there changes.
 pub const FORMAT: u32 = 1;
 
 /// How the first line of every header starts, whatever its format.
@@ -77,25 +83,48 @@ pub struct Provider {
     /// The text a missing source is created with. It defines nothing, so a
     /// function not yet written cannot run and give a made-up result.
     pub stub: String,
-    /// The functions the header declares, in source order.
+    /// The functions the author defines, one for each native declaration
+    /// the header is written for, in source order.
     pub functions: Vec<Function>,
 }
 
-/// A native value function a provider's header declares.
+/// The function a provider's author defines for one native declaration: a
+/// native value function's own, or a native adaptor's `make`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Function {
-    /// Its HGL name.
+    /// What the declaration is called: `function` or `adaptor`.
+    pub kind: &'static str,
+    /// The declaration's HGL name.
     pub name: String,
     /// Where the name is written.
     pub at: Location,
-    /// Its prototype, a line of the header.
+    /// The function's prototype, a line of the header.
     pub prototype: String,
-    /// Its C++ name in the provider's namespace.
+    /// All the header declares for it, each part the whole of its lines:
+    /// the prototype alone, or the types an adaptor names and its class. Two
+    /// adaptors that name one type each have its part.
+    pub declared: Vec<String>,
+    /// The declaration's C++ name in the provider's namespace.
     pub identifier: String,
+    /// The function's C++ name there: `trim_hgl`, or `wire_hgl::make`.
+    pub defined: String,
     /// How its name in an object file starts, by the C++ ABI Linux and
     /// macOS share: `_ZN10hgl_native8demo_hgl2n_8trim_hgl`. What follows
     /// is an `E`, or a `B` and a tag before it, and then its parameters.
     pub symbol: String,
+}
+
+/// What the header has for one native declaration.
+struct Written {
+    /// As [`Function::prototype`].
+    prototype: String,
+    /// The function the author defines, where it is a member of the class
+    /// the declaration names.
+    member: Option<&'static str>,
+    /// As [`Function::declared`].
+    declared: Vec<String>,
+    /// The headers its types need.
+    needed: BTreeSet<&'static str>,
 }
 
 /// Where the provider of a native function declared at a place is kept: the
@@ -137,22 +166,27 @@ fn find(program: &Program, root: ProviderRoot) -> Vec<Found> {
         for (position, (declaration, detail)) in
             module.declarations.iter().zip(&module.details).enumerate()
         {
-            if native(declaration.kind).is_none() {
+            let Some(kind) = native(declaration.kind) else {
                 continue;
-            }
-            let written = prototype(program, declaration, detail).and_then(|(text, needed)| {
+            };
+            let place = (index, position);
+            let written = written(program, place, declaration, detail).and_then(|written| {
                 let root = root(declaration.at)?;
                 // A provider is one tree's: `hgl prepare` refuses the rest.
                 if *kept.get_or_insert_with(|| root.clone()) != root {
                     return Err("declared in another tree than the module's first one".into());
                 }
-                includes.extend(needed);
+                includes.extend(written.needed);
                 let identifier = identifier(&declaration.name);
+                let parts: Vec<&str> = [&*identifier].into_iter().chain(written.member).collect();
                 functions.push(Function {
+                    kind,
                     name: declaration.name.clone(),
                     at: declaration.at,
-                    prototype: text,
-                    symbol: symbol(&module.path, &identifier),
+                    prototype: written.prototype,
+                    declared: written.declared,
+                    symbol: symbol(&module.path, &parts),
+                    defined: parts.join("::"),
                     identifier,
                 });
                 Ok(())
@@ -172,20 +206,20 @@ fn find(program: &Program, root: ProviderRoot) -> Vec<Found> {
     found
 }
 
-/// The start of the object-file name of function `name` of module `path`'s
-/// provider: a nested name, each part after its length.
-fn symbol(path: &str, name: &str) -> String {
+/// The start of the object-file name of the function `name`, by its parts,
+/// of module `path`'s provider: a nested name, each part after its length.
+fn symbol(path: &str, name: &[&str]) -> String {
     let namespace = provider_namespace(path);
-    let parts = namespace.split("::").chain([name]);
+    let parts = namespace.split("::").chain(name.iter().copied());
     parts.fold("_ZN".to_string(), |symbol, part| {
         format!("{symbol}{}{part}", part.len())
     })
 }
 
-/// The provider of each module that declares a native value function this
-/// target can write, in the order of the program's modules. Core's natives
-/// are the runtime library's and have none. A native declaration that is
-/// not written yet is reported to `diagnostics`.
+/// The provider of each module that declares a native value function or a
+/// native adaptor this target can write, in the order of the program's
+/// modules. Core's natives are the runtime library's and have none. A native
+/// declaration that is not written yet is reported to `diagnostics`.
 pub fn providers(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Provider> {
     let mut providers = Vec::new();
     for found in find(program, &|_| Ok(String::new())) {
@@ -285,19 +319,24 @@ fn native(kind: DeclarationKind) -> Option<&'static str> {
         DeclarationKind::NativeFunction(_) => "function",
         DeclarationKind::NativeCandidate(..) => "candidate",
         DeclarationKind::NativeType => "type",
+        DeclarationKind::NativeAdaptor => "adaptor",
         _ => return None,
     })
 }
 
-/// The prototype of `declaration` and the headers its types need, or why it
-/// is not written yet.
-fn prototype(
+/// What the header has for `declaration`, which `place` finds, or why it is
+/// not written yet.
+fn written(
     program: &Program,
+    place: (usize, usize),
     declaration: &Declaration,
     detail: &Detail,
-) -> Result<(String, BTreeSet<&'static str>), String> {
+) -> Result<Written, String> {
     let signature = match (declaration.kind, detail) {
-        (DeclarationKind::NativeFunction(Role::Value), Detail::Callable(signature)) => signature,
+        (
+            DeclarationKind::NativeFunction(Role::Value) | DeclarationKind::NativeAdaptor,
+            Detail::Callable(signature),
+        ) => signature,
         (DeclarationKind::NativeFunction(Role::Temporal), _) => return Err("temporal".into()),
         // What is called says enough.
         _ => return Err(String::new()),
@@ -305,6 +344,9 @@ fn prototype(
     // A provider is one library's, and a test's own native has none.
     if declaration.test_only {
         return Err("declared for tests".into());
+    }
+    if declaration.kind == DeclarationKind::NativeAdaptor {
+        return adaptors::adaptor(program, place, signature);
     }
     check_form(signature)?;
     let mut needed = BTreeSet::new();
@@ -322,12 +364,17 @@ fn prototype(
             Ok(format!("{taken} {}", identifier(&parameter.name)))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let text = format!(
+    let prototype = format!(
         "{result} {}({});",
         identifier(&declaration.name),
         parameters.join(", ")
     );
-    Ok((text, needed))
+    Ok(Written {
+        declared: vec![format!("{prototype}\n")],
+        prototype,
+        member: None,
+        needed,
+    })
 }
 
 /// Refuses each form of parameter whose C++ is not settled yet.
@@ -381,6 +428,26 @@ fn headers(ty: &Type) -> Option<Vec<&'static str>> {
     Some(form.into_iter().chain([declared]).collect())
 }
 
+/// What the header declares, in the provider's namespace: the value
+/// functions, a line each, and then the adaptors' classes, each after the
+/// types it is the first to name.
+fn declarations(functions: &[Function]) -> String {
+    let (values, adaptors): (Vec<_>, Vec<_>) = functions
+        .iter()
+        .partition(|function| function.identifier == function.defined);
+    let mut text: String = values.iter().flat_map(|it| &it.declared).cloned().collect();
+    let mut seen = BTreeSet::new();
+    for part in adaptors.iter().flat_map(|adaptor| &adaptor.declared) {
+        if seen.insert(part) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+        }
+    }
+    text
+}
+
 /// The files of module `path`'s provider.
 fn provider(path: &str, includes: &BTreeSet<&str>, functions: Vec<Function>) -> Provider {
     let target = crate::TARGET;
@@ -393,10 +460,7 @@ fn provider(path: &str, includes: &BTreeSet<&str>, functions: Vec<Function>) -> 
         text.push_str(&format!("#include <{include}>\n"));
     }
     text.push_str(&format!("\nnamespace {namespace}\n{{\n"));
-    for function in &functions {
-        text.push_str(&function.prototype);
-        text.push('\n');
-    }
+    text.push_str(&declarations(&functions));
     text.push_str("}\n");
     let stub = format!(
         "// The provider of module {path} for {target}. hgl prepare wrote this file once and\n\
