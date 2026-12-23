@@ -29,8 +29,8 @@ hgraph: partial
   positions to its own endpoint. A part of an atomic, a window or a nullable reads that value.
 - An admitted read of an optional child that is not valid gives null: a field, a constant tuple
   or list position, at any depth, written there or through an inferred `let` (TIME-9, ERR-14,
-  #2065). A `CheckedChild`, a position past a growing list's end and a dictionary's own entry
-  still fail with `value.unset_read`.
+  #2065). A `CheckedChild`, a position past a growing list's end and a dictionary's own entry,
+  also one an anonymous function captured (FN-14), still fail with `value.unset_read`.
 - Left: Whole reads, publications, temporal schemas and deltas outside TYPE-9's families
   are reported. Output reads, narrowed endpoint reads without a supported reader, and
   the projection limits of EXPR-7 remain.

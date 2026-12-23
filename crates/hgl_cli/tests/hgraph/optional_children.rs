@@ -8,7 +8,8 @@ use super::{hgl_in, scratch, sdk_named, text, write};
 /// Each parent publishes with its optional child unset, then, where the case
 /// has more cycles, with a published null and a value. The controls are what
 /// stays as it was: `valid` of the child, a read at an index known when the
-/// program runs, one past the end, and a dictionary entry.
+/// program runs, one past the end, and a dictionary entry, which an anonymous
+/// function that captured it reads as its caller does (FN-14).
 const SOURCE: &str = r#"module audit.optional_children
 
 struct Tagged {
@@ -152,6 +153,68 @@ test a_dictionary_entry_keeps_its_check {
     assert raises("value.unset_read") { eval cleared(d: [{"a": 1, "b": -1}]) }
     assert raises("value.unset_read") { eval cleared_bound(d: [{"a": 1, "b": -1}]) }
 }
+
+const fn call(f: const fn() -> i64?) -> i64? => f()
+fn captured(d: dict<str, i64?>) -> i64? {
+    when all_valid(d) {
+        let t = d["b"]
+        return (fn() -> i64? => t)()
+    }
+}
+fn captured_twice(d: dict<str, i64?>) -> i64? {
+    when all_valid(d) {
+        let t = d["b"]
+        return (fn() -> i64? {
+            let again = t
+            return (fn() -> i64? => again)()
+        })()
+    }
+}
+fn passed(d: dict<str, i64?>) -> i64? {
+    when all_valid(d) {
+        let t = d["b"]
+        return call(fn() -> i64? => t)
+    }
+}
+fn bound_inside(d: dict<str, i64?>) -> i64? {
+    when all_valid(d) {
+        return (fn() -> i64? {
+            let t = d["b"]
+            return t
+        })()
+    }
+}
+fn captured_valid(d: dict<str, i64?>) -> bool {
+    when all_valid(d) {
+        let t = d["b"]
+        return (fn() -> bool => valid(t))()
+    }
+}
+fn cleared_captured(d: dict<str, i64>) -> i64? => captured(map(clearing, d))
+fn cleared_twice(d: dict<str, i64>) -> i64? => captured_twice(map(clearing, d))
+fn cleared_passed(d: dict<str, i64>) -> i64? => passed(map(clearing, d))
+fn cleared_inside(d: dict<str, i64>) -> i64? => bound_inside(map(clearing, d))
+fn cleared_valid(d: dict<str, i64>) -> bool => captured_valid(map(clearing, d))
+
+test a_captured_dictionary_entry_keeps_its_check {
+    assert raises("value.unset_read") { eval cleared_captured(d: [{"a": 1, "b": -1}]) }
+    assert raises("value.unset_read") { eval cleared_twice(d: [{"a": 1, "b": -1}]) }
+    assert raises("value.unset_read") { eval cleared_passed(d: [{"a": 1, "b": -1}]) }
+    assert raises("value.unset_read") { eval cleared_inside(d: [{"a": 1, "b": -1}]) }
+    assert eval cleared_valid(d: [{"a": 1, "b": -1}]) == [false]
+    assert eval cleared_passed(d: [{"a": 1, "b": 2}]) == [2]
+}
+
+fn field_passed(x: Tagged) -> i64? {
+    when all_valid(x) {
+        let t = x.tag
+        return call(fn() -> i64? => t)
+    }
+}
+
+test a_captured_field_is_null {
+    assert eval field_passed(x: [delta<Tagged>(amount: 1), delta<Tagged>(tag: delta<i64?>(value: 3))]) == [null, 3]
+}
 "#;
 
 /// TIME-9: "Read as the child under `all_valid`, `order.note`, an optional
@@ -168,7 +231,7 @@ fn an_unset_optional_child_reads_as_null_under_all_valid_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 11 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 13 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
