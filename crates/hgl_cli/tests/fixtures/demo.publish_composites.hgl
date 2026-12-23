@@ -1,0 +1,169 @@
+module demo.publish_composites
+
+# SVC-51 to SVC-54, CSVC-44, CSVC-46: a `publish` of a struct or of a list is
+# published as it ticks. `now` is read in the cycle it happens and told on a
+# channel, a step later. `later` is read through a feedback. So both give one
+# trace, but for the first cycle.
+
+struct Event {
+    who: str
+    what: str
+}
+
+export publish audit(event: Event)
+
+publish now<T>(event: T)
+publish later<T>(event: T)
+channel line() -> str
+feed told() -> str
+feed told_later() -> str
+
+adaptor teller serves told { told = line() }
+
+fn both(a: str, b: str) -> list<str, 2> { when { return [a, b] } }
+const fn text(value: str?) -> str => if value == null { "-" } else { value }
+const fn number(value: i64?) -> str => if value == null { "-" } else { convert<str>(value) }
+
+# ---- A struct: one field ticks -------------------------------------------------------
+
+fn events(book: dict<requestor_id, Event>) -> str {
+    when modified(book) {
+        for client, moved in delta_value(book).updated { return format("{} {}", text(moved.who), text(moved.what)) }
+        return "none"
+    }
+}
+adaptor events_now serves now<Event>, line { line = events(now.event) }
+adaptor events_later serves later<Event>, told_later { told_later = events(later.event) }
+fn event(who: str, what: str) -> Event {
+    inject out
+    when valid([]) && modified(who) { out.who = who }
+    when valid([]) && modified(what) { out.what = what }
+}
+fn sent(who: str, what: str) -> list<str, 2> {
+    let made = event(who, what)
+    now(made)
+    later(made)
+    return both(told(), told_later())
+}
+test a_field_ticks_alone {
+    bind events_now
+    bind events_later
+    bind teller
+    assert eval sent(who: ["ann", _, "bob"], what: [_, "in"]) ==
+        [_, ["ann -", "ann -"], ["- in", "- in"], ["bob -", "bob -"]]
+}
+
+# The chapter's `audit` (SVC-51).
+fn latest(book: dict<requestor_id, Event>) -> str {
+    when modified(book) {
+        for client, event in book { return format("{} {}", event.who, event.what) }
+        return "none"
+    }
+}
+adaptor auditor serves audit, line { line = latest(audit.event) }
+fn audited(event: Event) -> str {
+    audit(event)
+    return told()
+}
+test the_audit {
+    bind auditor
+    bind teller
+    assert eval audited(event: [Event(who: "ann", what: "in"), delta<Event>(what: "out")]) == [_, "ann in", "ann out"]
+}
+
+# ---- A list ------------------------------------------------------------------------------
+
+fn rows(book: dict<requestor_id, list<i64>>) -> str {
+    when modified(book) {
+        for client, moved in delta_value(book).updated {
+            for client_, row in book { return format("{} {} {}", row, moved.removed, number(moved.size_modified)) }
+        }
+        return "none"
+    }
+}
+adaptor rows_now serves now<list<i64>>, line { line = rows(now.event) }
+adaptor rows_later serves later<list<i64>>, told_later { told_later = rows(later.event) }
+fn listed(event: list<i64>) -> list<str, 2> {
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_list_entry {
+    bind rows_now
+    bind rows_later
+    bind teller
+    assert eval listed(event: [[1, 2], delta<list<i64>>(updated: [1: 5]), [7], []]) ==
+        [_, ["[1, 2] {,} 2", "[1, 2] {,} 2"], ["[1, 5] {,} -", "[1, 5] {,} -"], ["[7] {1,} 1", "[7] {1,} 1"], ["[] {0,} 0", "[] {0,} 0"]]
+}
+fn chosen(first: bool, a: list<i64>, b: list<i64>) -> list<i64> { if first { a } else { b } }
+fn switched(first: bool, a: list<i64>, b: list<i64>) -> list<str, 2> {
+    now(chosen(first, a, b))
+    later(chosen(first, a, b))
+    return both(told(), told_later())
+}
+test a_list_that_changes_its_source {
+    bind rows_now
+    bind rows_later
+    bind teller
+    assert eval switched(first: [true, _, false], a: [[1, 2], [4, 5]], b: [[9]]) ==
+        [_, ["[1, 2] {,} 2", "[1, 2] {,} 2"], ["[4, 5] {,} -", "[4, 5] {,} -"], ["[9] {1,} 1", "[9] {1,} 1"]]
+}
+
+# ---- A window inside (SVC-53, item 7) ------------------------------------------------
+
+struct Recent {
+    last: i64
+    held: rolling_window<i64, 3, 1>
+}
+fn recent(x: i64) -> Recent {
+    inject out
+    when { out = delta<Recent>(last: x, held: x) }
+}
+fn recents(book: dict<requestor_id, Recent>) -> str {
+    when modified(book) {
+        for client, moved in delta_value(book).updated {
+            for client_, held in book { return format("{} {} {}", held.last, held.held, number(moved.held)) }
+        }
+        return "none"
+    }
+}
+adaptor recent_now serves now<Recent>, line { line = recents(now.event) }
+adaptor recent_later serves later<Recent>, told_later { told_later = recents(later.event) }
+fn windowed(x: i64) -> list<str, 2> {
+    let made = recent(x)
+    now(made)
+    later(made)
+    return both(told(), told_later())
+}
+# The join samples the window: its first value is no arrival (CSVC-45, item 1).
+test a_window_in_a_struct {
+    bind recent_now
+    bind recent_later
+    bind teller
+    assert eval windowed(x: [1, 2, 3, 4]) ==
+        [_, ["1 [1] -", "1 [1] -"], ["2 [1, 2] 2", "2 [1, 2] 2"], ["3 [1, 2, 3] 3", "3 [1, 2, 3] 3"], ["4 [2, 3, 4] 4", "4 [2, 3, 4] 4"]]
+}
+fn window_rows(x: i64) -> list<rolling_window<i64, 2, 1>> {
+    when { return delta<list<rolling_window<i64, 2, 1>>>(updated: [x % 2: x]) }
+}
+fn window_text(book: dict<requestor_id, list<rolling_window<i64, 2, 1>>>) -> str {
+    when modified(book) {
+        for client, moved in delta_value(book).updated { return format("{} {}", moved.updated, number(moved.size_modified)) }
+        return "none"
+    }
+}
+adaptor lists_now serves now<list<rolling_window<i64, 2, 1>>>, line { line = window_text(now.event) }
+adaptor lists_later serves later<list<rolling_window<i64, 2, 1>>>, told_later { told_later = window_text(later.event) }
+fn windowed_rows(x: i64) -> list<str, 2> {
+    let made = window_rows(x)
+    now(made)
+    later(made)
+    return both(told(), told_later())
+}
+test a_window_in_a_list {
+    bind lists_now
+    bind lists_later
+    bind teller
+    assert eval windowed_rows(x: [2, 3, 4]) ==
+        [_, ["{:} 1", "{:} 1"], ["{1: 3} 2", "{1: 3} 2"], ["{0: 4} -", "{0: 4} -"]]
+}

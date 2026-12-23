@@ -45,19 +45,3 @@ test a_request_of_a_struct {
     bind broker
     assert eval sent(order: [Order(lots: 3)]) == [_, _, 3]
 }
-
-export publish noted(order: Order)
-
-fn read(orders: dict<requestor_id, Order>) {
-    when { }
-}
-adaptor notebook serves noted { read(noted.order) }
-fn lots(order: Order) -> i64 {
-    noted(order)
-    return order.lots
-}
-
-test a_publish_of_a_struct {
-    bind notebook
-    assert eval lots(order: [Order(lots: 3)]) == [3]
-}

@@ -465,7 +465,9 @@ struct whole<S> {
 };
 
 /// A struct or a tuple published as a part of another form, as `publish`
-/// publishes one (TIME-7).
+/// publishes one (TIME-7). Its delta is the endpoint's: a tuple's position
+/// that is a window has its arrival there (TYPE-11), and not the delta of the
+/// samples that the tuple's value holds.
 template <class S>
     requires detail::bundle<S>
 struct publisher<S> {
@@ -474,7 +476,8 @@ struct publisher<S> {
         hglrt::publish(out, value, where);
     }
     template <class O>
-    static void change(const O& out, const delta_t<schema_value_t<S>>& delta, std::source_location where) {
+    static void change(const O& out, const typename endpoint_read<S>::delta_type& delta,
+                       std::source_location where) {
         hglrt::publish(out, delta, where);
     }
 };

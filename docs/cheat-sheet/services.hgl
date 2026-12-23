@@ -49,20 +49,25 @@ test a_desk {
     assert eval charged() == [7]
 }
 
-export publish audit(event: str)
+struct Event {
+    who: str
+    what: str
+}
 
-fn heard(events: dict<requestor_id, str>) {
+export publish audit(event: Event)
+
+fn heard(events: dict<requestor_id, Event>) {
     when { }
 }
 adaptor auditor serves audit { heard(audit.event) }
-fn told(event: str) -> str {
+fn told(event: Event) -> str {
     audit(event)
-    return event
+    return event.what
 }
 
 test a_publish {
     bind auditor
-    assert eval told(event: ["open"]) == ["open"]
+    assert eval told(event: [Event(who: "ann", what: "open")]) == ["open"]
 }
 
 # Four readers of one channel. Each starts to read after 1s, when three

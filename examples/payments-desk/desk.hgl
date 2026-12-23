@@ -16,10 +16,16 @@ export subscribe rate(currency: str) -> f64
 # Sets `amount` cents aside. The reply is what is left.
 export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
 
-# Whether a payment was made, for whoever keeps the books.
-export publish settled(paid: bool)
+# What became of one payment, `amount` in cents.
+struct Settlement {
+    amount: i64
+    paid: bool
+}
 
-# How many payments were not made.
+# Each payment as it settles, for whoever keeps the books.
+export publish settled(payment: Settlement)
+
+# The cents of the payments that were not made.
 export feed refused() -> i64
 
 # ---- The desk ------------------------------------------------------------------
@@ -44,14 +50,15 @@ const fn status(amount: i64, outcome: result<i64, error>) -> str {
     return format("not paid: {}", code)
 }
 
-const fn paid(outcome: result<i64, error>) -> bool => is_ok(outcome)
+const fn settlement(amount: i64, outcome: result<i64, error>) -> Settlement =>
+    Settlement(amount: amount, paid: is_ok(outcome))
 
 # One payment of `amount` cents in the currency `key`: a client of each
 # service that a payment needs.
 fn payment(key: str, amount: i64) -> str {
     let price = first(cost(amount, rate(key), fee()))
     let reply = reserve(price)
-    settled(paid(reply.outcome))
+    settled(settlement(reply.request, reply.outcome))
     return status(reply.request, reply.outcome)
 }
 
@@ -94,18 +101,19 @@ export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serv
 
 # ---- The books ------------------------------------------------------------------
 
-# Counts the payments that were not made, over every desk that tells of one.
-fn count_refused(payments: dict<requestor_id, bool>) -> i64 {
-    state count: i64 = 0
+# Adds up the payments that were not made, over every desk that tells of one.
+fn sum_refused(payments: dict<requestor_id, Settlement>) -> i64 {
+    state cents: i64 = 0
     when modified(payments) {
-        for client, paid in delta_value(payments).updated {
-            if !paid { count += 1 }
+        for client, payment in delta_value(payments).updated {
+            let amount = payment.amount
+            if payment.paid == false && amount != null { cents += amount }
         }
-        return count
+        return cents
     }
 }
 
-export adaptor books serves settled, refused { refused = count_refused(settled.paid) }
+export adaptor books serves settled, refused { refused = sum_refused(settled.payment) }
 
 # ---- Tests -----------------------------------------------------------------------
 
@@ -147,8 +155,8 @@ fn refusals(payments: dict<str, i64>) -> i64 {
     return refused()
 }
 
-test the_books_count_what_was_not_paid {
+test the_books_add_up_what_was_not_paid {
     bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
     bind books
-    assert eval refusals(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) == [0, _, _, _, 0, 1]
+    assert eval refusals(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) == [0, _, _, _, 0, 300]
 }

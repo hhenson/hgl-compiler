@@ -545,6 +545,104 @@ TEST_CASE("partial dictionary tuples keep the place of a failing read and give e
     CHECK(tuple_book_reads == 2);
 }
 
+// ---- A dictionary of lists --------------------------------------------------
+
+using Row = hglrt::list<i64>;
+using RowDelta = hglrt::delta_t<Row>;
+using RowsSchema = hgraph::TSD<str, hgraph::TSL<hgraph::TS<i64>>>;
+using Rows = hglrt::dict<str, Row>;
+using RowsDelta = hglrt::endpoint_read<RowsSchema>::delta_type;
+
+/// Each entry publishes as a list does (TYPE-16), not as hgraph's delta of one.
+struct WriteRows {
+    static constexpr auto name = "test::write_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
+        const auto change = [&](RowDelta delta) { hglrt::keyed_publish(out, RowsDelta{{{"a", std::move(delta)}}, {}}); };
+        switch (step.value()) {
+        case 0:
+            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            break;
+        case 1:
+            hglrt::keyed_publish(out, Rows{{"a", {1, 2, 3}}, {"b", {4}}});
+            break;
+        case 2:
+            // Smaller by two.
+            change(RowDelta{.size_modified = -2});
+            break;
+        case 3:
+            // Past the end, which extends the list.
+            change(RowDelta{.updated = {{1, 8}}});
+            break;
+        case 4:
+            // Removed and given again: nothing shows of the old list (TIME-7).
+            hglrt::keyed_publish(out, RowsDelta{{}, {"a"}});
+            change(RowDelta{.updated = {{0, 9}}});
+            break;
+        case 5:
+            hglrt::keyed_publish(out, Rows{{"a", {9}}});
+            break;
+        case 6:
+            hglrt::keyed_publish(out, RowsDelta{{}, {"z"}});
+            break;
+        default:
+            try {
+                change(RowDelta{.updated = {{-1, 1}}});
+                FAIL("expected a failed write");
+            } catch (const hglrt::Failure& failure) {
+                CHECK(failure.error().code == "value.index_out_of_range");
+            }
+        }
+    }
+};
+
+struct RowsSeen {
+    i64 step;
+    Rows rows;
+    RowsDelta delta;
+};
+std::vector<RowsSeen> rows_seen;
+
+struct ReadRows {
+    static constexpr auto name = "test::read_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>, hgraph::InputActivity::Passive> step,
+                     hgraph::In<"rows", RowsSchema> rows) {
+        rows_seen.push_back({step.value(), hglrt::keyed_value(rows), hglrt::fn_delta_value(rows)});
+    }
+};
+
+TEST_CASE("a dictionary of lists publishes each entry as a list does (TIME-7, TYPE-16)") {
+    rows_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4, 5, 6});
+        hgraph::wire<ReadRows>(wiring, step, hgraph::wire<WriteRows>(wiring, step));
+    });
+    // Step 6 removes what is not held: no tick.
+    REQUIRE(rows_seen.size() == 6);
+    const auto check = [&](std::size_t at, const Rows& rows, const RowsDelta& delta) {
+        CAPTURE(at);
+        CHECK(rows_seen[at].step == static_cast<i64>(at));
+        CHECK(rows_seen[at].rows == rows);
+        CHECK(rows_seen[at].delta == delta);
+    };
+    check(0, {}, {});
+    check(1, {{"a", {1, 2, 3}}, {"b", {4}}},
+          {{{"a", {.updated = {{0, 1}, {1, 2}, {2, 3}}, .size_modified = 3}},
+            {"b", {.updated = {{0, 4}}, .size_modified = 1}}},
+           {}});
+    check(2, {{"a", {1}}, {"b", {4}}}, {{{"a", {.removed = {1, 2}, .size_modified = 1}}}, {}});
+    check(3, {{"a", {1, 8}}, {"b", {4}}}, {{{"a", {.updated = {{1, 8}}, .size_modified = 2}}}, {}});
+    CHECK(rows_seen[4].rows == Rows{{"a", {9}}, {"b", {4}}});
+    check(5, {{"a", {9}}}, {{{"a", {.updated = {{0, 9}}}}}, {"b"}});
+}
+
+TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-16, EXPR-3)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WriteRows>(wiring, replayed(wiring, Dense<i64>{1, 7}));
+    });
+}
+
 // ---- Traces ----------------------------------------------------------------
 
 TEST_CASE("a set's and a dictionary's whole trace cells publish their change from the cells before (TST-9)") {

@@ -3367,8 +3367,7 @@ fn nested_forms_are_written() {
 
 /// A form made of others that the library does not read or publish as a
 /// part yet is reported by name, and nothing is miswritten: a list of
-/// sets, a dictionary of lists, a dictionary of structs and a tuple of
-/// a set. A tuple child of a list is now read in a hook (TIME-1).
+/// sets, a dictionary of lists of sets and a tuple of a set. A tuple child of a list is now read in a hook (TIME-1).
 #[test]
 fn nested_forms_not_written_yet_are_reported() {
     let emitted = emit(&[(
@@ -3381,10 +3380,7 @@ fn nested_forms_not_written_yet_are_reported() {
             "fn sets(values: list<set<i64>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
-            "fn lists(book: dict<str, list<i64>>) -> i64 {\n",
-            "    when { return 1 }\n",
-            "}\n",
-            "fn quotes(book: dict<str, Quote>) -> i64 {\n",
+            "fn lists(book: dict<str, list<set<i64>>>) -> i64 {\n",
             "    when { return 1 }\n",
             "}\n",
             "fn tagged(tag: tuple<set<i64>, i64>) -> i64 {\n",
@@ -3399,11 +3395,47 @@ fn nested_forms_not_written_yet_are_reported() {
         emitted.reported,
         [
             "m.hgl:5:9 the hgraph target does not write a temporal value of `list<set<i64>>` yet",
-            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<i64>>` yet",
-            "m.hgl:11:11 the hgraph target does not write a temporal value of `dict<str, Quote>` yet",
-            "m.hgl:14:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
+            "m.hgl:8:10 the hgraph target does not write a temporal value of `dict<str, list<set<i64>>>` yet",
+            "m.hgl:11:11 the hgraph target does not write a temporal value of `tuple<set<i64>, i64>` yet",
         ]
     );
+}
+
+/// TYPE-9, #2708: a dictionary's entry that is a struct or a list has its own
+/// family's form, and a position of a list entry is read through the entry's
+/// own view (EXPR-7).
+#[test]
+fn a_dictionary_holds_structs_and_lists_in_their_own_forms() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Quote {\n",
+            "    bid: i64\n",
+            "}\n",
+            "fn lists(book: dict<str, list<i64>>) -> i64 {\n",
+            "    when valid(book[\"a\"][0]) { return book[\"a\"][0] }\n",
+            "}\n",
+            "fn quotes(book: dict<str, Quote>) -> Quote {\n",
+            "    when all_valid(book[\"a\"]) { return book[\"a\"] }\n",
+            "}\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let unit: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    for written in [
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>",
+        "::hgraph::TSD<::hgraph::Str, ::hgraph::NativeTSB<",
+        "::hglrt::child(::hglrt::keyed_child(",
+        "::hglrt::keyed_entry_all_valid(",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
 }
 
 /// TYPE-14, TYPE-15: a nullable of a bundled struct whose fields (at any

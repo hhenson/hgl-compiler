@@ -19,7 +19,8 @@
 //! A set's element and a dictionary's key are a scalar, which hgraph
 //! holds as a value of its own; a dictionary's value is a scalar, a window, a set,
 //! a dictionary or a tuple of such positions, whose form the library
-//! converts (TIME-1), a nullable of a scalar or an enum, whose form is
+//! converts (TIME-1), a struct or a list, whose entry its own form's
+//! publisher publishes part by part (TIME-7), a nullable of a scalar or an enum, whose form is
 //! the `nullables` family's (TYPE-14), and an atomic struct, whose form,
 //! the `structs` family's `TS<S>`, publishes whole: its entry's delta is
 //! the struct (TYPE-16). This family reports unsupported temporal forms,
@@ -38,7 +39,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
 use super::Emitter;
-use super::endpoints::{capability_type, is_id};
+use super::endpoints::{capability_type, is_id, optional_child};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::nodes::{Kind, OUT, Role};
@@ -91,8 +92,9 @@ fn id_key(emitter: &Emitter, ty: &Type) -> bool {
 /// `structs` family's (the dispatch point gives it), a nullable of a scalar or an enum, whose
 /// form is the `nullables` family's ([`super::nullables::entry`]), an
 /// error or a result, an atomic published whole (ERR-4; the outcomes of
-/// CSVC-6 are results), and an atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
-/// stops expansion at a complete ordinary V").
+/// CSVC-6 are results), an atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
+/// stops expansion at a complete ordinary V"), and a struct and a list, each
+/// published part by part, whose forms are the `structs` and `lists` families'.
 fn entry_form(ty: &Type) -> bool {
     matches!(
         ty,
@@ -104,6 +106,11 @@ fn entry_form(ty: &Type) -> bool {
             | Type::RollingWindow { .. }
             | Type::Error
             | Type::Result { .. }
+            | Type::List { .. }
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
         || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))
@@ -431,8 +438,8 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     })
 }
 
-// Keyed deltas can cancel inside a keyed child. A tuple child has a
-// different delta representation and keeps its existing publication path.
+// Keyed deltas can cancel inside a keyed child. A tuple, struct or list child
+// publishes each write through its own form, and is not staged.
 // An atomic struct's child is one endpoint of the whole struct, `TS<S>`, as
 // a scalar's is, and stages as a scalar's does (TIME-7).
 fn staged_shape(ty: &Type) -> bool {
@@ -650,7 +657,7 @@ impl Family for Keyed {
             }
             // END-1 to END-3, END-6 of an entry (TIME-9).
             ExprKind::ChildEndpoint { operation, child }
-                if !nested_dictionary_entry(emitter, scope, child) =>
+                if !nested_child(emitter, scope, child) =>
             {
                 let (view, key) = match entry_of(emitter, scope, child)? {
                     Ok(entry) => entry,
@@ -658,9 +665,7 @@ impl Family for Keyed {
                 };
                 let native = match operation {
                     EndpointOperation::Valid => "keyed_entry_valid",
-                    EndpointOperation::AllValid
-                        if matches!(child.ty, Type::RollingWindow { .. }) =>
-                    {
+                    EndpointOperation::AllValid if !matches!(child.ty, Type::Set(_)) => {
                         "keyed_entry_all_valid"
                     }
                     EndpointOperation::Modified => "keyed_entry_modified",
@@ -686,7 +691,7 @@ impl Family for Keyed {
                 else {
                     return None;
                 };
-                if nested_dictionary_entry(emitter, scope, child) {
+                if nested_child(emitter, scope, child) {
                     return None;
                 }
                 let (view, key) = match entry_of(emitter, scope, child)? {
@@ -700,11 +705,7 @@ impl Family for Keyed {
             }
             // TIME-1, EXPR-7: the endpoints family reads the selected nested
             // child through its recursive view, without reading its parent.
-            ExprKind::CheckedChild { read, .. }
-                if nested_dictionary_entry(emitter, scope, read) =>
-            {
-                None
-            }
+            ExprKind::CheckedChild { read, .. } if nested_child(emitter, scope, read) => None,
             // TIME-1: "a child that is not valid fails it
             // (`value.unset_read`), or gives an `err` where its place takes
             // a `result`": a read named when compiled is checked too.
@@ -722,12 +723,19 @@ impl Family for Keyed {
                 };
                 Some(format!("::{library}::{native}({view}, {key})"))
             }
-            ExprKind::Index { .. } if nested_dictionary_entry(emitter, scope, value) => {
+            ExprKind::Index { .. } if nested_child(emitter, scope, value) => {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("::{library}::checked_whole({view}, {at})"))
+                // TIME-9: an optional position that is not valid is null.
+                let entry = matches!(&value.kind, ExprKind::Index { base, .. } if matches!(base.ty, Type::Dict { .. }));
+                let native = if !entry && optional_child(emitter, scope, value) {
+                    "admitted_value"
+                } else {
+                    "checked_whole"
+                };
+                Some(format!("::{library}::{native}({view}, {at})"))
             }
             ExprKind::Index { .. } => {
                 let (view, key) = match entry_of(emitter, scope, value)? {
@@ -743,21 +751,27 @@ impl Family for Keyed {
     }
 }
 
-/// A nested dictionary entry rooted at an input uses the endpoint family's
-/// recursive view, which also represents a missing parent (TIME-1, EXPR-7,
-/// END-8). A bound child stays with that family's own read path (ERR-14), and
-/// what an atomic holds has no child (TYPE-9).
-fn nested_dictionary_entry(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
-    matches!(
-        child.place_root().kind,
-        ExprKind::Local(local) | ExprKind::Narrowed(local)
-            if emitter.role(local) == Role::Input
-                && !matches!(scope.body.locals[local].ty, Type::Atomic(_))
-    ) && matches!(
-        &child.kind,
-        ExprKind::Index { base, .. }
-            if matches!(base.ty, Type::Dict { .. }) && matches!(base.kind, ExprKind::Index { .. })
-    )
+/// A child of a dictionary's entry, `book["a"]["b"]` or `rows["a"][0]`, rooted
+/// at an input uses the endpoint family's recursive view, which also represents
+/// a missing parent (TIME-1, EXPR-7, END-8). A bound child stays with that
+/// family's own read path (ERR-14), and what an atomic holds has no child
+/// (TYPE-9). A position of a list or a tuple is this only under an input that
+/// is a dictionary: one of another input is the `lists` or `structs` family's.
+fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
+    let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
+        return false;
+    };
+    let declared = &scope.body.locals[local].ty;
+    emitter.role(local) == Role::Input
+        && !matches!(declared, Type::Atomic(_))
+        && matches!(
+            &child.kind,
+            ExprKind::Index { base, .. }
+                if matches!(base.kind, ExprKind::Index { .. })
+                    && (matches!(base.ty, Type::Dict { .. })
+                        || matches!(base.ty, Type::List { .. } | Type::Tuple(_))
+                            && matches!(declared, Type::Dict { .. }))
+        )
 }
 
 /// The view of the dictionary input and the C++ of the key, where `read`

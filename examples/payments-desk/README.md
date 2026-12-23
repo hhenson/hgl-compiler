@@ -52,8 +52,14 @@ export subscribe rate(currency: str) -> f64
 # Sets `amount` cents aside. The reply is what is left.
 export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
 
-# Whether a payment was made, for whoever keeps the books.
-export publish settled(paid: bool)
+# What became of one payment, `amount` in cents.
+struct Settlement {
+    amount: i64
+    paid: bool
+}
+
+# Each payment as it settles, for whoever keeps the books.
+export publish settled(payment: Settlement)
 ```
 
 A payment calls the four as it calls functions. `map` gives each currency
@@ -63,7 +69,7 @@ a `payment` of its own, so each has its own clients:
 fn payment(key: str, amount: i64) -> str {
     let price = first(cost(amount, rate(key), fee()))
     let reply = reserve(price)
-    settled(paid(reply.outcome))
+    settled(settlement(reply.request, reply.outcome))
     return status(reply.request, reply.outcome)
 }
 ```
@@ -75,8 +81,9 @@ fn payment(key: str, amount: i64) -> str {
 - The reply is a `response` ([CSVC-7][core-services]): the
   request it answers, and an `outcome` that is either the cash left or an
   error.
-- `settled(...)` tells of the outcome. It is a statement, as a `publish`
-  gives nothing ([SVC-51][services]).
+- `settled(...)` tells of the outcome, a struct of the amount and whether it
+  was paid. It is a statement, as a `publish` gives nothing
+  ([SVC-51][services]).
 
 `status` turns that outcome into text. `is_ok` proves which side it holds
 ([ERR-3][errors]):
@@ -113,12 +120,12 @@ for key, amount in delta_value(requests).updated {
 }
 ```
 
-The books are another adaptor. Inside it, `settled.paid` is a dictionary of
+The books are another adaptor. Inside it, `settled.payment` is a dictionary of
 what each client publishes now, by the client ([SVC-52][services]). It ticks
-as a payment settles, and `count_refused` counts those that were not made:
+as a payment settles, and `sum_refused` adds up those that were not made:
 
 ```hgl
-export adaptor books serves settled, refused { refused = count_refused(settled.paid) }
+export adaptor books serves settled, refused { refused = sum_refused(settled.payment) }
 ```
 
 A test binds the treasury it wants and evaluates the desk:
@@ -168,7 +175,7 @@ $ hgl test . --target hgraph
 passed   executable  examples.payments_desk::a_payment_is_priced_and_reserved
 passed   executable  examples.payments_desk::cash_runs_out
 passed   executable  examples.payments_desk::a_treasury_that_does_not_answer
-passed   executable  examples.payments_desk::the_books_count_what_was_not_paid
+passed   executable  examples.payments_desk::the_books_add_up_what_was_not_paid
 rejection cases: 0 passed, 0 failed
 executable cases: 4 passed, 0 failed, 0 not run
 ```
