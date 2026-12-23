@@ -198,6 +198,43 @@ ran demo.service_runs.simulated on hgraph: 2 publications
     );
 }
 
+/// SVC-50 to SVC-53, SVC-55, CSVC-43 to CSVC-47: the clients of a `publish`
+/// join, tick and leave, in each kind of child, at once and through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_publish_runs_on_the_sdk() {
+    runs(
+        "demo.publishes",
+        include_str!("../fixtures/demo.publishes.hgl"),
+        15,
+    );
+}
+
+/// SVC-52, SVC-54, CSVC-44, CSVC-46: an entry of each kind of type, one whose
+/// argument changes its source among them, tells one thing at once and through
+/// a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn what_a_publish_takes_runs_on_the_sdk() {
+    runs(
+        "demo.publish_types",
+        include_str!("../fixtures/demo.publish_types.hgl"),
+        7,
+    );
+}
+
+/// SVC-52 item 5, SVC-53 item 7, TYPE-11, END-9: a window that is published,
+/// alone and inside an entry, at once and through a feedback.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_published_window_runs_on_the_sdk() {
+    runs(
+        "demo.publish_windows",
+        include_str!("../fixtures/demo.publish_windows.hgl"),
+        14,
+    );
+}
+
 /// The module of the applications and the integration tests below.
 const SERVICE_RUNS: &str = include_str!("../fixtures/demo.service_runs/service_runs.hgl");
 

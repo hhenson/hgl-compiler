@@ -5,12 +5,16 @@
 // public `at` and `erase` of a mutation move both. A map's key comes and goes
 // with its child (SET-1), and the dictionary ticks with what the children
 // publish (TIME-7), so an entry without a value moves only the first here.
+#include "map_entries.h"
+
 #include <hglrt/keyed.h>
 
 #include <hgraph/types/time_series/ts_data/checkpoint.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace hglrt::keyed_detail {
@@ -22,18 +26,13 @@ namespace {
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
     const auto output = target.as_window();
     if (source.size() > 1) {
-        hgraph::TSCheckpointImage history;
-        history.schema = target.schema();
         hgraph::ListBuilder values{output.data_view().layout().element_binding};
+        std::vector<hgraph::DateTime> times;
         for (std::size_t i = 0; i + 1 < source.size(); ++i) {
             values.push_back(source.at(i));
-            history.window_times.push_back(source.time_at(i));
+            times.push_back(source.time_at(i));
         }
-        history.payload = values.build();
-        history.last_modified_time = history.window_times.back();
-        // Restore into the same owned storage that receives the arrival.
-        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
-        hgraph::restore_ts_checkpoint(owner.data_view(), history);
+        restore_history(target, values.build(), std::move(times));
     }
     output.begin_mutation(target.evaluation_time()).push(source.delta_value());
 }
@@ -53,8 +52,8 @@ bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
     return schema->kind == hgraph::TSTypeKind::TSD;
 }
 
-/// SET-1, MAP-10: hold `key` with no value. Its key set ticks if the key is
-/// new, and the dictionary itself does not.
+} // namespace
+
 hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -65,7 +64,6 @@ hgraph::TSOutputView hold_key(const hgraph::TSOutputView& dictionary, const hgra
     return entries.at(key);
 }
 
-/// Remove `key`. The dictionary ticks only if the entry had a value (TIME-7).
 void drop_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& key) {
     const auto entries = dictionary.as_dict();
     if (!entries.contains(key)) {
@@ -81,9 +79,6 @@ void drop_key(const hgraph::TSOutputView& dictionary, const hgraph::ValueView& k
     }
 }
 
-/// TIME-9: a dictionary with entries and no valid one is not valid. This wakes
-/// its readers without a tick (TIME-3) and keeps the keys, which hgraph's own
-/// `invalidate` would remove.
 void withdraw_value(const hgraph::TSOutputView& dictionary) {
     if (!dictionary.valid()) {
         return;
@@ -100,7 +95,6 @@ void withdraw_value(const hgraph::TSOutputView& dictionary) {
     state.parent.notify_child_modified(now);
 }
 
-/// Take the value of an entry that keeps its key (END-4, END-5).
 void withdraw_entry(const hgraph::TSOutputView& entry) {
     if (entry.valid()) {
         const auto now = entry.evaluation_time();
@@ -110,6 +104,19 @@ void withdraw_entry(const hgraph::TSOutputView& entry) {
     }
     detail::clear_windows(entry, detail::WindowReset::Withdrawn);
 }
+
+void restore_history(const hgraph::TSOutputView& target, hgraph::Value values, std::vector<hgraph::DateTime> times) {
+    hgraph::TSCheckpointImage history;
+    history.schema = target.schema();
+    history.last_modified_time = times.back();
+    history.window_times = std::move(times);
+    history.payload = std::move(values);
+    // Restore into the same owned storage that receives the arrival.
+    const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+    hgraph::restore_ts_checkpoint(owner.data_view(), history);
+}
+
+namespace {
 
 /// Whether some entry has a value. This asks the entries themselves, as an
 /// output's `valid_keys` can give the key of one held without a value.
@@ -339,6 +346,38 @@ void forward_silent(const hgraph::TSOutputView& target, const hgraph::TSInputVie
     }
 }
 
+/// END-5, CTRL-2: take the value of each part of `target`, at any depth, that
+/// `source` has with none. hgraph's sample leaves a position its value, and
+/// does not tell that a key which stays lost one.
+void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
+    const auto take = [](const hgraph::TSOutputView& held, const hgraph::TSInputView& child) {
+        if (!held.valid()) {
+            return;
+        }
+        if (child.valid()) {
+            withdraw_missing(held, child);
+        } else {
+            withdraw_entry(held);
+        }
+    };
+    const auto kind = source.schema()->kind;
+    if (kind == hgraph::TSTypeKind::TSD) {
+        const auto held = target.as_dict();
+        const auto input = source.as_dict();
+        for (const auto& [key, child] : input.items()) {
+            if (held.contains(key)) {
+                take(held.at(key), child);
+            }
+        }
+    } else if (kind == hgraph::TSTypeKind::TSB || kind == hgraph::TSTypeKind::TSL) {
+        const auto size =
+            std::min(target.data_view().indexed_child_count(), source.data_view().indexed_child_count());
+        for (std::size_t i = 0; i < size; ++i) {
+            take(target.indexed_child_at(i), source.indexed_child_at(i));
+        }
+    }
+}
+
 void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     const auto* schema = source.schema();
     if (is_dictionary(schema) && is_dictionary(schema->element_ts())) {
@@ -354,6 +393,7 @@ void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputV
             }
         }
     } else {
+        withdraw_missing(target, source);
         hgraph::reconcile_current_state(target, source, {
             .scope = hgraph::TSCurrentReconcileScope::Sample,
             .sample_all = true,
@@ -416,12 +456,34 @@ void publish_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInput
     sample_map_entry(target, source);
 }
 
+/// Whether a position of `source`, at any depth, follows another connection from
+/// this cycle on. A list that does so says it of its positions alone.
+bool a_part_moved(const hgraph::TSInputView& source) {
+    const auto kind = source.schema()->kind;
+    if (kind != hgraph::TSTypeKind::TSB && kind != hgraph::TSTypeKind::TSL) {
+        return false;
+    }
+    const auto size = source.data_view().indexed_child_count();
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto child = source.indexed_child_at(i);
+        if (child.delta_is_sampled_rebind() || a_part_moved(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void forward_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     if (!source.valid() && is_dictionary(source.schema())) {
         silence(target, source);
     } else if (!source.valid()) {
         withdraw_entry(target);
-    } else if (!target.schema()->contains_window() && !is_dictionary(target.schema())) {
+    } else if (target.valid() && source.schema()->kind != hgraph::TSTypeKind::TS && source.delta_is_sampled_rebind()) {
+        // CTRL-2: the delta of a source that follows another connection now
+        // does not name what the one before held and this one does not.
+        publish_map_entry(target, source);
+    } else if (!target.schema()->contains_window() && !is_dictionary(target.schema()) &&
+               !(target.valid() && a_part_moved(source))) {
         hgraph::forward_delta(target, source);
     } else if (is_dictionary(target.schema()) && !source.delta_is_sampled_rebind() &&
                (target.valid() || !target.as_dict().empty())) {
