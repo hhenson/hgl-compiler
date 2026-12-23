@@ -6,6 +6,11 @@ namespace hglrt::services::detail {
 
 // ---- The call --------------------------------------------------------------------
 
+void LinkBook::receives(Form form) {
+    // Of calls in several forms, one takes each arrival.
+    form_ = form_ == Form::uncalled || form_ == form ? form : Form::plain;
+}
+
 std::uint64_t LinkBook::live(Wake take, datetime now) {
     live_ = Live{++calls_, take, now};
     beside_.at(now);

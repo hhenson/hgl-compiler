@@ -13,6 +13,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -306,6 +307,63 @@ TEST_CASE("a cycle due for a take runs where the call is live no longer, and tak
 
 TEST_CASE("an instance that no call names holds nothing (CSVC-39)") {
     CHECK(run<void, Integer>(stub({1, 2}), [](Wiring&, const auto&) {}, false) == Ran{{}, 2});
+}
+
+/// How many of 1 to 5, assigned from 0 to 4, an instance holds after a run whose
+/// calls receive as `forms` say and are never live.
+template <class R = Integer>
+std::size_t left_of_five(const std::function<void(Wiring&)>& serves, const std::vector<Form>& forms) {
+    std::shared_ptr<services::detail::ChannelBook<void, R>> book;
+    CHECK(run<void, R>([&](Wiring& wiring, const auto&) { serves(wiring); },
+                       [&](Wiring&, const auto&) {
+                           for (const Form form : forms) {
+                               hglrt::channels::receives(wire, form);
+                           }
+                           book = services::detail::channel_of<void, R>(
+                                      services::detail::found_channel<void, R>(wire))
+                                      .book;
+                       }) == Ran{{}, 5});
+    return book->held();
+}
+
+TEST_CASE("under `conflate` alone an instance holds the last arrival of the earlier cycles (CSVC-11)") {
+    const Dense<i64> five{1, 2, 3, 4, 5};
+    const auto integers = [&](Wiring& wiring) {
+        services::serve_channel<void, Integer>(wiring, wire, replayed(wiring, five));
+    };
+    // The one that the last cycle could take, and the one made in it.
+    CHECK(left_of_five(integers, {Form::conflate}) == 2);
+    CHECK(left_of_five(integers, {Form::conflate, Form::conflate}) == 2);
+    // Another form takes each (CSVC-12).
+    CHECK(left_of_five(integers, {Form::plain}) == 5);
+    CHECK(left_of_five(integers, {Form::burst}) == 5);
+    CHECK(left_of_five(integers, {Form::conflate, Form::burst}) == 5);
+    CHECK(left_of_five(integers, {Form::burst, Form::conflate}) == 5);
+    CHECK(left_of_five(integers, {Form::plain, Form::burst, Form::conflate}) == 5);
+    // A dictionary's delta leaves what it does not name, so none replaces another.
+    CHECK(left_of_five<Book>(
+              [&](Wiring& wiring) {
+                  services::serve_channel<void, Book>(wiring, wire,
+                                                      hgraph::wire<Books>(wiring, replayed(wiring, five)));
+              },
+              {Form::conflate}) == 5);
+}
+
+/// `gathered` of a call that says its form before the run, as the compiler has it.
+Ran newest(const Dense<i64>& assigned, const Dense<i64>& on) {
+    return run<void, Integer>(stub(assigned), [&](Wiring& wiring, const auto&) {
+        hglrt::channels::receives(wire, Form::conflate);
+        const auto selector = replayed(wiring, on);
+        say(wiring, "heard",
+            selected<CallsWith<Form::conflate, void, Integer>, Integer>(wiring, selector, selector));
+    });
+}
+
+TEST_CASE("what `conflate` takes is the same where the others are not held (CSVC-11, CSVC-19)") {
+    CHECK(newest({1, 2, 3}, {0, _, _, _, 1}) == Ran{{"4: heard 3"}, 4});
+    // The one made in the cycle of the take waits beside the one taken.
+    CHECK(newest({1, 2, 3}, {0, _, 1}) == Ran{{"2: heard 2", "3: heard 3"}, 4});
+    CHECK(newest({1, 2, 3, 4, 5}, {0, _, _, 1, 0, 1}) == Ran{{"3: heard 3", "5: heard 5"}, 6});
 }
 
 // ---- Deltas ------------------------------------------------------------------------------
