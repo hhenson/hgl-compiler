@@ -148,6 +148,10 @@ adaptor assigning serves audit { #! local:module/services.unsupported SVC-50
     audit = 1 #! local:type/adaptor.output SVC-50
 }
 native adaptor outside serves audit #! local:type/adaptor.serves SVC-30
+publish counted(value: i64)
+test evaluated {
+    eval counted([1, 2]) #! local:module/services.unsupported SVC-51
+}
 "#,
     );
     assert!(
