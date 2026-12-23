@@ -139,6 +139,41 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "CEVAL-2, TST-5: a `signal` input's `bool` replay in an eval (#1286)",
     ),
     (
+        "hgl_core/spec/numeric-operators.md",
+        "examples.money",
+        "NUM-13: Core does not declare `abs` yet (hgl_core#742)",
+    ),
+    (
+        "hgl_core/spec/tenor-operations.md",
+        "examples.fiscal",
+        "TEN-10, TEN-11: Core does not declare `day_of_week` or `end_of_month` yet (hgl_core#743, hgl_core#744)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_sample",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/control-flow-and-sources.md",
+        "examples.branch_window",
+        "CTRL-13: the option of an `if`, `if{tick_on_change: false}` (#2279)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_connections",
+        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    ),
+    (
+        "hgl_spec/spec/language/errors-and-diagnostics.md",
+        "examples.result_whole_payload",
+        "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
+    ),
+    (
+        "hgl_spec/spec/language/functions-and-phases.md",
+        "examples.function_parameters",
+        "FN-7, FN-17: reject a `let` of an anonymous function (#2445), and the connection its direct call gives a `const` parameter (#2448)",
+    ),
+    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_specificity",
         "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
@@ -167,6 +202,11 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "hgl_spec/spec/language/types-and-values.md",
         "examples.delta_tuple_removed",
         "TYPE-16i, END-11: check updated and removed tuple positions and accept invalidate(out[1]) (#2024)",
+    ),
+    (
+        "hgl_spec/spec/language/types-and-values.md",
+        "examples.date_parts",
+        "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
     (
         "hgl_spec/explanations/services-and-adaptors.md",
