@@ -59,6 +59,7 @@ use crate::declared::{
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
+use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,
 };
@@ -81,15 +82,6 @@ impl Declaration {
 }
 
 impl SourceUse {
-    /// GEN-15: test an operation beneath transparent constraint groups.
-    pub(super) fn condition_term(&self) -> Self {
-        let term = self.view().own().used.term;
-        self.to(crate::body::Use {
-            term,
-            at: self.body().term_site(term),
-        })
-    }
-
     /// GEN-3: a comparison or membership between requirement operands.
     pub(super) fn relation(&self) -> bool {
         matches!(
@@ -5326,7 +5318,7 @@ fn made_after_inference(
 ) {
     let mut pending = HashSet::new();
     walk_nested_calls(&source.statements, &mut |expression| {
-        if super::calls::pending_function_inference(&expression.kind)
+        if super::lifting::pending_function_inference(&expression.kind)
             || matches!(
                 expression.kind,
                 ExprKind::Call {
@@ -6864,39 +6856,6 @@ fn each_holds(
         }
     }
     held
-}
-
-/// GEN-10: explicit bounds guarantee lengths; fixed tuple items do not.
-/// A `tuple<Us>` parameter admits the empty pack (EXPR-8), so it proves
-/// no lower bound of its own.
-pub(super) fn type_pack_bounds(program: &Program, at: Location) -> Option<(u64, Option<u64>)> {
-    for detail in program.modules.iter().flat_map(|module| &module.details) {
-        let (generics, parameters) = match detail {
-            Detail::Callable(signature) => (&signature.generics, &signature.parameters[..]),
-            Detail::Struct(structure) => (&structure.generics, &[][..]),
-            _ => continue,
-        };
-        let Some(generic) = generics.iter().find(|generic| generic.at == at) else {
-            continue;
-        };
-        let GenericKind::Pack {
-            mut minimum,
-            mut maximum,
-        } = generic.kind
-        else {
-            return None;
-        };
-        for parameter in parameters {
-            if parameter.pack.is_some()
-                && matches!(parameter.ty, Type::Parameter { at: declared, .. } if declared == at)
-            {
-                minimum = minimum.max(parameter.pack_bounds.0);
-                maximum = maximum.into_iter().chain(parameter.pack_bounds.1).min();
-            }
-        }
-        return Some((minimum, maximum));
-    }
-    None
 }
 
 /// The view name and pack name in a `types(Ts)` or `arg_keys(Ps)` form.

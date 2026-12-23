@@ -47,7 +47,6 @@ use crate::program::{
 pub(crate) use crate::program_tables::InstanceSites;
 use crate::selections::Part;
 use crate::types::{Detail, Signature, Type};
-use control::label;
 use env::{BodyKind, Env, InstanceInputs};
 use read_results::ResolvedWritten;
 use read_state::Anonymous;
@@ -176,6 +175,8 @@ mod quantifiers;
 mod read_flow;
 mod read_results;
 mod read_state;
+// Temporal inputs and `ref` endpoints a hook names (FN-16, TIME-5).
+mod references;
 // The receiving forms of a channel, and the status of a served one (SVC-16, SVC-49).
 mod receiving;
 mod reports;

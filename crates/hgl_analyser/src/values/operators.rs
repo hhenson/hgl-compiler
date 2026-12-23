@@ -2776,7 +2776,7 @@ impl<'a> Typer<'a> {
     fn written_entry(&self, pack: &hir::TypePackArgument, index: usize) -> Option<Type> {
         if super::calls::forwards_caller_pack(&pack.types, &self.env.signature.generics) {
             let index = i64::try_from(index).ok()?;
-            super::members::tuple_element(self.env.program, &pack.types, index)
+            crate::pack_types::tuple_element(self.env.program, &pack.types, index)
         } else {
             pack.types.get(index).cloned()
         }

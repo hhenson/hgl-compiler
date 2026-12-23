@@ -9,25 +9,17 @@ use std::rc::Rc;
 use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
-use super::calls::pending_function_inference;
-use super::control::{
-    bound_by_loop, composed_extent, counted_when_built, iterates, iteration_types, no_else_type,
-    while_connection,
-};
-use super::expressions::sequence_element;
-use super::fit::{open, whole};
-use super::forms::received_type;
+use super::fit::{nullable, open, whole};
+use super::forms::{index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
-use super::members::{index_result, indexed_payload};
-use super::results::{captured_binding, captured_output};
 use super::{CapturedOutput, Typer};
 use crate::hir::{
     BinaryOperator, Body, Callee, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
     NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
     walk_statements_mut,
 };
-use crate::program::{DeclarationKind, Program, Role};
-use crate::types::{Argument, Detail, Type};
+use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error};
 
 /// The immutable values available when classifying a direct anonymous call.
@@ -1727,4 +1719,174 @@ pub(crate) fn record_value(program: &Program, value: &mut Expr) {
 pub(super) fn record_run(program: &Program, run: &mut Run) {
     run.call
         .walk_mut(&mut |inner| recorded(program, &run.locals, false, inner));
+}
+
+/// CTRL-13: a graph's no-else `if` has its branch's type where it is a
+/// connection and a nullable branch type where it is an ordinary value.
+/// A deferred category leaves the type open until instance selection.
+pub(super) fn no_else_type(ty: Type, condition: ValueCategory, branch: ValueCategory) -> Type {
+    use ValueCategory::{Connection, Unsettled, Value};
+    match (condition, branch) {
+        (Connection, _) | (_, Connection) => ty,
+        (Value, Value) => nullable(ty),
+        (Unsettled, _) | (_, Unsettled) => Type::Unknown,
+    }
+}
+
+/// CTRL-15 and FN-3: a graph tests its `while` condition when it is
+/// built, so the condition cannot be a connection.
+pub(super) fn while_connection(condition: &Expr, category: ValueCategory) -> Option<Diagnostic> {
+    (category == ValueCategory::Connection).then(|| {
+        error(
+            Category::Phase,
+            codes::CONNECTION_AS_CONSTANT,
+            condition.at,
+            "the condition of a `while` is tested while the graph is built, and this is \
+             a connection"
+                .to_string(),
+            "FN-3",
+        )
+    })
+}
+
+/// The number of iterations of a fixed-size list (EXPR-17).
+pub(super) fn fixed_list_extent(ty: &Type) -> Option<&Constant> {
+    let Type::List {
+        size: Some(size), ..
+    } = ty
+    else {
+        return None;
+    };
+    (!matches!(size.value, ConstantValue::Unbounded)).then_some(size)
+}
+
+/// EXPR-17: a graph instance may recover a fixed list type, or use
+/// the count proved by the constant reader. A connection can only use
+/// its type. An arbitrary sequence's written length is no such proof.
+pub(super) fn composed_extent<'a>(
+    ty: &'a Type,
+    over: ValueCategory,
+    collection_size: Option<&'a Constant>,
+) -> Option<&'a Constant> {
+    fixed_list_extent(ty)
+        .filter(|extent| crate::constant::worked_out(&extent.value))
+        .or_else(|| collection_size.filter(|_| over == ValueCategory::Value))
+}
+
+/// EXPR-17: "Any other ordinary iterable has a count known only when the
+/// graph is built, a `const` parameter of `list<T>`, `set<T>`, or
+/// `dict<K, V>` and a call of a value function that gives one among them".
+/// A constant (UNIT-13) or a generic value parameter is a compile-time
+/// constant (GEN-8c): a count the constant reader cannot prove for one
+/// stays `list.size`. A range is not among those listed and keeps it too,
+/// as does a connection, whose members change (#1290). A nullable or
+/// result iterable is read as the collection it gives (ERR-12, ERR-15).
+pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
+    over == ValueCategory::Value
+        && iterates(received_type(&sequence.ty, iterates))
+        && !matches!(
+            sequence.kind,
+            ExprKind::Range { .. } | ExprKind::Constant { .. } | ExprKind::GenericValue { .. }
+        )
+}
+
+/// What a `for` binds, and whether it makes one child for each member,
+/// by what it loops over (CTRL-15).
+///
+/// "`for item in items` over an ordinary list, set, or dictionary
+/// composes its body once for each element, with ordinary values bound
+/// ... Over a connection of `list<T, N>` it composes its body `N` times,
+/// `item` a connection of `T` ... Over a connection of `list<T>`,
+/// `set<T>`, or `dict<K, V>` it makes one child for each member
+/// (CTRL-7): `item` is a connection of `T` for a list and an ordinary
+/// `T`, the member itself, for a set; `key` is an ordinary `K` and
+/// `value` a connection of `V` for a dictionary."
+pub(super) fn bound_by_loop(
+    over: ValueCategory,
+    ty: &Type,
+    names: usize,
+) -> (Vec<ValueCategory>, bool) {
+    use ValueCategory::{Connection, Unsettled, Value};
+    match (over, ty) {
+        (Connection, Type::List { size, .. }) => {
+            // `list<T, unbounded>` grows as `list<T>` does.
+            let fixed = size
+                .as_ref()
+                .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded));
+            (vec![Connection; names], !fixed)
+        }
+        (Connection, Type::Set(_)) => (vec![Value; names], true),
+        (Connection, Type::Dict { .. }) if names == 2 => (vec![Value, Connection], true),
+        // What is looped over is not settled: neither is what is bound.
+        (Unsettled, _) => (vec![Unsettled; names], false),
+        _ => (vec![Value; names], false),
+    }
+}
+
+/// The types of the loop bindings in order, for the supported shape.
+pub(super) fn iteration_types(ty: &Type, names: usize) -> Option<Vec<&Type>> {
+    match (ty, names) {
+        (Type::List { element, .. } | Type::Set(element), 1) => Some(vec![element]),
+        (Type::Dict { key, value }, 2) => Some(vec![key, value]),
+        _ => None,
+    }
+}
+
+/// EXPR-9: the first entry that supplies a type fixes the element type,
+/// with numeric widening and the nullable form for a literal null.
+pub(super) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
+    let first = *known.first()?;
+    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
+    let ty = if known.iter().all(|ty| numbers(ty))
+        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
+    {
+        Type::Scalar(Scalar::F64)
+    } else {
+        first.clone()
+    };
+    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
+        Type::Nullable(Box::new(ty))
+    } else {
+        ty
+    })
+}
+
+/// GEN-10, EXPR-9: a named call can still need inference or a
+/// contextual argument's place from a newly collected value pack.
+pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
+    matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, contextual, .. }, .. }
+        if !contextual.is_empty() && !type_packs.is_empty()
+            || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
+            || generics.iter().enumerate().any(|(index, argument)|
+                matches!(argument, Argument::Type(Type::Unknown))
+                    && !type_packs.iter().any(|pack| pack.parameter == index)))
+}
+
+/// ERR-7: a `let` initialized by a capture names its boundary.
+pub(super) fn captured_binding(kind: LocalKind, value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::Capture(call) if kind == LocalKind::Let => Some(call),
+        _ => None,
+    }
+}
+
+/// ERR-7: `.value` keeps the call's normal output, when it has one.
+/// `locals` are those of the body that holds the capture: the type of a
+/// function parameter it covers says whether the call gives a result (FN-17).
+pub(super) fn captured_output(program: &Program, locals: &[Local], call: &Expr) -> CapturedOutput {
+    match &call.kind {
+        ExprKind::Call {
+            callee: Callee::Parameter { parameter, .. },
+            ..
+        } if locals.get(*parameter).is_some_and(
+            |local| matches!(&local.ty, Type::Function(template) if template.result.is_none()),
+        ) =>
+        {
+            CapturedOutput::None
+        }
+        ExprKind::Call { callee, .. } if callee.has_result(program) == Some(false) => {
+            CapturedOutput::None
+        }
+        _ => CapturedOutput::Of(call.ty.clone()),
+    }
 }

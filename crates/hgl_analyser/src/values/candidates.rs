@@ -4134,41 +4134,6 @@ impl<'a> Typer<'a> {
         self.fit_input(value, result, place)
     }
 
-    /// ERR-12 and ERR-15: the nullable destination or null comparison
-    /// that will read the eventually selected result.
-    pub(super) fn record_result_read(&mut self, value: &Expr, expected: Option<(&Type, &str)>) {
-        if !self.env.instance().is_empty()
-            || !matches!(
-                value.kind,
-                ExprKind::Call {
-                    callee: Callee::Unread | Callee::DeferredValue,
-                    ..
-                }
-            )
-        {
-            return;
-        }
-        let index = self
-            .results
-            .selections()
-            .iter()
-            .enumerate()
-            .rfind(|(_, call)| call.at == value.at)
-            .filter(|(_, call)| call.result.is_some())
-            .map(|(index, _)| index);
-        if let Some(index) = index {
-            let read = InstanceResultRead {
-                expected: expected.map(|(ty, what)| (ty.clone(), what.to_owned())),
-                scope: hir::ConfigurationRead {
-                    raise: self.raise_here(),
-                    result: self.result_type().cloned(),
-                    anonymous: self.env.anonymous.is_some(),
-                },
-            };
-            self.results.record_result_read(index, read);
-        }
-    }
-
     /// Apply the same place check where an instance is judged and
     /// where its body is built (GEN-7, ERR-12, ERR-15).
     pub(super) fn fit_selected_result(

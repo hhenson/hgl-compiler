@@ -12,13 +12,14 @@ use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::Typer;
 use super::candidates::Given;
-use super::control::{Outcome, ValueUse, widen_tail};
+use super::control::{Outcome, ValueUse};
+use super::fit::widen_tail;
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, open, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::ordinary_place;
+use super::lifting::{captured_binding, captured_output};
 use super::modes::CapturePlace;
 use super::places::child_loop_write;
-use super::results::{captured_binding, captured_output};
 use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,

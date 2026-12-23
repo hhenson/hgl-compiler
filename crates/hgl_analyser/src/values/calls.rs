@@ -16,7 +16,7 @@ use super::arguments::{Slot, Takes};
 use super::dependent_packs::{PackTypes, dependent_slot};
 use super::evals::{trace_input_type, trace_pack_type};
 use super::expressions::ExpressionFit;
-use super::fit::{display_sized_type, not_null, open, unsized_at_sized_pattern, whole};
+use super::fit::{display_sized_type, not_null, open, removes, unsized_at_sized_pattern, whole};
 use super::forwarded_packs::spread_operands;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_complete,
@@ -24,10 +24,10 @@ use super::inference::{
     tuple_pack_bindings, tuple_pack_cardinality, type_pack, widenable_parameter, widening_input,
 };
 use super::lifting::{fill_type, join_categories, preferred_call_role, settle_type};
-use super::node::RefRead;
 use super::operands::generic_default;
 use super::operands::has_ordered_block;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
+use super::references::RefRead;
 use super::shared_packs::{
     bind_packs, contextual_inputs, is_pack, settled_packs, spreads_two_packs, supplies_pack,
     waiting_for_part, without_packs,
@@ -3947,17 +3947,6 @@ fn function_pair(
     (value, temporal)
 }
 
-/// GEN-10, EXPR-9: a named call can still need inference or a
-/// contextual argument's place from a newly collected value pack.
-pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
-    matches!(kind, ExprKind::Call { callee: Callee::Function { generics, type_packs, contextual, .. }, .. }
-        if !contextual.is_empty() && !type_packs.is_empty()
-            || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
-            || generics.iter().enumerate().any(|(index, argument)|
-                matches!(argument, Argument::Type(Type::Unknown))
-                    && !type_packs.iter().any(|pack| pack.parameter == index)))
-}
-
 /// EXPR-2, TYPE-5: parentheses supply arguments and keyed braces supply fields.
 pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUse)> {
     if call.view().keyed() {
@@ -3981,16 +3970,6 @@ pub(super) fn arguments_of(call: &SourceUse) -> Vec<(Option<TokenSite>, SourceUs
         .arguments()
         .map(|(label, value)| (label.cloned(), value.retain()))
         .collect()
-}
-
-/// True where `callee`, a module's position and a declaration's, is
-/// core's `removed_value`, the value that left a window in the cycle
-/// (TIME-9, TYPE-11).
-pub(super) fn removes(program: &Program, (module, declaration): (usize, usize)) -> bool {
-    let target = &program.modules[module].declarations[declaration];
-    Some(module) == program.core()
-        && target.kind == DeclarationKind::NativeFunction(Role::Value)
-        && target.name == "removed_value"
 }
 
 /// GEN-29a (proposed), condition 3: where the types a call writes for the

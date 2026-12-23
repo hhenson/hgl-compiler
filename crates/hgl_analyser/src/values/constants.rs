@@ -17,19 +17,24 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::fit::{fixed_list_for_parameter, not_null, whole};
 use super::inference::placed;
-use super::operands::{SourceUse, written_default_at, written_generic_default};
+use super::operands::{Read, SourceUse, written_default_at, written_generic_default};
 use super::{PackInputs, PackTypes, Tables, Typer, tables};
 use crate::constant::{Fault, Scope, Typed};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{
-    Body, Callee, DefaultExpr, Expr, ExprKind, TypePackArgument, Value, walk_statements_mut,
+    Body, Callee, DefaultExpr, Expr, ExprKind, TypePackArgument, Value, ValueCategory,
+    walk_statements_mut,
 };
+use crate::pack_types::tuple_element;
 use crate::program::{Binding, Declaration, DeclarationKind, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, Parameter,
-    Signature, StructType, Type,
+    Scalar, Signature, StructType, Type,
 };
 use crate::{codes, error};
+
+/// EXPR-7: lists and tuples both take an `i64` index.
+pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
 
 impl<'a> Typer<'a> {
     /// GEN-18: a configured call with a law's name is an ordinary call,
@@ -1450,4 +1455,125 @@ fn shaped(ty: &Type) -> bool {
         not_null(Some(ty)),
         Some(Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal | Type::Endpoint(_))
     )
+}
+
+impl<'a> Typer<'a> {
+    /// EXPR-7: a tuple index is a constant within its length. Read it
+    /// as UNIT-13 reads other constants and retain the folded position.
+    /// Type settlement can recover the type without reporting until
+    /// the instance checks its destinations.
+    pub(super) fn tuple_index(
+        &mut self,
+        base: &Type,
+        index: &mut Expr,
+        written: Option<Written<'_>>,
+        report: bool,
+    ) -> Type {
+        let Type::Tuple(elements) = base else {
+            return Type::Unknown;
+        };
+        match self.constant_index(index, written) {
+            Ok(ConstantValue::Int(position)) => {
+                if let Some(ty) = tuple_element(self.env.program, elements, position) {
+                    index.kind = ExprKind::Literal(Value::Int(position));
+                    index.ty = INTEGER.clone();
+                    return ty;
+                }
+            }
+            Err(Fault::NotConstant) => {}
+            // GEN-7l: an index a generic argument decides selects its
+            // element in the instance, where the place that takes it is
+            // checked. ERR-9: one whose evaluation fails, `t[XS[9]]`, has
+            // no value to be within the length or not.
+            Ok(value) => {
+                if let Some(node) = self.index_source(index, written)
+                    && !self.defer_value_check(&value, node)
+                    && report
+                {
+                    self.report_failed_constant(node, INTEGER, index.at, "the index of a tuple");
+                }
+                return Type::Unknown;
+            }
+            // A module's failed constant is reported where it is
+            // declared, and like any reported fault does not establish
+            // the type of the element.
+            Err(_) => return Type::Unknown,
+        }
+        // FN-3: a connection where a constant is required rejects as
+        // `connection.as_constant`; the `tuple.index` row (EXPR-7)
+        // leaves that case to it. An index whose category awaits the
+        // instance's selection is checked there (GEN-7).
+        let category = if self.modes.graph {
+            self.category(index)
+        } else {
+            ValueCategory::Value
+        };
+        if category == ValueCategory::Unsettled {
+            return Type::Unknown;
+        }
+        if report && category == ValueCategory::Connection {
+            self.results.diagnostics.emit(error(
+                Category::Phase,
+                codes::CONNECTION_AS_CONSTANT,
+                index.at,
+                "a tuple's index is a constant that selects the element's type, and this is a \
+                 connection"
+                    .to_string(),
+                "FN-3",
+            ));
+        } else if report {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::TUPLE_INDEX,
+                index.at,
+                if elements.iter().any(|ty| matches!(ty, Type::Parameter { at, .. }
+                    if crate::pack_types::type_pack_bounds(self.env.program, *at).is_some())) {
+                    "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string()
+                } else if elements.is_empty() {
+                    // EXPR-8: no index selects an element of the empty
+                    // tuple; the range `0 to 0` would misdescribe it.
+                    "the empty tuple has no elements; no index selects one".to_string()
+                } else {
+                    format!(
+                        "a tuple's index is a constant, here one of 0 to {}: it selects the element's type",
+                        elements.len() - 1
+                    )
+                },
+                "EXPR-7",
+            ));
+        }
+        Type::Unknown
+    }
+
+    /// EXPR-7, UNIT-13: use the same integer constants for lists and tuples.
+    pub(super) fn constant_index(
+        &self,
+        index: &Expr,
+        written: Option<Written<'_>>,
+    ) -> Result<ConstantValue, Fault> {
+        // A wrong index type is reported by the normal fit.
+        if !self.admits(INTEGER, &index.ty) {
+            return Err(Fault::Reported);
+        }
+        match index.kind {
+            ExprKind::Literal(Value::Int(position)) => Ok(ConstantValue::Int(position)),
+            _ => self
+                .index_source(index, written)
+                .map_or(Err(Fault::Reported), |node| {
+                    self.read_value(node, Some(INTEGER))
+                }),
+        }
+    }
+
+    /// The written index: given with a lexical read, kept for a later one.
+    pub(super) fn index_source<'w>(
+        &self,
+        index: &Expr,
+        written: Option<Written<'w>>,
+    ) -> Option<Written<'w>>
+    where
+        'a: 'w,
+    {
+        written.or_else(|| self.retained_operand(Read::Key, index.at))
+    }
 }

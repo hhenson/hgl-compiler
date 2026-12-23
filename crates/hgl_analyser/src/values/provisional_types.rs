@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use hgl_diagnostics::Location;
 
-use super::{Typer, candidates::Selecting, inference::infer, members::index_result};
+use super::{Typer, candidates::Selecting, forms::index_result, inference::infer};
 use crate::hir::{self, Expr, ExprKind};
 use crate::{Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, Type};
 

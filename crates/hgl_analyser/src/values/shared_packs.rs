@@ -925,7 +925,7 @@ impl Typer<'_> {
             return (fixed, Some(fixed));
         };
         let caller =
-            super::requirements::type_pack_bounds(self.env.program, source).unwrap_or((0, None));
+            crate::pack_types::type_pack_bounds(self.env.program, source).unwrap_or((0, None));
         let (low, high) = intersect(caller, own);
         (
             fixed.saturating_add(low),

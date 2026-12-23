@@ -12,16 +12,16 @@ use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
-    RANGE_LOWER, RANGE_UPPER, bound_by_loop, composed_extent, comprehension_extent_error,
-    counted_when_built, duplicate_switch_label, iterates, range_connection,
+    RANGE_LOWER, RANGE_UPPER, comprehension_extent_error, duplicate_switch_label, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
+use super::forms::{index_collection, indexed_payload, iterates};
 use super::inference::type_pack;
 use super::lifting::{
-    assignment_category, block_tail, contextual_tail_use, record, record_with,
-    resolve_contextual_tail,
+    assignment_category, block_tail, bound_by_loop, composed_extent, contextual_tail_use,
+    counted_when_built, record, record_with, resolve_contextual_tail,
 };
-use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
+use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
 use super::places::child_loop_write;
 use super::results::{error_fields, tagged_side};

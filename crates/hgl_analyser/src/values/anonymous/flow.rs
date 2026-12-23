@@ -8,9 +8,10 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::super::Typer;
-use super::super::control::{bound_by_loop, iterates};
+use super::super::forms::iterates;
 use super::super::forms::received_type;
 use super::super::lifting::{ImmediateValues, ReachedLocals};
+use super::super::lifting::{bound_by_loop, fixed_list_extent};
 use super::super::read_state::{ImmediateBindings, ImmediateCall};
 use crate::hir::ValueCategory::{Connection, Value as Ordinary};
 use crate::hir::{
@@ -564,7 +565,7 @@ impl Flow<'_, '_> {
             }),
             ExprKind::Sequence(entries) => Some(entries.len() as u64),
             ExprKind::Pairs(entries) => Some(entries.len() as u64),
-            _ => super::super::control::fixed_list_extent(&sequence.ty).and_then(|size| {
+            _ => fixed_list_extent(&sequence.ty).and_then(|size| {
                 if let ConstantValue::Int(count) = size.value {
                     u64::try_from(count).ok()
                 } else {
