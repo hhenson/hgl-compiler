@@ -83,7 +83,7 @@ fn payment(key: str, amount: i64) -> str {
 ([ERR-3][errors]):
 
 ```hgl
-if is_ok(outcome) { return format("reserved {}, {} left", amount, outcome.value) }
+if is_ok(outcome) { return format("reserved {}, {} left", wanted.amount, outcome.value) }
 let code = outcome.error.code
 ```
 
