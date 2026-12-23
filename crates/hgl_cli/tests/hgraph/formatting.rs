@@ -729,6 +729,27 @@ fn value_debug_print_runs_on_the_sdk() {
         Some(format!("executable cases: {declared} passed, 0 failed, 0 not run").as_str()),
         "{stdout}"
     );
+    // The count follows the file, so it does not see a case leave it. Core's
+    // record of what each case writes names the cases, but for the one whose
+    // line holds the wall-clock year, which is run by name below.
+    let record: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../spec/hgl_core/tests/core_conformance/run_output.json"
+    ))
+    .unwrap();
+    let named: Vec<&String> = record
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|name| name.starts_with("core_conformance::debug_print_"))
+        .collect();
+    assert!(!named.is_empty(), "Core records no `debug_print` case");
+    for name in named {
+        let row = format!("passed   executable  {name}");
+        assert!(
+            stdout.lines().any(|line| line == row),
+            "{name} did not pass:\n{stdout}"
+        );
+    }
 
     let results = root.join("results");
     for (case, expected) in [

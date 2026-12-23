@@ -169,11 +169,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "ERR-12, ERR-15: a graph's plain connection given as a `result<T, error>` (#2157)",
     ),
     (
-        "hgl_spec/spec/language/functions-and-phases.md",
-        "examples.function_parameters",
-        "FN-7, FN-17: reject a `let` of an anonymous function (#2445), and the connection its direct call gives a `const` parameter (#2448)",
-    ),
-    (
         "hgl_spec/spec/language/generics-and-operators.md",
         "examples.selection_specificity",
         "GEN-5's illustration writes `tuple<Ts>`, which GEN-10d condition 5 rejects (hgl_spec#503)",
@@ -338,6 +333,19 @@ fn declaration_lines(text: &str, name: &str) -> std::ops::Range<usize> {
         .expect("the declaration exists")
 }
 
+/// Whether `entry`, a `file:line category/code` of one of `files`, stands
+/// in one of the declarations `names` of its file.
+fn in_declarations(files: &[(&str, &str)], names: &[&str], entry: &str) -> bool {
+    let Some((file, rest)) = entry.rsplit_once(':') else {
+        return false;
+    };
+    let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
+    let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
+    names
+        .iter()
+        .any(|name| declaration_lines(text, name).contains(&line))
+}
+
 /// Runs `work` on a thread with [`hgl_analyser::stack_size`].
 fn on_analyser_stack(work: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -492,15 +500,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
             .collect();
         // #1622: `examples.generic_argument_kinds` is checked except for `parameter` and `local`.
         if module == "examples.generic_argument_kinds" {
-            let in_gap = |entry: &str| {
-                let Some((file, rest)) = entry.rsplit_once(':') else {
-                    return false;
-                };
-                let line: usize = rest.split_once(' ').unwrap().0.parse().unwrap();
-                let (_, text) = files.iter().find(|(origin, _)| *origin == file).unwrap();
-                declaration_lines(text, "parameter").contains(&line)
-                    || declaration_lines(text, "local").contains(&line)
-            };
+            let in_gap = |entry: &str| in_declarations(&files, &["parameter", "local"], entry);
             let mut omitted_expected = 0usize;
             expected.retain(|entry| {
                 if in_gap(entry) {
@@ -532,6 +532,28 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
                         .any(|e| e.ends_with(" type/type.not_a_type")),
                 "{module}: #1622 gap changed: {gap_findings:?}"
             );
+        }
+        // FN-7, FN-17: `examples.function_parameters` is checked except for
+        // two rejections not built yet, each the only one its declaration
+        // states: the connection a direct call gives a `const` parameter
+        // (#2448) and a `let` of an anonymous function (#2445).
+        if module == "examples.function_parameters" {
+            for (name, code, issue) in [
+                ("graph_arg", "phase/connection.as_constant", "#2448"),
+                ("held_anonymous", "type/function.value", "#2445"),
+            ] {
+                let in_gap = |entry: &String| in_declarations(&files, &[name], entry);
+                let omitted: Vec<String> = expected.extract_if(.., |entry| in_gap(entry)).collect();
+                assert!(
+                    omitted.len() == 1 && omitted[0].ends_with(&format!(" {code}")),
+                    "{module}: `{name}` no longer states {code} alone ({issue}): {omitted:?}"
+                );
+                let reported: Vec<&String> = found.iter().filter(|entry| in_gap(entry)).collect();
+                assert!(
+                    reported.is_empty(),
+                    "{module}: `{name}` now reports {reported:?}: if {issue} is built, remove its exclusion"
+                );
+            }
         }
         // #1583: `examples.selectors` still warns `node.no_activation` in `later` only.
         if module == "examples.selectors" {
