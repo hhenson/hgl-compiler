@@ -23,7 +23,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChildKind, ServedBody, ServicePlan, ServiceTypes, Sites,
+    AdaptorBody, BodyId, ChildKind, Delivery, ServedBody, ServicePlan, ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -298,9 +298,22 @@ impl<'a> Emitter<'a> {
         written
     }
 
-    /// What the run of `plan` writes for its services (SVC-11). `None`
-    /// where the target does not write one of them yet, which is reported.
-    pub(super) fn run_services(&mut self, plan: &ServicePlan) -> Option<RunServices> {
+    /// What the run at `at`, whose plan is `plan`, writes for its services
+    /// (SVC-11). `None` where the target does not write one of them yet,
+    /// which is reported.
+    pub(super) fn run_services(
+        &mut self,
+        at: Location,
+        plan: Option<&ServicePlan>,
+    ) -> Option<RunServices> {
+        let Some(plan) = plan else {
+            // One that lowering does not time yet is reported there (#2592).
+            if let Some(report) = self.services.unwritten(at) {
+                self.piece.reach.broken.get_or_insert(report.clone());
+                return None;
+            }
+            return Some(RunServices::default());
+        };
         let program = self.program;
         let services = self.services;
         // #2000, #2001: a channel, called or served, and a native adaptor.
@@ -353,15 +366,16 @@ impl<'a> Emitter<'a> {
                 let kind = types.kind.as_str();
                 let open = format!("{LIBRARY}::open_{kind}<{}>", written.opened);
                 given[graph].push(name.clone());
-                let back = plan.feedbacks(graph, served);
                 match types.kind {
                     InterfaceKind::Subscribe | InterfaceKind::Request => {
                         let port = names::temporary("clients", self.temporary());
-                        let back = match types.kind {
-                            InterfaceKind::Subscribe => back.arrives.to_string(),
-                            _ => format!(
-                                "{{.request = {}, .response = {}}}",
-                                back.arrives, back.response
+                        // SVC-23, SVC-24: what crosses a feedback.
+                        let arrives = served.arrives == Some(Delivery::FedBack);
+                        let back = match served.response {
+                            None => arrives.to_string(),
+                            Some(response) => format!(
+                                "{{.request = {arrives}, .response = {}}}",
+                                response == Delivery::FedBack
                             ),
                         };
                         run.opening.push(format!(
@@ -377,7 +391,7 @@ impl<'a> Emitter<'a> {
                     .push(format!("{LIBRARY}::close({WIRING}, {name});"));
             }
         }
-        for &graph in &plan.composed() {
+        for &graph in &plan.order {
             let composed = &plan.graphs[graph];
             let binding = &plan.bindings[composed.binding];
             let Some(body) = composed.body else {

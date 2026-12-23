@@ -103,14 +103,8 @@ impl Emitter<'_> {
         let bound = self
             .test
             .and_then(|test| services.eval(self.module, test, value.at));
-        let served = match bound {
-            Some(bound) => {
-                let Some(served) = self.run_services(bound) else {
-                    return "0".to_string();
-                };
-                served
-            }
-            None => super::services::RunServices::default(),
+        let Some(served) = self.run_services(value.at, bound) else {
+            return "0".to_string();
         };
         let library = names::testing("");
         let library = library.trim_end_matches("::");

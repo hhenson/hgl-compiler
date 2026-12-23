@@ -161,14 +161,8 @@ impl Emitter<'_> {
         // SVC-11: what the application binds serves its run.
         let services = self.services;
         let bound = services.application(self.module);
-        let served = match bound {
-            Some(bound) => {
-                let Some(served) = self.run_services(bound) else {
-                    return;
-                };
-                served
-            }
-            None => super::services::RunServices::default(),
+        let Some(served) = self.run_services(run.at, bound) else {
+            return;
         };
         // Each held after what it needs run before it, at `indent`, each of
         // those lines given the HGL file and line of what it holds

@@ -98,6 +98,18 @@ fn a_sampled_window_loses_nothing_on_the_sdk() {
     );
 }
 
+/// SVC-22 to SVC-24, SVC-39: what is given at once and what crosses a
+/// feedback, an adaptor's own calls, and the order of adaptors.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn the_timing_of_each_form_runs_on_the_sdk() {
+    runs(
+        "service-timing",
+        include_str!("../fixtures/demo.service_timing.hgl"),
+        6,
+    );
+}
+
 /// SVC-11, SVC-27: an application that binds an adaptor, simulated.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]

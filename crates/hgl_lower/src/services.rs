@@ -42,7 +42,7 @@ use std::rc::Rc;
 use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
 use hgl_analyser::{Argument as GenericArgument, CallableLimits, Detail, LocalKind, Program};
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::wire::Call;
 
@@ -76,6 +76,9 @@ pub struct Services {
     evals: BTreeMap<(usize, usize), Vec<(Location, ServicePlan)>>,
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
+    /// The report of each run that passes admission and is not written yet
+    /// (#2592), by where the run is.
+    unwritten: Vec<(Location, Diagnostic)>,
 }
 
 /// What serves the services of one run.
@@ -206,34 +209,7 @@ pub struct Send {
     pub compared_at_start: bool,
 }
 
-/// Which connections of a service cross a feedback (SVC-23, SVC-24).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Feedbacks {
-    /// What the adaptor reads of its clients: `keys` or `requests`.
-    pub arrives: bool,
-    /// The response of a `request`.
-    pub response: bool,
-}
-
 impl ServicePlan {
-    /// The feedbacks of `served`, of the graph at `graph`.
-    pub fn feedbacks(&self, graph: usize, served: &Served) -> Feedbacks {
-        let _ = (graph, served);
-        // TODO(#1998): what the plan records of the dependence.
-        Feedbacks {
-            arrives: true,
-            response: true,
-        }
-    }
-
-    /// The graphs, each by its place in [`ServicePlan::graphs`], in the
-    /// order a target composes them.
-    pub fn composed(&self) -> Vec<usize> {
-        // TODO(#1998): the plan's `order`.
-        (0..self.graphs.len()).collect()
-    }
-
     /// The number of the instance of `interface` that the graph at `graph`
     /// serves: that of `quotes.keys` and `wire.send`, and of what is
     /// assigned to `wire.status` (SVC-9, SVC-49 item 8).
@@ -385,6 +361,14 @@ impl Services {
         diagnostics: &mut Diagnostics,
     ) {
         timing::settle(self, program, instances, diagnostics);
+    }
+
+    /// Why the run at `at` has no plan though it passes admission: a target
+    /// does not write it, and gives this report for it. `None` for any
+    /// other run.
+    pub fn unwritten(&self, at: Location) -> Option<&Diagnostic> {
+        let mut unwritten = self.unwritten.iter();
+        unwritten.find(|(run, _)| *run == at).map(|(_, why)| why)
     }
 
     /// True where the program has no service: nothing here says anything.

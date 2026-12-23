@@ -30,7 +30,8 @@ use crate::codes;
 use crate::instances::Instances;
 
 /// Gives each plan of `services` its timing. One that fails is taken out,
-/// and `diagnostics` says why.
+/// and `diagnostics` says why. The report of one that is only not written
+/// yet is kept for the target too ([`Services::unwritten`]).
 pub(super) fn settle(
     services: &mut Services,
     program: &Program,
@@ -43,9 +44,14 @@ pub(super) fn settle(
         table: &services.table,
         flows: Flows::new(program, instances, Children::Followed),
     };
+    let unwritten = &mut services.unwritten;
     let mut timed = |module: usize, plan: &mut ServicePlan| {
         let reports = timing.plan(module, plan);
         let passed = reports.is_empty();
+        let left = reports.iter().all(|one| one.category == Category::Build);
+        if let Some(report) = reports.first().filter(|_| left) {
+            unwritten.push((plan.at, report.clone()));
+        }
         tell(reports, diagnostics);
         passed
     };

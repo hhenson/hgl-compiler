@@ -134,6 +134,91 @@ fn a_run_composes_its_adaptors() {
     );
 }
 
+/// SVC-23, SVC-24: what crosses a feedback is what the plan says, for a key
+/// and for the three rows of a `request`.
+#[test]
+fn what_depends_on_a_client_crosses_a_feedback() {
+    for (body, crosses) in [
+        ("held = table(1)", "\"m::held\", false);"),
+        ("held = by_key(held.keys)", "\"m::held\", true);"),
+        (
+            "asked = replies(1)",
+            "\"m::asked\", {.request = false, .response = false});",
+        ),
+        (
+            "asked = replies(1)\n    count = size(asked.requests)",
+            "\"m::asked\", {.request = true, .response = false});",
+        ),
+        (
+            "asked = answers(asked.requests)",
+            "\"m::asked\", {.request = true, .response = true});",
+        ),
+    ] {
+        let serves: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().split(" = ").next())
+            .collect();
+        let serves = serves.join(", ");
+        let text = written(&format!(
+            "subscribe held(key: i64) -> i64
+request asked{{timeout: duration = 1s}}(value: i64) -> response<i64, i64>
+feed count() -> i64
+fn table(n: i64) -> dict<i64, i64> {{ when {{ }} }}
+fn by_key(keys: set<i64>) -> dict<i64, i64> {{ when {{ }} }}
+fn size(requests: dict<tuple<requestor_id, request_id>, i64>) -> i64 {{ when {{ }} }}
+fn replies(n: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {{ when {{ }} }}
+fn answers(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {{ when {{ }} }}
+adaptor x serves {serves} {{
+    {body}
+}}
+fn plain(value: i64) -> i64 => value
+test t {{
+    bind x
+    assert eval plain([1]) == [1]
+}}
+"
+        ));
+        in_order(&text, &[crosses]);
+    }
+}
+
+/// SVC-23: a run whose feedbacks only wiring decides is not written yet
+/// (#2592), and says so. The others of the program are.
+#[test]
+fn a_run_that_is_not_timed_is_left_out() {
+    let emitted = emit(
+        "subscribe held(key: i64) -> i64
+fn table(n: i64) -> dict<i64, i64> { when { } }
+fn size(keys: set<i64>) -> i64 { when { } }
+const fn deep(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor maybe{on: bool} serves held {
+    let n = if on { size(held.keys) } else { 5 }
+    held = table(n)
+}
+adaptor fixed serves held { held = table(5) }
+fn plain(key: i64) -> i64 => held(key)
+test unsettled {
+    bind maybe{on: deep(3)}
+    assert eval plain([1]) == [1]
+}
+test settled {
+    bind fixed
+    assert eval plain([1]) == [1]
+}
+",
+    );
+    let [told] = &emitted.reported[..] else {
+        panic!("{:?}", emitted.reported);
+    };
+    assert!(told.contains("#2592"), "{told}");
+    assert_eq!(emitted.blocked("unsettled").as_deref(), Some(told.as_str()));
+    assert_eq!(emitted.blocked("settled"), None);
+}
+
 /// The report at `place` of `m.hgl`.
 fn refused(place: &str) -> String {
     let form = hgl_lower::reasons::CHANNELS.text;

@@ -41,6 +41,7 @@ crates/hgl_cli/tests/fixtures/demo.service_replies.hgl	9	compiler	Replies, time-
 crates/hgl_cli/tests/fixtures/demo.service_runs/live.hgl	0	compiler	An emitted application of services in real time (SVC-11, #1999)
 crates/hgl_cli/tests/fixtures/demo.service_runs/service_runs.hgl	0	compiler	The module of the emitted applications of services (#1999)
 crates/hgl_cli/tests/fixtures/demo.service_runs/simulated.hgl	0	compiler	An emitted application of services in simulation (SVC-11, SVC-27, #1999)
+crates/hgl_cli/tests/fixtures/demo.service_timing.hgl	6	compiler	What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
 crates/hgl_cli/tests/fixtures/demo.service_windows.hgl	8	compiler	A window in a stream of an emitted `subscribe` (SVC-37, TYPE-11, #1999)
 crates/hgl_cli/tests/fixtures/demo.services.hgl	10	compiler	Emitted clients in children, as functions, generic and at two paths (SVC-3 to SVC-6, SVC-9, #1999)
 crates/hgl_cli/tests/fixtures/demo.wake_sources.hgl	15	compiler	Hgraph sampled window links and generated timer guards for branch entry, active inputs, passive inputs and failure watches #1307 #1308
