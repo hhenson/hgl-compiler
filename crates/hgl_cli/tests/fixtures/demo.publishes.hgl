@@ -149,7 +149,7 @@ test a_withdrawn_argument_is_a_removal {
 
 fn given(f: fn(i64), x: i64) { f(x) }
 fn each(xs: dict<str, i64>) -> str {
-    for name, x in xs { audit(x) }
+    let same = map(passed, xs)
     return seen()
 }
 fn routed(route: i64, x: i64) -> str {
@@ -173,7 +173,7 @@ fn mapped(xs: list<i64, 2>) -> str {
     return seen()
 }
 fn nested(open: bool, xs: dict<str, i64>) -> str {
-    if open { for name, x in xs { audit(x) } }
+    if open { let same = map(passed, xs) }
     return seen()
 }
 test clients_in_children {

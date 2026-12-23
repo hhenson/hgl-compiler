@@ -569,6 +569,7 @@ analyser: done
 hgraph: done
 
 - Writes each call as a client of its own (`Publish`), which gives nothing.
+- Keeps a child that holds a client where nothing reads its result, such as a `map` in an `if` (`services::holding`).
 
 ## SVC-52
 

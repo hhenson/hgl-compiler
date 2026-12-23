@@ -1177,12 +1177,17 @@ void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
 void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names);
 
 /// [`holds`] of the child that gives `result`, where `wiring` composes the root
-/// graph: a child of a child is within one that is named. Gives `result`.
-template <class P>
-P holding(hgraph::Wiring& wiring, P result, std::initializer_list<std::string_view> names) {
+/// graph: a child of a child is within one that is named. In a child, hgraph
+/// drops a node that nothing reads, and the clients in it, so there the node is
+/// kept (SVC-3, SVC-51). Gives `result`.
+template <class S>
+hgraph::Port<S> holding(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
+                        std::initializer_list<std::string_view> names) {
     counts(wiring, names);
     if (wiring.kind() == hgraph::WiringKind::TopLevel) {
         holds(wiring, result.node(), names);
+    } else {
+        detail::add<detail::Kept<S>>(wiring, result);
     }
     return result;
 }
@@ -1210,7 +1215,9 @@ template <class S>
 void holding_sink(hgraph::Wiring& wiring, const hgraph::Port<S>& result,
                   std::initializer_list<std::string_view> names) {
     holding(wiring, result, names);
-    detail::add<detail::Kept<S>>(wiring, result);
+    if (wiring.kind() == hgraph::WiringKind::TopLevel) {
+        detail::add<detail::Kept<S>>(wiring, result);
+    }
 }
 
 // ---- Closing it ----------------------------------------------------------------
