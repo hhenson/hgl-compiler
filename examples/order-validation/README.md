@@ -25,6 +25,8 @@ alongside the accepted orders.
   as the caller's own refusal ([ERR-5][errors], [ERR-6][errors]).
 - Choosing how to read a `result<T, error>` by the place it is given to: as
   data, as `T?`, or as `T` ([ERR-15][errors], [TYPE-14][types]).
+- Core's filters `ok_value`, `err_value` and `not_null`, which keep one side
+  of a stream and drop the other ([FILT-1][filters], [FILT-2][filters]).
 - Tag guards `is_ok` and `is_err` admitting `.value` and `.error`
   ([ERR-3][errors]), and nullable refinement on `error.code`
   ([ERR-4][errors], [ERR-12][errors]).
@@ -138,6 +140,30 @@ export fn accepted(order: atomic<Order>) -> i64 => checked(order)
   `null` and discards the error.
 - `accepted` expects `i64`, so a refusal raises its error and fails the
   node in that cycle ([ERR-5][errors]).
+
+A connection of a result does not go where one of a plain value is expected
+([ERR-15][errors]). Core's filters give a reader one side of it, with no
+`use` ([FILT-1][filters]):
+
+```hgl
+/** The lots of each accepted order; a refusal is dropped. */
+export fn accepted_only(order: atomic<Order>) -> i64 => ok_value(outcomes(order))
+
+/** The code of each refusal; an accepted order is dropped. */
+export fn refused_only(order: atomic<Order>) -> str => code_of(err_value(outcomes(order)))
+
+/** The lots of each accepted order, read from the stream that has null for a refusal. */
+export fn lots_without_null(order: atomic<Order>) -> i64 => not_null(lots_or_null(order))
+```
+
+What a filter drops is no tick, and its output keeps the last value
+([FILT-2][filters]). Here `odd` is the order that is refused:
+
+```hgl
+assert eval accepted_only(order: [good, odd, other]) == [3, _, 2]
+assert eval refused_only(order: [good, odd, other]) == [_, "order.lot", _]
+assert eval lots_without_null(order: [good, odd, other]) == [3, _, 2]
+```
 
 Reading a result's payload requires proving which side it holds.
 `is_ok(outcome)` proves `outcome` is a success inside the `if`, admitting
@@ -357,6 +383,7 @@ $ hgl test . --target hgraph
 passed   executable  examples.order_validation::a_refusal_is_a_value
 passed   executable  examples.order_validation::outcomes_are_published_as_data
 passed   executable  examples.order_validation::a_nullable_read_publishes_null
+passed   executable  examples.order_validation::a_filter_keeps_one_side
 passed   executable  examples.order_validation::an_unknown_instrument_fails_the_run
 passed   executable  examples.order_validation::an_expect_line_fails_the_call
 passed   executable  examples.order_validation::each_instance_checks_its_line
@@ -364,7 +391,7 @@ passed   executable  examples.order_validation::a_capture_keeps_the_stream_alive
 passed   executable  examples.order_validation::a_capture_reports_each_refusal
 passed   executable  examples.order_validation::a_capture_reads_both_sides_together
 rejection cases: 0 passed, 0 failed
-executable cases: 9 passed, 0 failed, 0 not run
+executable cases: 10 passed, 0 failed, 0 not run
 ```
 
 Run the intake application. Each publication is printed with its time
@@ -391,3 +418,4 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
+[filters]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md

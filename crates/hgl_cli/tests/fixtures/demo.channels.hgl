@@ -1,0 +1,482 @@
+module demo.channels
+
+# A channel that an adaptor of HGL serves (hgl-compiler#2000): what a call
+# sends, how it takes what arrives, and the status of the link.
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+channel wire(send: i64) -> i64
+channel pairs(send: Pair)
+channel lists(send: list<i64>)
+channel quotes(send: dict<i64, tuple<i64, i64>>)
+channel ticks() -> i64
+channel book() -> dict<str, i64>
+channel book_whole() -> atomic<dict<str, i64>>
+channel parts() -> Pair
+
+feed heard() -> i64
+feed told() -> str
+feed sent() -> str
+feed link_state() -> str
+feed several() -> atomic<list<i64>>
+feed held() -> atomic<dict<str, i64>>
+
+fn hears() -> i64 => heard()
+fn reads() -> str => told()
+fn gets() -> str => sent()
+fn sees() -> str => link_state()
+fn groups_of() -> atomic<list<i64>> => several()
+fn holds() -> atomic<dict<str, i64>> => held()
+
+# ---- One call, and one arrival for each take (SVC-14, SVC-16, SVC-19) ----------------
+
+adaptor echo serves wire { wire = wire.send }
+adaptor listener serves heard { heard = wire(7) }
+
+fn three() -> i64 {
+    yield 0us: 1
+    yield 1us: 2
+    yield 1us: 3
+}
+adaptor counter serves ticks { ticks = three() }
+adaptor plain serves heard { heard = ticks() }
+adaptor burster serves several { several = burst(ticks()) }
+adaptor newest serves heard { heard = conflate(ticks()) }
+
+test a_call_that_is_live {
+    bind counter
+    bind plain
+    assert eval hears() == [_, 1, 2, 3]
+}
+
+test a_burst_that_is_live {
+    bind counter
+    bind burster
+    assert eval groups_of() == [_, [1], [2], [3]]
+}
+
+# ---- A call in a temporal child (SVC-16, SVC-40, CSVC-11, CSVC-12, CSVC-19) ----------
+
+fn opens() -> bool {
+    yield 0us: true
+    yield 1us: false
+    yield 4us: true
+}
+
+adaptor reopened serves heard { let open = opens()
+    heard = if open { wire(7) } }
+
+# 7 is sent as the child starts, and again as it starts again. The child is
+# closed when the first is due, so that one waits.
+test the_start_of_a_child_sends {
+    bind reopened
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 7, 7]
+}
+
+fn later() -> bool {
+    yield 0us: false
+    yield 4us: true
+}
+adaptor late_plain serves heard { let open = later()
+    heard = if open { ticks() } }
+adaptor late_burst serves several { let open = later()
+    several = if open { burst(ticks()) } }
+adaptor late_two{most: i64} serves several { let open = later()
+    several = if open { burst{max_burst: most}(ticks()) } }
+adaptor late_newest serves heard { let open = later()
+    heard = if open { conflate(ticks()) } }
+
+test arrivals_that_gathered {
+    bind counter
+    bind late_plain
+    assert eval hears() == [_, _, _, _, 1, 2, 3]
+}
+test arrivals_that_gathered_in_a_burst {
+    bind counter
+    bind late_burst
+    assert eval groups_of() == [_, _, _, _, [1, 2, 3]]
+}
+test arrivals_that_gathered_in_bursts_of_two {
+    bind counter
+    bind late_two{most: 2}
+    assert eval groups_of() == [_, _, _, _, [1, 2], [3]]
+}
+test arrivals_that_gathered_in_one {
+    bind counter
+    bind late_newest
+    assert eval hears() == [_, _, _, _, 3]
+}
+
+# SVC-25, SVC-40: an argument made outside the child is sent from beside it.
+fn numbers() -> i64 {
+    yield 0us: 1
+    yield 1us: 2
+    yield 1us: 3
+    yield 4us: 4
+}
+adaptor outside serves heard {
+    let open = opens()
+    let number = numbers()
+    heard = if open { wire(number) }
+}
+
+# 1 as it starts, nothing while it is closed, 3 as it starts again, then 4.
+test an_argument_from_outside_the_child {
+    bind outside
+    bind echo
+    assert eval hears() == [_, _, _, _, _, 1, 3, 4]
+}
+
+# ---- What a call sends (SVC-36, CSVC-20, CSVC-33) ------------------------------------
+
+fn halves() -> Pair {
+    yield 0us: delta<Pair>(a: 1)
+    yield 1us: delta<Pair>(b: 2)
+    yield 1us: delta<Pair>(a: 3)
+}
+const fn shown(pair: Pair) -> str => format("{} {}", pair.a, pair.b)
+adaptor giver serves link_state { pairs(halves())
+    link_state = status_of(pairs.status) }
+const fn status_of(status: channel_status) -> str => format("{}", status)
+fn pair_seen(sent: Pair) -> str { when all_valid(sent) { return shown(sent) } }
+adaptor taker serves pairs, sent { sent = pair_seen(pairs.send) }
+
+test what_is_sent_is_whole {
+    bind giver
+    bind taker
+    assert eval gets() == [_, "1 2", "3 2"]
+}
+
+fn emptied() -> list<i64> {
+    yield 0us: []
+    yield 1us: []
+    yield 1us: [1]
+}
+adaptor lister serves link_state { lists(emptied())
+    link_state = status_of(lists.status) }
+fn list_seen(values: list<i64>) -> str { when modified(values) { return convert<str>(values) } }
+adaptor listed serves lists, sent { sent = list_seen(lists.send) }
+
+# CSVC-33: an empty list after an empty list is no tick.
+test a_send_that_changes_nothing {
+    bind lister
+    bind listed
+    assert eval gets() == ["[]", _, "[1]"]
+}
+
+# ---- Arrivals are deltas (SVC-16 item 7, CSVC-11, CSVC-20) -----------------------------
+
+fn gaining() -> dict<str, i64> {
+    yield 0us: ["a": 1]
+    yield 1us: ["b": 2]
+}
+adaptor books serves book, book_whole {
+    book = gaining()
+    book_whole = gaining_whole()
+}
+fn gaining_whole() -> atomic<dict<str, i64>> {
+    yield 0us: ["a": 1]
+    yield 1us: ["b": 2]
+}
+fn text_of(change: dict<str, i64>) -> str {
+    when modified(change) {
+        return format("{} by {}", convert<str>(change), convert<str>(delta_value(change)))
+    }
+}
+adaptor book_plain serves told { told = text_of(book()) }
+fn changes_of(taken: atomic<list<delta<dict<str, i64>>>>) -> str { when modified(taken) { return convert<str>(taken) } }
+fn wholes_of(taken: atomic<list<dict<str, i64>>>) -> str { when modified(taken) { return convert<str>(taken) } }
+adaptor book_burst serves told { told = changes_of(burst(book())) }
+adaptor book_late serves told { let open = later()
+    told = if open { changes_of(burst(book())) } }
+adaptor book_late_newest serves told { let open = later()
+    told = if open { text_of(conflate(book())) } }
+adaptor whole_late serves told { let open = later()
+    told = if open { wholes_of(burst(book_whole())) } }
+adaptor whole_plain serves held { held = book_whole() }
+
+# Published whole as `["a": 1]` and then as `["b": 2]`: the removal crosses.
+test a_removal_crosses {
+    bind books
+    bind book_plain
+    assert eval reads() == [
+        _,
+        "{\"a\": 1} by delta<dict<str, i64>>(updated: {\"a\": 1})",
+        "{\"b\": 2} by delta<dict<str, i64>>(updated: {\"b\": 2}, removed: {\"a\",})",
+    ]
+}
+test a_burst_of_deltas {
+    bind books
+    bind book_burst
+    assert eval reads() == [
+        _,
+        "[delta<dict<str, i64>>(updated: {\"a\": 1})]",
+        "[delta<dict<str, i64>>(updated: {\"b\": 2}, removed: {\"a\",})]",
+    ]
+}
+test a_burst_of_deltas_that_gathered {
+    bind books
+    bind book_late
+    assert eval reads() == [_, _, _, _, "[delta<dict<str, i64>>(updated: {\"a\": 1}), delta<dict<str, i64>>(updated: {\"b\": 2}, removed: {\"a\",})]"]
+}
+test deltas_that_merged {
+    bind books
+    bind book_late_newest
+    assert eval reads() == [_, _, _, _, "{\"b\": 2} by delta<dict<str, i64>>(updated: {\"b\": 2})"]
+}
+test an_atomic_replaces {
+    bind books
+    bind whole_plain
+    assert eval holds() == [_, ["a": 1], ["b": 2]]
+}
+test a_burst_of_whole_values {
+    bind books
+    bind whole_late
+    assert eval reads() == [_, _, _, _, "[{\"a\": 1}, {\"b\": 2}]"]
+}
+
+# A tick that leaves a field unset is an arrival.
+adaptor half serves parts { parts = halves() }
+fn part_text(pair: Pair) -> str {
+    when modified(pair) {
+        let a = if valid(pair.a) { format("{}", pair.a) } else { "-" }
+        let b = if valid(pair.b) { format("{}", pair.b) } else { "-" }
+        return format("{} {}", a, b)
+    }
+}
+adaptor part_reader serves told { told = part_text(parts()) }
+test an_arrival_may_leave_a_field_unset {
+    bind half
+    bind part_reader
+    assert eval reads() == [_, "1 -", "1 2", "3 2"]
+}
+
+# A part of an entry that is not whole keeps the dictionary from being sent.
+fn entries() -> dict<i64, tuple<i64, i64>> {
+    yield 0us: delta<dict<i64, tuple<i64, i64>>>(updated: [1: (1, null)])
+    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: [2: (3, 4)])
+    yield 1us: delta<dict<i64, tuple<i64, i64>>>(updated: [1: (null, 2)])
+}
+adaptor quoter serves link_state { quotes(entries())
+    link_state = status_of(quotes.status) }
+fn quoted(sent: dict<i64, tuple<i64, i64>>) -> str {
+    state times: i64 = 0
+    when modified(sent) {
+        times += 1
+        return format("{}: {}", times, convert<str>(sent))
+    }
+}
+adaptor market serves quotes, sent { sent = quoted(quotes.send) }
+test a_partial_entry_is_not_sent {
+    bind quoter
+    bind market
+    assert eval gets() == [_, _, "1: {1: (1, 2), 2: (3, 4)}"]
+}
+
+# ---- The status of the link (SVC-17, SVC-33, SVC-34, SVC-49, CSVC-38) ------------------
+
+fn seen(status: channel_status) -> str { when modified(status) { return format("{}", status) } }
+adaptor watcher serves link_state { link_state = seen(ticks.status)
+    let taken = ticks() }
+test connected_from_the_start {
+    bind counter
+    bind watcher
+    assert eval sees() == ["connected"]
+}
+
+fn link(sent: i64) -> result<channel_status, error> {
+    when modified(sent) {
+        if sent == 1 { return err(error(message: "e1")) }
+        if sent == 2 { return err(error(message: "e2")) }
+        if sent == 3 { return ok(channel_status.connecting) }
+        return ok(channel_status.connected)
+    }
+}
+adaptor failing serves wire {
+    wire = wire.send
+    wire.status = link(wire.send)
+}
+fn message_of(why: error) -> str { when modified(why) { return why.message } }
+adaptor caller serves told, link_state {
+    link_state = seen(wire.status)
+    told = message_of(wire.error)
+    let taken = wire(numbers())
+}
+# A `failed` after a `failed` is a tick of each, and `error` ticks for no other.
+test a_status_that_is_set {
+    bind failing
+    bind caller
+    assert eval sees() == ["connected", "failed", "failed", "connecting", _, _, _, "connected"]
+    assert eval reads() == [_, "e1", "e2"]
+}
+
+# SVC-49 item 7: no cycle where what is sent depends on the status.
+fn count_of(status: channel_status) -> i64 {
+    state n: i64 = 0
+    when modified(status) { n += 1
+        return n }
+}
+adaptor counts serves heard { heard = wire(count_of(wire.status)) }
+adaptor once serves wire { wire = wire.send
+    wire.status = first_fails(wire.send) }
+fn first_fails(sent: i64) -> result<channel_status, error> {
+    when modified(sent) { if sent == 1 { return err(error(message: "e1")) } }
+}
+test what_is_sent_depends_on_the_status {
+    bind counts
+    bind once
+    assert eval hears() == [_, 1, 2]
+}
+
+# SVC-14, SVC-49 item 6: a channel with no result.
+channel sink(send: i64)
+adaptor drains serves sink { sink.status = link(sink.send) }
+adaptor pours serves link_state {
+    link_state = seen(sink.status)
+    sink(numbers())
+}
+test a_channel_with_no_result {
+    bind pours
+    bind drains
+    assert eval sees() == ["connected", "failed", "failed", "connecting", _, _, _, "connected"]
+}
+
+# SVC-47 item 2: a reset of a channel that an adaptor of HGL serves does nothing.
+adaptor resets serves heard { heard = wire{reset: numbers()}(numbers()) }
+test a_reset_does_nothing {
+    bind resets
+    bind echo
+    assert eval hears() == [_, 1, 2, 3, _, _, _, 4]
+}
+
+# ---- Paths, and an instance that nothing calls (SVC-12, CSVC-39) ------------------------
+
+const fn plus(value: i64, more: i64) -> i64 => value + more
+adaptor relay{more: i64} serves wire { wire = plus(wire{path: "end"}(plus(wire.send, more)), more) }
+adaptor asks_relay serves heard { heard = wire{path: "relay"}(numbers()) }
+test an_adaptor_that_serves_and_calls {
+    bind asks_relay
+    bind relay{more: 10} at "relay"
+    bind echo at "end"
+    assert eval hears() == [_, _, 21, 22, 23, _, _, _, 24]
+}
+
+adaptor both_heard serves heard { heard = wire(numbers()) }
+adaptor adder{more: i64} serves wire { wire = plus(wire.send, more) }
+fn two() -> str => format("{} {}", heard{path: "a"}(), heard{path: "b"}())
+test one_body_at_two_paths {
+    bind both_heard at "a"
+    bind both_heard at "b"
+    bind adder{more: 1} at "a"
+    bind adder{more: 2} at "b"
+    assert eval two() == [_, "2 3", "3 4", "4 5", _, _, _, "5 6"]
+}
+
+adaptor alone serves ticks, heard { ticks = three()
+    heard = 5 }
+test an_instance_that_nothing_calls {
+    bind alone
+    assert eval hears() == [5]
+}
+
+# ---- Core's tables (CSVC-12, CSVC-11) ----------------------------------------------------
+
+# The stub makes 1, 2 and 3 at 0us, 1us and 2us; the call is selected at 2us.
+fn at_two() -> bool {
+    yield 0us: false
+    yield 2us: true
+}
+adaptor at_two_plain serves heard { let open = at_two()
+    heard = if open { ticks() } }
+adaptor at_two_burst serves several { let open = at_two()
+    several = if open { burst(ticks()) } }
+adaptor at_two_newest serves heard { let open = at_two()
+    heard = if open { conflate(ticks()) } }
+test one_made_as_the_call_is_selected {
+    bind counter
+    bind at_two_plain
+    assert eval hears() == [_, _, 1, 2, 3]
+}
+test one_made_as_a_burst_is_selected {
+    bind counter
+    bind at_two_burst
+    assert eval groups_of() == [_, _, [1, 2], [3]]
+}
+test one_made_as_a_conflate_is_selected {
+    bind counter
+    bind at_two_newest
+    assert eval hears() == [_, _, 2, 3]
+}
+
+# A child of a `switch`, and a burst of a call whose argument is made outside.
+fn modes() -> i64 {
+    yield 0us: 0
+    yield 2us: 1
+    yield 2us: 0
+}
+adaptor switched serves several {
+    let mode = modes()
+    let number = numbers()
+    var taken: atomic<list<i64>>
+    switch mode {
+        case 1: taken = burst(wire(number))
+        default: taken = nothing()
+    }
+    several = taken
+}
+fn nothing() -> atomic<list<i64>> { when { } }
+test a_call_in_a_switch {
+    bind switched
+    bind echo
+    assert eval groups_of() == [_, _, _, [3]]
+}
+
+# ---- Where a call stands (SVC-13, SVC-40) ---------------------------------------------
+
+adaptor nested serves heard {
+    let outer = opens()
+    let inner = later()
+    let number = numbers()
+    heard = if outer { if inner { wire(number) } }
+}
+test a_child_of_a_child {
+    bind nested
+    bind echo
+    assert eval hears() == [_, _, _, _, _, _, 3, 4]
+}
+
+adaptor built{on: bool} serves heard {
+    let number = numbers()
+    heard = if on { wire(number) } else { 0 }
+}
+test a_branch_that_the_build_chooses {
+    bind built{on: true}
+    bind echo
+    assert eval hears() == [_, 1, 2, 3, _, _, _, 4]
+}
+test a_call_that_the_build_leaves_out {
+    bind built{on: false}
+    bind echo
+    assert eval hears() == [0]
+}
+
+# ---- A generic channel (SVC-3b, SVC-35) -------------------------------------------------
+
+channel same<T>(send: T) -> T
+adaptor mirror<T> serves same<T> { same = same.send }
+adaptor speaks serves told { told = same(named(numbers())) }
+fn named(value: i64) -> str { when modified(value) { return format("n{}", value) } }
+test a_generic_channel {
+    bind speaks
+    bind mirror
+    assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
+}
+test a_generic_channel_bound_with_its_type {
+    bind speaks
+    bind mirror<str>
+    assert eval reads() == [_, "n1", "n2", "n3", _, _, _, "n4"]
+}

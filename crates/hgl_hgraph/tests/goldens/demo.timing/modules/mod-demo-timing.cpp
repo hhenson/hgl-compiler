@@ -40,7 +40,7 @@ struct impl_
         if (timer_woke_)
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
-            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(count_hgl, times_hgl.value()))
+            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(count_hgl, times_hgl.value()))
             {
                 ::hglrt::schedule_Scheduler_duration_str__bool(scheduler_hgl, every_hgl.value(), ::hgraph::Str{"tick"}, false);
             }
@@ -525,7 +525,7 @@ struct impl_
         if (timer_woke_)
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
-            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(count_hgl, 3))
+            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(count_hgl, 3))
             {
                 ::hglrt::schedule_Alarm_duration(alarm_hgl, ::hgraph::TimeDelta{2});
             }
@@ -987,7 +987,7 @@ namespace w_
 // shortened(at: datetime) -> bool (`const fn`), module demo.timing, line 190
 ::hgraph::Bool shortened_hgl([[maybe_unused]] ::hgraph::DateTime at_hgl)
 {
-    return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_datetime_hgl(at_hgl, ::hgl::core_hgl::m_::never_hgl());
+    return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_datetime_hgl(at_hgl, ::hgl::core_hgl::m_::never_hgl());
 }
 
 namespace n_::finish_or_resume_hgl
@@ -1125,7 +1125,7 @@ struct impl_
     static body_type_ body_([[maybe_unused]] slot_type_& slot_, [[maybe_unused]] ::hgraph::Int limit_hgl)
     {
         [[maybe_unused]] auto& count_hgl = slot_.count_hgl;
-        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(count_hgl, limit_hgl))
+        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(count_hgl, limit_hgl))
         {
             count_hgl = ::hglrt::add__i64_i64(count_hgl, 1);
             co_yield yielded_type_{::hgraph::TimeDelta{1}, count_hgl};
@@ -1238,7 +1238,7 @@ struct impl_
     static body_type_ body_([[maybe_unused]] slot_type_& slot_, [[maybe_unused]] ::hgraph::Int first_hgl)
     {
         [[maybe_unused]] auto& next_hgl = slot_.next_hgl;
-        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(next_hgl, ::hglrt::add__i64_i64(first_hgl, 3)))
+        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(next_hgl, ::hglrt::add__i64_i64(first_hgl, 3)))
         {
             co_yield yielded_type_{::hgraph::TimeDelta{1}, next_hgl};
             next_hgl = ::hglrt::add__i64_i64(next_hgl, 1);
@@ -1349,7 +1349,7 @@ struct impl_
     static body_type_ body_([[maybe_unused]] slot_type_& slot_, [[maybe_unused]] ::hgraph::Int value_hgl, [[maybe_unused]] ::hgraph::Int times_hgl)
     {
         [[maybe_unused]] auto& done_hgl = slot_.done_hgl;
-        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(done_hgl, times_hgl))
+        while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(done_hgl, times_hgl))
         {
             done_hgl = ::hglrt::add__i64_i64(done_hgl, 1);
             co_yield yielded_type_{::hgraph::TimeDelta{1}, value_hgl};

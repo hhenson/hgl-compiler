@@ -30,8 +30,12 @@
 //! means nothing. It is a connection of the body as any other is, so a
 //! temporal child that holds the call reads it from outside (SVC-40).
 //!
-//! No target knowledge is here. An adaptor that serves a channel (#2000)
-//! or a `publish` has no such form yet.
+//! A channel is served as a service is (SVC-9, SVC-49): the body is given
+//! what is sent on it, and binds what it assigns to the channel and to its
+//! `status`.
+//!
+//! No target knowledge is here. An adaptor that serves a `publish` has no
+//! such form yet.
 
 use hgl_analyser::hir::{
     Argument as Given, Body, Callee, Expr, ExprKind, Local, LocalId, NodeMut, ServiceMember, Stmt,
@@ -55,18 +59,19 @@ pub struct ServiceTypes {
     /// The kind of the interface.
     pub kind: InterfaceKind,
     /// The value type of its parameter: the key of a `subscribe` or the
-    /// request. `None` for a `feed`.
+    /// request. Of a channel, the type of the connection sent on it.
+    /// `None` for a `feed`, and for a channel with no parameter (SVC-14).
     pub value: Option<Type>,
-    /// Its result, as declared: the `response` of a `request`.
-    pub result: Type,
+    /// Its result, as declared: the `response` of a `request`. `None` for
+    /// a channel that has none (SVC-14).
+    pub result: Option<Type>,
     /// The type of a reply to a `request`.
     pub reply: Option<Type>,
 }
 
 impl ServiceTypes {
     /// The types of `interface` with its generic arguments in place.
-    /// `None` for a channel and a `publish`, and where analysis read no such
-    /// interface.
+    /// `None` for a `publish`, and where analysis read no such interface.
     pub(super) fn of(
         program: &Program,
         interface: Id,
@@ -76,15 +81,23 @@ impl ServiceTypes {
         let kind = program.modules[interface.0].declarations[interface.1]
             .kind
             .interface()
-            .filter(|&kind| {
-                kind != InterfaceKind::Channel && unwritten_interface(kind).is_none()
-            })?;
+            .filter(|&kind| unwritten_interface(kind).is_none())?;
         let signature = interface_signature(program, interface, generics, type_packs)?;
-        let result = signature.result.clone()?;
+        let result = signature.result.clone();
+        let value = match kind {
+            InterfaceKind::Channel => {
+                let given = (generics, type_packs);
+                program.interface_member(interface, given, ServiceMember::Sent)
+            }
+            _ => interface_value(&signature).cloned(),
+        };
+        let reply = result
+            .as_ref()
+            .and_then(|result| response_reply(program, result));
         Some(ServiceTypes {
             kind,
-            value: interface_value(&signature).cloned(),
-            reply: response_reply(program, &result).cloned(),
+            value,
+            reply: reply.cloned(),
             result,
         })
     }
@@ -98,11 +111,16 @@ pub struct ServedBody {
     pub types: ServiceTypes,
     /// The parameter that names the instance served: a `const` `str`.
     pub name: LocalId,
-    /// The parameter that is `keys` or `requests`; `None` for a `feed`,
-    /// which reads nothing of its clients.
+    /// The parameter that is `keys` or `requests`, or what is sent on a
+    /// channel; `None` for a `feed`, which reads nothing of its clients,
+    /// and for a channel with no parameter.
     pub input: Option<LocalId>,
-    /// The binding of what the body assigns.
-    pub output: LocalId,
+    /// The binding of what the body assigns. `None` for a channel with no
+    /// result type, which is assigned nothing (SVC-9 item 6).
+    pub output: Option<LocalId>,
+    /// The binding of what the body assigns to the status of a channel
+    /// (SVC-49); `None` where it assigns none.
+    pub status: Option<LocalId>,
 }
 
 /// A channel as the body of an adaptor calls it (SVC-13).
@@ -186,7 +204,7 @@ impl AdaptorBody {
     /// The body `body` of `adaptor`, whose signature is `signature` and
     /// whose calls are `sites`: those of an instance of it where it is
     /// generic, and `generics` are its arguments then. `None` where it
-    /// serves a channel or a `publish`.
+    /// serves a `publish`.
     pub fn of(
         program: &Program,
         adaptor: Id,
@@ -212,8 +230,9 @@ impl AdaptorBody {
             let member = match types.kind {
                 InterfaceKind::Subscribe => Some(ServiceMember::Keys),
                 InterfaceKind::Request => Some(ServiceMember::Requests),
-                // `ServiceTypes::of` gives none for the last two.
-                InterfaceKind::Feed | InterfaceKind::Channel | InterfaceKind::Publish => None,
+                InterfaceKind::Channel => Some(ServiceMember::Sent),
+                // `ServiceTypes::of` gives none for a `publish`.
+                InterfaceKind::Feed | InterfaceKind::Publish => None,
             };
             let input = member.and_then(|member| {
                 let ty = program.interface_member(
@@ -222,7 +241,11 @@ impl AdaptorBody {
                     member,
                 )?;
                 let local = options + given.len();
-                given.push((format!("{named}_{}", member.as_str()), ty.clone(), false));
+                let word = match member {
+                    ServiceMember::Sent => "sent",
+                    _ => member.as_str(),
+                };
+                given.push((format!("{named}_{word}"), ty.clone(), false));
                 members.push(((served.interface, member), local, ty));
                 Some(local)
             });
@@ -301,12 +324,27 @@ impl AdaptorBody {
         let serves = serves
             .into_iter()
             .map(|(served, types, name, input)| {
-                let output = bind_output(program, &mut body, served.interface, &served)?;
+                let interface = served.interface;
+                let output = match types.result {
+                    Some(_) => {
+                        let given = (&served.generics[..], &served.type_packs[..]);
+                        let ty = program.interface_output(interface, given)?;
+                        let named = &program.modules[interface.0].declarations[interface.1].name;
+                        let bound = bind(&mut body, named.clone(), ty, |statement| {
+                            matches!(statement, Stmt::Output { interface: assigned, .. }
+                                if *assigned == interface)
+                        });
+                        Some(bound?)
+                    }
+                    None => None,
+                };
+                let status = bind_status(program, &mut body, &served);
                 Some(ServedBody {
                     types,
                     name,
                     input,
                     output,
+                    status,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -335,20 +373,20 @@ fn parameter(name: String, ty: Type, constant: bool, at: Location) -> Parameter 
     }
 }
 
-/// Makes the assignment of the output of `interface` a binding of `body`,
-/// which it gives.
-fn bind_output(
-    program: &Program,
+/// Makes the one statement of `body` that `assigns` a binding `name` of type
+/// `ty`, which it gives.
+fn bind(
     body: &mut Body,
-    interface: Id,
-    served: &hgl_analyser::ServedInstance,
+    name: String,
+    ty: Type,
+    assigns: impl Fn(&Stmt) -> bool,
 ) -> Option<LocalId> {
-    let ty = program.interface_output(interface, (&served.generics, &served.type_packs))?;
     let bound = body.locals.len();
-    let assigned = body.statements.iter_mut().find(|statement| {
-        matches!(statement, Stmt::Output { interface: assigned, .. } if *assigned == interface)
-    })?;
-    let Stmt::Output { value, at, .. } = assigned else {
+    let assigned = body
+        .statements
+        .iter_mut()
+        .find(|statement| assigns(statement))?;
+    let (Stmt::Output { value, at, .. } | Stmt::ChannelStatus { value, at, .. }) = assigned else {
         return None;
     };
     let at = *at;
@@ -358,15 +396,39 @@ fn bind_output(
         value: Some(value),
     };
     body.locals.push(Local {
-        name: program.modules[interface.0].declarations[interface.1]
-            .name
-            .clone(),
+        name,
         at,
         kind: LocalKind::Let,
         ty,
         category: ValueCategory::Connection,
     });
     Some(bound)
+}
+
+/// Makes the assignment of the status of the channel `interface` a binding
+/// of `body`, where it has one: of a `result<channel_status, error>`
+/// (SVC-49 item 3).
+fn bind_status(
+    program: &Program,
+    body: &mut Body,
+    served: &hgl_analyser::ServedInstance,
+) -> Option<LocalId> {
+    let interface = served.interface;
+    let assigns = |statement: &Stmt| {
+        matches!(statement, Stmt::ChannelStatus { interface: assigned, .. }
+            if *assigned == interface)
+    };
+    let status = program.interface_member(
+        interface,
+        (&served.generics, &served.type_packs),
+        ServiceMember::Status,
+    )?;
+    let ty = Type::Result {
+        value: Box::new(status),
+        error: Box::new(Type::Error),
+    };
+    let named = &program.modules[interface.0].declarations[interface.1].name;
+    bind(body, format!("{named}_set_status"), ty, assigns)
 }
 
 /// Has each read of one of `members` in `statements` read its parameter.

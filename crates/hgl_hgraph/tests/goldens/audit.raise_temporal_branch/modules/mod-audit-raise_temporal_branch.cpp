@@ -8,7 +8,7 @@ namespace hgl::audit_hgl::raise_temporal_branch_hgl::m_
 // checked(input: i64) -> result<i64, error> (`const fn`), module audit.raise_temporal_branch, line 2
 ::hglrt::result<::hgraph::Int> checked_hgl([[maybe_unused]] ::hgraph::Int input_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(input_hgl, 0))
+    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(input_hgl, 0))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"negative"}, ::hgraph::Str{"convert.invalid"})};
     }
@@ -41,7 +41,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 7";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Scalar<"input", ::hgraph::Int> input_hgl)
             {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 0);
+                return ::hglrt::branch_result(wiring_, ::hglrt::constant<::hgraph::Int>(wiring_, 0));
             }
         };
 
@@ -51,7 +51,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = input_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 7:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 7:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, input_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 0> inputs_{};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -93,7 +94,7 @@ struct impl_
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Scalar<"limit", ::hgraph::Int> limit_hgl)
             {
                 [[maybe_unused]] const ::hgraph::Int value_hgl = ::hglrt::require_result(::hgl::audit_hgl::raise_temporal_branch_hgl::m_::checked_hgl(limit_hgl.value()), ::std::source_location::current());
-                if (::hgl::core_hgl::m_::c_::i_::ge_1_1T_1T_1hgl_d64_::of_i64_hgl(value_hgl, 0))
+                if (::hgl::core_hgl::m_::c_::i_::ge_1_1T_1T_1hgl_d68_::of_i64_hgl(value_hgl, 0))
                 {
                     return ::hglrt::selected_child_result(wiring_, input_hgl);
                 }
@@ -110,7 +111,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 21";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Scalar<"limit", ::hgraph::Int> limit_hgl)
             {
-                return input_hgl;
+                return ::hglrt::branch_result(wiring_, input_hgl);
             }
         };
 
@@ -120,7 +121,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 21:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 21:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{input_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -172,7 +174,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 31";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::NativeTSB<::hgl::audit_hgl::raise_temporal_branch_hgl::m_::Quote_hgl>> quote_hgl, [[maybe_unused]] ::hgraph::Scalar<"limit", ::hgraph::Int> limit_hgl)
             {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 0);
+                return ::hglrt::branch_result(wiring_, ::hglrt::constant<::hgraph::Int>(wiring_, 0));
             }
         };
 
@@ -182,7 +184,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 31:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 31:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{quote_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -234,7 +237,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 40";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Scalar<"limit", ::hgraph::Int> limit_hgl)
             {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 0);
+                return ::hglrt::branch_result(wiring_, ::hglrt::constant<::hgraph::Int>(wiring_, 0));
             }
         };
 
@@ -244,7 +247,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 40:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 40:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{values_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -285,7 +289,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 50";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
             {
-                return input_hgl;
+                return ::hglrt::branch_result(wiring_, input_hgl);
             }
         };
 
@@ -295,7 +299,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 50";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl)
             {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 0);
+                return ::hglrt::branch_result(wiring_, ::hglrt::constant<::hgraph::Int>(wiring_, 0));
             }
         };
 
@@ -305,7 +309,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{input_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -331,7 +336,7 @@ struct impl_
             static constexpr auto name = "audit.raise_temporal_branch:if on line 48";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> input_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> inner_hgl, [[maybe_unused]] ::hgraph::Scalar<"limit", ::hgraph::Int> limit_hgl)
             {
-                return ::hglrt::constant<::hgraph::Int>(wiring_, 0);
+                return ::hglrt::branch_result(wiring_, ::hglrt::constant<::hgraph::Int>(wiring_, 0));
             }
         };
 
@@ -341,7 +346,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = limit_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("audit.raise_temporal_branch:if on line 48:branch 0", live_, configuration_00_); }), "audit.raise_temporal_branch:if on line 48:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, limit_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{input_hgl.erased(), inner_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 

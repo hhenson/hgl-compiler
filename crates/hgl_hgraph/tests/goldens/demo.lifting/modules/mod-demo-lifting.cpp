@@ -195,7 +195,7 @@ namespace w_
 // attempt(value: i64) -> result<i64, error> (`const fn`), module demo.lifting, line 50
 ::hglrt::result<::hgraph::Int> attempt_hgl([[maybe_unused]] ::hgraph::Int value_hgl)
 {
-    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d58_::of_i64_hgl(value_hgl, 0))
+    if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d62_::of_i64_hgl(value_hgl, 0))
     {
         return ::hglrt::result<::hgraph::Int>{::std::unexpect, ::hglrt::make_error(::hgraph::Str{"negative input"}, ::hgraph::Str{"numeric.out_of_range"})};
     }
@@ -637,7 +637,7 @@ struct impl_
                 out_.set(::hgl::core_hgl::m_::never_hgl());
                 return;
             }
-            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d66_::of_str_hgl(argument_02_, argument_03_); }()))
+            if (([&] { const ::hgraph::Str argument_00_ = ((*original_hgl)).node; const ::hgraph::Str argument_01_ = ((*again_hgl)).node; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_str_hgl(argument_00_, argument_01_); }() || [&] { const ::hgraph::Str argument_02_ = ((*original_hgl)).phase; const ::hgraph::Str argument_03_ = ((*again_hgl)).phase; return ::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d70_::of_str_hgl(argument_02_, argument_03_); }()))
             {
                 out_.set(::hgl::core_hgl::m_::never_hgl());
                 return;
@@ -1217,7 +1217,7 @@ struct impl_
     {
         // when, line 266 (TIME-3)
         {
-            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d68_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::ne_1_1f64_1f64_1i64_1i64_1hgl_d72_(0.0, 0.0, ::hglrt::checked_value(command_hgl), 0))
             {
                 out_.set(::hglrt::checked_value(command_hgl));
                 return;
@@ -1306,7 +1306,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return ::hglrt::selected_child_result(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
+                return ::hglrt::branch_result(wiring_, ::hglrt::selected_child_result(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
             }
         };
 
@@ -1316,7 +1316,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return ::hglrt::selected_child_result(wiring_, (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
+                return ::hglrt::branch_result(wiring_, ::hglrt::selected_child_result(wiring_, (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
             }
         };
 
@@ -1326,7 +1326,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{x_hgl.erased(), y_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 

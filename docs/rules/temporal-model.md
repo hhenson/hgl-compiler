@@ -56,8 +56,7 @@ hgraph: partial
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
   dependency order, coalescing same-cycle work.
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
-- Left: the feedbacks of channels (#2000) and a `rolling_window` crossing a feedback as core's
-  `CSVC-5` says (#2012).
+- Left: a `rolling_window` crossing a feedback as core's `CSVC-5` says (#2012).
 
 ## TIME-3
 

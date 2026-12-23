@@ -1,0 +1,10 @@
+application examples.weather_station.day
+
+use examples.weather_station as weather
+
+# A recorded morning: what the display shows to who looks at it.
+bind weather::display
+bind weather::visitor
+bind weather::recorded{degrees: [18.0, 18.5, 19.0, 19.5, 20.0, 20.5, 21.0]}
+
+eval weather::shown()

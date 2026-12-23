@@ -1,0 +1,25 @@
+module demo.channel_failure
+
+# SVC-49 item 4: an `ok` of `failed` gives the setting no error, and is a
+# failure of the run (hgl-compiler#2000).
+
+channel wire(send: i64) -> i64
+feed told() -> str
+fn link(sent: i64) -> result<channel_status, error> {
+    when modified(sent) { return ok(channel_status.failed) }
+}
+adaptor echo serves wire {
+    wire = wire.send
+    wire.status = link(wire.send)
+}
+fn seen(status: channel_status) -> str { when modified(status) { return format("{}", status) } }
+adaptor listener serves told {
+    told = seen(wire.status)
+    let taken = wire(7)
+}
+fn reads() -> str => told()
+test fails {
+    bind listener
+    bind echo
+    assert eval reads() == ["connected"]
+}

@@ -121,7 +121,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 20";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Scalar<"step", ::hgraph::Int> step_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -131,7 +131,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = step_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 20:branch 0", live_, configuration_00_); }), "demo.store.child_start:if on line 20:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, step_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -187,7 +188,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:switch on line 34";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -196,7 +197,8 @@ struct impl_
             ::std::vector<::hgraph::SwitchBranchGraph> branches_;
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Int>(1)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:switch on line 34:branch 0", live_); }), "demo.store.child_start:switch on line 34:branch 0"});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_01_>(wiring_)})}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_01_>(wiring_)})}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -316,7 +318,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 53";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return pulse_hgl;
+                return ::hglrt::branch_result(wiring_, pulse_hgl);
             }
         };
 
@@ -326,7 +328,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 53:branch 0", live_); }), "demo.store.child_start:if on line 53:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -381,7 +384,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 67";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -391,7 +394,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 67:branch 0", live_); }), "demo.store.child_start:if on line 67:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -448,7 +452,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 77";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -458,7 +462,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 77:branch 0", live_); }), "demo.store.child_start:if on line 77:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -529,7 +534,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:switch on line 88";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -539,7 +544,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Int>(1)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:switch on line 88:branch 0", live_); }), "demo.store.child_start:switch on line 88:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Int>(2)}, {}, false, ::hgraph::boundary_of<branch_01_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_01_>("demo.store.child_start:switch on line 88:branch 1", live_); }), "demo.store.child_start:switch on line 88:branch 1"});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_02_>(wiring_)})}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_), ::hgraph::SwitchBranchGraph{{}, ::hgraph::compile_subgraph<branch_02_>(wiring_)})}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -598,7 +604,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 103";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -608,7 +614,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 103:branch 0", live_); }), "demo.store.child_start:if on line 103:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -701,7 +708,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 152";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -711,7 +718,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 152:branch 0", live_); }), "demo.store.child_start:if on line 152:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -795,7 +803,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 176";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -805,7 +813,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 176:branch 0", live_); }), "demo.store.child_start:if on line 176:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -894,7 +903,7 @@ struct impl_
             return ::hglrt::selected_child_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
         if (::hglrt::eq__i64_i64_f64_f64(which_hgl.value(), 2, 0.0, 0.0))
         {
-            return ::hglrt::selected_child_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
+            return ::hglrt::selected_child_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
         }
         else
         {
@@ -914,7 +923,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 194";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, [[maybe_unused]] ::hgraph::Scalar<"which", ::hgraph::Int> which_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -924,7 +933,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([configuration_00_ = which_hgl](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 194:branch 0", live_, configuration_00_); }), "demo.store.child_start:if on line 194:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, which_hgl)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -1033,7 +1043,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 236";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return pulse_hgl;
+                return ::hglrt::branch_result(wiring_, pulse_hgl);
             }
         };
 
@@ -1043,7 +1053,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 236:branch 0", live_); }), "demo.store.child_start:if on line 236:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -1095,7 +1106,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 248";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -1105,7 +1116,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, {}, false, ::hgraph::boundary_of<branch_00_>(), ::hglrt::deferred_composer([](::hgraph::Wiring& live_) mutable { return ::hglrt::compile_deferred_subgraph<branch_00_>("demo.store.child_start:if on line 248:branch 0", live_); }), "demo.store.child_start:if on line 248:branch 0"});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{pulse_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 
@@ -1235,9 +1247,9 @@ struct anonymous_00_
 };
 }
 
-namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
+namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__142____i64_____19__0__144____i64_____14__0__257_______13__1__10_______`, module demo.store.child_start, line 184
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__164____i64_____19__0__166____i64_____14__0__285_______13__1__10_______`, module demo.store.child_start, line 184
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
@@ -1252,13 +1264,13 @@ struct impl_
         return anonymous_00_::compose(wiring_, pulse_hgl);
     }
 };
-}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
+}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__142____i64_____19__0__144____i64_____14__0__257_______13__1__10_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__164____i64_____19__0__166____i64_____14__0__285_______13__1__10_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl);
 }
 }  // namespace w_::i_::apply_graph_hgl
 

@@ -2890,15 +2890,20 @@ fn a_graph_answers_a_temporal_candidates_requirement() {
     ));
     assert_eq!(checked.summary(), NONE);
     assert_eq!(answers(&checked, "identity_sum"), ["none"]);
-    // Core has a candidate of its own for a type whose literal can take its
-    // type from the other operand, as an `f64`'s can and a `str`'s cannot.
+    // TYPE-9: `atomic<f64>` normalizes to `f64` before matching, and a `str`'s
+    // to `str`. So core's candidate for an `atomic<L>` takes both, and is more
+    // specific than those that take a bare variable (GEN-12).
     for (caller, expected, selected) in [
         (
             "wired",
             "add_(f64, f64)",
-            "literal_operand(f64), add_(f64, f64)",
+            "same_operand(T), sum_unless_null(T, T) [add_(f64, f64)]",
         ),
-        ("texts", "add_(str, str)", "same_operand(T), add_(str, str)"),
+        (
+            "texts",
+            "add_(str, str)",
+            "same_operand(T), sum_unless_null(T, T) [add_(str, str)]",
+        ),
     ] {
         let Some(Stmt::Return {
             value: Some(value), ..

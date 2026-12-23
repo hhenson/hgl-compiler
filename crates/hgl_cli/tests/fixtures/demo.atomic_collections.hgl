@@ -1,0 +1,117 @@
+module demo.atomic_collections
+
+# TYPE-9: an atomic of a list, a set or a dictionary holds and publishes one
+# whole collection (hgl-compiler#2000: what `burst` gives).
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+# TIME-1, TIME-7: read, published and passed on whole.
+fn doubled(x: atomic<list<i64>>) -> atomic<list<i64>> {
+    when modified(x) {
+        var out_list: list<i64> = []
+        for v in x { append(out_list, v * 2) }
+        return out_list
+    }
+}
+fn through(x: atomic<list<i64>>) -> atomic<list<i64>> => doubled(x)
+
+test a_list {
+    assert eval through(x: [[1, 2], _, [], [3], [3]]) == [[2, 4], _, [], [6], [6]]
+}
+
+fn first(x: atomic<list<i64>>) -> i64 {
+    when modified(x) { if x != [] { return x[0] } }
+}
+test an_element {
+    assert eval first(x: [[1, 2], [], [5]]) == [1, _, 5]
+}
+
+# TYPE-16: "`atomic<V>`: V": the delta is the whole collection.
+fn deltas(x: atomic<dict<str, i64>>) -> i64 {
+    when modified(x) {
+        var sum = 0
+        for key, value in delta_value(x) { sum += value }
+        return sum
+    }
+}
+test a_delta {
+    assert eval deltas(x: [["a": 1, "b": 2], ["b": 5]]) == [3, 5]
+}
+
+fn kept(x: atomic<dict<str, i64>>) -> atomic<dict<str, i64>> {
+    when modified(x) { return x }
+}
+test a_dictionary_replaces_the_one_before {
+    assert eval kept(x: [["a": 1], ["b": 2]]) == [["a": 1], ["b": 2]]
+}
+
+fn sets(x: atomic<set<str>>) -> atomic<set<str>> {
+    when modified(x) { return x }
+}
+test a_set {
+    let both: set<str> = ["a", "b"]
+    let one: set<str> = ["b"]
+    assert eval sets(x: [both, one]) == [both, one]
+}
+
+fn structs(x: atomic<list<Pair>>) -> i64 {
+    when modified(x) {
+        var sum = 0
+        for pair in x { sum += pair.a * pair.b }
+        return sum
+    }
+}
+test a_list_of_structs {
+    assert eval structs(x: [[Pair(a: 2, b: 3), Pair(a: 1, b: 4)]]) == [10]
+}
+
+fn chosen(open: bool, x: atomic<list<i64>>) -> atomic<list<i64>> => if open { x }
+test a_child_samples_the_whole {
+    assert eval chosen(open: [true, false, true], x: [[1], [2]]) == [[1], _, [2]]
+}
+
+fn fixed() -> atomic<list<i64>> {
+    yield 0us: [1, 2]
+    yield 1us: [3]
+}
+test a_source {
+    assert eval fixed() == [[1, 2], [3]]
+}
+
+fn changes(x: atomic<list<delta<dict<str, i64>>>>) -> i64 {
+    when modified(x) {
+        var sum = 0
+        for change in x { for key, value in change.updated { sum += value } }
+        return sum
+    }
+}
+test a_list_of_deltas {
+    assert eval changes(x: [[delta<dict<str, i64>>(updated: ["a": 1]), delta<dict<str, i64>>(updated: ["b": 4])]]) == [5]
+}
+
+fn inner(x: atomic<dict<str, dict<str, i64>>>, y: atomic<list<dict<str, i64>>>) -> i64 {
+    when modified(x) { return x["a"]["b"] + y[0]["c"] }
+}
+test a_part_of_a_part {
+    assert eval inner(x: [["a": ["b": 1]]], y: [[["c": 2]]]) == [3]
+}
+
+fn entry(x: atomic<dict<str, i64>>) -> i64 {
+    when modified(x) { let entry = get(x, "a")
+        if entry != null { return entry } }
+}
+test an_entry {
+    assert eval entry(x: [["a": 1], ["b": 1], ["a": 3]]) == [1, _, 3]
+}
+
+# EXPR-2, TYPE-9: a part of what an atomic input holds outlives no read of it.
+struct Tagged { tags: dict<str, i64> }
+fn tags(x: atomic<Tagged>) -> i64 {
+    when modified(x) { return x.tags["a"] + x.tags["c"] }
+}
+test a_part_of_an_atomic_struct {
+    assert eval tags(x: [Tagged(tags: ["a": 1, "c": 2])]) == [3]
+}

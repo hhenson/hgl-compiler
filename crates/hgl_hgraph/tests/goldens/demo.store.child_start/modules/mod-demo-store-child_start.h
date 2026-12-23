@@ -146,8 +146,8 @@ namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__142____i64_____19__0__144____i64_____14__0__257_______13__1__10_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1142_1_1_1_1i64_1_1_1_1_119_1_10_1_1144_1_1_1_1i64_1_1_1_1_114_1_10_1_1257_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl);
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__anonymous_0_6765_false____i64___Connection___Some__i64____________19__0__164____i64_____19__0__166____i64_____14__0__285_______13__1__10_______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1anonymous_10_16765_1false_1_1_1_1i64_1_1_1Connection_1_1_1Some_1_1i64_1_1_1_1_1_1_1_1_1_1_1_119_1_10_1_1164_1_1_1_1i64_1_1_1_1_119_1_10_1_1166_1_1_1_1i64_1_1_1_1_114_1_10_1_1285_1_1_1_1_1_1_113_1_11_1_110_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl);
 }  // namespace w_::i_::apply_graph_hgl
 
 namespace w_::i_::apply_graph_hgl
