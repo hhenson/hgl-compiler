@@ -5,8 +5,7 @@
 //! [`print::lowered`] writes it, the plan of each eval's run and each
 //! application's run statement among it (`runs`, #1950), then each statement of each graph of
 //! module `m`, lowered where it stands as a target's walk asks for it:
-//! [`selection::statement`] first, and [`wire::statement`] where that
-//! gives no step. Each statement then binds what it binds on every path
+//! by [`statement::lower`](crate::statement::lower). Each statement then binds what it binds on every path
 //! (`selection::bind_statement`, CTRL-10, CTRL-14). The walk stops after a statement whose step takes
 //! the statements after it. Lowering's checker runs on each of them
 //! ([`crate::check`]).
@@ -30,7 +29,6 @@ use hgl_diagnostics::Diagnostics;
 use crate::instances::CallableLimits;
 use crate::print::{self, Printer};
 use crate::selection::{self, Site};
-use crate::wire;
 
 use super::program;
 
@@ -200,31 +198,10 @@ fn places(
             result: signature.result.as_ref(),
         };
         let _ = writeln!(out, "  statement {index}");
-        let step = selection::statement(&site, statement, &body.statements[index + 1..]);
-        let ends = match &step {
-            selection::Lowered::No => false,
-            selection::Lowered::Step { ends, .. } | selection::Lowered::Unwritten { ends, .. } => {
-                *ends
-            }
-            selection::Lowered::Continued(_) => true,
-        };
-        if matches!(step, selection::Lowered::No) {
-            let text = match wire::statement(&site, statement, false) {
-                Ok(Some(lowered)) => printer.statement(&lowered),
-                Ok(None) => "none\n".to_string(),
-                Err(error) => format!(
-                    "unwritten({} @{}:{}..{})\n",
-                    error.reason.name,
-                    error.at.file.index(),
-                    error.at.span.start,
-                    error.at.span.end
-                ),
-            };
-            indented(out, &text);
-        } else {
-            indented(out, &printer.selection_statement(&step));
-        }
-        if ends {
+        let walked =
+            crate::statement::lower(&site, statement, &body.statements[index + 1..], false);
+        indented(out, &printer.statement(&walked));
+        if walked.ends {
             break;
         }
         // CTRL-10, CTRL-14: what the statement binds on every path,

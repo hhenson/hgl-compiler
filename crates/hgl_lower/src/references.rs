@@ -26,6 +26,7 @@ use crate::each::{Each, Over};
 use crate::instances::{Instance, Instances};
 use crate::nodes::{Designated, designations, is_reference};
 use crate::selection::{Branch, Output, Selection, Step};
+use crate::statement::Evaluate;
 use crate::wire::{self, Call, MapSource, Operand, Wired, anonymous_signature};
 
 pub(crate) mod passes;
@@ -1432,7 +1433,12 @@ impl<'a> RefUseAnalysis<'a> {
                     let child_scope = demand.fresh_scope();
                     self.collect_steps(&fold.child.steps, child_scope, locals, &mapped, demand);
                 }
-                Step::Hir(stmt) => self.collect_hir_stmt(stmt, locals, None, false, demand),
+                Step::Hir(stmt) | Step::Evaluate(Evaluate { statement: stmt }) => {
+                    self.collect_hir_stmt(stmt, locals, None, false, demand);
+                }
+                // CTRL-5: nothing after it on this path reads a binding.
+                Step::Leave => demand.bindings = Bindings::stopped(),
+                Step::Reserve(_) | Step::Refused { .. } => {}
             }
         }
     }

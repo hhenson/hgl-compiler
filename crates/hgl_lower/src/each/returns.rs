@@ -245,8 +245,8 @@ impl Written<'_> {
             };
             return item.then(self.run(body)).repeated(count);
         }
-        // The writer goes on past a direct `return` (`Lowered::No`), so what
-        // follows one is written and counted too.
+        // The writer goes on past a direct `return` (`Walked::ends` is
+        // false), so what follows one is written and counted too.
         Affine {
             fixed: self.within(statement),
             per: 1,

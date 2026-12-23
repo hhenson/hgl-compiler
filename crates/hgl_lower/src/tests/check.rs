@@ -8,6 +8,7 @@ use hgl_analyser::{LocalKind, Program};
 use crate::check::{self, Rule, Scope, Violation};
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{self, Output, Site, Step};
+use crate::statement::{Evaluate, Statement};
 use crate::wire::{self, Operand, Run, Temp, Wired, readers::Readers};
 
 use super::{body, program, returned, signature};
@@ -347,26 +348,59 @@ fn a_typed_tree_step_after_a_lowered_one_fails() {
     );
 }
 
-/// #1290: the one statement [`selection::statement`] leaves whole is a
-/// `for` it does not compose by passes; any other fails.
+/// #1657: a statement left whole is one that holds statements over
+/// ordinary values, or a loop (#1290); any other fails.
 #[test]
-fn a_whole_typed_tree_statement_other_than_for_fails() {
+fn a_whole_typed_tree_statement_of_another_form_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
     let body = body(&program, "m", "nested");
     let statement = body.statements[0].clone();
-    assert!(!matches!(statement, Stmt::For { .. }));
-    let lowered = selection::Lowered::Step {
-        step: Step::Hir(statement),
-        ends: false,
-    };
+    assert_eq!(
+        statement_broken(body, vec![Step::Hir(statement)]),
+        [located("statement", 0, Rule::HirStep)]
+    );
+}
+
+/// #1042: what is evaluated is an ordinary statement that takes and gives
+/// no connection; a step that is a statement whole stands alone; and a
+/// reserved local is the body's.
+#[test]
+fn a_whole_statement_out_of_its_place_fails() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let body = body(&program, "m", "nested");
+    let evaluate = |statement: Stmt| Step::Evaluate(Evaluate { statement });
+    // A graph's `return` wires its value.
+    assert_eq!(
+        statement_broken(body, vec![evaluate(body.statements[0].clone())]),
+        [located("statement", 0, Rule::Evaluated)]
+    );
+    let at = returned(body).at;
+    assert_eq!(
+        statement_broken(body, vec![evaluate(Stmt::Return { value: None, at })]),
+        [located("statement", 0, Rule::Evaluated)]
+    );
+    assert_eq!(
+        statement_broken(body, vec![Step::Leave, Step::Reserve(0)]),
+        [
+            located("statement", 0, Rule::Whole),
+            located("statement", 1, Rule::Whole),
+        ]
+    );
+    let missing = body.locals.len();
+    assert_eq!(
+        statement_broken(body, vec![Step::Reserve(missing)]),
+        [located("statement", 0, Rule::NoLocal(missing))]
+    );
+}
+
+/// What a statement of `body` made of `steps` breaks.
+fn statement_broken(body: &Body, steps: Vec<Step>) -> Vec<(String, usize, Rule)> {
     let scope = Scope {
         locals: body.locals.len(),
         inputs: 0,
     };
-    assert_eq!(
-        broken(check::lowered(&lowered, scope)),
-        [located("statement", 0, Rule::HirStep)]
-    );
+    let at = returned(body).at;
+    broken(check::statement(&Statement { at, steps }, scope))
 }
 
 /// #1657, CTRL-1, CTRL-10: a typed-tree operand is only an ordinary

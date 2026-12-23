@@ -22,7 +22,7 @@
 
 mod children;
 
-use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, Stmt, ValueCategory};
+use hgl_analyser::hir::{AnonymousFunction, Body, Callee, Expr, LocalId, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, NamedKind, Role as Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::DefaultValue;
@@ -30,7 +30,7 @@ use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
-use hgl_lower::wire::{self, Call, Operand, Run, Statement, Wire, Wired};
+use hgl_lower::wire::{self, Call, Operand, Run, Wire, Wired};
 
 use super::Emitter;
 use super::anonymous::anonymous_signature;
@@ -833,7 +833,11 @@ impl<'a> Printer<'a> {
             Step::Each(each) => Ports::single(emitter.list_comprehension_port(scope, self, each)),
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, *map)),
             Step::Reduction(fold) => Ports::single(emitter.ordered_reduction(scope, self, *fold)),
-            Step::Hir(_) => unreachable!("statements precede the pass result"),
+            Step::Evaluate(_)
+            | Step::Reserve(_)
+            | Step::Leave
+            | Step::Refused { .. }
+            | Step::Hir(_) => unreachable!("a statement gives no temp"),
         };
         ports.reference = ports
             .reference
@@ -1306,54 +1310,41 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// The graph family prints the statements lowering recognized.
+impl Emitter<'_> {
+    /// A local of a connection with no first value (CTRL-14).
+    pub(super) fn reserved(
+        &mut self,
+        scope: &mut Scope,
+        local: LocalId,
+        depth: usize,
+        text: &mut String,
+    ) {
+        let declared = &scope.body.locals[local];
+        let name = scope.local(local);
+        let indent = INDENT.repeat(depth);
+        let Some(schema) = self.temporal_schema(&declared.ty, declared.at) else {
+            return;
+        };
+        text.push_str(&format!(
+            "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
+        ));
+        // UNIT-12, END-10: a switch can reserve a let as well
+        // as a var. Its case initializes both ports of the alias.
+        if !scope.ref_ports.is_empty() && matches!(declared.kind, LocalKind::Var | LocalKind::Let) {
+            let ref_alias = names::temporary("ref_alias", self.temporary());
+            text.push_str(&format!(
+                "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
+            ));
+            scope.ref_ports.insert(local, ref_alias);
+        }
+    }
+}
+
+/// The graph family reports a connection read as a value. The control
+/// family writes a graph's statements.
 pub(super) struct Graphs;
 
 impl Family for Graphs {
-    fn statement(
-        &self,
-        emitter: &mut Emitter,
-        scope: &mut Scope,
-        statement: &Stmt,
-        depth: usize,
-        text: &mut String,
-    ) -> bool {
-        if emitter.kind() != Some(Kind::Graph) {
-            return false;
-        }
-        match emitter.at_site(scope, |site| {
-            wire::statement(site, statement, scope.conditional != 0)
-        }) {
-            Ok(None) => return false,
-            Ok(Some(Statement::Reserve(local))) => {
-                let declared = &scope.body.locals[local];
-                let name = scope.local(local);
-                let indent = INDENT.repeat(depth);
-                if let Some(schema) = emitter.temporal_schema(&declared.ty, declared.at) {
-                    text.push_str(&format!(
-                        "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {name}{{}};\n"
-                    ));
-                    // UNIT-12, END-10: a switch can reserve a let as well
-                    // as a var. Its case initializes both ports of the alias.
-                    if !scope.ref_ports.is_empty()
-                        && matches!(declared.kind, LocalKind::Var | LocalKind::Let)
-                    {
-                        let ref_alias = names::temporary("ref_alias", emitter.temporary());
-                        text.push_str(&format!(
-                            "{indent}[[maybe_unused]] ::hgraph::Port<{schema}> {ref_alias}{{}};\n"
-                        ));
-                        scope.ref_ports.insert(local, ref_alias);
-                    }
-                }
-            }
-            Ok(Some(Statement::Steps(steps))) => emitter.write_steps(scope, steps, depth, text),
-            Err(error) => {
-                emitter.unwritten_wire(&error);
-            }
-        }
-        true
-    }
-
     // FN-3: a graph cannot read current input payloads.
     fn expression(
         &self,
@@ -1362,6 +1353,6 @@ impl Family for Graphs {
         value: &Expr,
     ) -> Option<String> {
         (emitter.kind() == Some(Kind::Graph) && value.is_connection())
-            .then(|| emitter.missing_reason(value.at, &reasons::CONNECTION_HERE))
+            .then(|| emitter.missing_reason(value.at, &lowering::CONNECTION_HERE))
     }
 }

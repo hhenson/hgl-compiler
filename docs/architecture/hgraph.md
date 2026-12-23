@@ -255,6 +255,9 @@ collected on each pass. `Entry::gives` names the list in the enclosing
 run. Only a choice over an ordinary condition and a block with statements
 remain in `Operand::Hir` for the graph walk.
 
+The `control` family walks a graph's runs. It asks
+`hgl_lower::statement::lower` once for each statement and prints the steps.
+
 *Not mine* is `None` (or `false`): the next family is asked. A form that
 is the family's and that it cannot write yet is reported by the family,
 with `Emitter::unsupported(at, "...")`, or `Emitter::missing(at, "...")`,
