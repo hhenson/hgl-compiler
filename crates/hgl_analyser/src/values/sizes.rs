@@ -105,7 +105,7 @@ impl Typer<'_> {
                         | Slot::PropertyDomain(_)
                 ),
                 // SVC-2, SVC-10: the same header, with what is served.
-                OwnerRole::Interface | OwnerRole::Adaptor => matches!(
+                OwnerRole::Interface | OwnerRole::Adaptor | OwnerRole::NativeAdaptor => matches!(
                     slot,
                     Slot::GenericType(_)
                         | Slot::ConfigType(_)

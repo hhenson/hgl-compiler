@@ -473,7 +473,7 @@ impl<'a> Typer<'a> {
             };
             self.remember_type_queries_in(&value);
             let read = self.source_constant(&value, expected);
-            if let Some(why) = Self::not_constant(&read) {
+            if let Some(why) = self.not_constant(&read, value.view()) {
                 self.results.diagnostics.emit(error(
                     Category::Type,
                     codes::GENERIC_ARGUMENT_CONSTANT,
@@ -684,6 +684,7 @@ impl<'a> Typer<'a> {
             ConstantValue::Named {
                 module,
                 declaration,
+                ..
             } => match &self.env.program.modules[*module].details[*declaration] {
                 Detail::Constant(ty) => Some(ty.clone()),
                 _ => None,
@@ -1474,7 +1475,7 @@ impl<'a> Typer<'a> {
                         }) = argument
                             && let Some(node) = sources[position].map(Written::retain)
                             && let Some(why) =
-                                Self::not_constant(&self.source_constant(&node, None))
+                                self.not_constant(&self.source_constant(&node, None), node.view())
                         {
                             self.results.diagnostics.emit(error(
                                 Category::Type,

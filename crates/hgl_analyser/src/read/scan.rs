@@ -197,7 +197,10 @@ impl Reader<'_> {
                     ..
                 } => {
                     // An adaptor's `serves` is read with its signature.
-                    if body.declaration.role != OwnerRole::Adaptor {
+                    if !matches!(
+                        body.declaration.role,
+                        OwnerRole::Adaptor | OwnerRole::NativeAdaptor
+                    ) {
                         self.instantiation(node);
                     }
                 }
@@ -930,6 +933,9 @@ impl Reader<'_> {
                         | DeclarationKind::NativeFunction(_)
                         | DeclarationKind::Operator
                         | DeclarationKind::Interface(_)
+                        // `bind store<f64>` (SVC-3b item 4).
+                        | DeclarationKind::Adaptor
+                        | DeclarationKind::NativeAdaptor
                 )
             })
             .map(|index| (*module, index))
@@ -979,6 +985,8 @@ impl Reader<'_> {
                     | DeclarationKind::NativeFunction(_)
                     | DeclarationKind::Operator
                     | DeclarationKind::Interface(_)
+                    | DeclarationKind::Adaptor
+                    | DeclarationKind::NativeAdaptor
             )
         });
         is_callable && !is_type

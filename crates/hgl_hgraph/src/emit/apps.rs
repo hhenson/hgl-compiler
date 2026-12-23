@@ -75,6 +75,9 @@ impl Emitter<'_> {
             }
             return;
         };
+        if self.refuse_binds(None) {
+            return;
+        }
         let library = runtime::NAMESPACE;
         let testing = names::testing("");
         let testing = testing.trim_end_matches("::");

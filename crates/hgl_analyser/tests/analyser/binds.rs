@@ -1,0 +1,289 @@
+//! Services, stage 1c (hgl-compiler#1996): the `bind` of an application
+//! and of a test (SVC-3b, SVC-11, SVC-20, SVC-44, TST-1). What two of
+//! them serve is admission's (hgl-compiler#1997).
+//!
+//! A source with `#!` comments says what is reported of each line, and
+//! nothing else is (`common::marked`).
+
+use crate::common;
+
+use common::{Checked, check, example_modules, marked};
+
+use hgl_analyser::hir::{Bind, ExprKind, Stmt};
+
+/// No findings.
+const NONE: [&str; 0] = [];
+
+/// The module whose adaptors are bound.
+const MARKET: &str = r#"module market
+export feed ticks() -> i64
+export subscribe quotes(symbol: str) -> i64
+export subscribe latest<T>(key: str) -> T
+channel wire(send: i64) -> i64
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+export adaptor fix serves ticks { ticks = wire(1) }
+export adaptor paced{every: duration, name: str = "a"} serves ticks { ticks = quiet<i64>(1) }
+export native adaptor socket{host: str, port: i64 = 9000} serves wire
+export adaptor store<T>{limit: i64 = 3} serves latest<T> { latest = quiet<dict<str, T>>(limit) }
+export adaptor kept<T>{first: T} serves latest<T> { latest = quiet<dict<str, T>>(1) }
+export adaptor ordered<T> serves latest<T> requires T == i64 || T == str { latest = quiet<dict<str, T>>(1) }
+adaptor hidden serves ticks { ticks = 1 }
+export const fn port_of(name: str) -> i64 => 9
+export const HOST: str = "h"
+export fn strategy() -> i64 => ticks()
+"#;
+
+/// Checks an application over [`MARKET`] with the statements `binds`.
+#[track_caller]
+fn application(binds: &str) -> Checked {
+    marked(&[
+        ("market.hgl", MARKET),
+        (
+            "live.hgl",
+            &format!(
+                "application market.live\nuse market as market\n{binds}run market::strategy()\n"
+            ),
+        ),
+    ])
+}
+
+/// The `bind`s of module `path`, typed.
+fn binds<'a>(checked: &'a Checked, path: &str) -> Vec<&'a Bind> {
+    let module = checked.program.module(path).expect("the module exists");
+    module
+        .bind_bodies
+        .iter()
+        .flatten()
+        .map(|body| match body.statements.as_slice() {
+            [Stmt::Bind(bind)] => &**bind,
+            other => panic!("a bind is one statement, not {other:?}"),
+        })
+        .collect()
+}
+
+/// SVC-11 items 1 and 4, SVC-20 and SVC-44: what an application's `bind`
+/// writes, each value of it typed.
+#[test]
+fn an_application_binds_adaptors() {
+    let checked = application(
+        r#"const PLACE: str = "venue.b"
+bind market::fix
+bind{max_pending: 10_000, max_status_pending: 50} market::socket{host: market::HOST, port: market::port_of("a") + 1}
+bind market::fix at PLACE
+bind market::paced{every: 1s} at "a"
+"#,
+    );
+    let binds = binds(&checked, "market.live");
+    assert_eq!(binds.len(), 4);
+    assert!(binds.iter().all(|bind| !bind.generic));
+    assert!(binds[0].path.is_none() && binds[2].path.is_some());
+    assert!(binds[1].max_pending.is_some() && binds[1].max_status_pending.is_some());
+    let ExprKind::Call { arguments, .. } = &binds[1].call.kind else {
+        panic!("the adaptor applied to its options");
+    };
+    assert_eq!(arguments.len(), 2);
+}
+
+/// The chapter's application over `examples.market`, and those of its
+/// rejections that the source shows.
+#[test]
+fn the_chapters_rejections_after_an_application() {
+    application(
+        r#"bind market::fix
+bind market::socket{port: 9876} #! type/argument.missing FN-18
+bind market::fix{host: "h"} #! name/argument.unknown EXPR-2
+bind market::quotes #! local:type/bind.adaptor SVC-11
+"#,
+    );
+    marked(&[
+        (
+            "market.hgl",
+            &format!(
+                "{MARKET}{}",
+                r#"fn priced() -> i64 => quotes{host: "h"}("ABC") #! name/argument.unknown EXPR-2
+bind fix #! phase/application.statement SVC-11
+"#
+            ),
+        ),
+        (
+            "live.hgl",
+            r#"application market.live
+use market as market
+bind market::fix #! phase/application.statement SVC-11
+fn late() -> i64 => 1
+run market::strategy()
+bind market::fix #! phase/application.statement SVC-11
+"#,
+        ),
+    ]);
+}
+
+/// SVC-11 item 9: the adaptor is named as any declaration is.
+#[test]
+fn a_bind_names_an_adaptor() {
+    application(
+        r#"bind nothing #! name/name.unknown UNIT-10
+bind market::nothing #! name/import.unknown_name UNIT-2
+bind market::hidden #! module/import.private UNIT-2
+bind market::strategy #! local:type/bind.adaptor SVC-11
+bind elsewhere::fix #! name/alias.unknown UNIT-2
+"#,
+    );
+}
+
+/// SVC-11 item 4: each option once, of its type, and a value code
+/// expression.
+#[test]
+fn an_adaptors_options_are_value_code() {
+    application(
+        r#"bind market::paced{every: 5} #! type/type.mismatch EXPR-5
+bind market::paced{every: 1s, every: 2s} #! name/argument.duplicate EXPR-2
+bind market::paced{every: 1s, path: "a"} #! name/argument.unknown EXPR-2
+bind market::socket{host: "h", port: market::strategy()} #! function-kind/call.role UNIT-14
+"#,
+    );
+}
+
+/// SVC-3 and SVC-11 item 1: the path after `at` is a compile-time `str`.
+#[test]
+fn a_binds_path_is_a_constant() {
+    application(
+        r#"const fn named() -> str => "a"
+bind market::fix at 5 #! type/type.mismatch EXPR-5
+bind market::fix at named() #! local:phase/service.path SVC-3
+"#,
+    );
+}
+
+/// SVC-20 and SVC-44: each bound is an `i64` more than zero, on a native
+/// adaptor alone, and `bind` has no other option.
+#[test]
+fn a_bound_is_of_a_native_adaptors_queue() {
+    application(
+        r#"bind{max_pending: 0} market::socket{host: "h"} #! local:type/bind.bound SVC-20
+bind{max_status_pending: -1} market::socket{host: "h"} #! local:type/bind.bound SVC-44
+bind{max_pending: "8"} market::socket{host: "h"} #! type/type.mismatch EXPR-5
+bind{max_pending: 8} market::fix #! local:type/bind.bound SVC-20
+bind{max_status_pending: 8} market::fix #! local:type/bind.bound SVC-44
+bind{max_burst: 8} market::socket{host: "h"} #! name/argument.unknown SVC-20
+bind{max_pending: 8, max_pending: 9} market::socket{host: "h"} #! name/argument.duplicate EXPR-2
+"#,
+    );
+}
+
+/// SVC-3b items 4 and 8: a generic adaptor is bound for every
+/// instantiation, or for the one its arguments give, which is checked
+/// where the `bind` is written.
+#[test]
+fn a_generic_adaptor_is_bound_open_or_with_arguments() {
+    let checked = application(
+        r#"bind market::store
+bind market::store<f64>{limit: 5} at "f"
+bind market::kept<str>{first: "a"}
+bind market::ordered<str> at "s"
+"#,
+    );
+    let generic: Vec<bool> = binds(&checked, "market.live")
+        .iter()
+        .map(|bind| bind.generic)
+        .collect();
+    assert_eq!(generic, [true, false, false, false]);
+    application(
+        r#"bind market::store{limt: 5} #! name/argument.unknown SVC-11
+bind market::store{limit: "a"} #! type/type.mismatch EXPR-5
+bind market::kept #! type/argument.missing SVC-11
+bind market::kept<str>{first: 1} #! type/type.mismatch EXPR-5
+bind market::ordered<f64> #! constraint/requires.unmet GEN-3
+bind market::store<f64, i64> #! type/generic.argument_count GEN-8
+bind market::fix<i64> #! type/generic.argument_count GEN-8
+"#,
+    );
+}
+
+/// SVC-41, SVC-42 item 5 and TYPE-16: each instantiation is tested
+/// wherever a `bind` gives its arguments, a native adaptor's too, and
+/// reported at the `bind`.
+#[test]
+fn an_instantiation_a_bind_gives_is_tested() {
+    marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export subscribe keyed<K>(symbol: K) -> i64
+export channel batches<T>() -> dict<str, T>
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
+export adaptor stub<T> serves batches<T> { batches = quiet<dict<str, T>>(1) }
+export native adaptor source<T> serves batches<T>
+export feed changes<T>() -> delta<atomic<T>>
+export adaptor changing<T> serves changes<T> { changes = quiet(1) }
+"#,
+        ),
+        (
+            "live.hgl",
+            r#"application live
+use m as m
+fn strategy() -> i64 => 1
+bind m::keying<str>
+bind m::source<str>
+bind m::keying<f64> #! type/key.unstable SVC-42
+bind m::stub<rolling_window<i64, 3>> #! local:type/channel.type SVC-41
+bind m::source<rolling_window<i64, 3>> #! local:type/channel.type SVC-41
+bind m::changing<Type> #! shape/delta.unsupported_shape TYPE-16
+run strategy()
+"#,
+        ),
+    ]);
+}
+
+/// SVC-11 items 2 and 9 and TST-1: a test binds for its own runs, an
+/// adaptor it declares among them.
+#[test]
+fn a_test_binds_its_own_adaptor() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+feed ticks() -> i64
+adaptor steady{level: i64} serves ticks { ticks = level }
+fn read() -> i64 => ticks()
+test one {
+    adaptor own{level: i64 = 2} serves ticks { ticks = level }
+    const fn chosen() -> i64 => 3
+    bind own{level: chosen()}
+    bind steady{level: 1} at "far"
+    assert eval read() == [3]
+}
+test two {
+    bind own #! name/name.unknown UNIT-10
+    bind steady #! type/argument.missing FN-18
+    assert eval read() == [3]
+}
+"#,
+    )]);
+    let module = checked.program.module("m").expect("the module exists");
+    let tests: Vec<Option<usize>> = module.binds.iter().map(|bind| bind.test).collect();
+    assert_eq!(tests, [Some(0), Some(0), Some(1), Some(1)]);
+}
+
+/// The two modules of the chapter whose tests bind an adaptor.
+#[test]
+fn the_chapters_tests_bind_their_adaptors() {
+    for name in ["examples.services.desk", "examples.services.wire"] {
+        let module = example_modules()
+            .into_iter()
+            .find(|sample| sample.text.starts_with(&format!("module {name}\n")))
+            .expect("the specification has the module");
+        let checked = marked(&[("m.hgl", &module.text)]);
+        assert!(!binds(&checked, name).is_empty(), "{name}");
+    }
+}
+
+/// SVC-11 item 3: in a function's body `bind` is an ordinary name.
+#[test]
+fn bind_is_a_name_in_a_function() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\nconst fn bind(at: i64) -> i64 => at\nconst fn one() -> i64 => bind(1)\n",
+    )]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

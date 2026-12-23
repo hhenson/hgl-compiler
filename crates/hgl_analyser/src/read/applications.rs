@@ -1724,7 +1724,8 @@ impl Reader<'_> {
                         self.location(node),
                         format!(
                             "{place} is a generic value parameter, and this is no compile-time \
-                             constant: this compiler does not work out its value"
+                             constant: {}",
+                            crate::constant::unknown_reason(self.program, (self.owner, node))
                         ),
                         "GEN-8",
                     ));

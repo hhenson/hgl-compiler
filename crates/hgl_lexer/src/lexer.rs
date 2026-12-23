@@ -712,19 +712,7 @@ impl<'a> Lexer<'a> {
             // LEX-18: the literal runs straight into a name or number.
             self.eat_while(is_ident_continue);
         } else {
-            // Take the zone characters there are. If a `]` comes later on
-            // this line, take the text up to it as well, so that the whole
-            // attempt is one token.
-            self.pos += 1;
-            self.eat_while(|byte| is_zone_character(byte) || byte == b'/');
-            let rest = &self.bytes[self.pos..];
-            let line_length = rest
-                .iter()
-                .position(|&byte| byte == b'\n' || byte == b'\r')
-                .unwrap_or(rest.len());
-            if let Some(index) = rest[..line_length].iter().position(|&byte| byte == b']') {
-                self.pos += index + 1;
-            }
+            self.malformed_zone();
         }
         let literal = &self.text[start..self.pos];
         let diagnostic = self
@@ -739,6 +727,39 @@ impl<'a> Lexer<'a> {
         self.diagnostics.emit(diagnostic);
     }
 
+    /// Takes a `[` that begins no zone annotation, with the cursor on it,
+    /// and the zone characters there are. If a `]` comes later on this
+    /// line, takes the text up to it as well, so that the whole attempt is
+    /// one token.
+    fn malformed_zone(&mut self) {
+        self.pos += 1;
+        self.eat_while(|byte| is_zone_character(byte) || byte == b'/');
+        let rest = &self.bytes[self.pos..];
+        let line_length = rest
+            .iter()
+            .position(|&byte| byte == b'\n' || byte == b'\r')
+            .unwrap_or(rest.len());
+        if let Some(index) = rest[..line_length].iter().position(|&byte| byte == b']') {
+            self.pos += index + 1;
+        }
+    }
+
+    /// The zone directly after a time or an offset, where a `[` stands
+    /// there (LEX-11). False for a `[` that begins no zone annotation: a
+    /// time has no index, so it is an attempt at one, and is taken whole
+    /// (LEX-18).
+    fn zone_after_time(&mut self) -> bool {
+        if self.peek() != Some(b'[') {
+            return true;
+        }
+        if let Some(length) = self.zone_annotation_length() {
+            self.pos += length;
+            return true;
+        }
+        self.malformed_zone();
+        false
+    }
+
     /// The body of a date, date-time or time literal, with the cursor on the
     /// first digit after `@`.
     ///
@@ -747,6 +768,7 @@ impl<'a> Lexer<'a> {
     /// @2026-09-03T09:30                        date and time
     /// @2026-09-03T09:30:15.250Z                ...with a UTC offset
     /// @2026-09-03T09:30+01:00[Europe/London]   ...and a zone
+    /// @2026-09-03T09:30[Europe/London]         ...a zone and no offset
     /// @09:30                                   time
     /// @09:30[Europe/London]                    time in a zone
     /// ```
@@ -765,15 +787,13 @@ impl<'a> Lexer<'a> {
                 && let Some(time) = self.clock_time_length(1)
             {
                 self.pos += 1 + time;
-                // A zone may follow only an explicit offset (LEX-11).
-                if let Some(offset) = self.utc_offset_length() {
-                    self.pos += offset;
-                    self.pos += self.zone_annotation_length().unwrap_or(0);
-                }
+                // LEX-11: "A zoned datetime may leave out its offset".
+                self.pos += self.utc_offset_length().unwrap_or(0);
+                well_formed = self.zone_after_time();
             }
         } else if let Some(time) = self.clock_time_length(0) {
             self.pos += time;
-            self.pos += self.zone_annotation_length().unwrap_or(0);
+            well_formed = self.zone_after_time();
         } else {
             well_formed = false;
         }
@@ -794,6 +814,7 @@ impl<'a> Lexer<'a> {
                 )
                 .with_rule("LEX-18")
                 .with_note("forms: @YYYY-MM-DD, @YYYY-MM-DDTHH:MM[:SS[.ffffff]] with optional Z or +HH[:MM], @HH:MM[:SS[.ffffff]]")
+                .with_note("a zone, `[Area/Location]`, may follow a time directly, or its offset")
                 .with_note("`T` and `Z` are uppercase; fields have exactly the digits shown");
             self.diagnostics.emit(diagnostic);
         }
@@ -1875,6 +1896,9 @@ mod tests {
             "@2026-09-03T09:30-05:30",
             "@2026-09-03T09:30+01:00[Europe/London]",
             "@2026-09-03T09:30Z[Etc/GMT+1]",
+            "@2026-09-03T09:30[Europe/London]",
+            "@2026-09-03T09:30:15.5[UTC]",
+            "@2026-09-03T09:30[0]",
             "@09:30",
             "@09:30:15",
             "@09:30:15.250",
@@ -1907,10 +1931,19 @@ mod tests {
             tokens_of("@09:30+01"),
             [(Temporal, "@09:30"), (Plus, "+"), (Int, "01")]
         );
-        // A zone follows only an explicit offset (LEX-11); here `[` indexes.
+        // A zone stands directly after the time (LEX-11): after a space `[`
+        // is punctuation, and a date alone takes no zone.
         assert_eq!(
-            kinds_of("@2026-09-03T09:30[UTC]"),
+            tokens_of("@2026-09-03T09:30 [UTC]")[0],
+            (Temporal, "@2026-09-03T09:30")
+        );
+        assert_eq!(
+            kinds_of("@2026-09-03[UTC]"),
             [Temporal, LBracket, Ident, RBracket]
+        );
+        assert_eq!(
+            kinds_of("[@2026-09-03T09:30]"),
+            [LBracket, Temporal, RBracket]
         );
         // Closing punctuation is not part of the literal.
         assert_eq!(
@@ -1964,6 +1997,33 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_zone_after_a_time_is_one_error() {
+        // LEX-18, as for a zone alone.
+        for (text, token) in [
+            (
+                "@2026-09-03T09:30[Europe/London",
+                "@2026-09-03T09:30[Europe/London",
+            ),
+            ("@2026-09-03T09:30[UTC\n]", "@2026-09-03T09:30[UTC"),
+            (
+                "@2026-09-03T09:30[Europe London] x",
+                "@2026-09-03T09:30[Europe London]",
+            ),
+            ("@2026-09-03T09:30[UTC]x", "@2026-09-03T09:30[UTC]x"),
+            ("@2026-09-03T09:30+01:00[UTC", "@2026-09-03T09:30+01:00[UTC"),
+            ("@09:30[UTC", "@09:30[UTC"),
+        ] {
+            let (_, tokens) = rejected(text);
+            assert_eq!(tokens[0], (Temporal, token), "{text}");
+            assert_eq!(
+                reports(text),
+                [(codes::DATE_TIME_MALFORMED, "LEX-18", token)],
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn zone_names_are_checked_with_the_value() {
         // LEX-12's limits on a zone name (non-empty components, no `.` or
         // `..`, at most 255 bytes) are about the name, not the token. These
@@ -1975,6 +2035,7 @@ mod tests {
             "@[Europe/]",
             "@[..]",
             "@09:30[/]",
+            "@2026-09-03T09:30[]",
         ] {
             assert_eq!(tokens_of(text), [(Temporal, text)], "{text}");
         }

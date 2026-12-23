@@ -280,6 +280,8 @@ pub fn is_execution(code: &str) -> bool {
 /// warning has a code and no category, and does not reject the source
 /// (ERR-1); no `expect-error` annotation names one (ERR-10).
 pub const WARNING_CODES: &[&str] = &[
+    // LEX-12: the run's log has it, from `libhglrt`.
+    "date_time.offset_chosen",
     "name.hides_function",
     "name.hides_declaration",
     "node.no_activation",

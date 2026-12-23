@@ -730,15 +730,10 @@ impl<'a> Typer<'a> {
         };
         if let Some(declaration) = function {
             if kind_of(declaration).interface() == Some(InterfaceKind::Channel) {
-                let at = Location::new(self.env.file, name.span);
-                self.results
-                    .diagnostics
-                    .emit(crate::services::not_supported(
-                        at,
-                        "a call of a channel",
-                        "SVC-13",
-                    ));
-                return self.unread_call(list);
+                // SVC-13 item 1.
+                if !self.channel_call_stands(name, list) {
+                    return self.unread_call(list);
+                }
             }
             return self.call_function(name, list, (module, declaration), expected, generics);
         }
@@ -804,7 +799,7 @@ impl<'a> Typer<'a> {
         }
         if let Some(&adaptor) = declarations
             .iter()
-            .find(|&&declaration| kind_of(declaration) == DeclarationKind::Adaptor)
+            .find(|&&declaration| kind_of(declaration).is_adaptor())
         {
             let declared = program.modules[module].declarations[adaptor].at;
             let at = Location::new(self.env.file, name.span);
@@ -3992,7 +3987,7 @@ fn tuple_supplies(
     })
 }
 
-fn unread_call_kind(arguments: Vec<hir::Argument>) -> ExprKind {
+pub(super) fn unread_call_kind(arguments: Vec<hir::Argument>) -> ExprKind {
     ExprKind::Call {
         callee: Callee::Unread,
         arguments,

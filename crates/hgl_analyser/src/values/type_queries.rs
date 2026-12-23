@@ -17,7 +17,7 @@ use crate::constant::{
     Constants, Fault, QueryType, Scope, has_deferred_type_query, type_has_deferred_query,
 };
 use crate::declared::substitute_within;
-use crate::program::{Binding, LocalKind};
+use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type, codes, error};
 
@@ -377,6 +377,94 @@ pub(crate) fn resolve_declared_type_queries(
         }
     }
     any_struct_changed
+}
+
+/// Reads the generic arguments each `serves` writes once what they are
+/// read with is known: the type queries in them (TYPE-18, GEN-8), and
+/// the type its place gives a constant written for a parameter that
+/// declares none (SVC-35 item 1, GEN-13b). Nothing a declaration is read
+/// with depends on one, so a single pass, after the declarations' own
+/// queries, is enough.
+pub(crate) fn settle_served_arguments(program: &mut Program, diagnostics: &mut Diagnostics) {
+    let mut settled = Vec::new();
+    for (module, unit) in program.modules.iter().enumerate() {
+        for (declaration, all) in unit.served.iter().enumerate() {
+            for (index, served) in all.iter().enumerate() {
+                if let Some(served) = settled_served(program, served, diagnostics) {
+                    settled.push((module, declaration, index, served));
+                }
+            }
+        }
+    }
+    for (module, declaration, index, served) in settled {
+        program.modules[module].served[declaration][index] = served;
+    }
+}
+
+/// `served` with its arguments read again; `None` where none is.
+fn settled_served(
+    program: &Program,
+    served: &Served,
+    diagnostics: &mut Diagnostics,
+) -> Option<Served> {
+    let (module, declaration) = served.interface?;
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
+        return None;
+    };
+    let mut settled = served.clone();
+    // What a written type holds was reported where it was read as one of
+    // the declaration's, and is not reported again (ERR-9).
+    let mut found = Diagnostics::new();
+    for (place, (at, argument)) in served.arguments.iter().enumerate() {
+        let next = match argument {
+            Argument::Type(ty) if type_has_deferred_query(ty) => Argument::Type(
+                resolve_type_declared(program, ty, Some(&mut found), &mut QueryPass::default()),
+            ),
+            Argument::Constant(constant) => {
+                let generic = signature.generics.get(place);
+                // An argument before this one may say its type, and is
+                // read by now.
+                let expected = crate::services::served_value_type(program, &settled, place)
+                    .filter(|ty| *ty != Type::Unknown && !crate::declared::names_parameter(ty));
+                let deferred = has_deferred_type_query(&constant.value);
+                // One whose parameter writes a type was held to it as it
+                // was read, and the adaptor's own parameter is
+                // `services::check`'s to compare.
+                let untyped = expected.is_some()
+                    && generic.is_some_and(|generic| {
+                        matches!(generic.kind, GenericKind::Value(Type::Unknown))
+                    })
+                    && !matches!(
+                        constant.value,
+                        ConstantValue::Unknown | ConstantValue::Parameter { .. }
+                    );
+                if !deferred && !untyped {
+                    continue;
+                }
+                let name =
+                    generic.map(|generic| format!("`{}` of `{}`", generic.name, served.name));
+                Argument::Constant(Constant {
+                    text: constant.text.clone(),
+                    value: evaluate_deferred_declared(
+                        program,
+                        (*at, None),
+                        expected.as_ref(),
+                        name.as_deref(),
+                        Some(&mut found),
+                        &mut QueryPass::default(),
+                    ),
+                })
+            }
+            _ => continue,
+        };
+        settled.arguments[place].1 = next;
+    }
+    for report in found.as_slice() {
+        if !diagnostics.as_slice().contains(report) {
+            diagnostics.emit(report.clone());
+        }
+    }
+    (settled != *served).then_some(settled)
 }
 
 /// Identifies a declaration-level `Type` slot to update after a pass.
@@ -1074,7 +1162,8 @@ fn evaluate_deferred_declared(
                     expr_at,
                     format!(
                         "{place} is a generic value parameter, and this is no compile-time \
-                         constant: this compiler does not work out its value"
+                         constant: {}",
+                        crate::constant::unknown_reason(program, (node.owner, node.used))
                     ),
                     "GEN-8",
                 ));

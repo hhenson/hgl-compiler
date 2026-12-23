@@ -4,13 +4,20 @@
 
 #include <hglrt/temporal.h>
 
+#include <hgraph/runtime/logger.h>
+
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
+#include <format>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace hglrt {
 
@@ -76,9 +83,18 @@ duration signed_duration(bool negative, u128 magnitude, std::source_location whe
 }
 
 /// hgraph's time-zone provider for the process, made the first time it is
-/// asked for, as hgraph's codecs make theirs.
+/// asked for, as hgraph's codecs make theirs. The log then states its data,
+/// which only the provider knows (`unknown` on Linux, hgraph#2543).
 const hgraph::TimeZoneProvider& zones() {
-    static const std::shared_ptr<const hgraph::TimeZoneProvider> provider = hgraph::make_time_zone_provider();
+    static const std::shared_ptr<const hgraph::TimeZoneProvider> provider = [] {
+        auto made = hgraph::make_time_zone_provider();
+        const std::string_view version = made->version();
+        const std::string line = version.empty() || version == "unknown"
+            ? "zone data of unknown version"
+            : "zone data " + std::string{version};
+        hgraph::log::logger().log(spdlog::level::info, line);
+        return made;
+    }();
     return *provider;
 }
 
@@ -102,6 +118,56 @@ hgraph::ZoneId catalogued(std::string_view name, std::source_location where) {
              "the zone `" + std::string{name} + "` is not in the run provider's zone catalogue", where);
     }
     return zone;
+}
+
+/// The last year whose yearly changes hgraph's provider has (hgraph#2541).
+/// hgl-compiler#2559 takes this away.
+constexpr std::chrono::year last_zone_year{2037};
+
+/// An offset from UTC as a literal writes it, `+01:00`. One with seconds, a
+/// zone's early local mean time, keeps them: `-04:56:02`, which no literal
+/// can write (LEX-19).
+std::string offset_text(std::int32_t seconds) {
+    const std::int32_t size = std::abs(seconds);
+    std::string text = std::format("{}{:02}:{:02}", seconds < 0 ? '-' : '+', size / 3600, size / 60 % 60);
+    if (size % 60 != 0) {
+        text += std::format(":{:02}", size % 60);
+    }
+    return text;
+}
+
+/// A wall clock, counted from the epoch, as a literal writes it.
+std::string local_text(i64 local) {
+    return detail::instant_text(datetime{duration{local}}, detail::InstantFormat::compact);
+}
+
+/// What `date_time.offset_chosen` says of the wall clock `local` in the zone
+/// `name`, which `found` says occurs twice or not at all: `taken` is used.
+std::string offset_choice(i64 local, std::string_view name, const hgraph::LocalResolution& found,
+                          const zoned_datetime& taken) {
+    const std::int32_t first = found.first.offset_seconds;
+    const std::int32_t second = found.second.offset_seconds;
+    if (found.kind == hgraph::LocalResolutionKind::Nonexistent) {
+        const std::int32_t offset = taken.offset_seconds();
+        const i64 moved_to = taken.instant().time_since_epoch().count() + i64{offset} * 1'000'000;
+        return std::format("`{}` does not occur in `{}`: the clocks go forward. `{}{}` is taken",
+                           local_text(local), name, local_text(moved_to), offset_text(offset));
+    }
+    std::string text = std::format("`{}` occurs twice in `{}`. The first is taken, `{}`.", local_text(local),
+                                   name, offset_text(first));
+    if (first % 60 == 0 && second % 60 == 0) {
+        text += std::format(" Write `{}` or `{}` after the time to say which", offset_text(first),
+                            offset_text(second));
+    }
+    return text;
+}
+
+/// Whether this is the first choice at `place` in the process.
+bool first_choice_at(LiteralPlace place) {
+    static std::mutex guard;
+    static std::set<std::tuple<std::string, std::uint32_t, std::uint32_t>> warned;
+    const std::scoped_lock lock{guard};
+    return warned.emplace(std::string{place.file}, place.line, place.column).second;
 }
 
 } // namespace
@@ -134,6 +200,46 @@ zoned_datetime zoned_datetime_literal(datetime at, std::int32_t offset_seconds, 
              where);
     }
     return zoned_datetime::from_resolved(at, zone, offset_seconds);
+}
+
+zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view name, LiteralPlace place,
+                                         OffsetChoice choice, std::source_location where) {
+    const hgraph::ZoneId zone = catalogued(name, where);
+    const i64 clock = local.epoch_microseconds();
+    if (const std::chrono::year_month_day day{
+            std::chrono::floor<std::chrono::days>(datetime{duration{clock}})};
+        day.year() > last_zone_year) {
+        fail(codes::zone_resolution,
+             "the zone data ends in 2037, so `" + local_text(clock) + "` in the zone `" + std::string{name} +
+                 "` needs its offset written",
+             where);
+    }
+    std::optional<hgraph::LocalResolution> found;
+    std::optional<zoned_datetime> taken;
+    try {
+        found = zones().resolve(local, zone);
+        // LEX-12: "the offset in force before the change", which `first` is
+        // of every kind. `NonexistentTimePolicy::NextValid` would give the
+        // end of the gap instead.
+        const i64 instant = clock - i64{found->first.offset_seconds} * 1'000'000;
+        if (instant >= first_instant && instant <= last_instant) {
+            taken = hgraph::at_zone(datetime{duration{instant}}, zone, zones());
+        }
+    } catch (const std::overflow_error&) {
+    }
+    if (!taken.has_value()) {
+        fail(codes::zone_resolution,
+             "the instant of `" + local_text(clock) + "` in the zone `" + std::string{name} +
+                 "` is outside the years 1 to 9999",
+             where);
+    }
+    if (found->kind != hgraph::LocalResolutionKind::Unique && choice == OffsetChoice::warned &&
+        first_choice_at(place)) {
+        hgraph::log::logger().log(spdlog::level::warn,
+                                  std::format("date_time.offset_chosen: {}:{}:{}: {}", place.file, place.line,
+                                              place.column, offset_choice(clock, name, *found, *taken)));
+    }
+    return *taken;
 }
 
 // ---- Durations -------------------------------------------------------------

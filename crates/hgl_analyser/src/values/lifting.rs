@@ -765,7 +765,9 @@ fn category_with_functions(
         ExprKind::Capture(_)
         | ExprKind::Captured { .. }
         // SVC-10: an adaptor reads the collected keys and requests.
-        | ExprKind::ServiceMember { .. } => Connection,
+        | ExprKind::ServiceMember { .. }
+        // SVC-16: what a channel call receives.
+        | ExprKind::Receive { .. } => Connection,
         ExprKind::Error { message, code } => code
             .iter()
             .fold(category(message), |given, code| join(given, category(code))),

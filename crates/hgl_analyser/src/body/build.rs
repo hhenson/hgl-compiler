@@ -30,8 +30,7 @@ use rowan::WalkEvent;
 use super::BodyStore;
 use super::origin::{Origin, OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{
-    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole,
-    ServiceConstruct, ServiceKind, SourceOwner,
+    Descriptor, Documented, ExampleTarget, FileHeader, OwnerBody, OwnerId, OwnerRole, SourceOwner,
 };
 use super::sites::{Site, SiteIndex};
 use super::terms::{Literal, ReturnScope, Term, TermId, Use};
@@ -112,7 +111,6 @@ impl Builder {
             fence_root: None,
             origins: Vec::new(),
             comments: Vec::new(),
-            services: Vec::new(),
         };
         self.files.push(header);
         self.owner_nodes.clear();
@@ -207,7 +205,6 @@ impl Builder {
         for event in root.preorder() {
             match event {
                 WalkEvent::Enter(node) => {
-                    self.note_service(file, &node);
                     // A copy of what the walk needs of the parent frame,
                     // so that the stack can change below.
                     let parent = stack
@@ -500,35 +497,6 @@ impl Builder {
     }
 }
 
-impl Builder {
-    /// Records `node` in its file's [`FileHeader::services`] when it is a
-    /// construct of the services chapter and stands in none recorded
-    /// before it: the walk is in preorder, so one that encloses it was.
-    fn note_service(&mut self, file: u32, node: &SyntaxNode) {
-        let Some(kind) = service_kind(node) else {
-            return;
-        };
-        let span = node.span();
-        let services = &mut self.files[file as usize].services;
-        let nested = services
-            .last()
-            .is_some_and(|outer| outer.span.start <= span.start && span.end <= outer.span.end);
-        if !nested {
-            services.push(ServiceConstruct { kind, span });
-        }
-    }
-}
-
-/// What `node` is of the services chapter's syntax, or `None`.
-fn service_kind(node: &SyntaxNode) -> Option<ServiceKind> {
-    use SyntaxKind as K;
-    Some(match node.kind() {
-        K::NativeAdaptorDecl => ServiceKind::NativeAdaptor,
-        K::BindStmt => ServiceKind::Bind,
-        _ => return None,
-    })
-}
-
 /// The bytes of a node's first token, whatever its kind: the keyword a
 /// declaration starts with, or the documentation comment before it. An
 /// empty span at the node's start when it has no token.
@@ -540,8 +508,8 @@ fn first_token_span(node: &SyntaxNode) -> Span {
 }
 
 /// True for an item node that opens an owner: a declaration, test, test
-/// context, `instantiate`, or an application's run or store statement,
-/// standing in a file, in a test context or in a test's block.
+/// context, `instantiate`, a `bind`, or an application's run or store
+/// statement, standing in a file, in a test context or in a test's block.
 pub(super) fn is_owner_node(node: &SyntaxNode) -> bool {
     use SyntaxKind as K;
     let item = matches!(
@@ -557,6 +525,8 @@ pub(super) fn is_owner_node(node: &SyntaxNode) -> bool {
             | K::NativeFnDecl
             | K::InterfaceDecl
             | K::AdaptorDecl
+            | K::NativeAdaptorDecl
+            | K::BindStmt
             | K::TestDecl
             | K::TestContext
             | K::RunStmt
@@ -794,21 +764,6 @@ impl Lower<'_> {
             term: gap,
             at: site,
         }
-    }
-
-    /// A construct of the services chapter, which the analyser does not
-    /// check yet (`crate::services`): a gap, with nothing under it
-    /// lowered, so that no pass reads into what it holds.
-    pub(super) fn unsupported(&mut self, node: &SyntaxNode) -> Use {
-        let site = self.origin(node);
-        let id = self.reserve(site);
-        self.set(
-            id,
-            Term::Gap {
-                surviving: Vec::new(),
-            },
-        );
-        Use { term: id, at: site }
     }
 
     /// A gap at `node`'s own origin holding its children, each lowered:

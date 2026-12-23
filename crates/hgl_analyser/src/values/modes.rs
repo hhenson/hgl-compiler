@@ -95,6 +95,13 @@ impl Modes {
     pub(super) fn take_eval(&mut self) -> bool {
         std::mem::take(&mut self.evaluating)
     }
+
+    /// Reads what follows as value code, outside a graph: what a `bind`
+    /// writes (SVC-11 item 4).
+    pub(super) fn enter_value_code(&mut self) {
+        self.graph = false;
+        self.value_code = true;
+    }
 }
 
 /// Owns the mutable reader until the saved position has been restored.

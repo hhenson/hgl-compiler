@@ -341,6 +341,8 @@ fn kind(declaration: DeclarationKind) -> &'static str {
         DeclarationKind::Constant => "constant",
         DeclarationKind::Interface(kind) => kind.as_str(),
         DeclarationKind::Adaptor => "adaptor",
+        DeclarationKind::NativeAdaptor => "nativeAdaptor",
+        DeclarationKind::NativeAdaptorImplementation => "nativeAdaptorImplementation",
     }
 }
 

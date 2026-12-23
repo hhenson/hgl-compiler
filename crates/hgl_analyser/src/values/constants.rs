@@ -688,7 +688,10 @@ impl<'a> Typer<'a> {
             {
                 return value;
             }
-            Ok(_) => not_constant("this compiler does not work out its value"),
+            Ok(_) => not_constant(crate::constant::unknown_reason(
+                self.env.program,
+                (node.owner, node.used),
+            )),
             Err(Fault::NotConstant) => not_constant("it is known only when the program runs"),
             Err(fault) => place
                 .zip(expected)
@@ -933,17 +936,21 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// Why the constant read as `read` is no compile-time constant this
+    /// Why the constant read as `read` at `node` is no compile-time constant this
     /// pass has the value of, for a report: GEN-8, "The value a call
     /// gives a generic value parameter is a compile-time constant ... Any
     /// other rejects." `None` where it is one, or where what is wrong has
     /// been reported.
-    pub(super) fn not_constant(read: &Result<ConstantValue, Fault>) -> Option<&'static str> {
+    pub(super) fn not_constant(
+        &self,
+        read: &Result<ConstantValue, Fault>,
+        node: Written<'_>,
+    ) -> Option<&'static str> {
         match read {
             Err(Fault::NotConstant) => Some("the compiler does not know its value here"),
-            Ok(value) if !crate::constant::worked_out(value) => {
-                Some("this compiler does not work out its value")
-            }
+            Ok(value) if !crate::constant::worked_out(value) => Some(
+                crate::constant::unknown_reason(self.env.program, (node.owner, node.used)),
+            ),
             _ => None,
         }
     }

@@ -11,7 +11,7 @@
 
 use crate::common;
 
-use common::{check, check_broken, marked, module};
+use common::{check_broken, marked, module};
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -47,51 +47,6 @@ fn service_ids_have_distinct_types_and_limited_operations() {
             "m.hgl:3:64 operator/operator.no_candidate OPS-2",
             "m.hgl:4:49 operator/operator.no_candidate GEN-5",
         ],
-        "{}",
-        checked.report
-    );
-}
-
-/// What stage 1c checks (#1996) is reported once each: a channel's
-/// declaration and its call, a native adaptor, an adaptor that serves a
-/// channel, and a `bind`. The rest of the chapter's
-/// `examples.services.wire` is checked, and nothing else is reported.
-#[test]
-fn each_construct_of_stage_1c_is_reported_once() {
-    marked(&[(
-        "wire.hgl",
-        r#"module examples.services.wire
-export feed heard() -> i64
-channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
-export adaptor listener serves heard {
-    heard = wire(7) #! local:module/services.unsupported SVC-13
-}
-export native adaptor socket{host: str, port: i64 = 9000} serves wire #! local:module/services.unsupported SVC-30
-export fn listened() -> i64 => heard()
-test stubbed {
-    adaptor echo serves wire { #! local:module/services.unsupported SVC-28
-        wire = wire.send
-    }
-    bind echo #! local:module/services.unsupported SVC-11
-    assert eval listened() == [_]
-}
-"#,
-    )]);
-}
-
-#[test]
-fn an_applications_bind_is_reported() {
-    // SVC-11 item 2: a `bind` among an application's statements.
-    let checked = check(&[
-        ("m.hgl", "module m\nexport fn beat() -> i64 => 1\n"),
-        (
-            "live.hgl",
-            "application m.live\nuse m as m\nbind{max_pending: 8} m::fix{port: 1} at \"b\"\nrun m::beat()\n",
-        ),
-    ]);
-    assert_eq!(
-        checked.summary(),
-        ["live.hgl:3:1 local:module/services.unsupported SVC-11"],
         "{}",
         checked.report
     );
@@ -697,7 +652,7 @@ fn given_i(x: i64) -> f64 => counted(plain{n: 2}, x) #! local:type/service.refer
 #[test]
 fn a_service_is_no_value_and_a_channel_no_argument() {
     clients(
-        r#"channel wire(send: i64) -> i64 #! local:module/services.unsupported SVC-13
+        r#"channel wire(send: i64) -> i64
 fn once(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
 fn named() -> i64 {
     let q = quotes #! type/function.value FN-17
@@ -718,6 +673,31 @@ fn plain(g: fn() -> i64) -> i64 => take(g)
 fn forward(g: fn() -> i64) -> i64 => take(g{path: "x"}) #! local:type/service.reference SVC-3a
 fn each(g: fn(i64) -> i64, xs: list<i64>) -> list<i64> => map(g{path: "x"}, xs) #! local:type/service.reference SVC-3a
 fn used() -> i64 => plain(limit)
+"#,
+    );
+}
+
+/// SVC-2 item 3, TYPE-10: a size worked out through a fraction is
+/// compared by its value.
+#[test]
+fn a_size_through_a_fraction_is_compared() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+request one{timeout: duration = 1s}(x: atomic<list<i64, 1>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64>
+request two{timeout: duration = 1s}(x: atomic<list<i64, 2>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64> #! local:type/interface.form SVC-2
+"#,
+    )]);
+}
+
+/// SVC-7 item 4, OPS-1: a `timeout` that scales a generic argument by a
+/// fraction is judged by its value.
+#[test]
+fn a_timeout_scaled_by_a_fraction_is_judged() {
+    clients(
+        r#"request r<const W: duration>{timeout: duration = W * 0.5}(x: i64) -> response<i64, i64>
+fn zero(x: i64) -> i64 => r<0s>(x).outcome #! local:type/service.timeout SVC-7
+fn two(x: i64) -> i64 => r<2s>(x).outcome
 "#,
     );
 }

@@ -1679,8 +1679,13 @@ impl<'a> RefUseAnalysis<'a> {
                     demand.bindings.writes.remove(local);
                 }
             }
-            Stmt::Expr(value) | Stmt::Output { value, .. } => {
+            Stmt::Expr(value) | Stmt::Output { value, .. } | Stmt::ChannelStatus { value, .. } => {
                 self.collect_hir_expr(value, None, None, locals, result_type, track_return, demand);
+            }
+            Stmt::Bind(bind) => {
+                for value in bind.values() {
+                    self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
+                }
             }
             Stmt::Return {
                 value: Some(value), ..
@@ -2217,6 +2222,13 @@ impl<'a> RefUseAnalysis<'a> {
             | ExprKind::EnumMember { .. }
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
+            ExprKind::Receive {
+                max_burst, call, ..
+            } => {
+                for value in max_burst.iter().chain(std::iter::once(call)) {
+                    self.collect_hir_expr(value, None, None, locals, result_type, false, demand);
+                }
+            }
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
                     self.collect_hir_expr(input, None, None, locals, result_type, false, demand);

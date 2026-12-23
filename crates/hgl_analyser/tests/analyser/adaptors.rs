@@ -35,15 +35,13 @@ fn adaptors(text: &str) {
 
 // ---- The chapter's module ----
 
-/// The chapter's `examples.services.desk` without its test, which binds
-/// `desk` (#1996).
+/// The chapter's `examples.services.desk`.
 fn desk() -> String {
-    let desk = example_modules()
+    example_modules()
         .into_iter()
         .find(|sample| sample.text.starts_with("module examples.services.desk"))
-        .expect("the specification has the module");
-    let (declarations, _) = desk.text.split_once("\ntest timing").expect("its test");
-    format!("{declarations}\n")
+        .expect("the specification has the module")
+        .text
 }
 
 #[test]
@@ -680,4 +678,106 @@ adaptor c serves q<i64> { q = answer(q.keys) } #! type/type.mismatch EXPR-5; typ
 adaptor d serves r<atomic<Pair>> { r = reply(r.requests) }
 "#,
     )]);
+}
+
+// ---- What a `serves` is held to as a call is (#2509) ----
+
+/// SVC-3b item 7, GEN-3: a `serves` meets the `requires` of an interface
+/// with no generic parameter too, as a call of it does.
+#[test]
+fn a_serves_meets_the_requires_of_an_interface_without_generics() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed unmet() -> i64 requires add_(bool, bool) -> bool
+feed met() -> i64 requires add_(i64, i64) -> i64
+adaptor a serves unmet { unmet = 1 } #! constraint/requires.unmet GEN-3
+adaptor b serves met { met = 1 }
+fn call() -> i64 => unmet() #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// GEN-17b item 5: a `serves` that selects a member its pack does not
+/// have is reported, as a call that does is.
+#[test]
+fn a_serves_selects_a_member_its_pack_has() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed pick<const i: i64, ...Ts>() -> Ts[i]
+adaptor a serves pick<1, i64> { pick = 1 } #! type/pack.name GEN-17
+adaptor b serves pick<0, i64> { pick = 1 }
+fn call() -> i64 => pick<1, i64>() #! type/pack.name GEN-17
+"#,
+    )]);
+}
+
+/// TYPE-18, GEN-8, OPS-1: a type query a `serves` writes is worked out.
+#[test]
+fn a_type_query_in_a_serves_is_checked() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed f<const K: Type>() -> i64
+adaptor a serves f<type(1 + true)> { f = 1 } #! operator/operator.no_candidate OPS-1
+adaptor b serves f<type(1)> { f = 1 }
+adaptor grouped serves f<(type((1 + true)))> { f = 1 } #! operator/operator.no_candidate OPS-1
+adaptor query serves held<type(type(1) == type(2))> { held = 1 }
+adaptor generic<const n: i64> serves f<type(n)> { f = 1 } #! local:type/adaptor.generics SVC-35
+struct Tagged<const K: Type> { x: i64 }
+feed held<T>() -> i64
+adaptor nested serves held<Tagged<type(1 + true)>> { held = 1 } #! operator/operator.no_candidate OPS-1
+adaptor whole serves sent<Tagged<type(1)>> { sent = Tagged<type(1)>(x: 1) }
+adaptor other serves sent<Tagged<type(1)>> { sent = Tagged<type("a")>(x: 1) } #! type/type.mismatch EXPR-5
+feed sent<T>() -> T
+feed sized<const n: i64>() -> i64
+adaptor kind serves sized<type(1)> { sized = 1 } #! type/type.mismatch EXPR-5
+fn call() -> i64 => f<type(1 + true)>() #! operator/operator.no_candidate OPS-1
+"#,
+    )]);
+}
+
+/// TYPE-16, TYPE-18, TYPE-19: the operand of a `delta` in an interface's
+/// signature is held to its rule with the arguments of a `serves`.
+#[test]
+fn a_delta_of_a_served_instance_is_checked() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+feed f<T>() -> delta<atomic<T>>
+adaptor a serves f<Type> { f = type(1) } #! shape/delta.unsupported_shape TYPE-16
+adaptor b serves f<i64> { f = 1 }
+adaptor c<T> serves f<T> { f = quiet(1) }
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+fn call() -> i64 {
+    let v = f<Type>() #! shape/delta.unsupported_shape TYPE-16
+    return 1
+}
+"#,
+    )]);
+}
+
+/// SVC-35 item 1, GEN-13b: an argument written for a parameter whose
+/// type its use gives has that type.
+#[test]
+fn a_written_argument_has_the_type_its_use_gives() {
+    generic_adaptors(
+        r#"struct Held<T, const n: T> { v: T }
+feed sample<N>() -> Held<i64, N>
+adaptor bad serves sample<"bad"> { sample = quiet(1) } #! type/type.mismatch EXPR-5
+adaptor good serves sample<1> { sample = Held<i64, 1>(v: 1) }
+adaptor named serves sample<LIMIT> { sample = quiet(1) }
+adaptor float serves sample<1.5> { sample = quiet(1) } #! type/type.mismatch EXPR-5
+feed open<K, N>() -> Held<K, N>
+adaptor texts serves open<str, "a"> { open = quiet(1) }
+adaptor other serves open<i64, "a"> { open = quiet(1) } #! type/type.mismatch EXPR-5
+feed real<N>() -> Held<f64, N>
+adaptor whole serves real<1> { real = Held<f64, 1.0>(v: 1.0) }
+adaptor length serves sized<"a"> { sized = quiet(1) } #! type/type.mismatch EXPR-5
+adaptor queried serves sample<type(1)> { sample = quiet(1) } #! type/type.mismatch EXPR-5
+adaptor any_kind serves tagged<"a"> { tagged = 1 }
+const LIMIT: i64 = 3
+"#,
+    );
 }

@@ -50,7 +50,9 @@
 //!
 //! What it cannot work out is [`ConstantValue::Unevaluated`]: an
 //! operation that overflows, a division by zero, a symbol given
-//! configuration, a date moved by a tenor. That is "not valued": equal to
+//! configuration, a date moved by a tenor, and a `zoned_datetime`
+//! written without its offset, which LEX-12 has the run's provider find
+//! ([`left_out`]). That is "not valued": equal to
 //! nothing and unequal to nothing. What is no compile-time constant at
 //! all, a local or a call, is [`Fault::NotConstant`].
 
@@ -82,7 +84,9 @@ use crate::types::{
     Type,
 };
 
+mod left_out;
 mod parts;
+pub(crate) use left_out::{Followed, LEFT_OUT, reads_left_out_offset};
 
 // ---- What a reading is given ----
 
@@ -141,6 +145,8 @@ pub(crate) struct Constants {
     parts: RefCell<HashMap<(OwnerId, Use), Result<Typed, Fault>>>,
     /// How many of those reads are being worked out inside one another.
     depth: Cell<usize>,
+    /// Which constants read a `zoned_datetime` with no offset (LEX-12).
+    left_out: Followed,
 }
 
 impl Constants {
@@ -934,8 +940,8 @@ pub(crate) fn literal(atom: &Literal) -> Option<(Value, Scalar)> {
 }
 
 /// The parts of a temporal literal and its type, which goes by the
-/// parts it writes (LEX-11: "Offset-free date/time is civil, not an
-/// implicit UTC instant. A zoned datetime requires an explicit
+/// parts it writes (LEX-11: "Date/time with no offset and no zone is
+/// civil, not an implicit UTC instant. A zoned datetime may leave out its
 /// offset"). `None` for one the lexer has reported.
 fn temporal(text: &str) -> Option<(Temporal, Scalar)> {
     let literal = decode_temporal(text).ok()?;
@@ -969,6 +975,8 @@ impl From<Value> for ConstantValue {
             Value::Null => ConstantValue::Null,
             Value::Duration(value) => ConstantValue::Duration(value),
             Value::Tenor(value) => ConstantValue::Tenor(value),
+            // LEX-12: it "is not known where the program is compiled".
+            Value::Temporal(value) if value.leaves_out_offset() => ConstantValue::Unevaluated,
             Value::Temporal(value) => ConstantValue::Temporal(value),
         }
     }
@@ -1565,18 +1573,26 @@ fn constant_expression(
             written_type((owner, body, written), program, file, scope.constants)
         }),
     };
-    // A call of a value function is held as the constant it is: the
-    // same as itself, and not known beside any other.
-    let named = Typed::of(
-        ConstantValue::Named {
-            module,
-            declaration,
-        },
-        ty.clone(),
-    );
     // The expression is the declaration's first written child that is
     // not its written type.
     let expression = crate::constant_terms::constant_expression(body);
+    // A call of a value function is held as the constant it is: the
+    // same as itself, and not known beside any other.
+    let named = |ty: Option<Type>| {
+        let offset_left_out = expression.is_some_and(|expression| {
+            reads_left_out_offset(program, (owner, expression), &scope.constants.left_out)
+        });
+        let key = (module, declaration);
+        scope.constants.left_out.keep(key, offset_left_out);
+        Typed::of(
+            ConstantValue::Named {
+                module,
+                declaration,
+                offset_left_out,
+            },
+            ty,
+        )
+    };
     let inner = Scope {
         program,
         file,
@@ -1605,9 +1621,9 @@ fn constant_expression(
             Ok(ConstantValue::Unevaluated) => Ok(Typed::unevaluated(ty)),
             // A part of a constant that a call computes: this one is
             // held by its name too.
-            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named),
+            Ok(ConstantValue::Field(..) | ConstantValue::Entry(..)) => Ok(named(ty)),
             Ok(value) => Ok(Typed::of(value, ty)),
-            Err(Fault::NotConstant) => Ok(named),
+            Err(Fault::NotConstant) => Ok(named(ty)),
             // What is wrong with a constant's own value is reported
             // where it is declared.
             Err(_) => Err(Fault::Reported),
@@ -1616,7 +1632,7 @@ fn constant_expression(
             // A struct, a dictionary or a call: the parts of other
             // constants it reads are worked out now, and those are known.
             parts::work_out(expression, &inner);
-            Ok(named)
+            Ok(named(ty))
         }
         Err(_) => Err(Fault::Reported),
     }
@@ -1794,6 +1810,7 @@ pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Typ
         ConstantValue::Named {
             module,
             declaration,
+            ..
         } => match program.modules[*module].details.get(*declaration)? {
             Detail::Constant(ty) => ty.clone(),
             _ => return None,
@@ -2496,9 +2513,9 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
 /// fails when it is evaluated, and not because this reader does not
 /// work it out: an `i64` result outside the `i64`s (NUM-2: "An
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
-/// of two `i64`, two durations or a duration by an `i64` under the
-/// default `.fail` (NUM-12), a duration outside its range (OPS-10), and
-/// a tenor sum of two forms (TEN-2).
+/// of two `i64`, two durations or a duration by a number under the
+/// default `.fail` (NUM-12), a duration outside its range or scaled by
+/// a NaN or an infinity (OPS-10), and a tenor sum of two forms (TEN-2).
 fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -2512,8 +2529,11 @@ fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) 
             Op::Add | Op::Subtract | Op::FloorDivide | Op::Modulo,
             V::Duration(_),
             V::Duration(_)
-        ) | (Op::Multiply | Op::Divide, V::Duration(_), V::Int(_))
-            | (Op::Multiply, V::Int(_), V::Duration(_))
+        ) | (
+            Op::Multiply | Op::Divide,
+            V::Duration(_),
+            V::Int(_) | V::Float(_)
+        ) | (Op::Multiply, V::Int(_) | V::Float(_), V::Duration(_))
             | (Op::Add | Op::Subtract, V::Tenor(_), V::Tenor(_))
             | (Op::Multiply, V::Tenor(_), V::Int(_))
             | (Op::Multiply, V::Int(_), V::Tenor(_))
@@ -2934,6 +2954,17 @@ pub(crate) fn combined(
         (Op::Divide, V::Duration(left), V::Int(right)) => {
             rounded_quotient(*left, *right).map(V::Duration)
         }
+        // OPS-1, OPS-10: by an `f64` the same, from the exact value the
+        // `f64` holds. The ratio of two durations is an `f64` (NUM-3),
+        // under the `ieee` zero policy by default (NUM-12).
+        (Op::Multiply, V::Duration(left), V::Float(right))
+        | (Op::Multiply, V::Float(right), V::Duration(left)) => {
+            scaled_duration(*left, *right).map(V::Duration)
+        }
+        (Op::Divide, V::Duration(left), V::Float(right)) => {
+            divided_duration(*left, *right).map(V::Duration)
+        }
+        (Op::Divide, V::Duration(left), V::Duration(right)) => float(divided(*left, *right)),
         // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
         // "the duration left by the floor of their quotient" (OPS-13):
         // the count of microseconds two `i64` counts give.
@@ -2975,6 +3006,96 @@ fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
     let twice = 2 * count.rem_euclid(divisor);
     let up = twice > divisor || (twice == divisor && floor % 2 != 0);
     i64::try_from(floor + i128::from(up)).ok()
+}
+
+/// The mantissa and the power of two of a finite `f64`'s magnitude:
+/// `mantissa * 2^exponent`, exactly, the mantissa of at most 53 bits.
+fn exact_parts(value: f64) -> (u128, i32) {
+    let bits = value.to_bits();
+    let fraction = u128::from(bits & ((1 << 52) - 1));
+    // The mask leaves 11 bits, which fit.
+    let biased = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);
+    if biased == 0 {
+        // A zero, or a subnormal, which has no leading 1.
+        (fraction, -1074)
+    } else {
+        (fraction | (1 << 52), biased - 1075)
+    }
+}
+
+/// How many bits `value` has, up to its highest 1.
+fn width(value: u128) -> i32 {
+    // At most 128, which fits.
+    i32::try_from(u128::BITS - value.leading_zeros()).unwrap_or(0)
+}
+
+/// `numerator / denominator`, neither of more than 126 bits, rounded to
+/// the nearest whole number, a tie to the even one, and given the sign:
+/// a count of microseconds, `None` where it is outside a duration's
+/// range (OPS-10).
+fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option<i64> {
+    let (floor, twice) = (numerator / denominator, 2 * (numerator % denominator));
+    let up = twice > denominator || (twice == denominator && floor % 2 != 0);
+    let magnitude = i128::try_from(floor + u128::from(up)).ok()?;
+    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
+}
+
+/// A duration of `count` microseconds times `factor`: "the exact result
+/// rounded to the nearest duration the type holds, a tie to the even
+/// one" (OPS-10), so the product is not made an `f64` first. `None` for
+/// one out of range, and for a NaN or an infinity, which is out of range
+/// too. Worked out as the runtime library works it out
+/// (`runtime/hgraph/src/temporal.cpp`).
+fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
+    if !factor.is_finite() {
+        return None;
+    }
+    let (mantissa, exponent) = exact_parts(factor);
+    // At most 64 and 53 bits: exact in a `u128`.
+    let product = u128::from(count.unsigned_abs()) * mantissa;
+    let negative = (count < 0) != factor.is_sign_negative();
+    if product == 0 {
+        return Some(0);
+    }
+    if exponent >= 0 {
+        return (width(product) + exponent <= 64)
+            .then(|| signed_quotient(negative, product << exponent, 1))?;
+    }
+    // A product less than half of the power of two rounds to zero.
+    if width(product) < -exponent {
+        return Some(0);
+    }
+    signed_quotient(negative, product, 1 << -exponent)
+}
+
+/// A duration of `count` microseconds divided by `divisor`, rounded as
+/// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
+/// (NUM-12), for a NaN or an infinity, and for a quotient out of range
+/// (OPS-10).
+fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
+    if !divisor.is_finite() || divisor == 0.0 {
+        return None;
+    }
+    let (mantissa, exponent) = exact_parts(divisor);
+    let negative = (count < 0) != divisor.is_sign_negative();
+    let count = u128::from(count.unsigned_abs());
+    if count == 0 {
+        return Some(0);
+    }
+    if exponent <= 0 {
+        // The quotient is more than 2^(width(count) - 1 - exponent -
+        // width(mantissa)): beyond every duration at 2^64, and below
+        // that the shifted count has at most 118 bits.
+        if width(count) - 1 - exponent - width(mantissa) >= 64 {
+            return None;
+        }
+        return signed_quotient(negative, count << -exponent, mantissa);
+    }
+    // A divisor more than twice the count gives less than one half.
+    if width(mantissa) + exponent > width(count) + 1 {
+        return Some(0);
+    }
+    signed_quotient(negative, count, mantissa << exponent)
 }
 
 /// `left / right` of two `i64`, true division (NUM-3): the `f64`
@@ -3204,9 +3325,14 @@ pub(crate) fn type_has_deferred_query(ty: &Type) -> bool {
 /// constant (UNIT-13) whatever its expression calls: one whose value is
 /// not worked out here is held by its name (`ConstantValue::Named`), and
 /// what is wrong with its expression is reported where it is declared.
+/// LEX-12: one that reads a `zoned_datetime` with no offset is none.
 pub(crate) fn worked_out(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Unevaluated
+        | ConstantValue::Named {
+            offset_left_out: true,
+            ..
+        }
         | ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_) => false,
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
@@ -3218,6 +3344,16 @@ pub(crate) fn worked_out(value: &ConstantValue) -> bool {
         | ConstantValue::RangeLength(left, right) => worked_out(left) && worked_out(right),
         ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().all(worked_out),
         _ => true,
+    }
+}
+
+/// Why the constant written at `used` of `owner`, which is not
+/// [`worked_out`], is no compile-time constant, for a report.
+pub(crate) fn unknown_reason(program: &Program, used: (OwnerId, Use)) -> &'static str {
+    if reads_left_out_offset(program, used, &Followed::default()) {
+        LEFT_OUT
+    } else {
+        "this compiler does not work out its value"
     }
 }
 
@@ -3470,8 +3606,8 @@ mod tests {
     fn a_datetime_is_its_instant() {
         let at_one = datetime(1, 60);
         let at_midnight = datetime(0, 0);
-        assert!(same_temporal(&at_one, &at_midnight));
-        assert!(!same_temporal(&datetime(1, 0), &at_midnight));
+        assert_eq!(same_temporal(&at_one, &at_midnight), Some(true));
+        assert_eq!(same_temporal(&datetime(1, 0), &at_midnight), Some(false));
         assert_eq!(
             ConstantValue::Temporal(at_one).key(),
             ConstantValue::Temporal(at_midnight).key()
@@ -3591,6 +3727,71 @@ mod tests {
         }
         assert!(divided(1, 0).is_infinite());
         assert!(divided(0, 0).is_nan());
+    }
+
+    /// OPS-10: a duration times or divided by an `f64` is the exact
+    /// result rounded to the microsecond, a tie to the even one. The
+    /// cases are those of the runtime library
+    /// (`runtime/hgraph/tests/temporal_tests.cpp`), so that a constant
+    /// has the value its expression has when the program runs.
+    #[test]
+    fn a_duration_is_scaled_by_a_fraction_exactly() {
+        const S: i64 = 1_000_000;
+        let tiny = f64::from_bits(1);
+        for (count, factor, product) in [
+            (10 * S, 0.5, Some(5 * S)),
+            (1, 0.5, Some(0)),
+            (3, 0.5, Some(2)),
+            (5, 0.5, Some(2)),
+            (-3, 0.5, Some(-2)),
+            (3, -0.5, Some(-2)),
+            (-5, -0.5, Some(2)),
+            // No tie: the `f64` 0.1 is a little more than a tenth.
+            (5, 0.1, Some(1)),
+            (S, 1.5, Some(1_500_000)),
+            (1, tiny, Some(0)),
+            (i64::MIN, tiny, Some(0)),
+            (1, -0.0, Some(0)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 1.0, Some(i64::MAX)),
+            (1, 2f64.powi(62), Some(1 << 62)),
+            (S, f64::INFINITY, None),
+            (0, f64::NAN, None),
+            (i64::MIN, -1.0, None),
+            (1, 2f64.powi(63), None),
+            (-1, 2f64.powi(63), Some(i64::MIN)),
+            (S, 1e300, None),
+        ] {
+            assert_eq!(
+                scaled_duration(count, factor),
+                product,
+                "{count} * {factor}"
+            );
+        }
+        for (count, divisor, quotient) in [
+            (5 * S, 2.0, Some(2_500_000)),
+            (3, 2.0, Some(2)),
+            (1, 3.0, Some(0)),
+            (1, 1e300, Some(0)),
+            (-3, 0.5, Some(-6)),
+            (1, 2f64.powi(-62), Some(1 << 62)),
+            (i64::MIN, 1.0, Some(i64::MIN)),
+            (i64::MAX, 2f64.powi(63), Some(1)),
+            (i64::MIN, 2f64.powi(64), Some(0)),
+            (0, tiny, Some(0)),
+            (1, 2f64.powi(-63), None),
+            (S, tiny, None),
+            (S, f64::INFINITY, None),
+            (S, f64::NAN, None),
+            (5 * S, 0.0, None),
+            (5 * S, -0.0, None),
+        ] {
+            assert_eq!(
+                divided_duration(count, divisor),
+                quotient,
+                "{count} / {divisor}"
+            );
+        }
     }
 
     /// NUM-1: floor division rounds toward negative infinity, and the

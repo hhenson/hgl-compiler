@@ -3278,12 +3278,7 @@ pub(super) fn instances_hold(
                 }
             }
         }
-        for body in module
-            .test_bodies
-            .iter()
-            .flatten()
-            .chain(&module.store_body)
-        {
+        for body in module.statement_bodies() {
             made_in(program, body, &mut given);
         }
         // A struct a type written in a test's statements applies, a

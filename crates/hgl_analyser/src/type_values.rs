@@ -22,7 +22,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypeStorageLimit;
 
-fn holds_or_report(
+pub(crate) fn holds_or_report(
     program: &Program,
     ty: &Type,
     at: Location,
