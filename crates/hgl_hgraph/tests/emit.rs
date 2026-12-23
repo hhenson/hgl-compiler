@@ -1333,6 +1333,44 @@ fn a_value_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("lifted_once"), None);
 }
 
+/// CTRL-13, FN-9: hgraph composes a deferred branch once it is selected. Its
+/// boundary says before that its terminal may forward where the branch gives
+/// what a selection in it gives, and only there.
+#[test]
+fn a_deferred_branch_that_gives_a_selection_says_that_it_forwards() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn chosen(open: bool, side: bool, bid: i64, const factor: i64) -> i64 {\n",
+                "    if open {\n",
+                "        let n = factor * 4611686018427387904\n",
+                "        if side { return bid }\n",
+                "        return bid + n\n",
+                "    } else {\n",
+                "        let n = factor * 4611686018427387904\n",
+                "        return bid + n\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test once { assert eval chosen([true], [true], [1], 1) == [1] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    assert_eq!(written.matches("::forwarding_boundary_of<").count(), 1);
+    assert_eq!(written.matches("::hgraph::boundary_of<").count(), 1);
+}
+
 /// FN-9: a graph a branch calls is composed with the selected branch, so
 /// an ordinary value that may fail there defers the branch through any
 /// depth of graphs. One in a node's body runs only when the node is
@@ -1453,7 +1491,7 @@ fn a_store_read_that_drives_branch_wiring_is_written() {
 }
 
 /// FN-9, MAP-7: direct, specialized and anonymous children compose on
-/// activation. Include the legacy sink path pending #1290.
+/// activation.
 #[test]
 fn mapping_children_defer_store_and_fallible_composition() {
     let emitted = emit_with(
@@ -1461,43 +1499,17 @@ fn mapping_children_defer_store_and_fallible_composition() {
             "m.hgl",
             concat!(
                 "module m\n",
-                "fn child_sink(item: i64) { inject global_state\n put(global_state, \"visit\", 1) }\n",
-                "fn apply_sink(step: fn(i64), item: i64) { step(item) }\n",
                 "fn child_map(item: i64) -> i64 { inject global_state\n put(global_state, \"visit\", 1)\n return item }\n",
                 "fn mapped(items: list<i64>) -> list<i64> => map(child_map, items)\n",
                 "fn mapped_dict(items: dict<str, i64>) -> dict<str, i64> => map(child_map, items)\n",
                 "fn apply_graph(step: fn(i64) -> i64, x: i64) -> i64 => step(x)\n",
                 "fn mapped_anonymous(items: list<i64>) -> list<i64> => map(fn(x: i64) -> i64 { return apply_graph(child_map, x) }, items)\n",
-                "fn indirect(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(child_sink, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn local_injection(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { inject global_state }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn fallible_sink(item: i64) { let n = 1 // 0 }\n",
-                "fn indirect_failure(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(fallible_sink, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn anonymous_sink(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    for item in items { apply_sink(fn(x: i64) { inject global_state\n put(global_state, \"visit\", 1) }, item) }\n",
-                "    return pulse\n",
-                "}\n",
-                "test empty_indirect { assert eval indirect(items: [[]], pulse: [1]) == [1] }\n",
+                "fn fallible_map(item: i64) -> i64 { let n = 1 // 0\n return item }\n",
+                "fn mapped_failure(items: list<i64>) -> list<i64> => map(fallible_map, items)\n",
                 "test empty_map { assert eval mapped(items: [[]]) == [[]] }\n",
+                "test empty_map_failure { assert eval mapped_failure(items: [[]]) == [[]] }\n",
                 "test empty_map_dict { assert eval mapped_dict(items: [{:}]) == [{:}] }\n",
                 "test empty_map_anonymous { assert eval mapped_anonymous(items: [[]]) == [[]] }\n",
-                "fn stored(items: list<i64>, pulse: i64) -> i64 {\n",
-                "    inject global_state\n",
-                "    for item in items { put(global_state, \"visit\", 1) }\n",
-                "    return pulse\n",
-                "}\n",
-                "fn fallible(items: list<i64>, pulse: i64, const divisor: i64) -> i64 {\n",
-                "    for item in items { let n = 1 // divisor }\n",
-                "    return pulse\n",
-                "}\n",
             ),
         )],
         &hgl_hgraph::runtime::provides,
@@ -1513,13 +1525,14 @@ fn mapping_children_defer_store_and_fallible_composition() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
-    for (call, count) in [("compiled::map_(", 3), ("compiled::map_sink_(", 6)] {
-        let children: Vec<_> = unit.lines().filter(|line| line.contains(call)).collect();
-        assert_eq!(children.len(), count, "{children:?}");
-        for child in children {
-            assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
-            assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
-        }
+    let children: Vec<_> = unit
+        .lines()
+        .filter(|line| line.contains("compiled::map_("))
+        .collect();
+    assert_eq!(children.len(), 4, "{children:?}");
+    for child in children {
+        assert!(child.contains("::hgraph::DeferredSubGraph{"), "{child}");
+        assert!(child.contains("(::hgraph::Wiring& live_)"), "{child}");
     }
 }
 

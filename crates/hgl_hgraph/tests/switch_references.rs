@@ -1198,7 +1198,10 @@ fn collection_passes_keep_designations_for_possible_collisions() {
         let inputs = all_switch_inputs(body);
         assert_eq!(inputs.len(), 1, "{body}");
         assert!(inputs[0].contains("p_hgl.erased()"), "{body}");
-        assert!(inputs[0].contains("raw_hgl.as<::hgraph::REF<"), "{body}");
+        assert!(
+            inputs[0].contains("::hglrt::designated(wiring_, raw_hgl).as<::hgraph::REF<"),
+            "{body}"
+        );
         // raw is always a reference. Only p can need a second slot.
         if inputs[0].matches(".as<::hgraph::REF<").count() == 2 {
             dual.push(name);
@@ -1543,6 +1546,50 @@ fn a_callback_reads_parts_of_a_whole_input() {
     }
     for name in ["mapped_reference", "two", "unsourced"] {
         assert!(!of(name).contains("whole_input"), "{name}");
+    }
+}
+
+// TIME-10, EXPR-9, EXPR-15 (#2618): a connection that may be made of separate
+// ones goes through `designated` wherever a `REF` input takes it: a node's
+// `ref` parameter, a follower of a `ref` result, and an input of a map or a
+// branch. An ordinary reader and a scalar are as they were.
+#[test]
+fn a_made_connection_is_designated_for_a_ref_reader() {
+    let cpp = emit_modules(&[(
+        "review.made_references.hgl",
+        include_str!("fixtures/review.made_references.hgl"),
+    )]);
+    let of = |name: &str| namespace_body(&cpp, &format!("namespace n_::{name}_hgl\n"));
+    for name in ["mapped_capture", "mapped_whole", "mapped_both", "in_branch"] {
+        let body = of(name);
+        assert!(
+            body.contains("::hglrt::designated(wiring_, ") && body.contains(").as<::hgraph::REF<"),
+            "{name}:\n{body}"
+        );
+    }
+    let wired = |name: &str| {
+        let from = format!("n_::{name}_hgl::impl_>(");
+        let (_, call) = cpp.split_once(&from).expect("the node is wired");
+        call.split_once('\n').expect("a line").0.to_string()
+    };
+    for (name, port) in [
+        ("present", "whole_hgl"),
+        ("present_pair", "whole_hgl"),
+        ("present_nest", "whole_hgl"),
+        ("present_tuple", "whole_hgl"),
+        ("present_rows", "whole_hgl"),
+        ("follow", "whole_hgl"),
+        ("follow_pair", "::hglrt::field_port<0>(nest_hgl)"),
+    ] {
+        let call = wired(name);
+        assert!(
+            call.contains(&format!("::hglrt::designated(wiring_, {port})")),
+            "{name}: {call}"
+        );
+    }
+    for name in ["total", "first", "nested_left", "pick"] {
+        let call = wired(name);
+        assert!(!call.contains("designated"), "{name}: {call}");
     }
 }
 

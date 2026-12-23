@@ -1,0 +1,63 @@
+module sheet.not_yet_run
+
+# What `hgl check` takes and the hgraph target does not write. A test that
+# comes to run fails the page's test, and its row is then corrected.
+
+const fn sum(bid: i64?, ask: i64?) -> i64 {
+    if bid != null { return bid }
+    if ask != null { return ask }
+    return 0
+}
+fn outer(bids: dict<str, i64>, asks: dict<str, i64>) -> dict<str, i64> => map{join: .outer}(sum, bids, asks)
+
+test a_nullable_parameter {
+    assert eval outer(bids: [["a": 1]], asks: [["b": 2]]) == [["a": 1, "b": 2]]
+}
+
+const fn plus(total: i64, item: i64) -> i64 => total + item
+fn values_of(book: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
+
+test values_of_a_dictionary {
+    assert eval values_of(book: [["a": 1, "b": 2]]) == [3]
+}
+
+const day: date = @2026-07-24
+
+test a_part_of_a_date {
+    assert day.year == 2026
+}
+
+export publish audit(event: str)
+
+fn heard(events: dict<requestor_id, str>) {
+    when { }
+}
+adaptor auditor serves audit { heard(audit.event) }
+fn told(event: str) -> str {
+    audit(event)
+    return event
+}
+
+test a_publish {
+    bind auditor
+    assert eval told(event: ["open"]) == ["open"]
+}
+
+struct Order { lots: i64 }
+
+export request place{timeout: duration = 1s}(order: atomic<Order>) -> response<atomic<Order>, i64>
+
+fn filled(order: atomic<Order>) -> result<i64, error> {
+    when { return ok(order.lots) }
+}
+adaptor broker serves place { place = map(filled, place.requests) }
+const fn count(outcome: result<i64, error>) -> i64 {
+    if is_ok(outcome) { return outcome.value }
+    return 0
+}
+fn sent(order: atomic<Order>) -> i64 => count(place(order).outcome)
+
+test a_request_of_a_struct {
+    bind broker
+    assert eval sent(order: [Order(lots: 3)]) == [_, _, 3]
+}

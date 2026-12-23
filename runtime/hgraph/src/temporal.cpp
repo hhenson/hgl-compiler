@@ -84,7 +84,8 @@ duration signed_duration(bool negative, u128 magnitude, std::source_location whe
 
 /// hgraph's time-zone provider for the process, made the first time it is
 /// asked for, as hgraph's codecs make theirs. The log then states its data,
-/// which only the provider knows (`unknown` on Linux, hgraph#2543).
+/// which only the provider knows (`unknown` where the host's zone files state
+/// no release).
 const hgraph::TimeZoneProvider& zones() {
     static const std::shared_ptr<const hgraph::TimeZoneProvider> provider = [] {
         auto made = hgraph::make_time_zone_provider();
@@ -119,10 +120,6 @@ hgraph::ZoneId catalogued(std::string_view name, std::source_location where) {
     }
     return zone;
 }
-
-/// The last year whose yearly changes hgraph's provider has (hgraph#2541).
-/// hgl-compiler#2559 takes this away.
-constexpr std::chrono::year last_zone_year{2037};
 
 /// An offset from UTC as a literal writes it, `+01:00`. One with seconds, a
 /// zone's early local mean time, keeps them: `-04:56:02`, which no literal
@@ -206,14 +203,6 @@ zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view 
                                          OffsetChoice choice, std::source_location where) {
     const hgraph::ZoneId zone = catalogued(name, where);
     const i64 clock = local.epoch_microseconds();
-    if (const std::chrono::year_month_day day{
-            std::chrono::floor<std::chrono::days>(datetime{duration{clock}})};
-        day.year() > last_zone_year) {
-        fail(codes::zone_resolution,
-             "the zone data ends in 2037, so `" + local_text(clock) + "` in the zone `" + std::string{name} +
-                 "` needs its offset written",
-             where);
-    }
     std::optional<hgraph::LocalResolution> found;
     std::optional<zoned_datetime> taken;
     try {

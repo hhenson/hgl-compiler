@@ -19,14 +19,13 @@ use super::graph_instance::GraphReturnCheck;
 use super::held::ordinary_place;
 use super::lifting::{captured_binding, captured_output};
 use super::modes::CapturePlace;
-use super::places::child_loop_write;
 use crate::hir::{
     BinaryOperator, Body, Expr, ExprKind, Hook, Local, Node, NodeMut, Stmt, Value, ValueCategory,
     walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{DeclarationKind, Injectable, LocalKind};
 use crate::types::Type;
-use crate::{codes, error, local_error};
+use crate::{codes, error};
 
 /// FN-7: a function with a required result can reach its end with none.
 pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnostic {
@@ -37,6 +36,14 @@ pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnos
         format!("{name} declares a result of `{result}`, and can reach its end with no value"),
         "FN-7",
     )
+}
+
+/// FN-7: true when a declared result must be given on every path. An
+/// unknown one says nothing (ERR-9). `any` must be given like any other
+/// type: that its typing is left to a later pass (TYPE-8) does not make
+/// the value optional.
+pub(super) fn required(result: &Type) -> bool {
+    !matches!(result, Type::Unknown)
 }
 
 /// FN-7: a `return` with no value where the function has a result.
@@ -150,11 +157,7 @@ impl<'a> Typer<'a> {
         let check_return = body
             .as_ref()
             .filter(|_| {
-                self.env
-                    .signature
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| !open(result))
+                self.env.signature.result.as_ref().is_some_and(required)
                     && !self.flow.returned
                     && !self.flow.unsure
                     && !self.flow.must_return
@@ -217,7 +220,7 @@ impl<'a> Typer<'a> {
         // "the continuation returns a value too, and one that can reach
         // its end with none rejects."
         if let Some(result) = result
-            && !open(result)
+            && required(result)
             && !self.flow.returned
             && !self.flow.unsure
             && (self.env.anonymous.is_some() || !self.modes.graph || self.flow.must_return)
@@ -309,7 +312,7 @@ impl<'a> Typer<'a> {
             self.flow.returned = true;
         }
         // A result known in part was checked as the body was read.
-        if open(result) && !open(&given.ty) {
+        if open(result) && required(&given.ty) {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
@@ -571,11 +574,6 @@ impl<'a> Typer<'a> {
                 // branch is selected and the continuation's otherwise".
                 if value.is_some() && self.flow.temporal.is_some() {
                     self.flow.must_return = true;
-                }
-                // Preserve the existing check on a return from a dynamic
-                // graph loop until CTRL-15's sequence check lands (#373).
-                if self.flow.dynamic.is_some() {
-                    self.results.diagnostics.emit(child_loop_return(at));
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.returned = true;
@@ -871,8 +869,6 @@ impl<'a> Typer<'a> {
             return self.unread(node);
         };
         let at = node.at();
-        // EXPR-15: a later check of the graph reports the place.
-        self.retain_read(super::Read::Assignment, at, node.view());
         let target = self.flow.locals[local].ty.clone();
         // TIME-7: "`inject out` exposes that same result for reads,
         // assignment, and admitted piecewise mutation ... `out` is read
@@ -996,13 +992,7 @@ impl<'a> Typer<'a> {
             }
         };
         self.flow.assigned[local] = true;
-        // Keep the existing checks for dynamic graph loops until the
-        // compiler can reject their sequence under CTRL-15 (#373).
-        if self.flow.dynamic.is_some_and(|outside| local < outside) {
-            self.results
-                .diagnostics
-                .emit(child_loop_write(&self.flow.locals[local], place.at()));
-        } else if self.modes.graph {
+        if self.modes.graph {
             let given = (self.category(&value), value.at);
             self.assigned_category(local, given, false);
         }
@@ -1277,13 +1267,7 @@ impl<'a> Typer<'a> {
             }
         };
         // EXPR-15: in a graph this assignment rebinds the `var`.
-        // The dynamic-loop check is retained until the compiler checks
-        // the sequence as CTRL-15 requires (#373).
-        if self.modes.graph && self.flow.dynamic.is_some_and(|outside| local < outside) {
-            self.results
-                .diagnostics
-                .emit(child_loop_write(&self.flow.locals[local], place.at()));
-        } else if self.modes.graph {
+        if self.modes.graph {
             // What the `var` becomes turns on the value and on every
             // index of the place: `row[index] = 3.0` with `index` a
             // connection selects the element as the graph runs.
@@ -1371,18 +1355,6 @@ impl<'a> Typer<'a> {
         );
         true
     }
-}
-
-/// The existing CTRL-15 restriction on returning from a child loop.
-pub(super) fn child_loop_return(at: Location) -> Diagnostic {
-    local_error(
-        Category::Phase,
-        codes::local::LOOP_CARRIED,
-        at,
-        "this loop makes one child for each member, and a child does not return from the graph"
-            .to_string(),
-        "CTRL-15",
-    )
 }
 
 /// The place `place` with its root, a local, of the type the local is

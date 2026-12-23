@@ -20,9 +20,9 @@ mod atomic_constants;
 mod atomic_field_constructors;
 #[path = "hgraph/atomic_struct_dict.rs"]
 mod atomic_struct_dict;
-#[cfg(unix)]
 #[path = "hgraph/branch_samples.rs"]
 mod branch_samples;
+#[cfg(unix)]
 #[path = "hgraph/build_reuse.rs"]
 mod build_reuse;
 #[path = "hgraph/captured_functions.rs"]
@@ -383,6 +383,52 @@ const ENDLESS: &str = concat!(
     "\n",
     "run counted(every: 20ms)\n",
 );
+
+/// TST-17, SVC-11 items 7 and 8: a test whose run fails admission is not
+/// run, and is told the report `hgl check` gives, at its place (#2621). It
+/// needs no SDK. The program's other tests are run where there is one.
+#[test]
+fn a_test_whose_run_fails_admission_is_not_run() {
+    let root = scratch("not_admitted_test");
+    let file = write(
+        &root,
+        "u.hgl",
+        concat!(
+            "module u\n",
+            "feed f() -> i64\n",
+            "adaptor one serves f { f = 1 }\n",
+            "fn read() -> i64 => f()\n",
+            "test unbound { assert eval read() == [1] }\n",
+            "test twice {\n",
+            "    bind one\n",
+            "    bind one\n",
+            "    assert eval read() == [1]\n",
+            "}\n",
+            "integration_test live { assert run read() == [1] }\n",
+            "test bound {\n",
+            "    bind one\n",
+            "    assert eval read() == [1]\n",
+            "}\n",
+        ),
+    );
+    let output = hgl_in(
+        &["test", &file, "--target", "hgraph", "--integration"],
+        &[],
+        &["HGL_HGRAPH_SDK", "HGL_HGRAPH_DEPS"],
+    );
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    let unbound = "the default instance of `f` is called, and no `bind` of the run serves it";
+    let twice = "`one` serves the default instance of `f`, and another `bind` serves it";
+    for told in [
+        format!("not run  executable  u::unbound\n    {file}:4:21: {unbound}\n"),
+        format!("not run  executable  u::twice\n    {file}:8:5: {twice}\n"),
+        format!("not run  executable  u::live\n    {file}:4:21: {unbound}\n"),
+        "not run  executable  u::bound\n    HGL_HGRAPH_SDK is not set".to_string(),
+    ] {
+        assert!(stdout.contains(&told), "{told}\n{stdout}");
+    }
+}
 
 /// With no SDK named, `hgl test --target hgraph` says so plainly for each
 /// test it could run, and still lists one it does not write with what
@@ -1366,36 +1412,6 @@ fn list_code_runs_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 8 passed, 0 failed, 0 not run\n"),
-        "{stdout}"
-    );
-}
-
-/// CTRL-15: the compiler currently accepts a graph `for` over a growing
-/// list connection, and this test observes only the relay output of the
-/// surrounding function. CTRL-15 rejects the loop and the compiler does not
-/// yet (#1290), so the case stays until hgl_core#515 holds the rejection.
-#[test]
-#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn explicit_unbounded_lists_run_on_the_sdk() {
-    if !sdk_named() {
-        return;
-    }
-    let root = scratch("explicit-unbounded");
-    let file = write(
-        &root,
-        "src/demo.explicit_unbounded.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.explicit_unbounded.hgl"),
-    );
-    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
-    let stdout = text(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        text(&output.stderr)
-    );
-    assert!(
-        stdout.ends_with("executable cases: 1 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

@@ -72,7 +72,9 @@ hgraph: partial
 - A child with fallible ordinary composition work is built when selected, and an
   unselected child does not evaluate that work (#896, #1501, #2070, #2125, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
-  requires of deferred children.
+  requires of deferred children. One that gives what a selection in it gives says
+  on its boundary that it may forward, so it can stand beside a branch that
+  computes its result (CTRL-13, #2683).
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
@@ -224,13 +226,14 @@ hgraph: partial
 analyser: partial
 
 - A graph loop binds values from ordinary data and child connections from a fixed-size temporal list.
-- Struct fields and rejecting a temporal sequence with changing membership await #373. The compiler still accepts dynamic temporal loop forms. Core still tests the dictionary form.
+- A loop over a connection whose members change rejects (CTRL-15): no loop makes a child for each member.
+- Left: struct fields (#373).
 
 lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
-  ordinary range bounds, or ordinary collection values. Changing membership stays
-  on the HIR path pending #1290.
+  ordinary range bounds, or ordinary collection values. Changing membership rejects
+  in the analyser; its HIR path goes with the emitter's (#1290).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -238,8 +241,8 @@ hgraph: partial
 - A graph unrolls an ordinary collection or a fixed-list connection.
   Core mapping operators build live children on the shared run store at
   entry and re-entry, keeping the child across updates (FN-9, MAP-7).
-- The legacy dynamic list and dictionary loops run. A set connection or a dynamic loop
-  key used as an ordinary value is reported.
+- No program the analyser accepts reaches the legacy loop over changing members;
+  its code goes in #1290's second change.
 - Left: Struct-field loops and rejection of changing membership await #373. The
   corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
@@ -351,6 +354,8 @@ hgraph: partial
   producer. A publication in that cycle is the same tick. A repeated condition,
   and a result that holds no value, give no sample. A sample passes through an
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
+- A branch may give a part of what an inner selection gives, at any depth of
+  structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
 - Core's `debug_print_dates_both_entries` still expects no tick from a change of
@@ -393,9 +398,10 @@ analyser: partial
 - A graph instance rechecks a `while` condition after selecting deferred operator calls. A connection there is `connection.as_constant` (FN-3, GEN-7).
 - A `switch` with a newly settled selector or label rechecks the selector type and fits the affected labels against it (CTRL-12, GEN-7).
 - Selection also settles each `for` binding's type and category from the sequence before the instance checks its uses (CTRL-12, FN-3, GEN-7).
-- A loop that selects a temporal sequence now creating children checks outer writes, including through `var` parameters, and returns against the existing `loop.carried` restrictions.
+- A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
+- A sequence that settles to such a connection only in an instance is reported there (GEN-7).
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range with constant bounds (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
-- Struct and atomic struct iteration and the proposed `for.sequence` diagnostic await #373. Dynamic loops continue to accept temporal collections and report local `loop.carried` for an outer assignment or a return.
+- Left: struct and atomic struct iteration (#373). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
 
 lowering: partial
 
@@ -409,10 +415,8 @@ hgraph: partial
 
 - Wires a fixed-list source once, including a call result, and visits its child
   ports in position order (`emit/each.rs`).
-- Emits wiring-time and temporal switches, unrolls range and fixed-list connection loops, and
-  emits the existing dynamic list and dictionary forms.
-- Left: Field traversal and the changing-membership rejection await #373, with dynamic
-  children moving to #370. The loop size, set, key and branch return
+- Emits wiring-time and temporal switches, and unrolls range and fixed-list connection loops.
+- Left: field traversal (#373). The loop size and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
 
 ## CTRL-16

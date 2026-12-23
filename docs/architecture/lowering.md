@@ -79,6 +79,10 @@ Generic arguments that a generic binding's adaptor does not admit are
 reported as the `bind` would report them written (SVC-35), so they have
 the code of what they do not meet.
 
+A run that fails has no plan, and `Services::refused` gives a target the
+first report of it, as it does for a run that is only not written yet.
+The target leaves out the test or the application that holds the run.
+
 ## Timing of a run's services
 
 The plan of an admitted run says where each feedback stands and how the
@@ -88,7 +92,7 @@ adaptors are ordered. A target inserts no other feedback (SVC-24).
 | --- | --- | --- |
 | `Served::arrives` | Whether a key, a request or what is published reaches the adaptor in its cycle or through a feedback: fed back where an output of a service that the adaptor assigns depends on it | SVC-23, SVC-53 |
 | `Served::response` | The same of a response: fed back where the output depends on its own `requests` | SVC-24 |
-| `ServicePlan::order` | The adaptor graphs, each after those whose `feed` or `subscribe` it calls | SVC-22, SVC-39 |
+| `ServicePlan::order` | The adaptor graphs in the order to compose them, each after those whose `feed`, `subscribe` or `publish` it calls. That a dictionary delivered direct is read after its clients is `Served::arrives` | SVC-22, SVC-39 |
 
 Where a value that only the building of the graph has decides one of
 these, or whether the connections form a cycle, the run is not written

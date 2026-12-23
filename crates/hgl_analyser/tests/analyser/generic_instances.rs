@@ -1338,14 +1338,14 @@ fn graph_instances_fit_aggregate_members() {
 }
 
 /// GEN-7 and CTRL-15: a specialized sequence decides each loop binding's
-/// category before FN-3 consumers are checked. A dictionary key is an
-/// ordinary value even when its corresponding value is a connection.
+/// category before FN-3 consumers are checked. A sequence whose members
+/// change rejects, and its body adds no report.
 #[test]
 fn graph_instances_settle_iteration_bindings() {
     let checked = module(concat!(
-        "operator items<T>(input: T) -> list<i64>\n",
-        "impl const fn items<T>(input: T) -> list<i64> => [1]\n",
-        "impl fn items(input: i64) -> list<i64> { when { return [input] } }\n",
+        "operator items<T>(input: T) -> list<i64, 1>\n",
+        "impl const fn items<T>(input: T) -> list<i64, 1> => [1]\n",
+        "impl fn items(input: i64) -> list<i64, 1> { when { return [input] } }\n",
         "operator entries<T>(input: T) -> dict<str, i64>\n",
         "impl const fn entries<T>(input: T) -> dict<str, i64> => [\"key\": 1]\n",
         "impl fn entries(input: i64) -> dict<str, i64> { when { return [\"key\": input] } }\n",
@@ -1370,7 +1370,7 @@ fn graph_instances_settle_iteration_bindings() {
         checked.summary(),
         [
             "m.hgl:22:30 phase/connection.as_constant FN-3",
-            "m.hgl:23:30 phase/connection.as_constant FN-3",
+            "m.hgl:23:30 type/for.sequence CTRL-15",
         ],
         "{}",
         checked.report
@@ -1513,48 +1513,6 @@ fn graph_instances_check_mutable_calls_under_temporal_selectors() {
         [
             "m.hgl:24:23 type/binding.category CTRL-14",
             "m.hgl:25:27 type/binding.category CTRL-14",
-        ],
-        "{}",
-        checked.report
-    );
-}
-
-/// GEN-7 and CTRL-15: once the sequence is temporal, the loop body is
-/// a child which cannot carry outer variables or return from the graph.
-#[test]
-fn graph_instances_recheck_child_loop_writes_and_returns() {
-    let checked = module(concat!(
-        "operator items<T>(input: T) -> list<i64>\n",
-        "impl const fn items<T>(input: T) -> list<i64> => [1]\n",
-        "impl fn items(input: i64) -> list<i64> { when { return [input] } }\n",
-        "const fn bump(var output: i64) { output = 1 }\n",
-        "fn writes<T>(const input: T) -> i64 {\n",
-        "    var output = 0\n",
-        "    var row = [0]\n",
-        "    for item in items(input) {\n",
-        "        output = 1\n",
-        "        row[0] = 2\n",
-        "        bump(output)\n",
-        "        var inside = 0\n",
-        "        bump(inside)\n",
-        "    }\n",
-        "    return output\n",
-        "}\n",
-        "fn early<T>(const input: T) -> i64 {\n",
-        "    for item in items(input) { return 1 }\n",
-        "    return 0\n",
-        "}\n",
-        "fn ordinary() -> i64 => writes(\"s\") + early(\"s\")\n",
-        "fn bad_write() -> i64 => writes(1)\n",
-        "fn bad_return() -> i64 => early(1)\n",
-    ));
-    assert_eq!(
-        checked.summary(),
-        [
-            "m.hgl:23:26 local:phase/loop.carried CTRL-15",
-            "m.hgl:23:26 local:phase/loop.carried CTRL-15",
-            "m.hgl:23:26 local:phase/loop.carried CTRL-15",
-            "m.hgl:24:27 local:phase/loop.carried CTRL-15",
         ],
         "{}",
         checked.report
@@ -2747,7 +2705,8 @@ fn admitted() -> Side => through(1)"#;
 }
 
 /// GEN-7 and CTRL-15: settled sequence types reach the iteration
-/// binding and its local reads, using the existing rules for shape.
+/// binding and its local reads. A written list or a tuple that settles to
+/// a connection rejects.
 #[test]
 fn graph_instances_settle_iteration_binding_types() {
     let checked = module(concat!(
@@ -2771,13 +2730,22 @@ fn graph_instances_settle_iteration_binding_types() {
         "    return 0\n",
         "}\n",
         "fn ordinary() -> i64 => list_loop(\"s\")\n",
-        "fn connected() -> i64 => list_loop(1)\n",
+        "fn growing() -> i64 => list_loop(1)\n",
         "fn keyed() -> i64 => dict_loop(\"s\")\n",
         "fn rejected() -> i64 => wrong(1)\n",
+        "fn fixed_loop<T>(const input: T) -> i64 {\n",
+        "    let two: list<i64, 2> = [1, 2]\n",
+        "    for item in (if predicate(input) { two }) { let copied = item }\n",
+        "    return 0\n",
+        "}\n",
+        "fn connected() -> i64 => fixed_loop(1)\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:24:25 type/type.mismatch CTRL-15"],
+        [
+            "m.hgl:22:24 type/for.sequence CTRL-15",
+            "m.hgl:24:25 type/for.sequence CTRL-15",
+        ],
         "{}",
         checked.report
     );
@@ -2786,7 +2754,12 @@ fn graph_instances_settle_iteration_binding_types() {
         ("connected", "i64", ValueCategory::Connection),
     ] {
         let instance = instance_called_by(&checked, body(&checked, name));
-        for local in &instance.locals[1..] {
+        for bound in ["item", "copied"] {
+            let local = instance
+                .locals
+                .iter()
+                .find(|local| local.name == bound)
+                .expect(bound);
             assert_eq!(
                 (local.ty.to_string().as_str(), local.category),
                 (ty, category),
