@@ -36,6 +36,30 @@ fn selection_outputs_run_on_the_sdk() {
     );
 }
 
+/// CTRL-2, CTRL-13, CTRL-14, FN-9: a branch composed as it is selected gives
+/// what a selection in it gives, beside a branch that computes its result
+/// (#2683).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_deferred_arm_beside_a_computed_arm_runs_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("deferred-arms");
+    let file = write(
+        &root,
+        "demo.deferred_arms.hgl",
+        include_str!("../fixtures/demo.deferred_arms.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+    assert!(
+        stdout.ends_with("executable cases: 9 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
 /// CTRL-15 and FN-19: run the original nonlocal loop, a rebound source
 /// local and an ordered fitted pack on hgraph.
 #[test]
@@ -1052,6 +1076,37 @@ fn anonymous_routes_run_on_the_sdk() {
     );
     assert!(
         stdout.ends_with("executable cases: 96 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}
+
+/// TIME-10, FN-16 and END-10 (#2618): a struct, tuple or fixed list made of
+/// separate connections (EXPR-9, EXPR-15), given to a `ref` reader directly,
+/// through a map, a branch, a `capture` or a `ref` result, is a designation
+/// from the first cycle. It is made once, and an ordinary reader observes the
+/// parts through it.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn made_references_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("made-references");
+    let file = write(
+        &root,
+        "review.made_references.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/review.made_references.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 23 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

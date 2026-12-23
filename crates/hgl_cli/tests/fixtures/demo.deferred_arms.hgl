@@ -1,0 +1,181 @@
+module demo.deferred_arms
+
+# A branch composed as it is selected (FN-9) gives what a selection in it
+# gives, beside a branch that computes its result (CTRL-13, #2683). Each
+# expectation is the language's.
+
+const fn checked(n: i64) -> result<i64, error> {
+    if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
+    return ok(n)
+}
+
+fn early(open: bool, inner: bool, a: i64, b: i64) -> i64 {
+    var answer = if open {
+        return a + 1
+    } else {
+        var answer = 1
+        if inner {
+            return b
+        }
+        answer = answer + 2
+        b + answer
+    }
+    answer = answer + 10
+    return answer
+}
+
+test a_deferred_arm_opens_after_a_computed_arm {
+    assert eval early(
+        open: [true, false, false, true],
+        inner: [false, true, false, false],
+        a: [1, 2, 3, 4],
+        b: [10, 20, 30, 40],
+    ) == [2, 20, 43, 5]
+}
+
+fn first(open: bool, side: bool, bid: i64, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        if side { return bid }
+        return bid
+    }
+    return bid + 1
+}
+
+test a_deferred_arm_opens_first {
+    assert eval first([true, _, false, true], [true, false, _, _], [7], 1) == [7, 7, 8, 7]
+}
+
+fn made(open: bool, side: bool, bid: i64, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        if side { return bid + size }
+        return bid + size + 1
+    }
+    return bid + 100
+}
+
+test the_inner_arms_compute_their_results {
+    assert eval made([false, true, _, false], [true, _, false, _], [7], 1) == [107, 8, 9, 107]
+}
+
+fn both(open: bool, side: bool, bid: i64, ask: i64, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        if side { return bid }
+        return ask
+    } else {
+        let size: i64 = checked(n)
+        if side { return ask + size }
+        return bid + size
+    }
+}
+
+test two_deferred_arms {
+    assert eval both([true, false, _, true], [true, _, false, _], [7], [9], 1) == [7, 10, 8, 9]
+}
+
+fn venues(venue: i64, side: i64, bid: i64, ask: i64, const n: i64) -> i64 {
+    switch venue {
+        case 1: return bid * 2
+        case 2: {
+            let size: i64 = checked(n)
+            switch side {
+                case 1: return bid
+                default: return ask
+            }
+        }
+        default: return ask * 2
+    }
+}
+
+test a_switch_in_a_case {
+    assert eval venues([1, 2, _, 3, 2], [1, _, 2, _, _], [7], [9], 1) == [14, 7, 9, 18, 9]
+}
+
+fn deep(a: bool, b: bool, c: bool, bid: i64, ask: i64, const n: i64) -> i64 {
+    if a {
+        let outer: i64 = checked(n)
+        if b {
+            let inner: i64 = checked(n)
+            if c { return bid }
+            return ask
+        }
+        return ask + 10
+    }
+    return bid + 100
+}
+
+test three_levels {
+    assert eval deep(
+        a: [false, true, _, _, false],
+        b: [false, _, true, _, _],
+        c: [true, _, _, false, _],
+        bid: [7],
+        ask: [9],
+        n: 1,
+    ) == [107, 19, 7, 9, 107]
+}
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn raised(price: Quote) -> Quote {
+    when all_valid(price) { return Quote(bid: price.bid + 1, ask: price.ask + 1) }
+}
+
+fn quoted(open: bool, side: bool, a: Quote, b: Quote, const n: i64) -> Quote {
+    if open {
+        let size: i64 = checked(n)
+        if side { return a }
+        return b
+    }
+    return raised(a)
+}
+
+test a_struct {
+    assert eval quoted(
+        open: [false, true, _, false],
+        side: [true, _, false, _],
+        a: [Quote(bid: 1, ask: 2)],
+        b: [Quote(bid: 5, ask: 6)],
+        n: 1,
+    ) == [Quote(bid: 2, ask: 3), Quote(bid: 1, ask: 2), Quote(bid: 5, ask: 6), Quote(bid: 2, ask: 3)]
+}
+
+fn raised_all(prices: dict<str, i64>) -> dict<str, i64> => map(fn(price: i64) => price + 1, prices)
+
+fn booked(open: bool, side: bool, a: dict<str, i64>, b: dict<str, i64>, const n: i64) -> dict<str, i64> {
+    if open {
+        let size: i64 = checked(n)
+        if side { return a }
+        return b
+    }
+    return raised_all(a)
+}
+
+test a_dictionary {
+    assert eval booked(
+        open: [false, true, _, false],
+        side: [true, _, false, _],
+        a: [{"a": 1}],
+        b: [{"b": 2}],
+        n: 1,
+    ) == [
+        {"a": 2},
+        {"a": 1},
+        delta<dict<str, i64>>(updated: {"b": 2}, removed: ["a"]),
+        delta<dict<str, i64>>(updated: {"a": 2}, removed: ["b"]),
+    ]
+}
+
+fn per_key(open: bool, side: bool, prices: dict<str, i64>, const n: i64) -> dict<str, i64> =>
+    map(fn(price: i64) => first(open, side, price, n), prices)
+
+test in_the_child_of_a_map {
+    assert eval per_key([false, true, _, false], [true, _, false, _], [{"a": 7, "b": 9}], 1) ==
+        [{"a": 8, "b": 10}, {"a": 7, "b": 9}, {"a": 7, "b": 9}, {"a": 8, "b": 10}]
+}
+# eval-run: compiler, 9 tests: Hgraph boundaries of deferred branches whose terminal forwards what an inner selection gives #2683

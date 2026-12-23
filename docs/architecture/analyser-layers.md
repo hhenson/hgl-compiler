@@ -45,7 +45,7 @@ clean-up itself.
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare (`services`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state |
 | 8 | Typing: type relations | Whether a value fits a place, a place inside a value (`values/places`), result forms, deltas, sizes, connections |
-| 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs |
+| 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; the request for an instance, made once for its key (`values/instance_requests`) |
 | 10 | Typing: calls | A call: by name, by operator, by symbol; functions given; a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The type of an expression, members, anonymous functions |
 | 12 | Typing: statements and flow | Statements, control, a node's body, tests |

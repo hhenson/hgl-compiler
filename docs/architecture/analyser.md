@@ -1325,7 +1325,8 @@ struct is declared.
 generics of its own. Given a declaration, the generic arguments of one
 call of it, that call's answers and its other inputs, it makes the
 instance once for its key and returns its `InstanceId`
-(`instance_set`). The entry holds the declaration's signature and
+(`values::instance_requests`, into the table of `instance_set`). The
+entry holds the declaration's signature and
 body with each generic parameter replaced by what it stands for, each
 `Callee::Required` replaced by the call of the candidate that answers
 it, each `Stated` answer of a call in the body replaced by what answers

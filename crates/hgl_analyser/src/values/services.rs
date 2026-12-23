@@ -584,7 +584,7 @@ impl<'a> Typer<'a> {
             }
             None => Type::Unknown,
         };
-        let value = self.expression(value, Some(&ty));
+        let value = self.read_source(value, Some(&ty));
         let value = self.fit_result(value, &ty, &format!("the output of `{}`", served.name));
         Some(Stmt::Output {
             interface,
@@ -776,7 +776,7 @@ impl<'a> Typer<'a> {
                 continue;
             }
             given.push((word.to_string(), at));
-            let read = self.expression(&value, Some(&parameter.ty));
+            let read = self.read_source(&value, Some(&parameter.ty));
             let read = self.fit(read, &parameter.ty, &format!("the option `{word}`"));
             if self.category(&read) == ValueCategory::Connection {
                 self.results.diagnostics.emit(error(

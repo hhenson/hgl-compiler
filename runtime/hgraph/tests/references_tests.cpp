@@ -72,6 +72,64 @@ TEST_CASE("a `ref` parameter designates the connection it is given, whatever tha
                           });
 }
 
+using Two = hgraph::TSL<hgraph::TS<i64>, 2>;
+
+/// `Present` of a `ref whole: list<i64, 2>`.
+struct PresentList {
+    static constexpr auto name = "test::present_list";
+
+    static void eval(hgraph::In<"probe", hgraph::TS<i64>> probe,
+                     hgraph::In<"whole", hgraph::REF<Two>, hgraph::InputActivity::Passive,
+                                hgraph::InputValidity::Unchecked>
+                         whole,
+                     hgraph::DateTime now) {
+        static_cast<void>(probe);
+        present_seen.push_back(Seen{now, hglrt::fn_valid(whole), !hglrt::designation(whole).is_empty()});
+    }
+};
+
+/// The cycles in which a `ref whole: list<i64, 2>` was given a designation.
+std::vector<datetime> designated_at;
+
+struct Designations {
+    static constexpr auto name = "test::designations";
+
+    static void eval(hgraph::In<"whole", hgraph::REF<Two>, hgraph::InputValidity::Unchecked> whole,
+                     hgraph::DateTime now) {
+        if (hglrt::fn_modified(whole)) {
+            designated_at.push_back(now);
+        }
+    }
+};
+
+TEST_CASE("a `ref` parameter designates a connection made of separate ones from the start "
+          "(TIME-10, EXPR-9)") {
+    present_seen.clear();
+    designated_at.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        std::vector<hgraph::WiringPortRef> parts{
+            replayed(wiring, Dense<i64>{std::nullopt, 7, std::nullopt}).erased(),
+            replayed(wiring, Dense<i64>{std::nullopt, std::nullopt, 8}).erased()};
+        const hgraph::Port<Two> whole{
+            &wiring,
+            hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<Two>::ts_meta(), std::move(parts))};
+        const auto given = hglrt::designated(wiring, whole);
+        CHECK(whole.erased().is_structural_source());
+        CHECK_FALSE(given.erased().is_structural_source());
+        // One with a single output is given as it is.
+        CHECK(hglrt::designated(wiring, given).node() == given.node());
+        hgraph::wire<PresentList>(wiring, replayed(wiring, Dense<i64>{1, 1, 1}), given);
+        hgraph::wire<Designations>(wiring, given);
+    });
+    CHECK(present_seen == std::vector<Seen>{
+                              {start, true, true},
+                              {start + 1us, true, true},
+                              {start + 2us, true, true},
+                          });
+    // A tick of a part is no new designation.
+    CHECK(designated_at == std::vector<datetime>{start});
+}
+
 /// `fn sample(take: i64, ref target: i64) -> ref i64 { when modified(take) {
 /// return target } }`.
 struct Sample {

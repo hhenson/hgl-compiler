@@ -89,6 +89,10 @@ class LinkBook {
 
     // ---- The call ----
 
+    /// A call of the instance receives as `form` (SVC-16), which is said as the
+    /// run is composed, wherever the call stands.
+    void receives(Form form);
+
     /// The call is live from `now` (CSVC-19), and `take` takes for it, where the
     /// channel has a result. Gives what `stopped` takes.
     [[nodiscard]] std::uint64_t live(Wake take, datetime now);
@@ -112,6 +116,8 @@ class LinkBook {
 
   protected:
     [[nodiscard]] bool called() const noexcept { return called_; }
+    /// Whether every call said how it receives, and each as `conflate`.
+    [[nodiscard]] bool conflated() const noexcept { return form_ == Form::conflate; }
     /// Has `close` run in this cycle.
     void ends(datetime now) const { close_.at(now); }
     [[nodiscard]] virtual bool pending() const { return false; }
@@ -124,6 +130,9 @@ class LinkBook {
     };
 
     const bool called_;
+    /// `conflate` where that is the form of every call, `uncalled` until one
+    /// says its form.
+    Form form_ = Form::uncalled;
     std::uint64_t calls_ = 0;
     std::optional<Live> live_{};
     Wake close_{};
@@ -176,9 +185,16 @@ class ChannelBook final : public LinkBook {
     [[nodiscard]] std::optional<value> sending() { return std::exchange(sending_, std::nullopt); }
 
     /// What the adaptor assigns ticks with `change`. An instance that no call
-    /// names holds nothing (CSVC-39).
+    /// names holds nothing (CSVC-39). Where `conflate` alone reads it and a later
+    /// arrival replaces an earlier, it holds the last of the earlier cycles, which
+    /// this cycle may take yet, and this one (CSVC-11, item 1).
     void arrive(delta change, datetime now) {
         if (called()) {
+            if constexpr (replaces<R>::value) {
+                while (conflated() && arrivals_.size() > 1) {
+                    arrivals_.pop_front();
+                }
+            }
             arrivals_.emplace_back(now, std::move(change));
             ends(now);
         }
@@ -198,7 +214,7 @@ class ChannelBook final : public LinkBook {
     }
 
     /// Those that it takes as one (CSVC-11). Each is kept until it is taken, but
-    /// for one that the next replaces, and `Take` publishes them in order in one
+    /// for one that a later replaces, and `Take` publishes them in order in one
     /// evaluation, whose net change is the one arrival (END-5).
     [[nodiscard]] std::vector<delta> merged(datetime now) {
         std::vector<delta> taken = take(arrivals_.max_size(), now);
@@ -209,6 +225,9 @@ class ChannelBook final : public LinkBook {
         }
         return taken;
     }
+
+    /// How many arrivals it holds.
+    [[nodiscard]] std::size_t held() const noexcept { return arrivals_.size(); }
 
   protected:
     [[nodiscard]] bool pending() const override { return !arrivals_.empty(); }
@@ -482,6 +501,7 @@ ChannelPorts<S> open_channel(hgraph::Wiring& wiring, std::string_view name, bool
         detail::opened(name, detail::Kind::channel, typeid(detail::Types<S, R>));
     const auto book = std::make_shared<detail::ChannelBook<S, R>>(called);
     instance.channel = book;
+    instance.link = book;
     const detail::Shared<detail::LinkBook> link{book};
     const auto sent = [&] {
         if constexpr (std::is_void_v<S>) {

@@ -1,7 +1,8 @@
 //! A program that reaches a service (SVC-4 to SVC-11): what the hgraph
 //! target writes for the clients, the adaptors, a run and the channels that
 //! adaptors of HGL and native ones serve (SVC-12 to SVC-20, SVC-32). A run
-//! that fails admission is reported by lowering. What the programs do when they run is tested with `hgl_cli`.
+//! that fails admission is reported by lowering, and is not written. What
+//! the programs do when they run is tested with `hgl_cli`.
 
 use super::{Emitted, analysed, emit_with};
 
@@ -216,6 +217,96 @@ test settled {
     assert!(told.contains("#2592"), "{told}");
     assert_eq!(emitted.blocked("unsettled").as_deref(), Some(told.as_str()));
     assert_eq!(emitted.blocked("settled"), None);
+}
+
+/// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is
+/// left out with the report of it, and the others of the program are not.
+#[test]
+fn a_run_that_fails_admission_is_left_out() {
+    let emitted = emit(
+        "fn read() -> i64 => market::ticks()
+fn plain(x: i64) -> i64 => x + 1
+subscribe held(key: i64) -> i64
+fn same(keys: set<i64>) -> i64 { when { } }
+fn table(n: i64) -> dict<i64, i64> { when { } }
+adaptor round serves held { held = table(held(same(held.keys))) }
+fn turn(key: i64) -> i64 => held(key)
+test unbound { assert eval read() == [1] }
+test second {
+    bind market::steady{level: 1}
+    let first = eval plain([1])
+    assert eval turn([1]) == [1]
+}
+test twice {
+    bind market::steady{level: 1}
+    bind market::steady{level: 2}
+    assert eval read() == [1]
+}
+test cycle {
+    bind round
+    assert eval turn([1]) == [1]
+}
+test bound {
+    bind market::steady{level: 1}
+    assert eval read() == [1]
+}
+test other { assert eval plain([1]) == [2] }
+",
+    );
+    for (test, message) in [
+        ("unbound", "the default instance of `ticks` is called"),
+        ("second", "the default instance of `held` is called"),
+        ("twice", "another `bind` serves it"),
+        ("cycle", "cycle"),
+    ] {
+        let told = emitted.blocked(test).unwrap_or_else(|| panic!("{test}"));
+        assert!(told.contains(message), "{test}: {told}");
+        assert!(emitted.reported.contains(&told), "{test}: {told}");
+    }
+    assert_eq!(emitted.reported.len(), 4, "{:?}", emitted.reported);
+    assert_eq!(emitted.blocked("bound"), None);
+    assert_eq!(emitted.blocked("other"), None);
+}
+
+/// GEN-7, SVC-3b item 4: so is one that uses a generic binding for arguments
+/// that the body of its adaptor rejects, or a body its graph makes.
+#[test]
+fn a_run_whose_adaptor_rejects_its_arguments_is_left_out() {
+    for body in ["xs[N]", "pick<N>(xs)"] {
+        let emitted = emit(&format!(
+            "feed heard<const N: i64>() -> i64
+fn pick<const N: i64>(xs: list<i64, 3>) -> i64 => xs[N]
+adaptor nth<const N: i64>{{xs: list<i64, 3>}} serves heard<N> {{ heard = {body} }}
+fn third() -> i64 => heard<2>()
+fn fifth() -> i64 => heard<4>()
+test within {{
+    bind nth{{xs: [1, 2, 3]}}
+    assert eval third() == [3]
+}}
+test outside {{
+    bind nth{{xs: [1, 2, 3]}}
+    assert eval fifth() == [3]
+}}
+"
+        ));
+        let told = "m.hgl:13:10 the index 4 is outside a list of length 3";
+        assert_eq!(emitted.reported, [told], "{body}");
+        assert_eq!(emitted.blocked("outside").as_deref(), Some(told), "{body}");
+        assert_eq!(emitted.blocked("within"), None, "{body}");
+    }
+}
+
+/// SVC-11 item 7: an application whose run fails admission is not written.
+#[test]
+fn an_application_that_fails_admission_is_left_out() {
+    let (told, _) = application("", &hgl_hgraph::provider::no_provider);
+    let [told] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert!(
+        told.contains("the default instance of `wire` is called"),
+        "{told}"
+    );
 }
 
 /// The channel test programs below are of these.
