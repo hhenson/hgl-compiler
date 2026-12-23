@@ -1322,7 +1322,8 @@ hgraph: done
   An omitted zero rejects during candidate selection.
 - A growing-list callback retains captured values and reads captured connections
   (FN-14). A captured connection's tick re-evaluates the fold, and a returning
-  member starts its callback with fresh state. A change of list length
+  member starts its callback with fresh state. A fold inside a branch or another
+  child graph captures that graph's own inputs (CTRL-2, #2120). A change of list length
   publishes the result again even if its value stays the same.
 
 ## RED-6

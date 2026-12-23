@@ -1022,3 +1022,34 @@ fn capture_routes_run_on_the_sdk() {
         "{stdout}"
     );
 }
+
+/// CTRL-2, TIME-10, FN-14, FN-16, MAP-2, RED-5 and END-10 (#2120): an
+/// anonymous function that both projects a connection and gives it to a
+/// `ref` reader keeps its designation, as a parameter and as a capture,
+/// called, mapped and folded, in and out of a branch. A fold in a branch
+/// reads its ordinary captures.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn anonymous_routes_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("anonymous-routes");
+    let file = write(
+        &root,
+        "review.anonymous_routes.hgl",
+        include_str!("../../../hgl_hgraph/tests/fixtures/review.anonymous_routes.hgl"),
+    );
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
+    assert!(
+        stdout.ends_with("executable cases: 64 passed, 0 failed, 0 not run\n"),
+        "{stdout}"
+    );
+}

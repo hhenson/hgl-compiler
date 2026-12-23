@@ -84,7 +84,7 @@ hgraph: partial
   that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
   TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
-- Left: several split growing lists (#370), whole/captured map arguments (#2052), separate structural inputs (#2049), and a forwarding graph parameter that both projects a child and passes the whole input to a `ref` parameter in the same callee.
+- Left: several split growing lists (#370), and separate structural inputs (#2049).
 
 ## CTRL-3
 
