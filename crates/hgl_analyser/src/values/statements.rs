@@ -37,6 +37,14 @@ pub(super) fn missing_return(at: Location, name: &str, result: &Type) -> Diagnos
     )
 }
 
+/// FN-7: true when a declared result must be given on every path. An
+/// unknown one says nothing (ERR-9). `any` must be given like any other
+/// type: that its typing is left to a later pass (TYPE-8) does not make
+/// the value optional.
+pub(super) fn required(result: &Type) -> bool {
+    !matches!(result, Type::Unknown)
+}
+
 /// FN-7: a `return` with no value where the function has a result.
 fn bare_return(at: Location, result: &Type) -> Diagnostic {
     error(
@@ -148,11 +156,7 @@ impl<'a> Typer<'a> {
         let check_return = body
             .as_ref()
             .filter(|_| {
-                self.env
-                    .signature
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| !open(result))
+                self.env.signature.result.as_ref().is_some_and(required)
                     && !self.flow.returned
                     && !self.flow.unsure
                     && !self.flow.must_return
@@ -215,7 +219,7 @@ impl<'a> Typer<'a> {
         // "the continuation returns a value too, and one that can reach
         // its end with none rejects."
         if let Some(result) = result
-            && !open(result)
+            && required(result)
             && !self.flow.returned
             && !self.flow.unsure
             && (self.env.anonymous.is_some() || !self.modes.graph || self.flow.must_return)
@@ -307,7 +311,7 @@ impl<'a> Typer<'a> {
             self.flow.returned = true;
         }
         // A result known in part was checked as the body was read.
-        if open(result) && !open(&given.ty) {
+        if open(result) && required(&given.ty) {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }

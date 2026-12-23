@@ -1,0 +1,25 @@
+module notes.venue
+
+/** The line to a venue: a symbol goes out, and prices come back. */
+channel venue(symbol: str) -> f64
+
+/** The venue itself, in C++. */
+native adaptor simulated{first: f64} serves venue
+
+export feed latest() -> f64
+
+/** The one caller of the channel: to its clients the prices are a feed. */
+export adaptor quoted{symbol: str} serves latest {
+    latest = venue(symbol)
+}
+
+fn prices() -> f64 => latest()
+
+const fn values(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in seen: cell[1]]
+
+integration_test the_venue_sends_prices {
+    bind quoted{symbol: "VOD.L"}
+    bind{max_pending: 100} simulated{first: 70.0}
+    let seen = run{length: 500ms} prices()
+    assert values(seen) == [70.0, 70.5, 71.0]
+}

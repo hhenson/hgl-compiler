@@ -1333,6 +1333,44 @@ fn a_value_that_may_fail_in_a_branch_is_deferred() {
     assert_eq!(emitted.blocked("lifted_once"), None);
 }
 
+/// CTRL-13, FN-9: hgraph composes a deferred branch once it is selected. Its
+/// boundary says before that its terminal may forward where the branch gives
+/// what a selection in it gives, and only there.
+#[test]
+fn a_deferred_branch_that_gives_a_selection_says_that_it_forwards() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "fn chosen(open: bool, side: bool, bid: i64, const factor: i64) -> i64 {\n",
+                "    if open {\n",
+                "        let n = factor * 4611686018427387904\n",
+                "        if side { return bid }\n",
+                "        return bid + n\n",
+                "    } else {\n",
+                "        let n = factor * 4611686018427387904\n",
+                "        return bid + n\n",
+                "    }\n",
+                "}\n",
+                "\n",
+                "test once { assert eval chosen([true], [true], [1], 1) == [1] }\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let written: String = emitted
+        .output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect();
+    assert_eq!(written.matches("::forwarding_boundary_of<").count(), 1);
+    assert_eq!(written.matches("::hgraph::boundary_of<").count(), 1);
+}
+
 /// FN-9: a graph a branch calls is composed with the selected branch, so
 /// an ordinary value that may fail there defers the branch through any
 /// depth of graphs. One in a node's body runs only when the node is

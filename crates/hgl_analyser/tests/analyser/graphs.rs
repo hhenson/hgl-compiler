@@ -476,6 +476,34 @@ fn a_return_selected_at_runtime_needs_its_continuation() {
     assert_eq!(locals(&checked, "picks")[3..], ["level: f64"]);
 }
 
+/// FN-7, CTRL-14, TYPE-8: a graph whose result is `any` needs that
+/// continuation too, where the branch is seen to be temporal in the
+/// source and where only an instance says so.
+#[test]
+fn a_temporal_return_of_any_needs_its_continuation() {
+    let checked = module(concat!(
+        "fn falls(price: f64, open: bool) -> any {\n",
+        "    if open { return price }\n",
+        "}\n",
+        "operator predicate<T>(input: T) -> bool\n",
+        "impl const fn predicate<T>(input: T) -> bool => true\n",
+        "impl fn predicate(input: i64) -> bool { when { return input > 0 } }\n",
+        "fn partial<T>(const input: T) -> any {\n",
+        "    if predicate(input) { return 1 }\n",
+        "}\n",
+        "fn live_partial() -> any => partial(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:2:4 type/return.missing FN-7",
+            "m.hgl:11:29 type/return.missing FN-7",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7 and CTRL-14: a newly temporal return needs a value on its
 /// continuation, using the same completeness check as a direct graph.
 #[test]

@@ -345,6 +345,13 @@ fn runnable_application<'a>(
     if let Some(reason) = &application.blocked {
         hgl_driver::progress::end();
         eprintln!("{reason}");
+        // RUN-2: a run that fails admission is the program's fault.
+        if application.rejected {
+            if !debug {
+                println!("not run: the run of {path} fails admission");
+            }
+            return Err(ExitCode::from(EXIT_REJECTED));
+        }
         if !debug {
             println!(
                 "not run: the {} target does not write all that {path} needs yet",

@@ -294,3 +294,105 @@ test only_a_window_made_in_the_branch_has_an_arrival_as_it_starts {
     assert eval made_inside([true], [1, 2]) == [1, 2]
     assert eval made_outside([_, true, false, _], [1, _, _, 2]) == [_, null, null, 2]
 }
+
+# A branch may give a part of what an inner selection gives (CTRL-13, EXPR-7).
+fn inner_bid(open: bool, side: bool, a: Quote, b: Quote) -> i64 {
+    if open {
+        let selected = if side { a } else { b }
+        selected.bid
+    } else { a.ask }
+}
+
+fn same_inner_bid(open: bool, side: bool, price: Quote) -> i64 => inner_bid(open, side, price, price)
+
+fn chosen_quote(venue: i64, a: Quote, b: Quote) -> Quote {
+    switch venue {
+        case 1: return a
+        default: return b
+    }
+}
+
+fn switched_bid(open: bool, venue: i64, a: Quote, b: Quote) -> i64 {
+    if open { return chosen_quote(venue, a, b).bid }
+    return a.ask
+}
+
+fn third_bid(p: bool, q: bool, r: bool, a: Quote, b: Quote) -> i64 {
+    if p {
+        if q { (if r { a } else { b }).bid } else { b.ask }
+    } else { a.ask }
+}
+
+test a_branch_gives_a_field_of_an_inner_result {
+    assert eval inner_bid([true, false, true], [true], [Quote(bid: 7, ask: 9)], [Quote(bid: 7, ask: 5)])
+        == [7, 9, 7]
+    assert eval inner_bid(
+        open: [true, _, _, _, _],
+        side: [true, false, false, _, _],
+        a: [Quote(bid: 7, ask: 9), _, _, delta<Quote>(bid: 1), _],
+        b: [Quote(bid: 7, ask: 5), _, _, delta<Quote>(ask: 6), delta<Quote>(bid: 8)],
+    ) == [7, 7, _, _, 8]
+    assert eval same_inner_bid([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)])
+        == [7, 7, _, 9]
+    assert eval switched_bid([true, _, _, false], [1, 2, 3], [Quote(bid: 7, ask: 9)], [Quote(bid: 6, ask: 5)])
+        == [7, 6, 6, 9]
+    assert eval third_bid([true, _, _, false, true], [true, _, false, true], [true, false],
+        [Quote(bid: 7, ask: 9)], [Quote(bid: 7, ask: 5)]) == [7, 7, 5, 9, 7]
+}
+
+struct Book {
+    top: Quote
+    sizes: tuple<i64, i64>
+    levels: list<i64, 2>
+}
+
+fn top_bid(open: bool, side: bool, a: Book, b: Book) -> i64 {
+    if open { (if side { a } else { b }).top.bid } else { a.top.ask }
+}
+
+fn top_of(open: bool, side: bool, a: Book, b: Book) -> Quote {
+    if open { (if side { a } else { b }).top } else { a.top }
+}
+
+fn size_of(open: bool, side: bool, a: Book, b: Book) -> i64 {
+    if open { (if side { a } else { b }).sizes[1] } else { a.sizes[0] }
+}
+
+fn level_of(open: bool, side: bool, a: Book, b: Book) -> i64 {
+    if open { (if side { a } else { b }).levels[1] } else { a.levels[0] }
+}
+
+test a_branch_gives_a_deeper_part_of_an_inner_result {
+    let a = Book(top: Quote(bid: 7, ask: 9), sizes: (1, 2), levels: [3, 4])
+    let b = Book(top: Quote(bid: 6, ask: 5), sizes: (11, 12), levels: [13, 14])
+    assert eval top_bid([true, _, false], [true, false], [a], [b]) == [7, 6, 9]
+    assert eval top_of([true, _, false], [true, false], [a], [b]) ==
+        [Quote(bid: 7, ask: 9), Quote(bid: 6, ask: 5), Quote(bid: 7, ask: 9)]
+    assert eval size_of([true, _, false], [true, false], [a], [b]) == [2, 12, 1]
+    assert eval level_of([true, _, false], [true, false], [a], [b]) == [4, 14, 3]
+}
+
+fn inner_bid_notices(open: bool, side: bool, a: Quote, b: Quote) -> bool =>
+    noticed(inner_bid(open, side, a, b))
+fn deferred_bid(open: bool, side: bool, price: Quote, const n: i64) -> i64 {
+    if open {
+        let size: i64 = checked(n)
+        let selected = if side { price } else { price }
+        return selected.bid
+    }
+    return price.ask
+}
+
+fn bids(open: bool, side: bool, price: Quote, sizes: dict<str, i64>) -> dict<str, i64> =>
+    map(fn(size: i64) => if open { (if side { price } else { price }).bid } else { size }, sizes)
+
+test a_part_of_an_inner_result_takes_the_other_routes {
+    assert eval inner_bid_notices([true, _, _], [true, false, false], [Quote(bid: 7, ask: 9)], [Quote(bid: 7, ask: 5)])
+        == [true, true, _]
+    assert eval inner_bid_notices([true], [true, _], [Quote(bid: 7, ask: 9), delta<Quote>(bid: 8)], [Quote(bid: 7, ask: 5)])
+        == [true, _]
+    assert eval deferred_bid([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], 1)
+        == [7, 7, _, 9]
+    assert eval bids([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], [{"a": 1}])
+        == [{"a": 7}, {"a": 7}, _, {"a": 1}]
+}
