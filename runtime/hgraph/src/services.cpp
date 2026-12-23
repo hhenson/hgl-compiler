@@ -1,5 +1,7 @@
 // The objects of a run's service instances, and the ranks that tie their
 // nodes to their clients (services.h).
+#include <hglrt/channels.h>
+#include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
 #include "crossing.h"
@@ -440,9 +442,114 @@ Within::~Within() {
     current_counts = counts_before_;
 }
 
-void count_call(const hgraph::Wiring& wiring, std::string_view name) {
-    if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}}] > 1) {
-        fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+namespace {
+
+/// Fails the construction of a graph that calls the instance `name`, or its
+/// channel, a second time (SVC-13, item 2; RUN-4).
+[[noreturn]] void second_call(std::string_view name) {
+    fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+}
+
+/// Has the instance that `site` names receive as `form`, before the run.
+void receives_at(const CallSite& site, channels::Form form, std::optional<i64> max_burst) {
+    if (const auto native = current->channels.find(site.name); native != current->channels.end()) {
+        native->second.instance->receives(form, max_burst);
+    } else if (form != channels::Form::uncalled) {
+        current->instances.find(site.name)->second.link->receives(form);
+    }
+}
+
+/// Makes `site` the call of its graph: how it receives is the instance's.
+void choose(CallSite& site) {
+    if (!std::exchange(site.chosen->call, true)) {
+        receives_at(site, site.form, site.max_burst);
+    }
+}
+
+/// Makes `site`, which a child composed later holds, the call of its graph,
+/// where no other is. What the instance does until then depends on which site it
+/// is, so two of one instance are not told apart, nor two whose members are read.
+void expect(CallSites& sites, CallSite& site) {
+    for (const CallSite& other : sites.all) {
+        if (&other != &site && other.chosen->call && (sites.members || other.name == site.name)) {
+            fail_uncoded(std::format("a part of the graph that is composed while the run is under way has "
+                                     "two calls of the channel {}, and which of them it composes is not "
+                                     "known before, which is not written yet (hgl-compiler#2733)",
+                                     site.name));
+        }
+    }
+    choose(site);
+}
+
+/// The sites that `name` and `site` are of; null where the graph has one.
+CallSites* sites_of(std::string_view name, std::size_t site) {
+    if (!current) {
+        return nullptr;
+    }
+    const auto at = current->sites.find({std::string{name}, site});
+    return at == current->sites.end() ? nullptr : at->second.get();
+}
+
+/// Whether some site of `sites` is composed.
+bool one_composed(const CallSites& sites) {
+    return std::ranges::any_of(sites.all, &CallSite::composed);
+}
+
+} // namespace
+
+void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t site) {
+    if (current_counts != nullptr && ++(*current_counts)[{&wiring, std::string{name}, site}] > 1) {
+        second_call(name);
+    }
+}
+
+CallSite* site_of(std::string_view name, std::size_t site) {
+    CallSites* sites = sites_of(name, site);
+    return sites == nullptr ? nullptr : &sites->all.at(site);
+}
+
+CallSite* composed_site(std::string_view name, std::size_t site) {
+    CallSites* sites = sites_of(name, site);
+    if (sites == nullptr) {
+        return nullptr;
+    }
+    CallSite& here = sites->all.at(site);
+    // The first composition is the run's, and each other is of a child under way.
+    const bool before = current->compositions == 1;
+    for (CallSite& other : sites->all) {
+        if (&other == &here) {
+            continue;
+        }
+        if (other.composed) {
+            second_call(name);
+        }
+        // One expected of a child composed later is not the call after all.
+        if (before && std::exchange(other.chosen->call, false)) {
+            receives_at(other, channels::Form::uncalled, {});
+            if (const auto native = current->channels.find(other.name); native != current->channels.end()) {
+                native->second.child = nullptr;
+            }
+        }
+    }
+    here.composed = true;
+    choose(here);
+    return &here;
+}
+
+Shared<Chosen> the_one_site() {
+    return {std::make_shared<Chosen>(Chosen{.call = true})};
+}
+
+Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
+    const CallSite* const at = site_of(name, site);
+    return at == nullptr ? the_one_site() : Shared<Chosen>{at->chosen};
+}
+
+void composed_later(std::initializer_list<Held> held) {
+    for (const Held& call : held) {
+        if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
+            site->later = true;
+        }
     }
 }
 
@@ -505,34 +612,47 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
-void counts(const hgraph::Wiring& wiring, std::initializer_list<std::string_view> names) {
+void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     const auto set = detail::composing();
-    for (const std::string_view name : names) {
+    for (const auto& [name, place] : names) {
+        const detail::CallSite* site = detail::site_of(name, place);
+        if (site != nullptr && !site->composed && !site->later) {
+            continue;
+        }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (set && at != set->instances.end() && at->second.kind == detail::Kind::channel) {
-            detail::count_call(wiring, name);
+            detail::count_call(wiring, name, place);
         }
     }
 }
 
-void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
-           std::initializer_list<std::string_view> names) {
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names) {
     const auto set = detail::composing();
-    for (const std::string_view name : names) {
+    for (const auto& [name, place] : names) {
+        detail::CallSites* sites = detail::sites_of(name, place);
+        if (sites != nullptr && !sites->all.at(place).composed) {
+            // The branch that has it is not selected, or another is the call.
+            if (!sites->all.at(place).later || detail::one_composed(*sites)) {
+                continue;
+            }
+            detail::expect(*sites, sites->all.at(place));
+        }
         if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
             set && channel != set->channels.end() && child != nullptr) {
             detail::ChannelSite& site = channel->second;
             if (std::exchange(site.child, child) != nullptr) {
-                fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+                detail::second_call(name);
             }
-            if (!site.called) {
-                detail::misused(name, "is called before its graph says how it receives");
+            if (sites == nullptr) {
+                if (!site.called) {
+                    detail::misused(name, "is called before its graph says how it receives");
+                }
+                site.called();
             }
-            site.called();
             // The child does not read what is sent beside it, and says
             // whether the call is live.
-            if (site.beside != nullptr) {
-                wiring.add_rank_dependency(site.beside, child);
+            for (const auto* beside : site.beside) {
+                wiring.add_rank_dependency(beside, child);
             }
             continue;
         }

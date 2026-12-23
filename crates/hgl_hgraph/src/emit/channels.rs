@@ -11,6 +11,7 @@
 //! | `lines(x)` in an adaptor's body (SVC-14) | `::hglrt::channels::Call<::hglrt::channels::Form::plain, R, S, true, false>{}(wiring_, x, lines_called, lines_wake)` |
 //! | `burst{max_burst: 5}(lines(x))` (SVC-16) | the same with `Form::burst`, and at the start of the body `::hglrt::channels::receives(lines_called, ::hglrt::channels::Form::burst, 5);` |
 //! | `if open { lines(x) }` (SVC-40) | `::hglrt::channels::Beside<R, S>{}(wiring_, x, lines_called)` before the `if`, whose child has a call that sends nothing |
+//! | `if each { lines(x) } else { conflate(lines(x)) }`, `each` an ordinary value (SVC-13 item 2, CTRL-15) | at the start of the body `const ::hglrt::channels::CallSites sites_00_{{lines_called, ::hglrt::channels::Form::plain}, {lines_called_2, ::hglrt::channels::Form::conflate}};` and `const auto lines_status_3 = sites_00_.member(wiring_, {lines_status, lines_status_2});`, and the second call is `Call<...>{1}` |
 //! | `lines.status`, `lines.error` (SVC-17, SVC-33) | connections the adaptor's graph is given, `channel_00_.status` and `channel_00_.error` |
 //!
 //! R and S are the schemas of the channel's result and parameter, `void`
@@ -30,7 +31,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelInput, Received, ServiceInstance, ServicePlan,
+    AdaptorBody, BodyId, ChannelInput, Received, ServiceInstance, ServicePlan, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -105,15 +106,25 @@ impl Emitter<'_> {
         let mut declared = signature.parameters.iter();
         let reset = declared.position(|it| it.configuration && it.name == CHANNEL_RESET);
         let wake = signature.parameters.len() + ChannelInput::ALL.len() - 1;
+        let written = self.sites.and_then(|sites| {
+            let mut calls = sites.channels.iter();
+            Some((sites, calls.position(|call| call.at == at)?))
+        });
+        let Some((sites, place)) = written else {
+            self.refuse(at, &reasons::UNWIRED_CALL);
+            return None;
+        };
+        let site = site(sites, place);
+        let site = site.map(|site| site.to_string()).unwrap_or_default();
         if !given(wake) {
             // SVC-25: it sends beside the child that the call stands in.
-            return Some(format!("{LIBRARY}::Beside<{types}>{{}}"));
+            return Some(format!("{LIBRARY}::Beside<{types}>{{{site}}}"));
         }
         let mut declared = signature.parameters.iter();
         let sent = declared.position(|it| !it.configuration);
         let form = form(call.received);
         Some(format!(
-            "{LIBRARY}::Call<{form}, {types}, {}, {}>{{}}",
+            "{LIBRARY}::Call<{form}, {types}, {}, {}>{{{site}}}",
             sent.is_some_and(given),
             reset.is_some_and(given)
         ))
@@ -121,7 +132,9 @@ impl Emitter<'_> {
 
     /// The statements at the start of an adaptor's body that say how each of
     /// its channel calls receives (SVC-16): the call may stand in a child
-    /// composed later, or never.
+    /// composed later, or never. Those of one channel are said together,
+    /// as at most one of them is composed (SVC-13 item 2), and the members
+    /// the body reads are that one's.
     pub(super) fn received(
         &mut self,
         adaptor: &AdaptorBody,
@@ -129,6 +142,8 @@ impl Emitter<'_> {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let mut scope = Scope::with_names(self.program, &adaptor.body, names.clone());
+        // What is said of the calls of one channel, by the first of them.
+        let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
@@ -140,7 +155,33 @@ impl Emitter<'_> {
             let most = most.map(|most| self.expression(&mut scope, most));
             lines.append(&mut scope.before);
             let most = most.map(|most| format!(", {most}")).unwrap_or_default();
-            lines.push(format!("{LIBRARY}::receives({name}, {form}{most});"));
+            let alternatives = self.sites.map(|sites| sites.alternatives(called.call));
+            match alternatives.unwrap_or_default().first() {
+                Some(&first) => {
+                    let said = format!("{{{name}, {form}{most}}}");
+                    groups.entry(first).or_default().push(said);
+                }
+                None => lines.push(format!("{LIBRARY}::receives({name}, {form}{most});")),
+            }
+        }
+        for (first, said) in groups {
+            let sites = names::temporary("sites", self.temporary());
+            lines.push(format!(
+                "[[maybe_unused]] const {LIBRARY}::CallSites {sites}{{{}}};",
+                said.join(", ")
+            ));
+            for member in &adaptor.chosen {
+                if member.of.first().map(|(call, _)| *call) != Some(first) {
+                    continue;
+                }
+                let local = |local: usize| names.local(&adaptor.body.locals, local);
+                let of: Vec<String> = member.of.iter().map(|(_, one)| local(*one)).collect();
+                lines.push(format!(
+                    "[[maybe_unused]] const auto {} = {sites}.member({WIRING}, {{{}}});",
+                    local(member.local),
+                    of.join(", ")
+                ));
+            }
         }
         lines
     }
@@ -354,6 +395,13 @@ impl Emitter<'_> {
 fn convert(depth: usize, made: &str) -> String {
     let value = names::temporary("value", depth);
     format!("[]([[maybe_unused]] const auto& {value}) {{ return {made}; }}")
+}
+
+/// The place of the channel call `call` of `sites` among the calls of its
+/// channel, where the graph has several (SVC-13 item 2).
+pub(super) fn site(sites: &Sites, call: usize) -> Option<usize> {
+    let alternatives = sites.alternatives(call);
+    alternatives.iter().position(|&other| other == call)
 }
 
 /// The library's name of the form a call receives in (SVC-16).

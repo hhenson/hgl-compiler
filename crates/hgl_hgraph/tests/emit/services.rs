@@ -471,6 +471,56 @@ test t {{
     );
 }
 
+/// SVC-13 item 2, SVC-16, SVC-17, CTRL-15 (hgl-compiler#2729): the calls of
+/// one channel that an ordinary value chooses between are said together, and
+/// each names its place among them, in a child too. A member is chosen from
+/// that of each.
+#[test]
+fn the_calls_an_ordinary_value_chooses_between_are_told_apart() {
+    let text = written(&format!(
+        "{CHANNELS}fn sees(value: i64, status: channel_status) -> i64 {{ when {{ }} }}
+adaptor either{{on: bool}} serves market::heard {{
+    let open = opened()
+    let x = market::ticks()
+    let got = if open {{ if on {{ market::wire{{path: \"a\"}}(x) }} else {{ conflate(market::wire{{path: \"b\"}}(x)) }} }}
+    market::heard = sees(got, market::wire.status)
+}}
+test t {{
+    bind either{{on: true}}
+    bind opens
+    bind market::steady{{level: 1}}
+    bind echo at \"a\"
+    bind echo at \"b\"
+    assert eval read() == []
+}}
+"
+    ));
+    let types = "::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>";
+    in_order(
+        &text,
+        &[
+            &format!("Form::plain, {types}, false, false>{{0}}(wiring_, "),
+            &format!("Form::conflate, {types}, false, false>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &[
+            "const ::hglrt::channels::CallSites sites_",
+            "::hglrt::channels::Form::plain}, {",
+            "::hglrt::channels::Form::conflate}};",
+            " = sites_",
+            ".member(wiring_, {",
+            &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
+            &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
+        ],
+    );
+    in_order(
+        &text,
+        &["::hglrt::services::holding(wiring_, ", ", 0}, {", ", 1}});"],
+    );
+}
+
 /// SVC-50 to SVC-53: a call of a `publish` is a client that gives nothing. The
 /// run opens the instance, told whether its dictionary crosses a feedback, the
 /// adaptor is given it and assigns nothing for it, and a call or a function
