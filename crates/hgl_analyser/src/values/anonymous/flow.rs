@@ -241,7 +241,7 @@ impl Flow<'_, '_> {
                             // ordinary, even if typing had considered a live
                             // initializer arm. Connection bindings already
                             // follow the admitted source loop's categories.
-                            let (categories, _) = bound_by_loop(Ordinary, ty, names.len());
+                            let categories = bound_by_loop(Ordinary, ty, names.len());
                             for (&local, category) in names.iter().zip(categories) {
                                 self.reached.set(local, category);
                             }

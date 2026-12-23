@@ -413,8 +413,6 @@ pub(crate) enum Read {
     /// FN-19, TIME-9: a pack selection an endpoint reads, wrapper included.
     /// Read from the pack read's record.
     Selection,
-    /// EXPR-15: an assignment whose place a later check reports.
-    Assignment,
     /// GEN-8: a call written with explicit generic arguments.
     Generics,
 }

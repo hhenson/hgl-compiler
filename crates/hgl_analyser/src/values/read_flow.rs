@@ -42,10 +42,6 @@ pub(super) struct Flow {
     /// path, the switches whose enum coverage must still be proved
     /// (CTRL-6, CTRL-14).
     pub(super) returning_tails: HashMap<Location, Vec<Location>>,
-    /// Inside a composition loop that makes one child for each member,
-    /// how many locals there were where the outermost such loop began:
-    /// a `var` before that is declared outside it (CTRL-15).
-    pub(super) dynamic: Option<usize>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
     pub(super) unrolled_range_bindings: Vec<LocalId>,
     /// The local that is a node's injected `out`, its result (TIME-7).
