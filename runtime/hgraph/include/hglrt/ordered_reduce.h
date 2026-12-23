@@ -24,6 +24,45 @@ struct captures : std::tuple<T...> {
 
 namespace ordered_reduce_detail {
 
+/// FN-14: a capture as the child graph of `wiring` reads it: a value is
+/// itself, and a connection of the graph around it is an input of the child.
+template <class T>
+T entered(hgraph::Wiring&, const T& value) {
+    return value;
+}
+
+/// hgraph finds the producer of a port of another graph by itself, but takes
+/// a port that is itself an input of that graph for the child's own input of
+/// the same index. The capture is registered here, as the port it is: a
+/// `REF<S>` keeps its designation, beside a value port of the same source
+/// (TIME-10, FN-16; core's END-10).
+template <class S>
+hgraph::Port<S> entered(hgraph::Wiring& wiring, const hgraph::Port<S>& port) {
+    return {wiring, wiring.capture_outer_source(port.erased())};
+}
+
+template <class... T>
+captures<T...> entered(hgraph::Wiring& wiring, const captures<T...>& outer) {
+    return std::apply(
+        // Braces register the captures in their written order.
+        [&](const auto&... capture) { return captures<T...>{entered(wiring, capture)...}; },
+        static_cast<const std::tuple<T...>&>(outer)
+    );
+}
+
+/// The callback as the graph of the present branch, with its captures as
+/// inputs of that graph.
+template <class Combiner, class Accumulator, class Member, class... Captures>
+struct EnteredCombiner {
+    static hgraph::Port<Accumulator> compose(
+        hgraph::Wiring& wiring, hgraph::Port<Accumulator> accumulator, hgraph::Port<Member> member,
+        hgraph::Scalar<"captures", Captures>... captures
+    ) {
+        return Combiner::compose(wiring, accumulator, member,
+                                 hgraph::Scalar<"captures", Captures>{entered(wiring, captures.value())}...);
+    }
+};
+
 template <class Accumulator, class Member>
 struct MemberPresent {
     static void eval(
@@ -60,10 +99,11 @@ struct GuardedCombiner {
         const auto present = hgraph::wire<MemberPresent<Accumulator, Member>>(wiring, accumulator, member);
         const std::array inputs{accumulator.erased(), member.erased()};
         std::vector<hgraph::SwitchBranchGraph> branches;
-        // FN-14: the present branch registers any connections the callback
-        // captures. The switch carries those captures into the fold step.
+        // FN-14: the step registers any connections the callback captures,
+        // and the present branch the step's. The switch carries them.
+        using Present = EnteredCombiner<Combiner, Accumulator, Member, Captures...>;
         branches.push_back({hgraph::Value{hgraph::Bool{true}},
-                            hgraph::compile_subgraph<Combiner>(wiring, captures.value()...)});
+                            hgraph::compile_subgraph<Present>(wiring, entered(wiring, captures.value())...)});
         hgraph::SwitchBranchGraph absent{
             {}, hgraph::compile_subgraph<PassAccumulator<Accumulator, Member>>(wiring)};
         return {wiring, hgraph::compiled::switch_(wiring, present.erased(), inputs, std::move(branches),

@@ -1481,3 +1481,91 @@ fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
         "{relayed}"
     );
 }
+
+/// The emitted text of the SDK fixture of #2120, shared by its tests.
+fn anonymous_routes() -> &'static str {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CPP.get_or_init(|| {
+        emit_modules(&[(
+            "review.anonymous_routes.hgl",
+            include_str!("fixtures/review.anonymous_routes.hgl"),
+        )])
+    })
+}
+
+const ROUTED: &str = "::hgraph::NativeTSB<::hgl::review_hgl::anonymous_routes_hgl::m_::Pair_hgl>";
+
+// EXPR-7, FN-14, FN-16 (#2120): an anonymous function is written once for
+// its one call, in the form that call needs, so nested ones stay linear.
+#[test]
+fn an_anonymous_function_takes_a_separate_designation() {
+    let cpp = anonymous_routes();
+    let mut helpers = 0;
+    let mut split = 0;
+    for (at, _) in cpp.match_indices("struct anonymous_") {
+        let helper = &cpp[at..];
+        let compose = &helper[..helper.find("\n    {").expect("a compose head")];
+        let name = &helper["struct ".len()..helper.find('\n').unwrap()];
+        assert_eq!(
+            cpp.matches(&format!("struct {name}\n")).count(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            cpp.matches(&format!("{name}::compose(")).count(),
+            1,
+            "{name}"
+        );
+        helpers += 1;
+        split += usize::from(compose.contains(&format!("::hgraph::Port<{ROUTED}> ref_")));
+    }
+    assert!(split > 0 && split < helpers, "{split} of {helpers}");
+}
+
+// MAP-2, RED-5, FN-14, TIME-10 (#2120): a connection the callback gives to a
+// `ref` reader enters the child as `REF<S>`, beside a value port where the
+// callback also projects it. An ordinary capture is unchanged.
+#[test]
+fn a_callback_keeps_the_designation_of_a_whole_input() {
+    let cpp = anonymous_routes();
+    let of = |name: &str| namespace_body(cpp, &format!("namespace n_::{name}_hgl\n"));
+    let (value, reference) = (
+        format!("::hgraph::Port<{ROUTED}>"),
+        format!("::hgraph::Port<::hgraph::REF<{ROUTED}>>"),
+    );
+    for name in ["mapped", "mapped_whole", "mapped_declared"] {
+        let body = of(name);
+        assert!(
+            body.contains(&format!("{value} input_1_, {reference} ref_1_)"))
+                || body.contains(&format!("{value} input_1_, {reference} ref_1_,")),
+            "{name}: {body}"
+        );
+    }
+    let body = of("mapped_reference");
+    assert!(
+        body.contains(&format!("{reference} input_1_)")) && !body.contains("ref_1_"),
+        "{body}"
+    );
+    let body = of("folded");
+    assert!(
+        body.contains(&format!("::hglrt::captures<{value}, {reference}>")),
+        "{body}"
+    );
+    let body = of("folded_reference");
+    assert!(
+        body.contains(&format!("::hglrt::captures<{reference}>")),
+        "{body}"
+    );
+    let body = of("sum_first");
+    assert!(
+        body.contains("::hglrt::captures<::hgraph::Port<::hgraph::TS<::hgraph::Int>>>"),
+        "{body}"
+    );
+    // CTRL-2: a branch around the map keeps both routes of a whole argument.
+    let inputs = switch_inputs_of(cpp, "mapped_whole_in_branch");
+    assert!(
+        inputs.contains("x_hgl.erased()")
+            && inputs.contains(&format!(".as<::hgraph::REF<{ROUTED}>>().erased()")),
+        "{inputs}"
+    );
+}

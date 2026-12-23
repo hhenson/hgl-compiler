@@ -253,6 +253,7 @@ impl Emitter<'_> {
         body: &Body,
         at: hgl_diagnostics::Location,
         end: u32,
+        split: Option<&hgl_lower::references::GraphRoutes>,
     ) -> Option<String> {
         // The module it is written in: core's `map` instantiated with a
         // program's function is written in core's unit.
@@ -266,7 +267,7 @@ impl Emitter<'_> {
             Some(line) => format!("{}::fn on line {line}", module.path),
             None => format!("{}::fn", module.path),
         };
-        self.guarded_definition((name, &called), signature, body, (at, end), None, None)
+        self.guarded_definition((name, &called), signature, body, (at, end), None, split)
     }
 
     /// [`Emitter::graph_definition`] as the struct `name`, of the graph a
@@ -481,10 +482,9 @@ impl Emitter<'_> {
     }
 
     /// NATIVE-7, GEN-2: select the provider spelling or the placed instance.
+    /// An anonymous function has none before its arguments are printed
+    /// ([`Printer::arguments`]).
     fn called(&mut self, at: Location, call: &Call, form: ResultForm) -> Option<String> {
-        if let Callee::Anonymous(function) = &call.callee {
-            return self.anonymous_helper(function, &anonymous_signature(function));
-        }
         let (module, declaration) = call.callee.declaration()?;
         let program = self.program;
         match program.modules[module].declarations[declaration].kind {
@@ -956,7 +956,10 @@ impl<'a> Printer<'a> {
                 } else {
                     ResultForm::Whole
                 };
-                let called = emitter.called(at, call, form)?;
+                let called = match call.callee {
+                    Callee::Anonymous(_) => None,
+                    _ => Some(emitter.called(at, call, form)?),
+                };
                 return self.arguments(
                     emitter,
                     scope,
@@ -1015,6 +1018,38 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// The ports of `from`, a connection a child graph takes as its input
+    /// `index`: the one its boundary binds, and the separate designation an
+    /// input on both routes has where the parent keeps one (TIME-10, FN-16,
+    /// EXPR-7). An input the child only gives to reference inputs has the
+    /// designation as its one port.
+    pub(super) fn crossing(
+        &mut self,
+        emitter: &mut Emitter,
+        scope: &mut Scope,
+        from: &Result<Operand, wire::Unwritten>,
+        routes: &hgl_lower::references::CaptureReferences,
+        index: usize,
+    ) -> Ports {
+        if !routes.preserved.contains(&index) {
+            return Ports::single(self.supply(emitter, scope, from));
+        }
+        if routes.needs_dual_route(index) {
+            return self.supply_with_demand(emitter, scope, from, Demand::Projected);
+        }
+        let ports = self.supply_with_demand(emitter, scope, from, Demand::Reference);
+        let Some(reference) = ports.reference else {
+            return ports;
+        };
+        // The value half is still evaluated once (EXPR-2).
+        if !matches!(from, Ok(Operand::Local { .. })) {
+            scope
+                .before
+                .push(format!("static_cast<void>({});", ports.value));
+        }
+        Ports::single(reference)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn arguments(
         &mut self,
@@ -1022,7 +1057,7 @@ impl<'a> Printer<'a> {
         scope: &mut Scope,
         call: &Call,
         sequenced: bool,
-        called: String,
+        called: Option<String>,
         demand: Demand,
         has_value_dest: bool,
     ) -> Option<Ports> {
@@ -1142,13 +1177,21 @@ impl<'a> Printer<'a> {
             written[index] = text;
         }
         written.insert(0, WIRING.into());
-        let call_text = if used_split {
+        if used_split {
             written.extend(extra_refs.into_values());
-            let split_name = names::split_refs_name(&called);
-            format!("{split_name}({})", written.join(", "))
-        } else {
-            format!("{called}({})", written.join(", "))
+        }
+        let called = match (called, &call.callee) {
+            (Some(called), _) if used_split => names::split_refs_name(&called),
+            (Some(called), _) => called,
+            // FN-16, EXPR-7: the arguments decide which form of an anonymous
+            // function its one call needs. Writing only that one keeps the
+            // text of nested callbacks linear.
+            (None, Callee::Anonymous(function)) => {
+                emitter.anonymous_helper(function, &anonymous_signature(function), used_split)?
+            }
+            (None, _) => unreachable!("only an anonymous callee is named late"),
         };
+        let call_text = format!("{called}({})", written.join(", "));
         if used_split && !routes.forwarded.is_empty() {
             // CTRL-1, FN-16: the form returns the value and the designation.
             let held = Self::hold(emitter, scope, "routes", "auto", call_text);

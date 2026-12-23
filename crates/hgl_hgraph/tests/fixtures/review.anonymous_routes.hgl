@@ -1,0 +1,553 @@
+module review.anonymous_routes
+
+# CTRL-2, TIME-10, FN-14, FN-16, MAP-2, RED-5, END-10 (#2120): an anonymous
+# function that both projects a connection and gives it to a `ref` reader keeps
+# the connection's designation, as a parameter and as a capture, in and out of a
+# branch: absent before its first reference, present without a payload, and
+# cleared on withdrawal.
+
+struct Pair {
+    left: i64
+    right: i64
+}
+
+fn pick_pair(sel: i64, p: Pair) -> ref Pair {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return p }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn pick(sel: i64, a: i64) -> ref i64 {
+    inject out
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        if sel == 2 { invalidate(out) }
+    }
+}
+
+fn read(probe: i64, ref whole: Pair, field_value: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        if !valid(field_value) { return 1 }
+        return field_value
+    }
+}
+
+fn pair_presence(probe: i64, ref whole: Pair) -> i64 {
+    when modified(probe) && valid(probe) {
+        if !valid(whole) { return 0 }
+        return 1
+    }
+}
+
+fn presence(probe: i64, ref target: i64) -> bool {
+    when modified(probe) && valid(probe) { return valid(target) }
+}
+
+fn add3(a: i64, b: i64, c: i64) -> i64 {
+    when { return a + b + c }
+}
+
+fn unpack(probe: i64, p: Pair) -> i64 => read(probe, p, p.left)
+
+# FN-17: graphs that call the function they are given.
+fn apply(f: fn(Pair) -> i64, p: Pair) -> i64 => f(p)
+fn relay(f: fn(Pair) -> Pair, p: Pair) -> Pair => f(p)
+fn call_it(f: fn(i64) -> i64, probe: i64) -> i64 => f(probe)
+
+# The parameter of a called function.
+fn param(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return apply(fn(p) => read(probe, p, p.left), x)
+}
+
+fn param_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { apply(fn(p) => read(probe, p, p.left), x) } else { 0 }
+}
+
+test param_start {
+    assert eval param([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test param_branch {
+    assert eval param_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test param_late {
+    assert eval param([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test param_branch_late {
+    assert eval param_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+fn nested_param(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return apply(fn(p) => apply(fn(q) => read(probe, q, q.left), p), x)
+}
+
+fn nested_param_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { apply(fn(p) => apply(fn(q) => read(probe, q, q.left), p), x) } else { 0 }
+}
+
+test nested_param_start {
+    assert eval nested_param([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test nested_param_branch {
+    assert eval nested_param_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test nested_param_late {
+    assert eval nested_param([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test nested_param_branch_late {
+    assert eval nested_param_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+fn returned(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return unpack(probe, relay(fn(p: Pair) -> Pair {
+        let _side = read(probe, p, p.left)
+        return p
+    }, x))
+}
+
+fn returned_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { unpack(probe, relay(fn(p: Pair) -> Pair {
+        let _side = read(probe, p, p.left)
+        return p
+    }, x)) } else { 0 }
+}
+
+test returned_start {
+    assert eval returned([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test returned_branch {
+    assert eval returned_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test returned_late {
+    assert eval returned([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test returned_branch_late {
+    assert eval returned_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+
+# A captured connection (FN-14).
+fn captured(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return call_it(fn(q) => read(q, x, x.left), probe)
+}
+
+fn captured_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { call_it(fn(q) => read(q, x, x.left), probe) } else { 0 }
+}
+
+test captured_start {
+    assert eval captured([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_branch {
+    assert eval captured_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_late {
+    assert eval captured([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test captured_branch_late {
+    assert eval captured_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+fn captured_reference(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return call_it(fn(q) => pair_presence(q, x), probe)
+}
+
+fn captured_reference_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { call_it(fn(q) => pair_presence(q, x), probe) } else { 0 }
+}
+
+test captured_reference_start {
+    assert eval captured_reference([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+test captured_reference_branch {
+    assert eval captured_reference_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,1,0,1]
+}
+
+fn captured_return(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return unpack(probe, relay(fn(p: Pair) -> Pair {
+        let _side = read(probe, x, p.left)
+        return x
+    }, raw))
+}
+
+fn captured_return_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { unpack(probe, relay(fn(p: Pair) -> Pair {
+        let _side = read(probe, x, p.left)
+        return x
+    }, raw)) } else { 0 }
+}
+
+test captured_return_start {
+    assert eval captured_return([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_return_branch {
+    assert eval captured_return_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_return_late {
+    assert eval captured_return([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test captured_return_branch_late {
+    assert eval captured_return_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+fn captured_twice(sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return call_it(fn(q) => call_it(fn(r) => read(r, x, x.left), q), probe)
+}
+
+fn captured_twice_in_branch(open: bool, sel: i64, raw: Pair, probe: i64) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { call_it(fn(q) => call_it(fn(r) => read(r, x, x.left), q), probe) } else { 0 }
+}
+
+test captured_twice_start {
+    assert eval captured_twice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_twice_branch {
+    assert eval captured_twice_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [1,2,3,4,5]) == [0,1,7,0,8]
+}
+
+test captured_twice_late {
+    assert eval captured_twice([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+test captured_twice_branch_late {
+    assert eval captured_twice_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,4,5]) == [_,_,_,0,8]
+}
+
+
+# RED-5: a capture of the callback of an ordered fold.
+fn folded(sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return reduce(fn(acc: i64, m: i64) => read(m, x, x.left), probes, 0)
+}
+
+fn folded_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { reduce(fn(acc: i64, m: i64) => read(m, x, x.left), probes, 0) } else { 0 }
+}
+
+test folded_start {
+    assert eval folded([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+test folded_branch {
+    assert eval folded_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+test folded_late {
+    assert eval folded([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [0,_,_,0,8]
+}
+
+test folded_branch_late {
+    assert eval folded_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [0,_,_,0,8]
+}
+
+fn folded_reference(sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return reduce(fn(acc: i64, m: i64) => pair_presence(m, x), probes, 0)
+}
+
+fn folded_reference_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { reduce(fn(acc: i64, m: i64) => pair_presence(m, x), probes, 0) } else { 0 }
+}
+
+test folded_reference_start {
+    assert eval folded_reference([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,1,0,1]
+}
+
+test folded_reference_branch {
+    assert eval folded_reference_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,1,0,1]
+}
+
+fn folded_declared(sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return reduce(fn(acc: i64, m: i64) => unpack(m, x), probes, 0)
+}
+
+fn folded_declared_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { reduce(fn(acc: i64, m: i64) => unpack(m, x), probes, 0) } else { 0 }
+}
+
+test folded_declared_start {
+    assert eval folded_declared([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+test folded_declared_branch {
+    assert eval folded_declared_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+fn folded_beside_values(sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return reduce(fn(acc: i64, m: i64) => add3(read(m, x, x.left), raw.right, 0), probes, 0)
+}
+
+fn folded_beside_values_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { reduce(fn(acc: i64, m: i64) => add3(read(m, x, x.left), raw.right, 0), probes, 0) } else { 0 }
+}
+
+test folded_beside_values_start {
+    assert eval folded_beside_values([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [_,_,106,98,106]
+}
+
+test folded_beside_values_branch {
+    assert eval folded_beside_values_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [_,_,106,98,106]
+}
+
+
+# MAP-2: a capture of the callback, and an argument given whole.
+fn mapped(sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    return map(fn(m: i64) => read(m, x, x.left), probes)
+}
+
+fn mapped_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    if open { map(fn(m: i64) => read(m, x, x.left), probes) }
+}
+
+test mapped_start {
+    assert eval mapped([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_branch {
+    assert eval mapped_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_late {
+    assert eval mapped([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+test mapped_branch_late {
+    assert eval mapped_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+fn mapped_reference(sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    return map(fn(m: i64) => pair_presence(m, x), probes)
+}
+
+fn mapped_reference_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    if open { map(fn(m: i64) => pair_presence(m, x), probes) }
+}
+
+test mapped_reference_start {
+    assert eval mapped_reference([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[1],[0],[1]]
+}
+
+test mapped_reference_branch {
+    assert eval mapped_reference_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[1],[0],[1]]
+}
+
+fn mapped_whole(sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    return map(fn(m: i64, p: Pair) => read(m, p, p.left), probes, x)
+}
+
+fn mapped_whole_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    if open { map(fn(m: i64, p: Pair) => read(m, p, p.left), probes, x) }
+}
+
+test mapped_whole_start {
+    assert eval mapped_whole([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_whole_branch {
+    assert eval mapped_whole_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_whole_late {
+    assert eval mapped_whole([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+test mapped_whole_branch_late {
+    assert eval mapped_whole_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+fn mapped_declared(sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    return map(unpack, probes, x)
+}
+
+fn mapped_declared_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> list<i64> {
+    let x = pick_pair(sel, raw)
+    if open { map(unpack, probes, x) }
+}
+
+test mapped_declared_start {
+    assert eval mapped_declared([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_declared_branch {
+    assert eval mapped_declared_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [[0],[1],[7],[0],[8]]
+}
+
+test mapped_declared_late {
+    assert eval mapped_declared([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+test mapped_declared_branch_late {
+    assert eval mapped_declared_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [_,_,_,[4],[5]]) == [_,_,_,[0],[8]]
+}
+
+fn mapped_fold(sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return reduce(fn(acc: i64, m: i64) => m, map(fn(m: i64) => call_it(fn(q) => read(q, x, x.left), m), probes), 0)
+}
+
+fn mapped_fold_in_branch(open: bool, sel: i64, raw: Pair, probes: list<i64>) -> i64 {
+    let x = pick_pair(sel, raw)
+    return if open { reduce(fn(acc: i64, m: i64) => m, map(fn(m: i64) => call_it(fn(q) => read(q, x, x.left), m), probes), 0) } else { 0 }
+}
+
+test mapped_fold_start {
+    assert eval mapped_fold([0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+test mapped_fold_branch {
+    assert eval mapped_fold_in_branch([true], [0,1,_,2,1], [_,_,Pair(left: 7, right: 99),Pair(left: 8, right: 98),_], [[1],[2],[3],[4],[5]]) == [0,1,7,0,8]
+}
+
+# FN-14, RED-5: an ordinary capture is the callback's own input, whatever its
+# place among the inputs of the branch around the fold.
+fn sum_first(open: bool, x: i64, items: list<i64>) -> i64 {
+    return if open { reduce(fn(acc: i64, m: i64) => add3(acc, m, x), items, 0) } else { 0 }
+}
+
+fn sum_last(open: bool, items: list<i64>, y: i64, x: i64) -> i64 {
+    return if open { reduce(fn(acc: i64, m: i64) => add3(acc, m, x), items, y) } else { 0 }
+}
+
+fn sum_two(open: bool, items: list<i64>, y: i64, x: i64) -> i64 {
+    return if open { reduce(fn(acc: i64, m: i64) => add3(acc, add3(m, y, 0), x), items, 0) } else { 0 }
+}
+
+test sum_first_input { assert eval sum_first([true], [100], [[1, 2]]) == [203] }
+test sum_last_input { assert eval sum_last([true], [[1, 2]], [10], [100]) == [213] }
+test sum_two_captures { assert eval sum_two([true], [[1, 2]], [10], [100]) == [223] }
+
+# TIME-10: a reference given to a map keeps its designation through a branch
+# on either side of the map.
+fn on(probe: i64) -> bool { when { return true } }
+
+fn see_first(probe: i64, x: i64) -> bool {
+    if on(probe) { presence(probe, x) }
+}
+
+fn map_first(probes: list<i64>, sel: i64, a: i64) -> list<bool> => map(see_first, probes, pick(sel, a))
+
+fn select_first(open: bool, probes: list<i64>, sel: i64, a: i64) -> list<bool> {
+    let x = pick(sel, a)
+    if open { map(presence, probes, x) }
+}
+
+fn map_direct(probes: list<i64>, sel: i64, a: i64) -> list<bool> => map(presence, probes, pick(sel, a))
+
+test map_then_branch {
+    assert eval map_first([_,[1],[2],[3],[4],[5]], [0,0,1,2,0,1], [7]) == [_,[false],[true],[false],[false],[true]]
+}
+
+test branch_then_map {
+    assert eval select_first([false,true], [_,[1],[2],[3],[4],[5]], [0,0,1,2,0,1], [7]) == [_,[false],[true],[false],[false],[true]]
+}
+
+test map_without_branch {
+    assert eval map_direct([_,[1],[2],[3],[4],[5]], [0,0,1,2,0,1], [7]) == [_,[false],[true],[false],[false],[true]]
+}
+
+# MAP-2, END-10 (#2052): every child observes the target of a whole or captured
+# argument, beside an ordinary reader, over a dictionary and on a new target
+# that holds the same value. An ordinary connection is always present.
+
+fn either(sel: i64, a: i64, b: i64) -> ref i64 {
+    when modified(sel) && valid([]) {
+        if sel == 1 { return a }
+        return b
+    }
+}
+
+fn moved(probe: i64, ref x: i64) -> bool { when modified(probe) { return modified(x) } }
+
+fn plain(probe: i64, x: i64) -> i64 {
+    when modified(probe) && valid(probe) {
+        if valid(x) { return x }
+        return -1
+    }
+}
+
+fn mix(a: bool, b: i64) -> i64 { when { return if a { b } else { b - 100 } } }
+
+fn both(probe: i64, x: i64) -> i64 => mix(presence(probe, x), plain(probe, x))
+
+fn two(probes: list<i64>, sel: i64, a: i64) -> list<bool> => map(presence, probes, pick(sel, a))
+
+fn mixed(probes: list<i64>, sel: i64, a: i64) -> list<i64> => map(both, probes, pick(sel, a))
+
+fn keyed(probes: dict<str, i64>, sel: i64, a: i64) -> dict<str, bool> => map(presence, probes, pick(sel, a))
+
+fn keyed_captured(probes: dict<str, i64>, sel: i64, a: i64) -> dict<str, bool> {
+    let x = pick(sel, a)
+    return map(fn(p: i64) -> bool { return presence(p, x) }, probes)
+}
+
+fn retarget(probes: list<i64>, sel: i64, a: i64, b: i64) -> list<bool> => map(moved, probes, either(sel, a, b))
+
+fn unsourced(probes: list<i64>, a: i64) -> list<bool> => map(presence, probes, a)
+
+test second_position {
+    assert eval two([_,[1],[2, 2],[3, 3],[4, 4],[5, 5]], [0,0,1,2,0,1], [7]) == [_,[false],[true, true],[false, false],[false, false],[true, true]]
+}
+
+test ordinary_beside_reference {
+    assert eval mixed([[1],[2],[3],[4],[5],[6]], [0,1,_,_,2,1], [_,_,7,8,_,_]) == [[-101],[-1],[7],[8],[-101],[8]]
+}
+
+test dictionary {
+    assert eval keyed([_,{"a": 1},{"a": 2},{"a": 3},{"b": 4},{"b": 5}], [0,0,1,2,0,1], [7]) == [_,{"a": false},{"a": true},{"a": false},{"b": false},{"b": true}]
+}
+
+test dictionary_captured {
+    assert eval keyed_captured([_,{"a": 1},{"a": 2},{"a": 3},{"b": 4},{"b": 5}], [0,0,1,2,0,1], [7]) == [_,{"a": false},{"a": true},{"a": false},{"b": false},{"b": true}]
+}
+
+test same_value_retarget {
+    assert eval retarget([[1],[2],[3],[4],[5]], [1,_,0,_,0], [7], [7,_,_,7,_]) == [[true],[false],[true],[false],[false]]
+}
+
+test plain_is_present { assert eval unsourced([[1],[2]], [_,7]) == [[true],[true]] }

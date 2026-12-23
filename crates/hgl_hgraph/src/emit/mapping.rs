@@ -8,7 +8,7 @@ use hgl_lower::wire::{KeyedMap, MapSource};
 
 use super::Emitter;
 use super::configuration;
-use super::graphs::{Printer, WIRING};
+use super::graphs::{Ports, Printer, WIRING};
 use super::statements::Scope;
 use super::values::INDENT;
 use super::{names, reasons};
@@ -27,6 +27,11 @@ impl Emitter<'_> {
             scope.body,
             &map,
         );
+        // MAP-2, FN-14, FN-16, TIME-10: an argument given whole or a captured
+        // connection that reaches a reference input crosses as `REF<S>`, with
+        // a value port beside it where the callback also projects it.
+        let routes =
+            hgl_lower::references::map_references(self.program, self.instances, scope.body, &map);
         let Some(Step::Wire(callback)) = map.child.steps.pop() else {
             unreachable!("MAP-1 ends in a call")
         };
@@ -40,6 +45,10 @@ impl Emitter<'_> {
         let mut key_parameter = None;
         let mut split = Vec::new();
         let mut given = Vec::new();
+        // The designations of inputs on both routes follow every other
+        // input: each one's port, its parameter and what the call is given.
+        let mut designations = Vec::new();
+        let mut references = Vec::new();
         for (position, input) in map.inputs.iter().enumerate() {
             let ty = &input.ty;
             let at = input.at;
@@ -51,12 +60,12 @@ impl Emitter<'_> {
                 };
                 let parent = match &input.source {
                     MapSource::Configured(source) => {
-                        parents.push((source, written.clone()));
+                        parents.push((source, written.clone(), position));
                         parent_name(source.position)
                     }
                     MapSource::Captured(capture) => {
                         let parent = format!("{name}capture_{position}_");
-                        captures.push((capture, written.clone(), parent.clone()));
+                        captures.push((capture, written.clone(), parent.clone(), position));
                         parent
                     }
                     _ => unreachable!("a configuration input"),
@@ -69,12 +78,27 @@ impl Emitter<'_> {
             let Some(schema) = self.temporal_schema(ty, at) else {
                 return "0".to_string();
             };
-            let parameter = format!("::hgraph::Port<{schema}> {child_name}");
+            let mut parameter = format!("::hgraph::Port<{schema}> {child_name}");
+            let mut read = child_name.clone();
+            let refs = format!("::hgraph::REF<{schema}>");
+            let mut view = String::new();
+            if routes.needs_dual_route(position) {
+                let designation = format!("ref_{position}_");
+                designations.push((
+                    format!("{name}reference_{position}_.as<{refs}>().erased()"),
+                    format!("::hgraph::Port<{refs}> {designation}"),
+                ));
+                references.push((position, format!("{designation}.as<{schema}>()")));
+            } else if routes.preserved.contains(&position) {
+                parameter = format!("::hgraph::Port<{refs}> {child_name}");
+                read = format!("{child_name}.as<{schema}>()");
+                view = format!(".as<{refs}>()");
+            }
             match &input.source {
                 MapSource::Key => key_parameter = Some(parameter),
                 MapSource::Split(source) | MapSource::Whole(source) => {
-                    parents.push((source, "auto".into()));
-                    let mut port = format!("{}.erased()", parent_name(source.position));
+                    parents.push((source, "auto".into(), position));
+                    let mut port = format!("{}{view}.erased()", parent_name(source.position));
                     if matches!(input.source, MapSource::Split(_)) {
                         split.push(input_ports.len());
                         // MAP-2, MAP-5, TIME-10: infer keys and bind children
@@ -104,16 +128,20 @@ impl Emitter<'_> {
                 }
                 MapSource::Captured(capture) => {
                     let parent = format!("{name}capture_{position}_");
-                    captures.push((capture, "auto".into(), parent.clone()));
+                    captures.push((capture, "auto".into(), parent.clone(), position));
                     runtime_parameters.push(parameter);
-                    input_ports.push(format!("{parent}.erased()"));
+                    input_ports.push(format!("{parent}{view}.erased()"));
                 }
                 MapSource::Configured(_) => unreachable!(),
             }
-            given.push((position, child_name));
+            given.push((position, read));
+        }
+        for (port, parameter) in designations {
+            input_ports.push(port);
+            runtime_parameters.push(parameter);
         }
         let (before, call) =
-            Printer::callback(self, scope, map.child.steps, &callback, &given, &[]);
+            Printer::callback(self, scope, map.child.steps, &callback, &given, &references);
         let Some(result) = self.temporal_schema(map.gives.ty(&[]), map.at) else {
             return "0".to_string();
         };
@@ -155,7 +183,7 @@ impl Emitter<'_> {
 
         // MAP-5: the split ports are already in the callback's parameter order.
         let keys = if let Some(keys) = &map.keys {
-            parents.push((keys, "auto".into()));
+            parents.push((keys, "auto".into(), map.inputs.len()));
             format!(
                 "::hglrt::explicit_map_keys({WIRING}, {name}argument_{}_.erased())",
                 keys.position
@@ -168,7 +196,7 @@ impl Emitter<'_> {
                 let Some(ty) = self.written_type(&written.ty, written.at) else {
                     return "0".to_string();
                 };
-                parents.push((join, ty.clone()));
+                parents.push((join, ty.clone(), map.inputs.len()));
                 let join = join.position;
                 let left = names::identifier("left");
                 let outer = names::identifier("outer");
@@ -190,17 +218,24 @@ impl Emitter<'_> {
             format!("::hglrt::published_map_entries({WIRING}, {name}children_)")
         };
         // EXPR-2: keys and join are held at their written positions too.
-        parents.sort_by_key(|(arg, _)| arg.position);
-        for (argument, written_type) in parents {
-            let source = argument.position;
-            let expression = printer.supply(self, scope, &argument.binding.from);
-            scope.before.push(format!(
-                "const {written_type} {name}argument_{source}_ = {expression};"
-            ));
-        }
-        for (capture, ty, parent) in captures {
-            let value = printer.supply(self, scope, capture);
-            scope.before.push(format!("const {ty} {parent} = {value};"));
+        parents.sort_by_key(|(arg, _, _)| arg.position);
+        // MAP-9: the callback's captures follow the written arguments.
+        let sources = parents
+            .into_iter()
+            .map(|(argument, ty, position)| {
+                let held = format!("{name}argument_{}_", argument.position);
+                (&argument.binding.from, ty, held, position)
+            })
+            .chain(captures);
+        for (from, ty, held, position) in sources {
+            let Ports { value, reference } = printer.crossing(self, scope, from, &routes, position);
+            scope.before.push(format!("const {ty} {held} = {value};"));
+            if routes.needs_dual_route(position) {
+                let reference = reference.unwrap_or(held);
+                scope.before.push(format!(
+                    "const auto {name}reference_{position}_ = {reference};"
+                ));
+            }
         }
         // FN-9, MAP-7: a member may compose a different graph on each
         // activation. Preserve direct dictionary pass-through where the
