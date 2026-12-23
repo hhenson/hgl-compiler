@@ -142,6 +142,11 @@ impl State {
         }
     }
 
+    /// The value of `local` is not known from here on.
+    pub(super) fn forget(&mut self, local: LocalId) {
+        self.known.remove(&local);
+    }
+
     /// Notes that the open child, if there is one, reads `flow`.
     pub(super) fn read(&mut self, flow: &Flow) {
         if let Some(child) = &mut self.child {
