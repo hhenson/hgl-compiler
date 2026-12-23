@@ -155,6 +155,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "cycles/callbacks.rs",
     "error_codes.rs",
     "layout_queries.rs",
+    "layout_applications.rs",
     // Services (#1995): declarations, and what a body does with one.
     "services.rs",
     "values/services.rs",
@@ -319,6 +320,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("cycles/callbacks.rs", 0),
     ("error_codes.rs", 0),
     ("layout_queries.rs", 0),
+    ("layout_applications.rs", 0),
     // Services (#1995).
     ("services.rs", 0),
     ("values/services.rs", 0),
@@ -464,7 +466,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/children.rs", [3, 0, 0, 0]),
     ("values/endpoints.rs", [1, 0, 0, 0]),
     ("values/format_calls.rs", [0, 3, 0, 0]),
-    ("values/graph_instance.rs", [2, 0, 0, 0]),
+    ("values/graph_instance.rs", [1, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
     ("values/members.rs", [1, 0, 0, 0]),
     ("values/operators.rs", [2, 0, 0, 0]),

@@ -3,6 +3,7 @@
 //! hgl-compiler#1998). The adaptors are the chapter's, with the functions
 //! it leaves out written short.
 
+use hgl_analyser::{Detail, InterfaceKind};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
@@ -38,8 +39,8 @@ fn text(adaptors: &str, binds: &str, entry: &str) -> String {
     format!("{SHARED}{adaptors}\ntest t {{\n{binds}    assert eval {entry} == [1]\n}}\n")
 }
 
-/// What `files` have fed back, as `name.keys`, `name.requests` and
-/// `name.response`, for each adaptor graph of the one plan in turn, and
+/// What `files` have fed back, as `name.keys`, `name.requests`, a
+/// `publish`'s `name.member` and `name.response`, for each adaptor graph of the one plan in turn, and
 /// the order of the graphs by the names of their adaptors.
 fn timing(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
     let program = super::program(files);
@@ -52,10 +53,18 @@ fn timing(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
     let mut fed_back = Vec::new();
     for served in plan.graphs.iter().flat_map(|graph| &graph.serves) {
         let interface = name(served.interface);
-        let member = if served.response.is_some() {
-            "requests"
-        } else {
-            "keys"
+        let (module, declaration) = served.interface;
+        let member = match program.modules[module].declarations[declaration]
+            .kind
+            .interface()
+        {
+            Some(InterfaceKind::Request) => "requests",
+            // SVC-52: the member has the parameter's name.
+            Some(InterfaceKind::Publish) => match &program.modules[module].details[declaration] {
+                Detail::Callable(signature) => &signature.parameters[0].name,
+                other => panic!("{other:?}"),
+            },
+            _ => "keys",
         };
         for (delivery, side) in [(served.arrives, member), (served.response, "response")] {
             if delivery == Some(Delivery::FedBack) {
@@ -406,36 +415,306 @@ fn noted(y: i64) -> i64 {{
     audit(seen())
     return y
 }}
+fn noted_one(y: i64) -> i64 {{
+    audit(y)
+    return y
+}}
 adaptor stub serves wire {{ wire = 0 }}
 {adaptor}"
     );
     text(&adaptors, binds, entry)
 }
 
-/// SVC-53: "the `publish`'s dictionary is an input of that rule's test,
-/// as `keys` and `requests` are", so the chapter's `journal` closes no
-/// cycle with a client that publishes what it reads of `seen`. The rest
-/// of a `publish`'s plan is hgl-compiler#2011's.
+/// SVC-53's two adaptors, with the bodies that the chapter leaves out
+/// written short, each in a run whose client publishes. `serves` and `seen`
+/// are what follows `serves` and the last line of each.
+fn journal(serves: &str, seen: &str) -> String {
+    format!(
+        "module m
+export publish audit(event: Event)
+export feed seen() -> i64
+struct Event {{
+    who: str
+    what: str
+}}
+struct Batch {{
+    events: list<Event>
+}}
+channel journal_wire(send: atomic<Batch>)
+fn batch_of(events: dict<requestor_id, Event>) -> atomic<Batch> {{ when {{ }} }}
+fn count_of(events: dict<requestor_id, Event>) -> i64 {{ when {{ }} }}
+export adaptor journal serves {serves} {{
+    journal_wire(batch_of(audit.event))
+    {seen}
+}}
+adaptor link serves journal_wire {{ }}
+fn event(who: str) -> Event {{ when {{ return Event(who: who, what: \"in\") }} }}
+fn client(who: str) -> str {{
+    audit(event(who))
+    return who
+}}
+test t {{
+    bind link
+    bind journal
+    assert eval client([\"a\"]) == [\"a\"]
+}}
+"
+    )
+}
+
+fn book(serves: &str, seen: &str) -> String {
+    format!(
+        "module m
+export publish recent(prices: rolling_window<f64, 3>)
+export feed seen() -> i64
+fn count_of(windows: dict<requestor_id, rolling_window<f64, 3>>) -> i64 {{ when {{ }} }}
+export adaptor book serves {serves} {{
+    {seen}
+}}
+fn held(price: f64) -> rolling_window<f64, 3> {{ when {{ return price }} }}
+fn client(price: f64) -> f64 {{
+    recent(held(price))
+    return price
+}}
+test t {{
+    bind book
+    assert eval client([1.0]) == [1.0]
+}}
+"
+    )
+}
+
+/// SVC-53 items 1, 2 and 7: "`seen` depends on `audit.event`" and "on
+/// `recent.prices`", a dictionary of windows, so each is read through a
+/// feedback. Each alone "adds no cycle".
 #[test]
-fn a_run_with_a_publish_is_admitted() {
-    let journal = "adaptor x serves audit, seen { seen = events_of(audit.event) }";
-    let sends = "adaptor x serves audit { wire(events_of(audit.event)) }";
-    for (adaptor, binds, expected) in [
-        (journal, "x", Some(Delivery::FedBack)),
-        (sends, "x, stub", Some(Delivery::Direct)),
+fn a_publish_is_fed_back_where_an_output_depends_on_it() {
+    for (text, expected) in [
+        (
+            journal("audit, seen", "seen = count_of(audit.event)"),
+            &["audit.event"][..],
+        ),
+        (journal("audit", ""), &[]),
+        (
+            book("recent, seen", "seen = count_of(recent.prices)"),
+            &["recent.prices"],
+        ),
+        (book("recent", ""), &[]),
+        (book("recent", "let n = count_of(recent.prices)"), &[]),
     ] {
-        let entry = if adaptor == journal {
-            "noted([1])"
-        } else {
-            "one()"
-        };
-        let text = published(adaptor, binds, entry);
-        let program = super::program(&[("m.hgl", &text)]);
-        let mut diagnostics = Diagnostics::new();
-        let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        let (_, _, plan) = lowered.services.plans().next().expect("a plan");
-        assert_eq!(plan.graphs[0].serves[0].arrives, expected, "{adaptor}");
+        let (found, _) = timing(&[("m.hgl", &text)]);
+        assert_eq!(found, expected, "{text}");
+    }
+}
+
+/// SVC-53 items 1 to 3: the outputs judged are those of services, whichever
+/// of them depends, and a path through a channel call is no dependence.
+#[test]
+fn a_publish_is_judged_by_the_outputs_of_services_alone() {
+    for (adaptor, binds, entry, expected) in [
+        // The result assigned for a served channel, called or not.
+        (
+            "adaptor x serves audit, wire { wire = events_of(audit.event) }",
+            "x",
+            "noted_one([1])",
+            &[][..],
+        ),
+        (
+            "feed heard() -> i64
+adaptor caller serves heard { heard = wire(1) }
+adaptor x serves audit, wire { wire = events_of(audit.event) }",
+            "x, caller",
+            "heard()",
+            &[],
+        ),
+        // Through a channel call, and beside it.
+        (
+            "adaptor x serves audit, seen { seen = wire(events_of(audit.event)) }",
+            "x, stub",
+            "noted([1])",
+            &[],
+        ),
+        (
+            "adaptor x serves audit, seen { seen = wire(events_of(audit.event)) + events_of(audit.event) }",
+            "x, stub",
+            "noted([1])",
+            &["audit.event"],
+        ),
+        // A `subscribe` and a `request` are outputs as a `feed` is.
+        (
+            "adaptor x serves audit, s1 { s1 = known(events_of(audit.event)) }",
+            "x",
+            "noted_one([1])",
+            &["audit.event"],
+        ),
+        (
+            "adaptor x serves audit, ask { ask = acks(events_of(audit.event)) }",
+            "x",
+            "noted_one([1])",
+            &["audit.event"],
+        ),
+        // The input that the output does not read stays direct.
+        (
+            "publish other(event: i64)
+adaptor x serves audit, other, seen { seen = events_of(other.event) }",
+            "x",
+            "noted([1])",
+            &["other.event"],
+        ),
+        // Through a service that the adaptor calls (SVC-23 item 1).
+        (
+            "adaptor keyed serves s1 { s1 = known(count_of(s1.keys)) }
+adaptor x serves audit, seen { seen = s1(events_of(audit.event)) }",
+            "x, keyed",
+            "noted([1])",
+            &["audit.event", "s1.keys"],
+        ),
+    ] {
+        let (found, _) = timing(&[("m.hgl", &published(adaptor, binds, entry))]);
+        assert_eq!(found, expected, "{adaptor}");
+    }
+}
+
+/// SVC-50 items 2 and 3, SVC-3: a `publish` with its generic arguments at
+/// one path or at none is an instance, each call of it a client of its own,
+/// and one adaptor graph serves them all.
+#[test]
+fn each_call_of_a_publish_is_a_client_of_its_instance() {
+    let text = "module m
+publish log<T>(event: T)
+fn size<T>(events: dict<requestor_id, T>) -> i64 { when { } }
+adaptor keep<T> serves log<T> { let n = size(log.event) }
+fn client(x: i64) -> i64 {
+    log(x)
+    log(x)
+    log(x > 0)
+    log{path: \"far\"}(x)
+    return x
+}
+test t {
+    bind keep
+    bind keep<i64> at \"far\"
+    assert eval client([1]) == [1]
+}
+";
+    let program = super::program(&[("m.hgl", text)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let services = &lowered.services;
+    let (_, _, plan) = services.plans().next().expect("a plan");
+    let served: Vec<(String, usize)> = plan
+        .serving
+        .iter()
+        .map(|(&instance, serving)| {
+            assert!(serving.called);
+            (services.name(&program, instance), serving.graph)
+        })
+        .collect();
+    let graphs: std::collections::BTreeSet<usize> =
+        served.iter().map(|&(_, graph)| graph).collect();
+    assert_eq!((served.len(), graphs.len(), plan.graphs.len()), (3, 3, 3));
+    for graph in &plan.graphs {
+        assert_eq!(graph.serves[0].arrives, Some(Delivery::Direct));
+        assert_eq!(graph.serves[0].response, None);
+    }
+    let clients: Vec<String> = services
+        .bodies()
+        .flat_map(|(_, sites)| &sites.clients)
+        .map(|client| services.name(&program, client.instance))
+        .collect();
+    let of = |name: &str| clients.iter().filter(|one| *one == name).count();
+    assert_eq!(clients.len(), 4, "{clients:?}");
+    assert_eq!(of("m::log<i64>"), 2, "{clients:?}");
+    assert_eq!(of("m::log<bool>"), 1, "{clients:?}");
+    assert_eq!(of("m::log<i64> at \"far\""), 1, "{clients:?}");
+}
+
+/// SVC-53 item 5: the chapter's `journal` closes no cycle with a client that
+/// publishes what it reads of `seen`, as the feedback is in place. One that
+/// does so in a temporal child is admitted too.
+#[test]
+fn a_client_may_publish_what_it_reads_where_a_feedback_stands() {
+    let journal = "adaptor x serves audit, seen { seen = events_of(audit.event) }
+fn on(n: i64) -> bool { when valid(n) { return n > 0 } }
+fn gated(y: i64) -> i64 {
+    if on(y) { audit(seen()) }
+    return y
+}";
+    for entry in ["noted([1])", "gated([1])"] {
+        let (found, _) = timing(&[("m.hgl", &published(journal, "x", entry))]);
+        assert_eq!(found, ["audit.event"], "{entry}");
+    }
+}
+
+/// SVC-39 item 4, SVC-22: an adaptor stands after the one whose `publish` it
+/// calls, as after one whose `feed` it calls. So one that does both has an
+/// order, whether or not the dictionary is fed back. That a direct
+/// dictionary is read after its clients is [`Served::arrives`]'s to say.
+///
+/// [`Served::arrives`]: crate::services::Served::arrives
+#[test]
+fn an_adaptor_stands_after_the_one_it_publishes_to() {
+    for (read, seen, fed_back) in [
+        ("seen()", "events_of(audit.event)", &["audit.event"][..]),
+        ("seen()", "one()", &[]),
+        // Nothing but the `publish` between the two.
+        ("one()", "one()", &[]),
+    ] {
+        let adaptors = format!(
+            "feed relayed() -> i64
+adaptor x serves relayed {{
+    audit({read})
+    relayed = {read}
+}}
+adaptor y serves audit, seen {{ seen = {seen} }}"
+        );
+        for binds in ["x, y", "y, x"] {
+            let text = published(&adaptors, binds, "relayed()");
+            let (found, order) = timing(&[("m.hgl", &text)]);
+            assert_eq!(found, fed_back);
+            assert_eq!(order, ["y", "x"], "bound {binds}");
+        }
+    }
+}
+
+/// SVC-39 item 4: "A cycle with a call of a `feed`, of a `subscribe` or of a
+/// `publish` on it leaves the adaptors no ranks, and admission fails",
+/// whatever feedbacks stand.
+#[test]
+fn a_cycle_of_calls_through_a_publish_fails() {
+    for (adaptors, binds) in [
+        ("adaptor x serves audit { audit(1) }", "x"),
+        (
+            "adaptor x serves audit, seen {
+    seen = events_of(audit.event)
+    audit(1)
+}",
+            "x",
+        ),
+        (
+            "publish other(event: i64)
+adaptor x serves audit { other(1) }
+adaptor y serves other { audit(1) }",
+            "x, y",
+        ),
+        (
+            "adaptor x serves audit { let r = ask(1).request }
+adaptor y serves ask {
+    ask = answer(ask.requests, held())
+    audit(1)
+}
+adaptor z serves held { held = ok(1) }",
+            "x, y, z",
+        ),
+    ] {
+        let text = published(adaptors, binds, "one()");
+        let found = failures(&[("m.hgl", &text)]);
+        assert_eq!(found.len(), 1, "{adaptors}: {found:?}");
+        assert!(
+            found[0].starts_with("admission.call_cycle SVC-39"),
+            "{found:?}"
+        );
     }
 }
 
@@ -462,11 +741,43 @@ adaptor x serves audit { wire(events_of(audit.event)) }";
              `audit`, what is sent on `wire`, and back to what `echo_sent` gives"
         )]
     );
+    // SVC-51 item 5: given as a function, it is a client all the same.
+    let given = through_wire
+        .replace("    audit(echo_sent())", "    each(audit, echo_sent())")
+        .replace(
+            "fn echoing",
+            "fn each(f: fn(i64), n: i64) { f(n) }\nfn echoing",
+        );
+    let found = failures(&[("m.hgl", &published(&given, "x, spy", "echoing([1])"))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with(CYCLE), "{found:?}");
+    // A child that sends to a direct dictionary and reads what is made of it
+    // in that cycle is one node to a target: no failure, and not written yet.
+    let child = through_wire.replace(
+        "    audit(echo_sent())\n    return y",
+        "    if y > 0 {\n        audit(y)\n        return echo_sent()\n    }\n    return y",
+    );
+    let files = [("m.hgl", &*published(&child, "x, spy", "echoing([1])"))];
+    assert!(failures(&files).is_empty(), "admitted");
+    let found = reports(&files);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("services.child_cycle SVC-39"),
+        "{found:?}"
+    );
     let unbound = published("adaptor x serves seen { seen = one() }", "x", "noted([1])");
     let found = failures(&[("m.hgl", &unbound)]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0].starts_with("admission.not_bound SVC-11 `audit(seen())`"),
+        "{found:?}"
+    );
+    // SVC-11 item 8: two bound adaptors that serve one.
+    let twice = "adaptor x serves audit { }\nadaptor y serves audit { }";
+    let found = failures(&[("m.hgl", &published(twice, "x, y", "noted_one([1])"))]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("admission.bound_twice SVC-11"),
         "{found:?}"
     );
 }

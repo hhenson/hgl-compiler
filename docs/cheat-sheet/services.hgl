@@ -21,6 +21,9 @@ export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, pric
     approve = map(fn(cost: i64) => checked(cost, limit), approve.requests)
 }
 
+# The whole form at its smallest.
+adaptor desk{rate: i64} serves fee { fee = rate }
+
 const fn left(outcome: result<i64, error>) -> i64 {
     if is_ok(outcome) { return outcome.value }
     return -1
@@ -37,6 +40,13 @@ test an_office {
     bind office{prices: ["VOD.L": 71]} at "venue.b"
     assert eval order(symbol: ["VOD.L"]) == [_, _, _, 25]
     assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
+}
+
+fn charged() -> i64 => fee()
+
+test a_desk {
+    bind desk{rate: 7}
+    assert eval charged() == [7]
 }
 
 # Four readers of one channel. Each starts to read after 1s, when three

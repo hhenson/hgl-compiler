@@ -89,7 +89,6 @@ crates/hgl_hgraph/tests/fixtures/demo.control.hgl	20	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl	5	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.engine_time.hgl	8	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.exact_candidates.hgl	4	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.explicit_unbounded.hgl	1	compiler	held until #1290 (hgl_core#515)
 crates/hgl_hgraph/tests/fixtures/demo.fixed_list_candidates.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs.hgl	19	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.function_arguments.hgl	12	compiler	baseline 2026-12-06

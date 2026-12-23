@@ -14,6 +14,8 @@ const fn ticks(seen: list<tuple<datetime, i64>>) -> i64 {
     return number
 }
 
+test whole { assert 7 // 2 == 3 }
+
 test traces {
     assert eval doubled(value: [7, _, 9]) == [14, _, 18]
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]

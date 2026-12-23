@@ -81,6 +81,10 @@ test conversions {
     let read = convert<i64>("12x")
     assert is_err(read)
     assert convert<i64>{invalid: .fail}("12") == 12
+    let even = convert<i64>{rounding: .half_even}(2.5)
+    assert is_ok(even) && even.value == 2
+    let nan = convert<i64>{nan: 0}(0.0 / 0.0)
+    assert is_ok(nan) && nan.value == 0
     assert join{separator: ", "}("a", "b") == "a, b"
 }
 
@@ -111,9 +115,9 @@ test formats {
     assert eval watched(a: [1], beat: [true]) == [1]
 }
 
-const fn quoted{places: i64 = 2}(price: f64) -> str => format("{} to {}", price, places)
+const fn scaled{by: i64 = 2}(n: i64) -> i64 => n * by
 
 test your_own {
-    assert quoted(1.5) == "1.5 to 2"
-    assert quoted{places: 3}(1.5) == "1.5 to 3"
+    assert scaled(3) == 6
+    assert scaled{by: 3}(3) == 9
 }
