@@ -38,6 +38,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::nodes::Handler;
 
 use super::Emitter;
+use super::endpoints::{capability_type, is_id};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::nodes::{Kind, OUT, Role};
@@ -52,12 +53,35 @@ pub(super) struct Keyed;
 /// The C++ type of `ty` where it is a set's element or a dictionary's key
 /// this family writes: a scalar, but `timezone`, `zoned_time` and `any`
 /// (TYPE-14: "A set's element and a dictionary's key are never null"),
-/// which hgraph holds as a value of its own.
+/// which hgraph holds as a value of its own; the id of a client or of a
+/// request of a service, or a tuple of such, which is the key of a request
+/// (CSVC-6).
 fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
     match ty {
         Type::Scalar(Scalar::Timezone | Scalar::ZonedTime | Scalar::Any) => None,
         Type::Scalar(_) => cpp_type(emitter.program, ty),
+        _ if id_key(emitter, ty) => cpp_type(emitter.program, ty),
         _ => None,
+    }
+}
+
+/// True where `ty` is core's `requestor_id` or `request_id`, or a tuple of
+/// them (CSVC-6, CSVC-23).
+fn id_key(emitter: &Emitter, ty: &Type) -> bool {
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } => {
+            let declared = &emitter.program.modules[*module].declarations[*declaration];
+            is_id(&declared.name)
+                && capability_type(emitter.program, *module, *declaration).is_some()
+        }
+        Type::Tuple(positions) => {
+            !positions.is_empty() && positions.iter().all(|position| id_key(emitter, position))
+        }
+        _ => false,
     }
 }
 
@@ -65,8 +89,9 @@ fn key(emitter: &Emitter, ty: &Type) -> Option<String> {
 /// converts (`keyed_form`): a scalar's, a window's, a set's, a
 /// dictionary's, and a tuple's of such positions, whose form is the
 /// `structs` family's (the dispatch point gives it), a nullable of a scalar or an enum, whose
-/// form is the `nullables` family's ([`super::nullables::entry`]), and an
-/// atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
+/// form is the `nullables` family's ([`super::nullables::entry`]), an
+/// error or a result, an atomic published whole (ERR-4; the outcomes of
+/// CSVC-6 are results), and an atomic struct, the `structs` family's `TS<S>` (TYPE-9: "`atomic<V>`
 /// stops expansion at a complete ordinary V").
 fn entry_form(ty: &Type) -> bool {
     matches!(
@@ -74,7 +99,11 @@ fn entry_form(ty: &Type) -> bool {
         Type::Scalar(scalar) if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
     ) || matches!(
         ty,
-        Type::Set(_) | Type::Dict { .. } | Type::RollingWindow { .. }
+        Type::Set(_)
+            | Type::Dict { .. }
+            | Type::RollingWindow { .. }
+            | Type::Error
+            | Type::Result { .. }
     ) || matches!(ty, Type::Tuple(positions) if !positions.is_empty() && positions.iter().all(entry_form))
         || super::nullables::entry(ty)
         || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { kind: NamedKind::Struct, .. }))

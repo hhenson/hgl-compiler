@@ -1182,6 +1182,27 @@ struct std::hash<::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl>
 {
     ::std::size_t operator()(const ::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl& value_) const { return ::hglrt::hash_of(value_); }
 };
+// TYPE-9: `Outcome` as hgraph's nominal bundle, its fields as `fields` names them.
+template <>
+struct hgraph::native_bundle<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>
+{
+    using schema = ::hgraph::NominalBundle<"demo.composites", "Outcome", false, ::hgraph::BundleParents<>, ::hgraph::BundleArguments<>, ::hgraph::Field<"kept", ::std::expected<::hgraph::Int, ::hgraph::Str>>>;
+    static constexpr auto members = ::hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>::members;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::Outcome_hgl>
+{
+    static constexpr ::std::string_view name = "demo.composites::Outcome";
+    static constexpr ::std::array<::std::string_view, 1> fields{"kept"};
+    static constexpr bool delta = false;
+};
+template <>
+struct hglrt::type_named<::hgl::demo_hgl::composites_hgl::m_::d_::Outcome_hgl>
+{
+    static constexpr ::std::string_view name = "delta<demo.composites::Outcome>";
+    static constexpr ::std::array<::std::string_view, 1> fields{"kept"};
+    static constexpr bool delta = true;
+};
 template <>
 struct hglrt::fields<::hgl::demo_hgl::composites_hgl::m_::Flags_hgl>
 {

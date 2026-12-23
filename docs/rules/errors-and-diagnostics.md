@@ -261,7 +261,7 @@ hgraph: partial
   partial valid entry fails its whole read.
 - A sampled window has no delta (CTRL-2). A result read gives
   `value.unset_read`, a nullable read gives null and a plain tick-count
-  delta read fails with that code.
+  delta read fails with that code. `removed_value` gives the error there too (#2040).
 - A direct index of a window's value, `readings[0]`, reads the ordinary `list<V>`
   the window read gives, oldest first, no child of the endpoint (TYPE-11, ERR-14, #899).
 - Left: Window shape and remaining delta limits are under TYPE-11, END-3 and

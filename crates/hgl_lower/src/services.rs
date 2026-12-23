@@ -43,14 +43,18 @@ use std::rc::Rc;
 use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
 use hgl_analyser::{Argument as GenericArgument, CallableLimits, Detail, LocalKind, Program};
-use hgl_diagnostics::{Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
+use crate::wire::Call;
+
+mod adaptor;
 mod admission;
 mod bodies;
 mod connections;
 pub mod flow;
 mod timing;
 
+pub use adaptor::{AdaptorBody, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
@@ -74,6 +78,9 @@ pub struct Services {
     evals: BTreeMap<(usize, usize), Vec<(Location, ServicePlan)>>,
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
+    /// The report of each run that passes admission and is not written yet
+    /// (#2592, #2601), by where the run is.
+    unwritten: Vec<(Location, Diagnostic)>,
 }
 
 /// What serves the services of one run.
@@ -205,21 +212,24 @@ pub struct Send {
 }
 
 impl ServicePlan {
-    /// The number of the instance that `interface` is in the graph at
-    /// `graph`: one it serves, or a channel it calls (SVC-17).
-    pub fn instance_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
-        let served = self.graphs[graph].serves.iter();
-        served
-            .filter(|served| served.interface == interface)
-            .map(|served| served.instance)
-            .chain(
-                self.sends
-                    .iter()
-                    .filter(|send| send.graph == graph)
-                    .map(|send| send.instance)
-                    .filter(|&instance| services.instances()[instance].interface == interface),
-            )
-            .next()
+    /// The number of the instance of `interface` that the graph at `graph`
+    /// serves: that of `quotes.keys` and `wire.send`, and of what is
+    /// assigned to `wire.status` (SVC-9, SVC-49 item 8).
+    pub fn served_in(&self, graph: usize, interface: Id) -> Option<usize> {
+        let mut served = self.graphs[graph].serves.iter();
+        let served = served.find(|served| served.interface == interface)?;
+        Some(served.instance)
+    }
+
+    /// The number of the instance of the channel `interface` that the graph
+    /// at `graph` calls, of which it reads `wire.status` and `wire.error`
+    /// (SVC-17, SVC-33). An adaptor may serve the channel at one path and
+    /// call it at another (SVC-49 item 8), so it is not
+    /// [`ServicePlan::served_in`]'s.
+    pub fn called_in(&self, graph: usize, interface: Id, services: &Services) -> Option<usize> {
+        let sent = self.sends.iter().filter(|send| send.graph == graph);
+        let mut called = sent.map(|send| send.instance);
+        called.find(|&instance| services.instances()[instance].interface == interface)
     }
 }
 
@@ -355,6 +365,14 @@ impl Services {
         timing::settle(self, program, instances, diagnostics);
     }
 
+    /// Why the run at `at` has no plan though it passes admission: a target
+    /// does not write it, and gives this report for it. `None` for any
+    /// other run.
+    pub fn unwritten(&self, at: Location) -> Option<&Diagnostic> {
+        let mut unwritten = self.unwritten.iter();
+        unwritten.find(|(run, _)| *run == at).map(|(_, why)| why)
+    }
+
     /// True where the program has no service: nothing here says anything.
     pub fn is_empty(&self) -> bool {
         self.table.all.is_empty() && self.evals.is_empty() && self.applications.is_empty()
@@ -378,6 +396,62 @@ impl Services {
         arguments: &[Argument],
     ) -> Option<usize> {
         bodies::named(program, &self.table, callee, arguments)
+    }
+
+    /// The number of the instance that `call`, a call of a service in a
+    /// lowered graph, names, as [`Services::named`] gives it.
+    pub fn called(&self, program: &Program, call: &Call) -> Option<usize> {
+        bodies::called(program, &self.table, &call.callee, call.path.as_deref())
+    }
+
+    /// The types of the instance `number`. `None` for a channel's.
+    pub fn types(&self, program: &Program, number: usize) -> Option<ServiceTypes> {
+        let instance = &self.table.all[number];
+        ServiceTypes::of(
+            program,
+            instance.interface,
+            &instance.generics,
+            &instance.type_packs,
+        )
+    }
+
+    /// The name of the instance `number`, which no other has: its module,
+    /// its interface with its generic arguments, and its path (SVC-3).
+    pub fn name(&self, program: &Program, number: usize) -> String {
+        let text = |number: usize| {
+            let instance = &self.table.all[number];
+            let name =
+                program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
+            let module = &program.modules[instance.interface.0].path;
+            let path = instance.path.as_ref();
+            let path = path.map_or(String::new(), |path| format!(" at {path:?}"));
+            format!("{module}::{name}{path}")
+        };
+        let name = text(number);
+        // Two types that are written alike are told apart by the number.
+        match (0..number).any(|other| text(other) == name) {
+            true => format!("{name} #{number}"),
+            false => name,
+        }
+    }
+
+    /// The generic arguments of the adaptor whose graph composes `body`:
+    /// none where it has no generic parameter, or no run binds it.
+    pub fn adaptor_generics(&self, body: BodyId) -> &[GenericArgument] {
+        self.plans()
+            .flat_map(|(_, _, plan)| &plan.graphs)
+            .find(|graph| graph.body == Some(body))
+            .map_or(&[], |graph| &graph.generics)
+    }
+
+    /// The `bind` of `binding`, one of a run of `module`, as written.
+    pub fn bind<'p>(
+        &self,
+        program: &'p Program,
+        module: usize,
+        binding: &Binding,
+    ) -> Option<&'p Bind> {
+        bind_of(program, module, binding.bind)
     }
 
     /// What `body` calls of services. `None` where it composes no graph.

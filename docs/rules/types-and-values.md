@@ -353,7 +353,7 @@ hgraph: partial
   with their analysed maximum and minimum, and emits their arrivals, reads and
   deltas. A struct window's trace is of `atomic_trace<S>`: each cell is the whole struct.
   A sampled window has no delta at branch entry (CTRL-2), including when
-  that cycle also removes an old value. `removed_value` still reads the exit.
+  that cycle also removes an old value, and no removed value either (#2040).
   A window of a `timezone` or a `zoned_time` records and replays its arrivals
   through TYPE-2's scalar connection representation (#957).
   A dictionary entry, struct field, tuple position or fixed or growing list

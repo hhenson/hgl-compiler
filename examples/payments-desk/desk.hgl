@@ -1,0 +1,115 @@
+module examples.payments_desk
+
+# A desk that pays suppliers in several currencies. What it needs of the
+# treasury are services: the fee of a payment, the rate of a currency, and
+# cash set aside for a payment. Which treasury serves them is chosen where the
+# desk is run.
+
+errors { "treasury.short" }
+
+# The fee of one payment, in cents.
+export feed fee() -> i64
+
+# What one unit of `currency` costs in the desk's own.
+export subscribe rate(currency: str) -> f64
+
+# Sets `amount` cents aside. The reply is what is left.
+export request reserve{timeout: duration = 1s}(amount: i64) -> response<i64, i64>
+
+# ---- The desk ------------------------------------------------------------------
+
+const fn cost(amount: i64, rate: f64, fee: i64) -> i64 => convert<i64>(amount * rate) + fee
+
+# The first value alone: a payment is priced once.
+fn first(value: i64) -> i64 {
+    state priced: bool = false
+    when {
+        if !priced {
+            priced = true
+            return value
+        }
+    }
+}
+
+const fn status(amount: i64, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return format("reserved {}, {} left", amount, outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "failed" }
+    return format("not paid: {}", code)
+}
+
+# One payment of `amount` cents in the currency `key`: a client of each
+# service.
+fn payment(key: str, amount: i64) -> str {
+    let price = first(cost(amount, rate(key), fee()))
+    let reply = reserve(price)
+    return status(reply.request, reply.outcome)
+}
+
+# The payments asked for, by currency. One that is withdrawn takes its
+# clients with it, and a request still outstanding is cancelled.
+export fn desk(payments: dict<str, i64>) -> dict<str, str> => map(payment, payments)
+
+# ---- Treasuries ----------------------------------------------------------------
+
+# The `rates` of the currencies in use. One with no rate fails the run.
+const fn quoted(currencies: set<str>, rates: dict<str, f64>) -> dict<str, f64> {
+    var quotes: dict<str, f64> = {:}
+    for currency in currencies { quotes[currency] = rates[currency] }
+    return quotes
+}
+
+# Answers each request as it comes, while there is cash.
+fn ledger(requests: dict<tuple<requestor_id, request_id>, i64>, const cash: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    state left: i64 = cash
+    when modified(requests) {
+        var replies: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+        for key, amount in delta_value(requests).updated {
+            if amount <= left {
+                left -= amount
+                replies[key] = ok(left)
+            } else {
+                replies[key] = err(error(message: "not enough cash", code: "treasury.short"))
+            }
+        }
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: replies)
+    }
+}
+
+# A treasury with fixed rates and `cash` cents.
+export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serves fee, rate, reserve {
+    fee = charge
+    rate = quoted(rate.keys, rates)
+    reserve = ledger(reserve.requests, cash)
+}
+
+# ---- Tests -----------------------------------------------------------------------
+
+# A treasury whose ledger is down: it gives rates, and answers nothing.
+fn unanswered(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when { }
+}
+
+adaptor stalled serves fee, rate, reserve {
+    fee = 0
+    rate = quoted(rate.keys, ["EUR": 1.5])
+    reserve = unanswered(reserve.requests)
+}
+
+test a_payment_is_priced_and_reserved {
+    bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
+    # The rate comes one step after the client asks for it, and the reply two
+    # steps after the request.
+    assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
+}
+
+test cash_runs_out {
+    bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
+    assert eval desk(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) ==
+        [_, _, _, ["EUR": "reserved 300, 200 left"], ["EUR": "reserved 300, 200 left", "CHF": "not paid: treasury.short"]]
+}
+
+test a_treasury_that_does_not_answer {
+    bind stalled
+    assert eval desk(payments: [0s: ["EUR": 200]]) == [1.000002s: ["EUR": "not paid: request.timeout"]]
+}

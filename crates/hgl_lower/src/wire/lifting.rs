@@ -391,6 +391,7 @@ impl Builder<'_, '_> {
             variant: None,
             instance: selected.map(|i| i.position),
             publishes,
+            path: None,
         };
         let lifted = Box::new(Lifted {
             call,

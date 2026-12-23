@@ -91,13 +91,25 @@ pub const SELECTION: &[&Reason] = &[
     &OPEN_RETURN,
 ];
 
-/// SVC-2, SVC-11: what reaches a service: a call of an interface, or a
-/// `bind`. A target says it once for a program, wherever it stands.
-pub const SERVICES: Reason = Reason {
-    name: "SERVICES",
-    text: "a program that reaches a service",
-    rule: Some("SVC-2"),
-    issue: Some(1997),
+/// SVC-12, SVC-14, SVC-30: what reaches a channel: a call of one, or a
+/// `bind` of an adaptor that calls or serves one, or that is native. A
+/// target says it once for a program, wherever it stands.
+pub const CHANNELS: Reason = Reason {
+    name: "CHANNELS",
+    text: "a program that reaches a channel",
+    rule: Some("SVC-12"),
+    issue: Some(2000),
+};
+
+/// SVC-50, SVC-51: what reaches a `publish`: a call of one, or a `bind` of
+/// an adaptor that serves one. Analysis rejects both so far
+/// (`services.unsupported`), so this stands where a change there would
+/// otherwise let one through.
+pub const PUBLISHES: Reason = Reason {
+    name: "PUBLISHES",
+    text: "a program that reaches a `publish`",
+    rule: Some("SVC-50"),
+    issue: Some(2010),
 };
 
 /// FN-3: this call.
@@ -441,7 +453,8 @@ pub const WIRE: &[&Reason] = &[
     &COMPOSED_SOURCE_SIZE,
     &UNSIZED_COMPOSED_LIST,
     &WIRE_NATIVE,
-    &SERVICES,
+    &CHANNELS,
+    &PUBLISHES,
     &WIRE_CALL,
     &WIRE_CAPTURE,
     &WIRE_INSTANCE,

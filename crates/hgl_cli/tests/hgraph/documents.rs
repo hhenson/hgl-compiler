@@ -58,6 +58,7 @@ sdk_tests! {
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
     the_backtest_and_live_example_runs_as_shown: "examples/backtest-and-live/README.md";
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
+    the_payments_desk_example_runs_as_shown: "examples/payments-desk/README.md";
     the_2026_12_1_release_note_runs_as_shown: "docs/releases/2026.12.1.md";
     the_2026_12_2_release_note_runs_as_shown: "docs/releases/2026.12.2.md";
     the_2026_12_3_release_note_runs_as_shown: "docs/releases/2026.12.3.md";

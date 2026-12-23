@@ -299,8 +299,10 @@ These rejections have no row of the catalogue, so each has a local code
 | A bound that is not more than zero, or of an adaptor that is not native | `bind.bound` | SVC-20, SVC-44 |
 | A `publish` called, given as a function or served: not checked yet (hgl-compiler#2010) | `services.unsupported` | SVC-50, SVC-51 |
 
-Nothing of a service is lowered yet: a target refuses a program that
-reaches one, once (`hgl_lower::reasons::SERVICES`, #1997).
+Lowering plans and admits what serves each run
+([lowering](lowering.md#admission-of-a-runs-services)), and the hgraph
+target writes the services an HGL adaptor serves
+([hgraph](hgraph.md#services)).
 
 ## Generic kinds
 

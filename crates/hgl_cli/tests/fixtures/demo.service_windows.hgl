@@ -1,0 +1,105 @@
+module demo.service_windows
+
+# SVC-37, CSVC-29, END-9: what a client reads of a window that a `subscribe`
+# gives, when it joins and while it follows (hgl-compiler#1999).
+
+export subscribe recent(key: i64) -> rolling_window<i64, 3>
+export subscribe timed(key: i64) -> rolling_window<i64, 3us, 0s>
+
+# 0 publishes nothing, and -1 makes the window invalid.
+fn collect(value: i64) -> rolling_window<i64, 3> {
+    inject out
+    when {
+        if value == -1 { invalidate(out) }
+        else if value != 0 { return value }
+    }
+}
+fn collect_timed(value: i64) -> rolling_window<i64, 3us, 0s> {
+    when { if value != 0 { return value } }
+}
+# Each of `values`, one smallest step apart, from the first cycle.
+fn steps(const values: list<dict<i64, i64>>) -> dict<i64, i64> {
+    state wait: duration = 0us
+    for value in values {
+        yield wait: value
+        wait = 1us
+    }
+}
+# Key 1 is there from the start, and its window has no value yet.
+adaptor present serves recent { recent = map(collect, steps([{1: 0, 2: 9}, {1: 4, 2: 9}, {1: 5, 2: 9}])) }
+# Key 1 comes with its first value.
+adaptor missing serves recent { recent = map(collect, steps([{2: 9}, {1: 4, 2: 9}, {1: 5, 2: 9}])) }
+# The window of key 1 loses its values and gets others.
+adaptor kept serves recent { recent = map(collect, steps([{1: 3}, {1: -1}, {1: 4}, {1: 5}])) }
+# Key 1 goes and comes back.
+adaptor restored serves recent { recent = map(collect, steps([{1: 3, 2: 9}, {2: 9}, {1: 4, 2: 9}, {1: 5, 2: 9}])) }
+adaptor three serves recent { recent = map(collect, steps([{1: 1}, {1: 2}, {1: 3}, {1: 4}, {1: 5}])) }
+adaptor expiring serves timed { timed = map(collect_timed, steps([{1: 1}, {1: 2}])) }
+adaptor arriving serves timed { timed = map(collect_timed, steps([{1: 1}, {1: 2}, {1: 0}, {1: 0}, {1: 3}])) }
+
+const fn code_of(outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "no code" }
+    return code
+}
+fn seen(w: rolling_window<i64, 3>) -> str { when modified(w) { return code_of(delta_value(w)) } }
+fn gone(w: rolling_window<i64, 3>) -> str { when modified(w) { return code_of(removed_value(w)) } }
+fn seen_timed(w: rolling_window<i64, 3us, 0s>) -> str { when modified(w) { return code_of(delta_value(w)) } }
+fn gone_timed(w: rolling_window<i64, 3us, 0s>) -> str { when modified(w) { return code_of(removed_value(w)) } }
+
+fn deltas(key: i64) -> str => seen(recent(key))
+fn exits(key: i64) -> str => gone(recent(key))
+fn deltas_timed(key: i64) -> str => seen_timed(timed(key))
+fn exits_timed(key: i64) -> str => gone_timed(timed(key))
+
+# Two clients of one key, read in one handler.
+fn pair_of(first: rolling_window<i64, 3>, second: rolling_window<i64, 3>) -> list<str, 4> {
+    when modified(second) {
+        return [code_of(delta_value(first)), code_of(removed_value(first)), code_of(delta_value(second)), code_of(removed_value(second))]
+    }
+}
+fn side_by_side(a: i64, b: i64) -> list<str, 4> => pair_of(recent(a), recent(b))
+
+
+test already_following {
+    bind present
+    assert eval deltas(key: [1]) == [_, "4", "5"]
+    assert eval deltas(key: [_, _, 1]) == [_, _, "value.unset_read"]
+}
+test first_appears {
+    bind missing
+    assert eval deltas(key: [1]) == [_, "value.unset_read", "5"]
+    assert eval deltas(key: [_, _, 1]) == [_, _, "value.unset_read"]
+}
+test valid_again {
+    bind kept
+    assert eval deltas(key: [1]) == ["value.unset_read", _, "4", "5"]
+}
+test back_again {
+    bind restored
+    assert eval deltas(key: [1]) == ["value.unset_read", _, "value.unset_read", "5"]
+}
+test two_clients_of_one_key {
+    bind three
+    assert eval side_by_side(a: [1], b: [_, _, _, 1]) ==
+        [_, _, _, ["4", "1", "value.unset_read", "value.unset_read"], ["5", "2", "5", "2"]]
+}
+test displaced {
+    bind three
+    assert eval deltas(key: [1]) == ["value.unset_read", "2", "3", "4", "5"]
+    assert eval exits(key: [1]) == ["value.unset_read", "value.unset_read", "value.unset_read", "1", "2"]
+    assert eval deltas(key: [_, _, _, 1]) == [_, _, _, "value.unset_read", "5"]
+    assert eval exits(key: [_, _, _, 1]) == [_, _, _, "value.unset_read", "2"]
+}
+test expired {
+    bind expiring
+    assert eval exits_timed(key: [1]) == ["value.unset_read", "value.unset_read", _, _, "1", "2"]
+    assert eval exits_timed(key: [_, _, _, _, 1]) == [_, _, _, _, "value.unset_read", "2"]
+}
+test arrives {
+    bind arriving
+    assert eval deltas_timed(key: [1]) == ["value.unset_read", "2", _, _, "3", "value.unset_read", _, _, "value.unset_read"]
+    assert eval deltas_timed(key: [_, _, _, _, 1]) == [_, _, _, _, "value.unset_read", "value.unset_read", _, _, "value.unset_read"]
+    assert eval exits_timed(key: [_, _, _, _, 1]) == [_, _, _, _, "value.unset_read", "2", _, _, "3"]
+}

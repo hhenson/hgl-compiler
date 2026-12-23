@@ -1,0 +1,30 @@
+module m
+
+# Calls of services as steps (SVC-3, SVC-3a, SVC-7, #1999): a `path` names the
+# instance and is no input, and a `timeout` is one, given or declared.
+
+feed limit() -> i64
+subscribe scaled(key: i64) -> i64
+request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+
+fn once(f: fn(i64) -> response<i64, i64>, value: i64) -> response<i64, i64> => f(value)
+
+fn read() -> i64 => limit()
+fn at(key: i64) -> i64 => scaled{path: "b"}(key + 1)
+fn given(value: i64) -> response<i64, i64> => doubled{path: "b", timeout: 2s}(value)
+fn declared(value: i64) -> response<i64, i64> => doubled(value)
+fn handed(value: i64) -> response<i64, i64> => once(doubled{timeout: 3s}, value)
+
+adaptor desk serves limit, scaled, doubled {
+    limit = 1
+    scaled = silent(scaled.keys)
+    doubled = quiet(doubled.requests)
+}
+
+fn silent(keys: set<i64>) -> dict<i64, i64> {
+    when { }
+}
+
+fn quiet(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when { }
+}

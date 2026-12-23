@@ -43,7 +43,7 @@ const LIMITS: CallableLimits = CallableLimits {
 };
 
 /// Each fixture and the name of its golden.
-const FIXTURES: [(&str, &str, &str); 9] = [
+const FIXTURES: [(&str, &str, &str); 10] = [
     (
         "bindings/m.hgl",
         include_str!("fixtures/bindings/m.hgl"),
@@ -84,6 +84,11 @@ const FIXTURES: [(&str, &str, &str); 9] = [
         "runs/app/m.hgl",
         include_str!("fixtures/runs/app/m.hgl"),
         "runs_application",
+    ),
+    (
+        "service_calls/m.hgl",
+        include_str!("fixtures/service_calls/m.hgl"),
+        "service_calls",
     ),
 ];
 

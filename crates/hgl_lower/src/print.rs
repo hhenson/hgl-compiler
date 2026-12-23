@@ -509,6 +509,10 @@ impl<'a> Printer<'a> {
         if !call.publishes.is_empty() {
             let _ = write!(text, " publishes {}", self.reads(&call.publishes));
         }
+        if let Some(path) = &call.path {
+            let path = line.payload("path", &**path);
+            let _ = write!(text, " path {path}");
+        }
         text
     }
 

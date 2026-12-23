@@ -1,0 +1,144 @@
+module demo.service_replies
+
+# When a response reaches its call, and what comes before what in one cycle:
+# replies that wait, time-outs and removals (hgl-compiler#1999).
+
+export subscribe scaled(key: i64) -> i64
+export feed count() -> i64
+export request doubled{timeout: duration = 1s}(value: i64) -> response<i64, i64>
+
+# ---- Adaptors ----------------------------------------------------------------
+
+const fn tenfold(keys: set<i64>) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    for key in keys { entries[key] = key * 10 }
+    return entries
+}
+const fn twice(value: i64) -> result<i64, error> => ok(value * 2)
+
+adaptor desk serves scaled, doubled, count {
+    scaled = tenfold(scaled.keys)
+    doubled = map(twice, doubled.requests)
+    count = size(doubled.requests)
+}
+fn unanswered(requests: dict<tuple<requestor_id, request_id>, i64>) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when { }
+}
+fn size(requests: dict<tuple<requestor_id, request_id>, i64>) -> i64 {
+    when modified(requests) {
+        var n = 0
+        for key, value in requests { n = n + 1 }
+        return n
+    }
+}
+adaptor silent serves doubled { doubled = unanswered(doubled.requests) }
+
+
+# Answers all it holds once it holds `many`, whatever is due then.
+fn together(requests: dict<tuple<requestor_id, request_id>, i64>, const many: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    when modified(requests) {
+        var n = 0
+        for key, value in requests { n = n + 1 }
+        if n == many {
+            var answers: dict<tuple<requestor_id, request_id>, result<i64, error>> = {:}
+            for key, value in requests { answers[key] = ok(value * 2) }
+            return answers
+        }
+    }
+}
+adaptor batch{many: i64} serves doubled { doubled = together(doubled.requests, many) }
+
+# Answers each `after` it is read, whether it is still there or not.
+fn held(requests: dict<tuple<requestor_id, request_id>, i64>, const after: duration) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
+    inject scheduler
+    state kept: list<tuple<requestor_id, request_id>> = []
+    state values: list<i64> = []
+    state at: i64 = 0
+    when modified(requests) {
+        for key, value in delta_value(requests).updated {
+            append(kept, key)
+            append(values, value)
+            schedule(scheduler, after)
+        }
+    }
+    when scheduled() {
+        let key = kept[at]
+        let value = values[at]
+        at += 1
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [key: ok(value * 2)])
+    }
+}
+adaptor slow{after: duration} serves doubled { doubled = held(doubled.requests, after) }
+
+# ---- Clients -----------------------------------------------------------------
+
+const fn code_of(outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return convert<str>(outcome.value) }
+    let code = outcome.error.code
+    if code == null { return "no code" }
+    return code
+}
+fn code(outcome: result<i64, error>) -> str { when { return code_of(outcome) } }
+fn asked(value: i64) -> str => code(doubled(value).outcome)
+fn short(value: i64) -> str => code(doubled{timeout: 3us}(value).outcome)
+fn guarded(open: bool, value: i64) -> str {
+    if open { return short(value) }
+    return "-"
+}
+
+fn soonest(value: i64) -> str => code(doubled{timeout: 1us}(value).outcome)
+fn sent(value: i64) -> i64 => doubled(value).request
+fn joined(a: i64, b: i64) -> i64 => scaled(a) + scaled(b)
+fn equal(value: i64) -> str => asked(value) + asked(value)
+fn counted(value: i64) -> i64 {
+    let first = asked(value)
+    let second = asked(value)
+    return count()
+}
+
+# SVC-37: the second client reads what the stream holds.
+test joins {
+    bind desk
+    assert eval joined(a: [3], b: [_, _, 3]) == [_, _, 60]
+}
+# SVC-6, CSVC-15: a request each, and each leaves one step after its answer.
+test equals {
+    bind desk
+    assert eval equal(value: [4]) == [_, _, "88"]
+    assert eval counted(value: [4]) == [0, 2, 0]
+}
+test repeats {
+    bind desk
+    assert eval asked(value: [4, 4]) == [_, _, "8", "8"]
+}
+# CSVC-16, CSVC-25: the time-out is due from when the request was sent.
+test timed_out {
+    bind silent
+    assert eval short(value: [4]) == [_, _, _, _, "request.timeout"]
+    assert eval soonest(value: [4]) == [_, _, "request.timeout"]
+    assert eval{length: 2s} sent(value: [0s: 1]) == [1s1us: 1]
+}
+# CSVC-17, CSVC-27: three replies of one cycle, one response in each.
+test waits {
+    bind batch{many: 3}
+    assert eval asked(value: [1, 2, 3]) == [_, _, _, _, "2", "4", "6"]
+}
+# SVC-6: two equal requests, both outstanding for a time.
+test repeated {
+    bind slow{after: 2us}
+    assert eval asked(value: [4, 4]) == [_, _, _, _, "8", "8"]
+}
+# CSVC-26: a reply in the cycle of its time-out is the response.
+test beats {
+    bind slow{after: 2us}
+    assert eval short(value: [4]) == [_, _, _, _, "8"]
+}
+test late {
+    bind slow{after: 3us}
+    assert eval short(value: [4]) == [_, _, _, _, "request.timeout"]
+}
+# CSVC-26: a removal in the cycle of a reply and of a time-out ends both.
+test removed {
+    bind slow{after: 2us}
+    assert eval guarded(open: [true, _, _, false, _, _, true], value: [4]) == [_, _, _, "-", _, _, _, _, _, _, "8"]
+}
