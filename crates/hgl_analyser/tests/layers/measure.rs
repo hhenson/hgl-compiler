@@ -140,8 +140,8 @@ fn without_doors(
     uses
 }
 
-/// A function as a door names it: `Type::method`, or `function`.
-fn called(krate: &Crate, def: DefId) -> String {
+/// A definition as a door names it: `Type::method`, or its name alone.
+pub(crate) fn called(krate: &Crate, def: DefId) -> String {
     let def = &krate.defs[def];
     match def.owner {
         Some(owner) => format!("{}::{}", krate.defs[owner].name, def.name),

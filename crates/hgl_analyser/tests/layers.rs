@@ -46,6 +46,8 @@ struct Report {
     /// Uses by the names of the units, for every pair of units.
     uses: BTreeMap<(String, String), u64>,
     units: Vec<String>,
+    /// What each unit uses by name: unit using, unit used, definition, uses.
+    named: Vec<(String, String, String, u64)>,
     /// Calls on a value of unknown type that more than one unit could define.
     left_out: u64,
 }
@@ -90,8 +92,18 @@ fn guard(files: &BTreeMap<String, String>, table_text: &str, foreign: &Foreign) 
         .iter()
         .map(|(&(a, b), &n)| ((krate.units[a].clone(), krate.units[b].clone()), n))
         .collect();
+    let named = facts
+        .named
+        .iter()
+        .map(|(&(from, def), &n)| {
+            let to = krate.modules[krate.defs[def].module].unit;
+            let name = measure::called(&krate, def);
+            (krate.units[from].clone(), krate.units[to].clone(), name, n)
+        })
+        .collect();
     Report {
         problems,
+        named,
         found,
         uses,
         units: krate.units.clone(),
@@ -195,6 +207,13 @@ fn print_table() {
     println!("uses: {}", report.found.exceptions.values().sum::<u64>());
     println!("left out: {}", report.left_out);
     println!("{}", table::render(&report.found));
+    println!("# what each row uses");
+    for (from, to, name, n) in &report.named {
+        let row = (from.clone(), to.clone());
+        if report.found.exceptions.contains_key(&row) {
+            println!("{from} -> {to}: {name} {n}");
+        }
+    }
     println!("{}", report.units.join("\n"));
 }
 
