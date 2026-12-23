@@ -77,11 +77,18 @@ static REJECTION: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_REJECTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^expected \S+ on line \d+ of .+: not reported$").expect("rejection failure regex")
 });
+static OTHER_TRACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^.+\.hgl:\d+:\d+: the traces differ at .+$").expect("trace difference regex")
+});
 
 #[derive(Deserialize)]
 struct KnownGaps {
     #[serde(default)]
     rejections: BTreeMap<String, Vec<String>>,
+    /// Executable cases whose written trace is not yet the one the pinned
+    /// specification gives, under the issue that corrects them in core.
+    #[serde(default)]
+    differences: BTreeMap<String, Vec<String>>,
     #[serde(flatten)]
     executable: BTreeMap<String, Vec<String>>,
 }
@@ -125,10 +132,11 @@ fn case_rows(output: &str) -> Result<Vec<Case<'_>>> {
     Ok(rows)
 }
 
+/// Every listed case with its reason, and those of them that are to fail.
 fn listed_cases(list: &KnownGaps) -> Result<(Gaps<'_>, BTreeSet<&str>)> {
     let mut gaps = BTreeMap::new();
-    let mut rejections = BTreeSet::new();
-    for (reason, names) in list.executable.iter().chain(&list.rejections) {
+    let failing = || list.rejections.iter().chain(&list.differences);
+    for (reason, names) in list.executable.iter().chain(failing()) {
         for name in names {
             let suite = name
                 .split_once("::")
@@ -142,8 +150,8 @@ fn listed_cases(list: &KnownGaps) -> Result<(Gaps<'_>, BTreeSet<&str>)> {
             }
         }
     }
-    rejections.extend(list.rejections.values().flatten().map(String::as_str));
-    Ok((gaps, rejections))
+    let failing = failing().flat_map(|(_, names)| names).map(String::as_str);
+    Ok((gaps, failing.collect()))
 }
 
 /// The listed name of a rejection case: the suite's module, the file's path
@@ -159,13 +167,14 @@ fn gap(detail: &str) -> Option<&str> {
 }
 
 /// Require the same cases in discovery and execution. A listed rejection
-/// must fail by missing its expected diagnostic, never for another reason.
+/// must fail by missing its expected diagnostic, and a listed difference by
+/// its trace, never for another reason.
 fn verify(
     suite: &Suite,
     discovered: &Run,
     result: &Run,
     expected: &Gaps<'_>,
-    unrejected: &BTreeSet<&str>,
+    failing: &BTreeSet<&str>,
 ) -> Result<Vec<String>> {
     let mut problems = Vec::new();
     let inventory = case_rows(&discovered.stdout)?;
@@ -210,12 +219,19 @@ fn verify(
         *counts.entry((kind, status)).or_default() += 1;
         if kind == "rejection"
             && let Some(listed) = rejection_key(suite, name)
-            && unrejected.contains(listed.as_str())
+            && failing.contains(listed.as_str())
         {
             if status != "FAILED" || !NOT_REJECTED.is_match(detail) {
                 problems.push(format!("listed rejection case is now {status}: {name}"));
             }
             blocked.insert(listed);
+            continue;
+        }
+        if kind == "executable" && failing.contains(name) {
+            if status != "FAILED" || !OTHER_TRACE.is_match(detail) {
+                problems.push(format!("listed difference is now {status}: {name}"));
+            }
+            blocked.insert(name.to_string());
             continue;
         }
         if status == "FAILED" {
@@ -235,8 +251,8 @@ fn verify(
     }
 
     for &name in expected.keys().filter(|&&name| !blocked.contains(name)) {
-        if unrejected.contains(name) {
-            problems.push(format!("listed rejection case is now missing: {name}"));
+        if failing.contains(name) {
+            problems.push(format!("listed failing case is now missing: {name}"));
         } else {
             let status = actual
                 .iter()
@@ -300,15 +316,16 @@ fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>, list: &KnownGaps) -> Result<()> {
+fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>) -> Result<()> {
     let lines: Vec<_> = text.lines().collect();
     let header = lines
         .iter()
         .take_while(|line| line.starts_with('#'))
         .count();
+    // The tables of failing cases are kept as they are, with their comments.
     let table = lines
         .iter()
-        .position(|line| *line == "[rejections]")
+        .position(|line| line.starts_with('['))
         .unwrap_or(lines.len());
     let above = lines[header..table]
         .iter()
@@ -332,14 +349,7 @@ fn write_list(path: &Path, text: &str, gaps: &Gaps<'_>, list: &KnownGaps) -> Res
         written.push("]".into());
     }
     written.push(String::new());
-    written.extend(lines[table - above..table].iter().map(ToString::to_string));
-    written.push("[rejections]".into());
-    for (reason, names) in &list.rejections {
-        let mut names: Vec<_> = names.iter().map(String::as_str).collect();
-        names.sort_unstable();
-        let names: Vec<_> = names.into_iter().map(toml_string).collect();
-        written.push(format!("{} = [{}]", toml_string(reason), names.join(", ")));
-    }
+    written.extend(lines[table - above..].iter().map(ToString::to_string));
     fs::write(path, written.join("\n") + "\n")?;
     Ok(())
 }
@@ -422,7 +432,7 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_hgraph/ci/unsupported_cases.toml");
     let list_text = fs::read_to_string(&path)?;
     let list: KnownGaps = toml::from_str(&list_text)?;
-    let (gaps, unrejected) = listed_cases(&list)?;
+    let (gaps, failing) = listed_cases(&list)?;
     let mut problems = Vec::new();
     let mut found = BTreeMap::new();
     for suite in &SUITES {
@@ -440,14 +450,14 @@ pub(crate) fn check(hgl: &Path, core: &Path, regenerate_list: bool) -> Result<bo
             .filter(|(name, _)| name.starts_with(&format!("{}::", suite.module)))
             .map(|(&name, &reason)| (name, reason))
             .collect();
-        problems.extend(verify(suite, &discovery, &result, &expected, &unrejected)?);
+        problems.extend(verify(suite, &discovery, &result, &expected, &failing)?);
     }
     if regenerate_list {
         let references = found
             .iter()
             .map(|(name, reason)| (name.as_str(), reason.as_str()))
             .collect();
-        write_list(&path, &list_text, &references, &list)?;
+        write_list(&path, &list_text, &references)?;
         println!("wrote {} cases to {}", found.len(), path.display());
         return Ok(true);
     }

@@ -921,7 +921,7 @@ struct impl_
             static constexpr auto name = "demo.configurations:if on line 405";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl)
             {
-                return ::hgl::demo_hgl::configurations_hgl::m_::w_::summed_hgl(wiring_, key_hgl, members_hgl.value().held);
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::configurations_hgl::m_::w_::summed_hgl(wiring_, key_hgl, members_hgl.value().held));
             }
         };
 
@@ -931,7 +931,7 @@ struct impl_
             static constexpr auto name = "demo.configurations:if on line 405";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Str>> key_hgl, [[maybe_unused]] ::hgraph::Scalar<"members", ::hglrt::configured<::hglrt::set<::hgraph::Int>>> members_hgl)
             {
-                return ::hgl::demo_hgl::configurations_hgl::m_::w_::fallback_hgl(wiring_, key_hgl, ::hglrt::list<::hgraph::Int>{7});
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::configurations_hgl::m_::w_::fallback_hgl(wiring_, key_hgl, ::hglrt::list<::hgraph::Int>{7}));
             }
         };
 
@@ -941,7 +941,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_, ::hglrt::configured<::hglrt::set<::hgraph::Int>>{members_hgl})});
             const ::std::array<::hgraph::WiringPortRef, 1> inputs_{key_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Int>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 

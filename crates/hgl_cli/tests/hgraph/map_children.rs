@@ -43,9 +43,7 @@ fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
     );
     let mixed = body("mixed");
     assert_eq!(
-        mixed
-            .matches("return ::hglrt::selected_dictionary(")
-            .count(),
+        mixed.matches("::hglrt::selected_dictionary(").count(),
         2,
         "{mixed}"
     );
