@@ -6,7 +6,7 @@ use hgl_lower::selection::Step;
 use hgl_lower::wire::Reduction;
 
 use super::Emitter;
-use super::graphs::{Printer, WIRING};
+use super::graphs::{Ports, Printer, WIRING};
 use super::statements::Scope;
 use super::values::INDENT;
 use super::{names, reasons};
@@ -20,6 +20,15 @@ impl Emitter<'_> {
         printer: &mut Printer,
         mut reduction: Reduction,
     ) -> String {
+        // FN-14, FN-16, TIME-10: a captured connection that reaches a
+        // reference input is captured as `REF<S>`, with a value port beside
+        // it where the callback also projects it.
+        let routes = hgl_lower::references::reduction_references(
+            self.program,
+            self.instances,
+            scope.body,
+            &reduction,
+        );
         let Some(Step::Wire(combiner)) = reduction.child.steps.pop() else {
             unreachable!("RED-5 ends in a call")
         };
@@ -32,16 +41,34 @@ impl Emitter<'_> {
         };
         let name = names::temporary("combiner", self.temporary());
         let mut given = vec![(0, "accumulator_".to_owned()), (1, "member_".to_owned())];
+        let mut references = Vec::new();
         let mut capture_types = Vec::new();
+        // The designations of captures on both routes follow every capture.
+        let mut designation_types = Vec::new();
 
         // FN-14: the tuple is wiring-time data. Captured ports remain connections.
         for (index, capture) in reduction.captures.iter().enumerate() {
             let position = index + 2;
+            let mut read = format!("::std::get<{index}>(captures_.value())");
             let written_type = if reduction.child.captures.inputs.contains(&position) {
                 let Some(schema) = self.temporal_schema(&capture.ty, capture.at) else {
                     return "0".to_string();
                 };
-                format!("::hgraph::Port<{schema}>")
+                let refs = format!("::hgraph::Port<::hgraph::REF<{schema}>>");
+                if routes.needs_dual_route(position) {
+                    let slot = reduction.captures.len() + designation_types.len();
+                    references.push((
+                        position,
+                        format!("::std::get<{slot}>(captures_.value()).as<{schema}>()"),
+                    ));
+                    designation_types.push(refs);
+                    format!("::hgraph::Port<{schema}>")
+                } else if routes.preserved.contains(&position) {
+                    read.push_str(&format!(".as<{schema}>()"));
+                    refs
+                } else {
+                    format!("::hgraph::Port<{schema}>")
+                }
             } else {
                 let Some(cpp) = self.written_type(&capture.ty, capture.at) else {
                     return "0".to_string();
@@ -49,10 +76,17 @@ impl Emitter<'_> {
                 cpp
             };
             capture_types.push(written_type);
-            given.push((position, format!("::std::get<{index}>(captures_.value())")));
+            given.push((position, read));
         }
-        let (before, call) =
-            Printer::callback(self, scope, reduction.child.steps, &combiner, &given, &[]);
+        capture_types.extend(designation_types);
+        let (before, call) = Printer::callback(
+            self,
+            scope,
+            reduction.child.steps,
+            &combiner,
+            &given,
+            &references,
+        );
         // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
         // own, and hgraph 0.9.36 checked a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner
@@ -74,11 +108,18 @@ impl Emitter<'_> {
                 .before
                 .push(format!("const auto {name}{bound}_ = {input};"));
         }
-        let capture_values: Vec<_> = reduction
-            .captures
-            .iter()
-            .map(|capture| printer.supply(self, scope, &capture.from))
-            .collect();
+        let mut capture_values = Vec::new();
+        let mut designations = Vec::new();
+        for (index, capture) in reduction.captures.iter().enumerate() {
+            let position = index + 2;
+            let Ports { value, reference } =
+                printer.crossing(self, scope, &capture.from, &routes, position);
+            if routes.needs_dual_route(position) {
+                designations.push(reference.unwrap_or_else(|| value.clone()));
+            }
+            capture_values.push(value);
+        }
+        capture_values.extend(designations);
         let (capture_definition, capture_parameter, capture_argument) = if capture_types.is_empty()
         {
             (String::new(), String::new(), String::new())

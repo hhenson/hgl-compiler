@@ -336,7 +336,12 @@ hgraph: partial
   its designation separately. A graph that may return a parameter, through any
   return other than a selection over a connection, has a `*_refs_` form
   returning the value and designation as a pair, which a caller holding the
-  designation calls (#2105).
+  designation calls (#2105). An anonymous function is written in that form where
+  its call holds a separate designation (#2120).
+- A `map` child takes an argument given whole, and a captured connection, as
+  `::hgraph::REF<S>` where the callback gives it to a reference input, and also as
+  `S` where the callback projects it. The callback of an ordered `reduce` takes its
+  captures the same way (MAP-2, RED-5, FN-14, #2052, #2120).
 - Filters hgraph's `schedule_on_start` callback for active `ref` parameters in each
   node's start cycle unless a genuine initial designation, active input tick
   (including a sampled input on branch entry), or due timer woke the node; runs before
@@ -347,9 +352,7 @@ hgraph: partial
   inputs (ERR-12, ERR-15), and is an input wake ahead of a due alarm (TIME-11);
   a later evaluation still needs a tick (#2098).
 - Left: A child reached through a list position or a dictionary entry, `rows[idx].value` of a `list<Row>`, is reported as unsupported (FN-16).
-  Whole and captured map arguments remain open in #2052. Widening `ref T` to
-  `ref T?` fails in hgraph. An anonymous graph has no `*_refs_` form, so its
-  parameter cannot carry both a value route and a reference route.
+  Widening `ref T` to `ref T?` fails in hgraph.
 
 ## TIME-11
 
