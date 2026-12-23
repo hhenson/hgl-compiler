@@ -74,6 +74,36 @@ hglrt::testing::Entry switched(Dense<i64> keys, Dense<i64> values,
     };
 }
 
+/// A branch that gives the connection wired outside it.
+struct Given {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> value) {
+        return hglrt::branch_result(wiring, value);
+    }
+};
+
+/// `switch key { case 1: value case 2: Other }` over the replays of `keys` and
+/// `values`, as the compiler gives its result to a reader outside.
+template <class Other>
+Port<TS<i64>> sampled(hgraph::Wiring& wiring, Port<TS<i64>> key, Port<TS<i64>> value) {
+    std::vector<hgraph::SwitchBranchGraph> branches;
+    branches.push_back(hgraph::SwitchBranchGraph{hgraph::Value{i64{1}}, hgraph::compile_subgraph<Given>(wiring)});
+    branches.push_back(hgraph::SwitchBranchGraph{hgraph::Value{i64{2}}, hgraph::compile_subgraph<Other>(wiring)});
+    const std::array<hgraph::WiringPortRef, 1> inputs{value.erased()};
+    const Port<TS<i64>> selection{
+        wiring, hgraph::compiled::switch_(wiring, key.erased(), inputs, std::move(branches), std::nullopt)};
+    return hglrt::selected_result(wiring, key, selection);
+}
+
+template <class Other>
+hglrt::testing::Entry sampled_entry(Dense<i64> keys, Dense<i64> values) {
+    return [keys, values](hgraph::Wiring& wiring, hglrt::datetime from) {
+        auto key = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(keys, from));
+        auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::replay_items(values, from));
+        hgraph::wire<hglrt_test::Record>(wiring, sampled<Other>(wiring, key, value),
+                                         hglrt::str{hglrt::testing::run_output});
+    };
+}
+
 std::optional<hgraph::SwitchBranchGraph> no_default(hgraph::Wiring&) {
     return std::nullopt;
 }
@@ -170,6 +200,19 @@ TEST_CASE("the branch of no `else` never ticks, and a branch selected again star
     const auto recording = hglrt::testing::evaluate<i64>(
         switched<Silent>(Dense<i64>{1, 2, std::nullopt, 1}, Dense<i64>{10, 20, 30, 40}, &no_default));
     CHECK(recording.entries == Recorded<i64>{{start, 1}, {start + 3us, 1}});
+}
+
+TEST_CASE("a new branch samples the held value of the connection the old one gave (CTRL-2, CTRL-13)") {
+    // The repeated 2 gives nothing, and the 8 and its selection are one tick.
+    const auto recording = hglrt::testing::evaluate<i64>(sampled_entry<Given>(
+        Dense<i64>{1, 2, 2, 1}, Dense<i64>{7, std::nullopt, std::nullopt, 8}));
+    CHECK(recording.entries == Recorded<i64>{{start, 7}, {start + 1us, 7}, {start + 3us, 8}});
+}
+
+TEST_CASE("a result that holds no value gives no sample (CTRL-3, CTRL-13)") {
+    const auto recording = hglrt::testing::evaluate<i64>(
+        sampled_entry<Silent>(Dense<i64>{1, 2, 1}, Dense<i64>{std::nullopt, 7}));
+    CHECK(recording.entries == Recorded<i64>{{start + 2us, 7}});
 }
 
 TEST_CASE("a deferred child's boundary pass-through gets an owned terminal (FN-9)") {

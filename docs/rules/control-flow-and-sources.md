@@ -59,6 +59,9 @@ hgraph: partial
   route, including through calls that also use a switch capture's designation
   (CTRL-15, EXPR-17, TIME-10, FN-16, #2119).
 - A window result starts with the newly selected child's samples (hgraph 0.9.35).
+- A reader outside gets the held result once as a new child is selected, also
+  where the old one gave the same connection, and nothing at a repeated
+  selector (CTRL-13, `hglrt::selected_result`, #2276).
 - A live keyed map entry follows the fresh window's first arrival and
   samples the outer history on switching back (TYPE-11, MAP-10, #2177).
   Reader deltas across generated projections remain under #2176.
@@ -344,7 +347,16 @@ lowering: partial
 hgraph: partial
 
 - Writes the selection `lowering` gives: its child graphs, and the value beside the selected bindings.
-- Left: the forms the `lowering` entry reports, the held price of an arm over the same producer (#2276), and the option of an `if` (#2279).
+- A change of branch samples the held result once, whole, also over the same
+  producer. A publication in that cycle is the same tick. A repeated condition,
+  and a result that holds no value, give no sample. A sample passes through an
+  outer `if` once. A `ref` reader follows the designation alone (TIME-10).
+- A result made in the branch passes its own first tick. Later first arrivals of
+  such a window (#2176), and the departure a sampled window still reports when a
+  value arrives in that cycle (#2181), are left to their issues.
+- Core's `debug_print_dates_both_entries` still expects no tick from a change of
+  branch (hgl_core#708). `unsupported_cases.toml` lists it under `[differences]`.
+- Left: the forms the `lowering` entry reports, and the option of an `if` (#2279).
 
 ## CTRL-14
 
@@ -370,7 +382,8 @@ lowering: partial
 
 hgraph: partial
 
-- Writes the selections and continuations `lowering` gives.
+- Writes the selections and continuations `lowering` gives. Each selected `var`
+  and result has the sample of CTRL-13.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-15

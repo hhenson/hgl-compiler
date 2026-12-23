@@ -190,6 +190,72 @@ hgraph::Port<hgraph::TSD<K, V>> selected_dictionary(hgraph::Wiring& wiring, hgra
     return keyed_detail::dictionary_result(wiring, source);
 }
 
+// ---- The sample of a selected branch (CTRL-13 to CTRL-15) -----------------
+
+namespace detail {
+/// [`selected_result`] without the types of its ports: `result` is the
+/// connection `index` of those that `selection` gives, or a child of it.
+hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
+                                      hgraph::WiringPortRef selection, hgraph::WiringPortRef result, i64 index);
+
+/// [`branch_result`] without the type of its port. Whether hgraph passes only
+/// the designation of `result` on.
+bool branch_result(hgraph::Wiring& wiring, const hgraph::WiringPortRef& result, i64 index);
+} // namespace detail
+
+/// CTRL-13: "In that cycle the connection samples a result that holds a value.
+/// It ticks once with the value held and wakes its active readers, whether or
+/// not the result publishes then, and also where both branches give the same
+/// connection." hgraph's `switch_` forwards to what its branch gives and has
+/// no tick where the next branch gives the same endpoint. This gives
+/// `selection`, the connection of such a selection over `selector`, with that
+/// sample. It stays the endpoint selected: its publications pass as they are,
+/// and a `ref` reader sees no new designation in the sample (TIME-10).
+template <class K, class S>
+hgraph::Port<S> selected_result(hgraph::Wiring& wiring, const hgraph::Port<K>& selector,
+                                const hgraph::Port<S>& selection) {
+    return hgraph::Port<S>{wiring, detail::selected_result(wiring, selector.erased(), selection.erased(),
+                                                           selection.erased(), 0)};
+}
+
+/// CTRL-14: [`selected_result`] for a selection that gives several connections,
+/// each of which "follows the binding selected as the `if`'s value follows its
+/// branch's result, with the same sample".
+template <class K, class S>
+hgraph::Port<S> selected_results(hgraph::Wiring& wiring, const hgraph::Port<K>& selector,
+                                 const hgraph::Port<S>& selection) {
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+        return hgraph::Port<S>{
+            wiring, hgraph::WiringPortRef::structural_source(
+                        hgraph::schema_descriptor<S>::ts_meta(),
+                        {detail::selected_result(wiring, selector.erased(), selection.erased(),
+                                                 selection_reference(field_port<I>(selection)).erased(),
+                                                 static_cast<i64>(I))...})};
+    }(std::make_index_sequence<detail::field_count<S>>{});
+}
+
+/// CTRL-13: "Where a branch's result is the value of another `if`, as with
+/// `else if`, a tick of that value, its sample included, passes through the
+/// outer `if` once". Gives `result`, the connection `index` that a branch gives,
+/// and has a sample of it reach the selection around where hgraph passes only
+/// its designation on.
+template <class S>
+hgraph::Port<S> branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result, i64 index = 0) {
+    detail::branch_result(wiring, result.erased(), index);
+    return result;
+}
+
+/// [`branch_result`] for a deferred branch whose result `result` is that of a
+/// selection in it. A designation is a terminal of the child's own. hgraph
+/// takes another forwarding result only from a node of the child (FN-9).
+template <class S>
+hgraph::Port<S> deferred_branch_result(hgraph::Wiring& wiring, hgraph::Port<S> result) {
+    if (detail::branch_result(wiring, result.erased(), 0)) {
+        return result;
+    }
+    return selected_child_result(wiring, result);
+}
+
 // ---- A selector no case has (CTRL-6) --------------------------------------
 
 namespace detail {

@@ -1306,7 +1306,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return ::hglrt::selected_child_result(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
+                return ::hglrt::branch_result(wiring_, ::hglrt::selected_child_result(wiring_, (x_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
             }
         };
 
@@ -1316,7 +1316,7 @@ struct impl_
             static constexpr auto name = "demo.lifting:if on line 279";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> x_hgl, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> y_hgl)
             {
-                return ::hglrt::selected_child_result(wiring_, (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>());
+                return ::hglrt::branch_result(wiring_, ::hglrt::selected_child_result(wiring_, (y_hgl).as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>()));
             }
         };
 
@@ -1326,7 +1326,8 @@ struct impl_
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(true)}, ::hgraph::compile_subgraph<branch_00_>(wiring_)});
             branches_.push_back(::hgraph::SwitchBranchGraph{::hgraph::Value{static_cast<::hgraph::Bool>(false)}, ::hgraph::compile_subgraph<branch_01_>(wiring_)});
             const ::std::array<::hgraph::WiringPortRef, 2> inputs_{x_hgl.erased(), y_hgl.erased()};
-            return ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+            const auto selected_ = ::hgraph::Port<void>{wiring_, ::hgraph::compiled::switch_(wiring_, key_.erased(), inputs_, ::std::move(branches_))}.as<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>>();
+            return ::hglrt::selected_result(wiring_, key_, selected_);
         }
     };
 

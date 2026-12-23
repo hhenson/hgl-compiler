@@ -13,6 +13,7 @@
 //! | An ordinary value a branch reads | an `hgraph::Scalar` of every branch, given to `compile_subgraph` |
 //! | An `if` with no `else` whose value is used (CTRL-3, CTRL-13) | the branch of `false` gives `::hglrt::never<S>(wiring_)`, a connection that never ticks |
 //! | Selected outer bindings and a consumed `if` value (CTRL-4, CTRL-13, CTRL-14) | one port for a single result, or a structural bundle with a typed field per connection |
+//! | What a reader outside gets as a branch is selected (CTRL-13: "In that cycle the connection samples a result that holds a value") | `::hglrt::selected_result(wiring_, key_, selected_)` over what `switch_` gives, `selected_results` for several connections; in a branch, a result that may itself be selected goes through `::hglrt::branch_result`, which passes its sample on |
 //! | One that assigns nothing (CTRL-3: "An outputless if has no synthetic result") | branches with no result, `compiled::switch_sink_` |
 //! | A `return` in a branch (CTRL-5, CTRL-14) | each branch is its statements and then the statements after the `if` or the `switch`, where it reaches them, and the graph returns what `switch_` gives |
 //! | A `switch` with no `default` (CTRL-6: "An unmatched selector uses default or fails") | a default branch given the selector, which fails as it starts (`::hglrt::unmatched`) |
@@ -35,7 +36,7 @@
 //! connection (TYPE-14): hgraph checks a branch's physical terminal, not a
 //! widened view, and a called graph may give such a view (hgraph#2189).
 //! What the result gives while a branch is
-//! selected is hgraph's.
+//! selected is hgraph's, but for the sample as it is selected.
 //!
 //! Lowering decides the child graphs, their boundaries, continuations and
 //! composition timing (`hgl_lower::selection`). This family prints them.
@@ -1162,9 +1163,18 @@ impl Emitter<'_> {
         if let Some(fallback) = &fallback {
             arguments.push_str(&format!(", {fallback}"));
         }
+        // CTRL-14: each of several connections has its own sample.
+        let selected = match schemas.len() {
+            1 => "selected_result",
+            _ => "selected_results",
+        };
         match &output {
+            // CTRL-13: a reader outside samples the result as a branch is
+            // selected, also where the next branch gives the same endpoint.
             Some(schema) => wiring.push_str(&format!(
-                "{deeper}return ::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>();\n"
+                "{deeper}const auto selected_ = ::hgraph::Port<void>{{{WIRING}, ::hgraph::compiled::switch_({arguments})}}.as<{schema}>();\n\
+                 {deeper}return ::{}::{selected}({WIRING}, key_, selected_);\n",
+                runtime::NAMESPACE
             )),
             None => wiring.push_str(&format!(
                 "{deeper}::hgraph::compiled::switch_sink_({arguments});\n"
@@ -1244,7 +1254,15 @@ impl Emitter<'_> {
                 // FN-16: a selection gives one route; return it as both.
                 format!("return {}", super::graphs::same_routes(&call))
             }
-            [Output::Returned(_)] => format!("return {call}"),
+            [Output::Returned(_)]
+                if self
+                    .temporal
+                    .as_ref()
+                    .is_some_and(|context| context.selection_branch && context.owns_result) =>
+            {
+                format!("return ::hglrt::deferred_branch_result({WIRING}, {call})")
+            }
+            [Output::Returned(_)] => format!("return {}", self.branch_result(call)),
             [Output::Var(var)] => {
                 let name = scope.local(*var);
                 if let Some(ref_var) = scope.ref_ports.get(var) {
@@ -1468,7 +1486,8 @@ impl Emitter<'_> {
             _ => {}
         }
         let mut children = Vec::new();
-        for ((source, output), field) in branch.sources.iter().zip(&branch.body.gives).zip(fields) {
+        let outputs = branch.sources.iter().zip(&branch.body.gives).zip(fields);
+        for (index, ((source, output), field)) in outputs.enumerate() {
             let port = match source {
                 Some(expr) => {
                     let port = self.connection(scope, expr, output.ty(&scope.body.locals));
@@ -1476,7 +1495,9 @@ impl Emitter<'_> {
                 }
                 None => format!("::hglrt::never<{field}>({WIRING})"),
             };
-            children.push(format!("::hglrt::selection_reference({port}).erased()"));
+            children.push(format!(
+                "::hglrt::selection_reference(::hglrt::branch_result({WIRING}, {port}, {index})).erased()"
+            ));
         }
         let source = format!(
             "::hgraph::WiringPortRef::structural_source(::hgraph::schema_descriptor<{schema}>::ts_meta(), {{{}}})",
