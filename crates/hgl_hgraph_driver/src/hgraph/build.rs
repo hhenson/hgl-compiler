@@ -231,7 +231,7 @@ fn streamed(command: &mut Command, mut line: impl FnMut(&str) -> String) -> io::
 pub(super) const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// The variable that says how many jobs a C++ build runs at once, as
-/// CMake's own builds take it.
+/// CMake's own builds take it, where the command's `--jobs` does not.
 pub(super) const JOBS: &str = "CMAKE_BUILD_PARALLEL_LEVEL";
 
 /// The directory everything the hgraph target makes is kept under: the one

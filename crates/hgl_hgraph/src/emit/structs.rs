@@ -433,8 +433,33 @@ enum Form {
     Struct(String),
     /// A tuple, `UnNamedTSB<...>`.
     Tuple(String),
-    /// An atomic struct, `TS<S>`.
+    /// An atomic struct or list, `TS<S>`.
     Atomic(String),
+}
+
+/// True where `ty` is a growing list that hgraph holds whole, on the one
+/// endpoint of an `atomic` (TYPE-9): of scalars, enums, bundled structs,
+/// results of a scalar or an enum, or such lists. `burst` gives one
+/// (SVC-16).
+fn whole_list(program: &Program, ty: &Type) -> bool {
+    let Type::List { element, size } = ty else {
+        return false;
+    };
+    let single = |ty: &Type| match ty {
+        Type::Scalar(scalar) => *scalar != Scalar::Any,
+        Type::Named { kind, .. } => *kind == NamedKind::Enum,
+        _ => false,
+    };
+    fixed_list_size(size.as_ref()).is_none()
+        && match &**element {
+            Type::Result { value, error } if **error == Type::Error => match &**value {
+                Type::Nullable(inner) => single(inner),
+                other => single(other),
+            },
+            other => {
+                single(other) || bundled(program, other).is_some() || whole_list(program, other)
+            }
+        }
 }
 
 /// The form of `ty` where this family writes it: the C++ type of its
@@ -451,7 +476,9 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
         // `UnNamedTSB` of no fields.
         Type::Tuple(_) => Some(Form::Tuple(emitter.named_type(ty)?)),
         Type::Atomic(payload) => {
-            bundled(program, payload)?;
+            if !whole_list(program, payload) {
+                bundled(program, payload)?;
+            }
             Some(Form::Atomic(emitter.named_type(payload)?))
         }
         _ => None,

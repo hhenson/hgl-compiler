@@ -86,6 +86,12 @@ fn shape(ty: &Type) -> Option<Shape<'_>> {
     }
 }
 
+/// True where `ty` is a list of a fixed size, whose connection can be a
+/// structural port (EXPR-9).
+pub(super) fn fixed_list(ty: &Type) -> bool {
+    matches!(shape(ty), Some(Shape::Fixed(..)))
+}
+
 /// True where the library reads and publishes a part of type `ty` of a
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
@@ -428,10 +434,14 @@ impl Emitter<'_> {
         // TYPE-11: a window's value is read as an ordinary `list<V>` it
         // holds, no list whose children are endpoints: an index of it
         // reads that ordinary list (`windows`, `expressions`), and is no
-        // child of an input of this family's form.
+        // child of an input of this family's form. So is an atomic list's,
+        // which has one endpoint (TYPE-9, `structs`).
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
-                && !matches!(scope.body.locals[*local].ty, Type::RollingWindow { .. })
+                && !matches!(
+                    scope.body.locals[*local].ty,
+                    Type::RollingWindow { .. } | Type::Atomic(_)
+                )
         });
         let parent = match (&base.kind, input) {
             (_, Some(local)) => self.view(&scope.body.locals, local)?,

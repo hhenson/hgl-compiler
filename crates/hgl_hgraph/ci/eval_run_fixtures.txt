@@ -17,6 +17,9 @@ crates/hgl_analyser/src/body/goldens/declarations.hgl	2	golden	Body-tree builder
 crates/hgl_analyser/src/body/goldens/expressions.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_analyser/src/body/goldens/statements.hgl	1	golden	Body-tree builder goldens: built and printed, never analysed or run #1437
 crates/hgl_cli/tests/fixtures/demo.atomic_fields.hgl	11	compiler	Hgraph reads, writes and `let` bindings of a struct's atomic field, and of a bound atomic entry #2433
+crates/hgl_cli/tests/fixtures/demo.channels/channels.hgl	1	compiler	Emitted calls of channels that native adaptors serve, in real time, and the one endpoint of an atomic list (SVC-12 to SVC-20, SVC-30, SVC-33, SVC-40, SVC-47, #2001)
+crates/hgl_cli/tests/fixtures/demo.channels/failing.hgl	0	compiler	Emitted runs of channels that fail as they are built (SVC-13, SVC-16, SVC-20, #2001)
+crates/hgl_cli/tests/fixtures/demo.channels/live.hgl	0	compiler	An emitted application that binds a native adaptor (SVC-11, #2001)
 crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl	7	compiler	Hgraph whole reads of a dictionary or list `out`, unstaged keyed writes and the unset read #1223
 crates/hgl_cli/tests/fixtures/demo.constant_parts.hgl	4	compiler	the instance, tuple element, `switch` case and candidate that a constant's part or a pack key selects in the C++ (#2396, #2405)
 crates/hgl_cli/tests/fixtures/demo.generic_window_fields.hgl	2	compiler	Hgraph bundle schemas of generic struct window fields, read through a concrete struct #1504
@@ -95,7 +98,7 @@ crates/hgl_hgraph/tests/fixtures/demo.lifting.hgl	11	compiler	baseline 2026-12-0
 crates/hgl_hgraph/tests/fixtures/demo.lists.hgl	7	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.logical_connections.hgl	3	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.nested.hgl	18	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/demo.nullable_branches.hgl	7	compiler	baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584
+crates/hgl_hgraph/tests/fixtures/demo.nullable_branches.hgl	19	compiler	baseline 2026-12-06; Hgraph null test node of a scalar, tuple or result connection that loses its value, portable cases return to Core with hgl_core#780 #2584; the node that reads a held or relayed result as nullable, portable cases in hgl_core#674 #2155
 crates/hgl_hgraph/tests/fixtures/demo.operator_configuration.hgl	6	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.operator_literal_options.hgl	21	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.option_declarations.hgl	8	compiler	baseline 2026-12-06
@@ -135,7 +138,7 @@ crates/hgl_hgraph/tests/fixtures/demo.window_trace.hgl	11	compiler	Hgraph record
 crates/hgl_hgraph/tests/fixtures/demo.windows.hgl	10	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/demo.written_pack_types.hgl	12	compiler	baseline 2026-12-06
 crates/hgl_hgraph/tests/fixtures/examples.pack_forms.hgl	9	compiler	baseline 2026-12-06
-crates/hgl_hgraph/tests/fixtures/review.anonymous_routes.hgl	74	compiler	Hgraph `*_refs_` forms of anonymous functions, REF inputs of map and reduce children, and captures of a fold in a branch #2120, and of separate connections #2614
+crates/hgl_hgraph/tests/fixtures/review.anonymous_routes.hgl	96	compiler	Hgraph `*_refs_` forms of anonymous functions, REF inputs of map and reduce children, and captures of a fold in a branch #2120, and of separate connections #2614, and parts of them read in a map child #2617
 crates/hgl_hgraph/tests/fixtures/review.capture_routes.hgl	83	compiler	Hgraph capture boundary REF inputs, dual routes and graph `*_refs_` forms for designations passed into capture #2105
 crates/hgl_hgraph/tests/fixtures/review.routes.hgl	12	compiler	Hgraph switch value and REF port selection through nested calls, temporary choices, rebindings, wiring-time arms, multiple outputs and fixed-list iteration #2051 #2119
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)

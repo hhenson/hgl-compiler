@@ -253,21 +253,36 @@ impl Types<'_> {
     fn declare(&mut self, of: (usize, usize), what: &str, body: &str) -> String {
         let owner = &self.program.modules[of.0];
         let name = identifier(&owner.declarations[of.1].name);
-        let provider = provider_namespace(&self.program.modules[self.module].path);
-        let text = format!("{what} {name}\n{{\n{body}}};\n");
-        let (text, name) = if of.0 == self.module {
-            (text, format!("::{provider}::{name}"))
-        } else {
-            let path: Vec<String> = owner.path.split('.').map(identifier).collect();
-            let inner = format!("m_::{}::t_", path.join("::"));
-            (
-                format!("namespace {inner}\n{{\n{text}}}\n"),
-                format!("::{provider}::{inner}::{name}"),
-            )
-        };
+        let mut text = format!("{what} {name}\n{{\n{body}}};\n");
+        if let Some(inner) = inner_namespace(self.program, self.module, of.0) {
+            text = format!("namespace {inner}\n{{\n{text}}}\n");
+        }
         if !self.declared.contains(&text) {
             self.declared.push(text);
         }
-        name
+        declared_type(self.program, self.module, of)
+    }
+}
+
+/// The namespace inside the provider of `module` that has the types of the
+/// module `owner`: `None` for its own.
+fn inner_namespace(program: &Program, module: usize, owner: usize) -> Option<String> {
+    let path = program.modules[owner].path.split('.');
+    let path: Vec<String> = path.map(identifier).collect();
+    (owner != module).then(|| format!("m_::{}::t_", path.join("::")))
+}
+
+/// The C++ name, qualified from the global namespace, of the struct or enum
+/// `of` as the header of the provider of `module` declares it.
+pub(in crate::emit) fn declared_type(
+    program: &Program,
+    module: usize,
+    of: (usize, usize),
+) -> String {
+    let name = identifier(&program.modules[of.0].declarations[of.1].name);
+    let provider = provider_namespace(&program.modules[module].path);
+    match inner_namespace(program, module, of.0) {
+        Some(inner) => format!("::{provider}::{inner}::{name}"),
+        None => format!("::{provider}::{name}"),
     }
 }

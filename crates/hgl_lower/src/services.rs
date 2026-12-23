@@ -49,12 +49,13 @@ use crate::wire::Call;
 
 mod adaptor;
 mod admission;
+mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
 mod timing;
 
-pub use adaptor::{AdaptorBody, ServedBody, ServiceTypes};
+pub use adaptor::{AdaptorBody, CalledBody, ChannelInput, ServedBody, ServiceTypes};
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,

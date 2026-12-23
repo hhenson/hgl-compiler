@@ -40,6 +40,22 @@ struct Lifecycle {
     static void stop(hgraph::DateTime now) { phases.emplace_back("stop", now); }
 };
 
+int cycles_run = 0;
+
+/// Runs a cycle at each smallest step for ever, and in the third asks the run
+/// to stop.
+struct AsksToStop {
+    static constexpr auto name = "test::asks_to_stop";
+    static constexpr bool schedule_on_start = true;
+
+    static void eval(hgraph::NodeScheduler scheduler) {
+        scheduler.schedule(1us);
+        if (++cycles_run == 3) {
+            hglrt::testing::stop_run();
+        }
+    }
+};
+
 /// `fn per_unit(units: i64) -> i64 { when { return 100 // units } stop { ... } }`:
 /// its `stop` fails where `Fails`, with the code of its evaluation's failure.
 template <bool Fails>
@@ -202,6 +218,17 @@ TEST_CASE("a run with no cycles builds, starts and stops its graph (CRUN-1, CRUN
     (void)hglrt::testing::run(entry, {.length = 1us});
     CHECK(phases == std::vector<std::pair<std::string_view, datetime>>{
                         {"wire", start}, {"start", start}, {"evaluate", start}, {"stop", start}});
+}
+
+TEST_CASE("a test's provider ends the run under way after the cycle that asks (CRUN-2)") {
+    for (const auto mode : {Mode::simulation, Mode::real_time}) {
+        // It asks nothing of a run that starts later.
+        hglrt::testing::stop_run();
+        cycles_run = 0;
+        (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) { hgraph::wire<AsksToStop>(wiring); }, {},
+                                  mode);
+        CHECK(cycles_run == 3);
+    }
 }
 
 TEST_CASE("a run's end is no later than the latest end, and no cycle is at or after forever (CRUN-3)") {

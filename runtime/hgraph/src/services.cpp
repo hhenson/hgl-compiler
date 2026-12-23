@@ -312,7 +312,11 @@ std::shared_ptr<Set> composing() noexcept {
     return current;
 }
 
-Within::Within(std::shared_ptr<Set> set) noexcept : before_(std::exchange(current, std::move(set))) {}
+Within::Within(std::shared_ptr<Set> set) noexcept : before_(std::exchange(current, std::move(set))) {
+    if (current) {
+        ++current->compositions;
+    }
+}
 
 Within::~Within() {
     current = std::move(before_);
@@ -377,9 +381,24 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
-void holds(const hgraph::WiringInstance* child, std::initializer_list<std::string_view> names) {
+void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child,
+           std::initializer_list<std::string_view> names) {
+    const auto set = detail::composing();
     for (const std::string_view name : names) {
-        const auto set = detail::composing();
+        if (const auto channel = set ? set->channels.find(name) : decltype(set->channels.find(name)){};
+            set && channel != set->channels.end() && child != nullptr) {
+            detail::ChannelSite& site = channel->second;
+            if (std::exchange(site.child, child) != nullptr) {
+                fail_uncoded(std::format("a graph has a second call of the channel {}", name));
+            }
+            site.called();
+            // The child does not read what is sent beside it, and says
+            // whether the call is live.
+            if (site.beside != nullptr) {
+                wiring.add_rank_dependency(site.beside, child);
+            }
+            continue;
+        }
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (!set || at == set->instances.end() || child == nullptr) {
             detail::misused(name, "is not open where a child is said to hold a client of it");

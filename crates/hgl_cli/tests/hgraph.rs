@@ -27,6 +27,8 @@ mod build_reuse;
 mod captured_functions;
 #[path = "hgraph/captured_lists.rs"]
 mod captured_lists;
+#[path = "hgraph/channels.rs"]
+mod channels;
 #[path = "hgraph/collection_out_reads.rs"]
 mod collection_out_reads;
 mod common;
@@ -68,6 +70,9 @@ mod hglrt_package;
 mod hgraph_0_9_36;
 #[path = "hgraph/instance_obligations.rs"]
 mod instance_obligations;
+#[cfg(unix)]
+#[path = "hgraph/jobs.rs"]
+mod jobs;
 #[path = "hgraph/left_out_offsets.rs"]
 mod left_out_offsets;
 #[path = "hgraph/lifted_functions.rs"]
@@ -4124,7 +4129,8 @@ fn control_flow_runs_on_the_sdk() {
 
 /// TYPE-14 and ERR-12: a temporal branch consumes its refined nullable
 /// connection as a payload, including in a temporal reduce callback. FN-11
-/// and ERR-15: a connection that loses its value reads as null.
+/// and ERR-15: a connection that loses its value reads as null, and a held
+/// or relayed result that does leaves its nullable form with none (#2155).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn nullable_graph_branches_run_on_the_sdk() {
@@ -4141,7 +4147,7 @@ fn nullable_graph_branches_run_on_the_sdk() {
     let stdout = text(&output.stdout);
     assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
     assert!(
-        stdout.ends_with("executable cases: 7 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 19 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }

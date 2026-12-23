@@ -1,0 +1,94 @@
+//! Which inputs the hgraph target's nodes ask to be valid before they run:
+//! a handler's (TIME-3) and those of the node that reads a held result as a
+//! `T?` (ERR-15). The SDK cases of the second are `demo.nullable_branches`,
+//! run by `hgl_cli`.
+
+use super::keyed_unit;
+
+/// TIME-3, TIME-10: `valid(out)` names no input, so its handler has the
+/// default admission: every input but a `ref` parameter that holds no
+/// reference (hgl-compiler#2392). With `valid([])` beside it none is asked.
+#[test]
+fn a_handler_that_asks_for_out_alone_has_the_default_admission() {
+    let unit = |header: &str| {
+        let source = format!(
+            r#"module m
+export fn total(a: i64) -> i64 {{
+    inject out
+    when {header} {{ return 1 }}
+}}
+export fn keep(flag: bool, ref low: i64) -> ref i64 {{
+    inject out
+    when {header} {{ return low }}
+}}
+"#
+        );
+        keyed_unit(&source, header)
+    };
+    let a = |asked: &str| format!("::hgraph::In<\"a\", ::hgraph::TS<::hgraph::Int>{asked}> a_hgl");
+    let flag = |asked: &str| {
+        format!("::hgraph::In<\"flag\", ::hgraph::TS<::hgraph::Bool>{asked}> flag_hgl")
+    };
+    let low = "::hgraph::InputValidity::Unchecked> low_hgl";
+    let unchecked = ", ::hgraph::InputValidity::Unchecked";
+    for (header, asked) in [
+        ("valid(out)", ""),
+        ("modified() && valid(out)", ""),
+        ("valid(out) && valid([])", unchecked),
+    ] {
+        let unit = unit(header);
+        for written in [a(asked), flag(asked), low.to_string()] {
+            assert!(unit.contains(&written), "{header}: {written} in\n{unit}");
+        }
+        // The prologue of a `ref` parameter's start cycle asks for `low` on
+        // its own account; the handler asks for `out` and not for it.
+        for handler in unit.split("// when, ").skip(1) {
+            let handler = handler.split("return;").next().unwrap_or_default();
+            assert!(handler.contains("::fn_valid(out_)"), "{header}\n{unit}");
+            assert!(!handler.contains("::fn_valid(low_hgl)"), "{header}\n{unit}");
+        }
+    }
+}
+
+/// ERR-15, END-4: the node that reads a held result as a `T?` runs without
+/// a valid input and clears its output (hgl-compiler#2155), where the
+/// success is nullable too. One that reads the plain T asks for a valid
+/// input, as it did.
+#[test]
+fn a_held_result_read_as_nullable_is_cleared_with_the_result() {
+    let unit = |success: &str, read: &str| {
+        let source = format!(
+            r#"module m
+fn quote(x: i64) -> result<{success}, error> {{
+    when {{ return ok(x) }}
+}}
+export fn saved(x: i64) -> {read} {{
+    let r = quote(x)
+    return r
+}}
+"#
+        );
+        keyed_unit(&source, read)
+    };
+    let cleared = "if (!::hglrt::fn_valid(input_))\n";
+    let withdrawn = "if (::hglrt::fn_valid(out_)) ::hglrt::fn_invalidate(out_);";
+    for (success, read, clears) in [
+        ("i64", "i64?", true),
+        ("i64?", "i64?", true),
+        ("i64", "i64", false),
+    ] {
+        let unit = unit(success, read);
+        let node = unit
+            .split("\"m:read:")
+            .nth(1)
+            .and_then(|node| node.split("};").next())
+            .unwrap_or_else(|| panic!("no reader of {success} as {read} in\n{unit}"));
+        for written in ["InputValidity::Unchecked> input_", cleared, withdrawn] {
+            assert_eq!(
+                node.contains(written),
+                clears,
+                "{success} as {read}: {written} in\n{node}"
+            );
+        }
+    }
+}

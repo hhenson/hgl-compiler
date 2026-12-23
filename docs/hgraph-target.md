@@ -108,8 +108,9 @@ C++ does not check what Rust would. Three rules stand in for it.
 Each source file contributing definitions or tests gets its own unit.
 The target splits units over 128 KiB between complete pieces. One large
 definition or test can exceed that limit. More units can compile at once,
-so set `CMAKE_BUILD_PARALLEL_LEVEL` to limit concurrent jobs on a machine
-with a memory budget.
+so on a machine with a memory budget limit the concurrent compiles with
+[`--jobs N`](architecture/cli.md#build-jobs) on `build`, `run` or `test`,
+or with `CMAKE_BUILD_PARALLEL_LEVEL`.
 
 A warm build, test or run starts the selected C++ compiler once with
 `-dM -E` to confirm its family and version. It then uses the prepared
@@ -265,6 +266,9 @@ struct file_reader_hgl
   another module is in `m_::` and that module's path inside the namespace.
   The generated call converts at the boundary.
 - `<hglrt/connector.h>` (#2570) declares `link` and `connector`.
+- A `make` that gives no object fails the run, naming the adaptor. An
+  application or an integration test that binds the adaptor runs it
+  ([example](../examples/venue-link/README.md)).
 
 **The format number.** The same declarations give the same bytes in every
 release and on every platform. A change to what is written for an unchanged

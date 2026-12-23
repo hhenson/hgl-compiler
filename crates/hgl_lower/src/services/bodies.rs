@@ -326,7 +326,6 @@ pub enum Composed {
 
 /// How the arrivals of a channel call are received (SVC-16).
 #[derive(Debug, Clone)]
-#[non_exhaustive]
 pub enum Received {
     /// One in a cycle.
     Each,
@@ -434,6 +433,12 @@ impl Sites {
     /// True where no call of an interface stands in it at any depth.
     pub(super) fn reaches_nothing(&self) -> bool {
         self.reaches.is_empty() && !self.reaches_unread
+    }
+
+    /// True where an adaptor's body reads `member` of `interface`.
+    pub fn reads(&self, interface: Id, member: ServiceMember) -> bool {
+        let mut inputs = self.inputs.iter();
+        inputs.any(|input| input.interface == interface && input.member == member)
     }
 
     /// The outermost child that `child` stands in, itself where it stands
