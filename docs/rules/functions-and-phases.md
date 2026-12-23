@@ -230,6 +230,8 @@ hgraph: partial
 
 - Uses default or null when a lifted input is invalid and gates required inputs. Wires
   an omitted optional input with no publication.
+- A graph's `p == null` is `true`, and `p != null` is `false`, when the connection `p`, a
+  nullable or a `result` (ERR-15), loses its value (#2584).
 - Left: A growing list used for constant wiring (#818) remains unsupported.
 
 ## FN-12

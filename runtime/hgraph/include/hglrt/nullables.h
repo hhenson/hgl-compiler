@@ -25,13 +25,17 @@
 namespace hglrt {
 
 /// TYPE-14 and TYPE-15: compare each publication of a nullable scalar
-/// connection with null. Only a valid input can run this node.
+/// connection with null. An input that is not valid reads as null, as a
+/// lifted call's parameter does (FN-11), so one that loses its value gives
+/// `true` for `== null`. Before its first publication nothing has notified
+/// the node, and it gives no tick (LIFT-8).
 template <class S, bool Equal>
 struct CompareNull {
     static constexpr auto name = "hgl.compare_null";
 
-    static void eval(hgraph::In<"value", S> input, hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
-        const bool present = input.value().as_optional().has_value();
+    static void eval(hgraph::In<"value", S, hgraph::InputValidity::Unchecked> input,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        const bool present = fn_valid(input) && input.value().as_optional().has_value();
         out.set(Equal ? !present : present);
     }
 };
