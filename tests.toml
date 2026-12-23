@@ -19,8 +19,8 @@ paths = ["docs/releases"]
 steps = ["test-full", "sdk-full", "sdk-sanitize-full", "macos-sdk-full", "macos-sdk-sanitize-full"]
 
 # --- The workspace's tests ---
-# The slow ones are `ignored` here and run in `test-full`. The documentation examples are the
-# build step doc-tests. v2's own command for Windows is gone: v3 has no Windows host.
+# The slow ones are `ignored` here and run in `test-full`. Both have the documentation
+# tests. v2's own command for Windows is gone: v3 has no Windows host.
 [[step]]
 name = "test"
 on = ["main", "pull-request", "workflow-dispatch"]
@@ -44,6 +44,21 @@ memcap_gb = 8
 time = "60m"
 parser = "cargo"
 needs = ["tool:tar", "tool:python3", "tool:git"]
+
+# The analyser's layers.toml may not rise above the base's, which the build packs.
+[[step]]
+name = "check-analyser-layers"
+on = ["pull-request"]
+paths = ["crates/hgl_analyser/**"]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests run target/debug/hgl_build_tool check-analyser-layers --base ../artifacts/analyser-layers-base/base-layers.toml"
+cargo_group = "core"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 4
+time = "10m"
+parser = "lines"
+needs = ["tool:tar", "tool:python3"]
 
 # --- libhglrt's tests, plain then sanitized ---
 [[step]]

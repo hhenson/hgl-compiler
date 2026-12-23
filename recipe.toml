@@ -1,6 +1,6 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
-# (file.builder.recipe.v1). It builds, checks the source and packs; tests.toml runs what is
-# packed here, on a host with no checkout. v2 does not read this file: its recipe is
+# (file.builder.recipe.v1). It builds, checks the source and packs, and runs no program that
+# it built; tests.toml runs what is packed here, on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
 #
@@ -9,10 +9,7 @@
 #   test-full-programs  the same with the feature `nightly`
 #   hgraph-sdk          the hgraph SDK of HGRAPH_TAG and `with-sdk`, which runs a command with it
 #   *runtime-*          libhglrt with its tests, for ctest
-#
-# Two steps run what they compile, since neither can be packed: check-analyser-layers is a
-# check of the source against the build's base, by a tool of this workspace, and doc-tests
-# are programs that only rustdoc makes.
+#   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
 #
 # A step for all platforms names none, as in v2. v3 has no Windows host (hgl-ai#2596), and
 # the scripts that pack are for Linux and macOS.
@@ -77,60 +74,29 @@ memcap_gb = 8
 time = "40m"
 parser = "cargo"
 
-# It reads the source and the base's layers.toml, which only the builder has.
+# --- The base's table for check-analyser-layers ---
+# Only the builder has the base. The step has the `on` and `paths` of that test.
 [[step]]
-name = "check-analyser-layers"
+name = "analyser-layers-base"
 on = ["pull-request"]
 paths = ["crates/hgl_analyser/**"]
 # Only the base's layers.toml is read, so a pass follows the base's tree (hgl-ai#2932).
 env = { HGL_AI_REQUIRES_BASE = "1", HGL_AI_BASE_COMPARISON = "tree" }
-run.default = '''
-set -e
-ref=${HGL_AI_BASE_SHA:-}
-if [ -z "$ref" ] && [ "${HGL_AI_BUILD_COLD:-}" = 1 ]; then ref=ORIG_HEAD; fi
-case "$ref" in
-  '') echo 'check-analyser-layers: skipped, this builder passes no build base (pre-2026.12.13, hgl-ai#2626)' >&2; exit 0 ;;
-  none) echo 'check-analyser-layers requires a build base' >&2; exit 1 ;;
-esac
+run = '''
+set -eu
+ref=${HGL_AI_BASE_SHA:-none}
+[ "$ref" != none ] || { echo 'check-analyser-layers requires a build base' >&2; exit 1; }
 base=$(git merge-base HEAD "$ref")
-table="$HGL_AI_BUILD_DIR/base-layers.toml"
-git show "$base:crates/hgl_analyser/layers.toml" > "$table"
-cargo run --locked --quiet -p hgl_build_tool -- check-analyser-layers --base "$table"
+git show "$base:crates/hgl_analyser/layers.toml" > "$HGL_AI_BUILD_DIR/base-layers.toml"
 '''
-run.windows = '''
-$ref = $env:HGL_AI_BASE_SHA
-if (!$ref -and $env:HGL_AI_BUILD_COLD -eq '1') { $ref = 'ORIG_HEAD' }
-if ($ref -eq 'none') { throw 'check-analyser-layers requires a build base' }
-if (!$ref) { Write-Error 'check-analyser-layers: skipped, this builder passes no build base (pre-2026.12.13, hgl-ai#2626)' -ErrorAction Continue; exit 0 }
-$base = git merge-base HEAD $ref
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-# Redirect bytes without PowerShell's UTF-16 conversion or cmd.exe quoting.
-$table = Join-Path $env:HGL_AI_BUILD_DIR 'base layers.toml'
-$show = Start-Process git -ArgumentList 'show', "${base}:crates/hgl_analyser/layers.toml" -RedirectStandardOutput $table -NoNewWindow -Wait -PassThru -ErrorAction Stop
-if ($show.ExitCode) { exit $show.ExitCode }
-cargo run --locked --quiet -p hgl_build_tool -- check-analyser-layers --base $table
-'''
-cargo_group = "core"
+artifacts = ["$HGL_AI_BUILD_DIR/base-layers.toml"]
+cargo_group = "analyser-layers-base"
 parallel_safe = true
-memory_per_job_mib = 512
-job_budget_mib = 3072
-memcap_gb = 4
+memory_per_job_mib = 128
+memcap_gb = 1
 time = "10m"
 parser = "lines"
-needs = ["tool:git", "tool:cargo"]
-
-# The examples of the documentation comments, a part of v2's `test` and `test-full`.
-[[step]]
-name = "doc-tests"
-run.default = "cargo test --workspace --doc --locked --message-format=json"
-run.macos = "cargo test --workspace --doc --locked --config \"profile.dev.package.'*'.opt-level=3\" --message-format=json"
-cargo_group = "doc-tests"
-parallel_safe = true
-memory_per_job_mib = 512
-job_budget_mib = 3072
-memcap_gb = 4
-time = "20m"
-parser = "cargo"
+needs = ["tool:git"]
 
 # --- Test programs ---
 # It serves steps with different `on` and `paths`, so it has neither and always runs. On
@@ -157,18 +123,28 @@ if [ -n "${CARGO_BIN_EXE_hgl:-}" ]; then export CARGO_BIN_EXE_hgl="$HGL_PACK_PLA
 exec "$@"
 SH
 
+cat > "$HGL_AI_BUILD_DIR/keep-doc-test" <<'SH'
+#!/bin/sh
+# The runner that rustdoc starts a compiled documentation test with, from its crate. It
+# keeps the program for the tester and does not run it.
+set -eu
+cp "$1" "$HGL_PACK_DOC_TESTS/$(basename "$PWD")-doc-$$"
+SH
+
 cat > "$HGL_AI_BUILD_DIR/pack-tests" <<'PY'
 #!/usr/bin/env python3
 """pack-tests NAME [cargo options]: builds the workspace's test programs and writes
 NAME.tar.gz: `hgl-tests`, and in `tree` the tracked sources and the programs."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 
 name, *options = sys.argv[1:]
 build, source = os.environ["HGL_AI_BUILD_DIR"], os.getcwd()
+doc_tests = f"{build}/{name}-doc"
 # Longer than the path of any test directory, with one more part to fill.
 place = "/hgl-compiler-pack/".ljust(240, "x")
 env = dict(
@@ -178,6 +154,7 @@ env = dict(
     RUSTC_WORKSPACE_WRAPPER=f"{build}/packed-rustc",
     HGL_PACK_PLACE=place,
     HGL_PACK_SOURCE=source,
+    HGL_PACK_DOC_TESTS=doc_tests,
 )
 cargo = subprocess.Popen(
     ["cargo", "test", "--workspace", "--no-run", "--locked", "--message-format=json", *options],
@@ -210,8 +187,23 @@ for line in cargo.stdout:
 if cargo.wait() != 0:
     sys.exit(cargo.returncode if cargo.returncode > 0 else 128 - cargo.returncode)
 
-# In Cargo's order: by crate, and the crate's own unit tests before tests/.
-programs.sort(key=lambda p: (p["crate"], p["kind"] == "test", p["label"]))
+shutil.rmtree(doc_tests, ignore_errors=True)
+os.mkdir(doc_tests)
+keep = "target.'cfg(all())'.runner=" + json.dumps(f"{build}/keep-doc-test")
+subprocess.run(
+    ["cargo", "test", "--workspace", "--doc", "--locked", "--config", keep, *options],
+    env=env,
+    check=True,
+)
+for kept in sorted(os.listdir(doc_tests)):
+    crate, packed = kept.split("-")[0], f"target/debug/tests/{kept}"
+    files[packed] = f"{doc_tests}/{kept}"
+    programs.append(
+        {"crate": f"crates/{crate}", "kind": "doc", "label": f"Doc-tests {crate}", "program": packed}
+    )
+
+# In Cargo's order: by crate, the crate's own unit tests before tests/, the examples last.
+programs.sort(key=lambda p: (p["kind"] == "doc", p["crate"], p["kind"] == "test", p["label"]))
 listed = f"{build}/{name}.json"
 with open(listed, "w", encoding="utf-8") as out:
     json.dump({"place": place, "binaries": sorted(files), "programs": programs}, out)
@@ -270,9 +262,15 @@ for binary in pack["binaries"]:
 def run(program, *arguments, passed=None):
     """Runs one program from its crate, and adds the names of the tests that pass to `passed`."""
     path = f"{tree}/{program['program']}"
-    print(f"     Running {program['label']} ({path})", flush=True)
+    env = dict(os.environ)
+    if program["kind"] == "doc":
+        print(f"   {program['label']}", flush=True)
+        # As rustdoc has it: each example in a process of its own.
+        env["RUSTDOC_DOCTEST_BIN_PATH"] = path
+    else:
+        print(f"     Running {program['label']} ({path})", flush=True)
     with subprocess.Popen(
-        [path, *arguments], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE
+        [path, *arguments], cwd=f"{tree}/{program['crate']}", stdout=subprocess.PIPE, env=env
     ) as child:
         for line in child.stdout:
             sys.stdout.buffer.write(line)
@@ -323,7 +321,7 @@ if not chosen:
 for program in chosen:
     run(program)
 PY
-chmod +x "$HGL_AI_BUILD_DIR/packed-rustc" "$HGL_AI_BUILD_DIR/pack-tests" "$HGL_AI_BUILD_DIR/hgl-tests"
+(cd "$HGL_AI_BUILD_DIR" && chmod +x packed-rustc keep-doc-test pack-tests hgl-tests)
 set --
 if [ "$(uname -s)" = Darwin ]; then set -- --config "profile.dev.package.'*'.opt-level=3"; fi
 "$HGL_AI_BUILD_DIR/pack-tests" test-programs "$@"
