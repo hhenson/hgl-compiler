@@ -1,0 +1,25 @@
+=== services 2
+#0 feed examples.services.wire::heard
+#1 channel examples.services.wire::wire
+--- body examples.services.wire::listener
+  channel 0 examples.services.wire::wire at its adaptor's path each `wire(7)`
+  assigns Service examples.services.wire::heard statement 0 `heard = wire(7)`
+  reaches nothing
+--- body examples.services.wire::echo
+  reads examples.services.wire::wire.(sent) `wire.send`
+  assigns Channel examples.services.wire::wire statement 0 `wire = wire.send`
+  reaches nothing
+--- body examples.services.wire::listened
+  client of #0 `heard()`
+  reaches #0
+--- plan examples.services.wire test `stubbed` `eval listened()`
+  bind 0 examples.services.wire::listener `bind listener`
+  bind 1 examples.services.wire::echo `bind echo`
+  graph 0 of bind 0 examples.services.wire::listener serves #0
+  graph 1 of bind 1 examples.services.wire::echo serves #1
+  #0 by graph 0
+  #1 by graph 1
+  graph 0 channel 0 to #1
+  entry
+    composes examples.services.wire::listened `eval listened()`
+    reaches #0

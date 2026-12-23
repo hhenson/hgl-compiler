@@ -132,3 +132,6 @@ crates/hgl_hgraph/tests/fixtures/review.routes.hgl	12	compiler	Hgraph switch val
 crates/hgl_lower/src/tests/fixtures/comprehension/switch/m.hgl	1	compiler	Tail selection captures the port hoisted from an ordinary switch in a comprehension pass (UNIT-12, EXPR-17, #1656)
 crates/hgl_lower/src/tests/fixtures/runs/app/m.hgl	0	compiler	Lowering's golden of the plan of an application's run statement (UNIT-14, RUN-1, RUN-6, #1950)
 crates/hgl_lower/src/tests/fixtures/runs/m.hgl	5	compiler	Lowering's golden of the plan of each eval's run (CEVAL-1, TST-5, TST-8, RUN-6, #1950)
+crates/hgl_lower/src/tests/fixtures/services/desk.hgl	1	compiler	Lowering's plan of a run's services: one adaptor that serves a feed, a subscribe and a request (SVC-4, SVC-5, SVC-6, SVC-11, #1997)
+crates/hgl_lower/src/tests/fixtures/services/live.hgl	0	compiler	Lowering's plan of a run's services: an application that binds native adaptors (SVC-3, SVC-11, SVC-13, #1997)
+crates/hgl_lower/src/tests/fixtures/services/wire.hgl	1	compiler	Lowering's plan of a run's services: a channel that a native adaptor or an HGL stub serves (SVC-3, SVC-11, SVC-13, #1997)

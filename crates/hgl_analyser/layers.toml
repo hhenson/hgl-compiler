@@ -161,6 +161,7 @@ results_writers = 12
 # 15 Whole-program checks
 "cycles" = 15
 "channel_sites" = 15
+"service_instances" = 15
 "store_keys" = 15
 # 16 Output
 "monomorphise" = 16

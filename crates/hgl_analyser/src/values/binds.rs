@@ -15,7 +15,9 @@ use crate::declared::placed;
 use crate::hir::{Argument, Bind, Body, Expr, ExprKind, Stmt, ValueCategory};
 use crate::program::{DeclarationKind, INTERFACE_PATH};
 use crate::services::signature_of;
-use crate::types::{ConstantValue, Parameter, Scalar, Signature, Type};
+use crate::types::{
+    Argument as GenericArgument, CallArguments, ConstantValue, Parameter, Scalar, Signature, Type,
+};
 use crate::{codes, error, local_error};
 
 /// An adaptor: its module and its declaration there.
@@ -30,7 +32,18 @@ impl Typer<'_> {
     /// before the run's graph is built, and read as a constant's is"
     /// (SVC-11 item 4). `None` where no adaptor is named, which is
     /// reported.
-    pub(super) fn bind_statement(mut self) -> Option<Body> {
+    pub(super) fn bind_statement(self) -> Option<Body> {
+        self.bind_statement_for(None)
+    }
+
+    /// [`Typer::bind_statement`], with `applied` in place of the generic
+    /// arguments the `bind` leaves out: "each use instantiates it for its
+    /// generic arguments" (SVC-3b item 5). They are held to all that
+    /// written ones are.
+    pub(super) fn bind_statement_for(
+        mut self,
+        applied: Option<&[GenericArgument]>,
+    ) -> Option<Body> {
         self.modes.enter_value_code();
         let node = self
             .env
@@ -49,7 +62,16 @@ impl Typer<'_> {
             return None;
         };
         let signature = signature_of(self.env.program, adaptor)?;
+        let applied = applied.map(|arguments| CallArguments {
+            at: target.at(),
+            arguments: arguments
+                .iter()
+                .map(|argument| (target.at(), argument.clone()))
+                .collect(),
+            declined: Vec::new(),
+        });
         let written = self.env.call_of(target.owner, target.used);
+        let written = written.or(applied.as_ref());
         let generic = written.is_none() && !signature.generics.is_empty();
         let (kind, ty) = if generic {
             (self.open_options(&name, &target, signature), Type::Unknown)

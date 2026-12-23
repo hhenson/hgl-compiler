@@ -582,6 +582,7 @@ run @0:644..676 sequenced simulation
             defer_pack_members: false,
             contextual: [],
             test_candidates: None,
+            options: None,
           }
   record i64 core.record`i64`
 === places
@@ -599,6 +600,7 @@ run @0:644..676 sequenced simulation
               defer_pack_members: false,
               contextual: [],
               test_candidates: None,
+              options: None,
             }
           [1] value:
             Expr {

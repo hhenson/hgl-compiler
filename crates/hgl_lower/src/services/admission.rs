@@ -1,0 +1,758 @@
+//! The admission of one run's services (RUN-2, SVC-11): its plan, or a
+//! report of each thing it fails on. Part of [`super`].
+//!
+//! | Fails | Rule |
+//! | --- | --- |
+//! | An instance is called and not bound | SVC-11 item 7 |
+//! | Two bindings serve one instance | SVC-11 item 8, SVC-3b item 6 |
+//! | Two adaptor graphs call one channel instance | SVC-13 item 4 |
+//! | The adaptor of a generic binding does not admit the generic arguments in use | SVC-35 |
+//! | A `max_burst` is above the `max_pending` its channel's binding writes | SVC-16 item 4 |
+//! | A run written `eval` binds a native adaptor | SVC-28 |
+//!
+//! What only evaluating an option shows is left in the plan for the
+//! target ([`Send::compared_at_start`]).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
+
+use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId, Value};
+use hgl_analyser::monomorphise::Applied;
+use hgl_analyser::{
+    Argument as GenericArgument, DeclarationKind, Detail, INSTANCES, InstanceState, LocalKind,
+    ServedInstance,
+};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+
+use super::bodies::{Bodies, BodyId, Id, Received, Sites, Table};
+use super::{AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, reads_local};
+use crate::calls::{LeftOut, left_out};
+use crate::codes;
+
+/// A use of a generic binding: its module and its place there, and the
+/// generic arguments, as text.
+pub(super) type Use = (usize, usize, String);
+
+/// What each use of a generic binding makes of it: the `bind` with its
+/// arguments in place, or what they do not meet.
+pub(super) type Applications = BTreeMap<Use, Result<Bind, Vec<Diagnostic>>>;
+
+/// What the admissions of a program's runs share in one round.
+pub(super) struct Shared<'a, 'r> {
+    pub(super) bodies: Bodies<'a>,
+    pub(super) table: &'r mut Table,
+    pub(super) sites: &'r BTreeMap<BodyId, Sites>,
+    pub(super) applications: &'r mut Applications,
+    /// Each use whose instance has been asked for.
+    pub(super) asked: &'r mut BTreeSet<Use>,
+    /// The instances to make before the next round.
+    pub(super) wanted: &'r mut Vec<Applied>,
+}
+
+/// An error of admission.
+fn failure(code: &'static str, at: Location, message: String, rule: &'static str) -> Diagnostic {
+    Diagnostic::error(Category::Phase, Code::Local(code), at, message).with_rule(rule)
+}
+
+/// One run being admitted. It waits where a graph's body is not made yet,
+/// and goes on in the next round.
+pub(super) struct Admission {
+    plan: ServicePlan,
+    /// What the run fails on.
+    failures: Vec<Diagnostic>,
+    /// It fails on what is reported elsewhere.
+    failed: bool,
+    /// The graph to join next.
+    next: usize,
+    /// Of a graph of a generic binding, the use that asks for its body
+    /// and the call that makes the use.
+    uses: BTreeMap<usize, (Use, Applied)>,
+    /// By the number of each channel instance called, the graph that calls
+    /// it and the call.
+    callers: BTreeMap<usize, (usize, Location)>,
+    /// Every graph is joined, and each `max_burst` held to its bound.
+    finished: bool,
+    /// It binds or reaches no service: there is nothing to admit.
+    idle: bool,
+}
+
+impl Admission {
+    /// Begins the admission of `run`: its entry and its bindings.
+    pub(super) fn of<'a>(run: &Run<'a>, shared: &mut Shared<'a, '_>) -> Self {
+        let entry = shared.bodies.entry(run.call, shared.table, shared.sites);
+        let binds = shared.bodies.program.modules[run.module].binds.iter();
+        let binds: Vec<usize> = binds
+            .enumerate()
+            .filter(|(_, bind)| bind.test == run.test)
+            .map(|(position, _)| position)
+            .collect();
+        let idle = binds.is_empty() && entry.reaches.is_empty();
+        let mut admission = Admission {
+            plan: ServicePlan {
+                at: run.at,
+                bindings: Vec::new(),
+                graphs: Vec::new(),
+                serving: BTreeMap::new(),
+                sends: Vec::new(),
+                entry: Sites::default(),
+            },
+            failures: Vec::new(),
+            failed: false,
+            next: 0,
+            uses: BTreeMap::new(),
+            callers: BTreeMap::new(),
+            finished: false,
+            idle,
+        };
+        if !idle {
+            let mut step = Step {
+                shared,
+                run,
+                state: &mut admission,
+            };
+            step.bind(&binds);
+            step.join_from(&entry, None);
+        }
+        admission.plan.entry = entry;
+        admission
+    }
+
+    /// Joins what each graph calls, as far as the bodies are made.
+    pub(super) fn go_on<'a>(&mut self, run: &Run<'a>, shared: &mut Shared<'a, '_>) {
+        if self.finished {
+            return;
+        }
+        let mut step = Step {
+            shared,
+            run,
+            state: self,
+        };
+        step.join();
+    }
+
+    /// The plan, once every round is over. `None` where there is nothing
+    /// to plan, and where the run fails, which is put in `diagnostics` once
+    /// however many runs fail alike.
+    pub(super) fn end(self, diagnostics: &mut Diagnostics) -> Option<ServicePlan> {
+        // One that still waits had a request that the pass rejected.
+        let failed = self.failed || !self.finished || !self.failures.is_empty();
+        for report in self.failures {
+            let told = diagnostics.as_slice().iter().any(|told| {
+                (told.code, told.primary, &told.message)
+                    == (report.code, report.primary, &report.message)
+            });
+            if !told {
+                diagnostics.emit(report);
+            }
+        }
+        (!failed && !self.idle).then_some(self.plan)
+    }
+}
+
+/// One run's admission in one round.
+struct Step<'a, 'r, 's> {
+    shared: &'s mut Shared<'a, 'r>,
+    run: &'s Run<'a>,
+    state: &'s mut Admission,
+}
+
+impl Step<'_, '_, '_> {
+    fn fail(&mut self, report: Diagnostic) {
+        self.state.failures.push(report);
+    }
+
+    fn name(&self, (module, declaration): Id) -> &str {
+        &self.shared.bodies.program.modules[module].declarations[declaration].name
+    }
+
+    /// How a report names an instance.
+    fn describe(&self, instance: usize) -> String {
+        let instance = &self.shared.table.all[instance];
+        let name = self.shared.bodies.program.instance_text(
+            instance.interface,
+            &instance.generics,
+            &instance.type_packs,
+        );
+        match &instance.path {
+            Some(path) => format!("`{name}` at {path:?}"),
+            None => format!("the default instance of `{name}`"),
+        }
+    }
+
+    /// Reads each `bind`, and builds the graph of each that has its
+    /// generic arguments (SVC-11 items 1 and 10).
+    fn bind(&mut self, binds: &[usize]) {
+        let program = self.shared.bodies.program;
+        for &position in binds {
+            // One that is not read is reported.
+            let Some(bind) = bind_of(program, self.run.module, position) else {
+                self.state.failed = true;
+                continue;
+            };
+            let (module, declaration) = bind.adaptor;
+            let kind = program.modules[module].declarations[declaration].kind;
+            let binding = Binding {
+                bind: position,
+                at: bind.at,
+                adaptor: bind.adaptor,
+                native: kind == DeclarationKind::NativeAdaptor,
+                generic: bind.generic,
+            };
+            if binding.native && !self.run.real_time {
+                self.fail(
+                    failure(
+                        codes::local::NATIVE_SIMULATED,
+                        bind.at,
+                        format!(
+                            "`{}` is a native adaptor, and a run written `eval` binds none",
+                            self.name(bind.adaptor)
+                        ),
+                        "SVC-28",
+                    )
+                    .with_related(self.run.at, "this run is a simulation (RUN-3)")
+                    .with_note("a simulation binds an HGL adaptor that serves the channel"),
+                );
+            }
+            self.state.plan.bindings.push(binding);
+            let index = self.state.plan.bindings.len() - 1;
+            if bind.generic {
+                self.compare_generic(index);
+            } else {
+                let ExprKind::Call { callee, .. } = &bind.call.kind else {
+                    continue;
+                };
+                let generics = callee.generics().to_vec();
+                let served = program.served_instances(bind.adaptor, &generics);
+                self.build(index, generics, &served, None, bind);
+            }
+        }
+    }
+
+    /// The `bind` of the binding at `binding`.
+    fn written(&self, binding: usize) -> Option<&'_ Bind> {
+        let bind = self.state.plan.bindings[binding].bind;
+        bind_of(self.shared.bodies.program, self.run.module, bind)
+    }
+
+    /// The path of the binding at `binding`.
+    fn path(&self, binding: usize) -> Option<String> {
+        let path = self.written(binding)?.path.as_ref()?;
+        self.shared.bodies.program.constant_text(path)
+    }
+
+    /// "Two generic ones are two adaptors serving one instance" (SVC-3b
+    /// item 6): holds the generic binding at `binding` to those before it.
+    fn compare_generic(&mut self, binding: usize) {
+        let program = self.shared.bodies.program;
+        let serves = |adaptor: Id| {
+            program
+                .served_instances(adaptor, &[])
+                .into_iter()
+                .map(|served| served.interface)
+                .collect::<BTreeSet<_>>()
+        };
+        let this = self.state.plan.bindings[binding];
+        let own = serves(this.adaptor);
+        let path = self.path(binding);
+        let shared = (0..binding).find_map(|earlier| {
+            let other = self.state.plan.bindings[earlier];
+            if !other.generic || self.path(earlier) != path {
+                return None;
+            }
+            let interface = serves(other.adaptor).intersection(&own).next().copied()?;
+            Some((other, interface))
+        });
+        if let Some((other, interface)) = shared {
+            self.fail(
+                failure(
+                    codes::local::BOUND_TWICE,
+                    this.at,
+                    format!(
+                        "this `bind` of `{}` serves every instantiation of `{}`{}, and so does \
+                         another",
+                        self.name(this.adaptor),
+                        self.name(interface),
+                        path.map_or(String::new(), |path| format!(" at {path:?}")),
+                    ),
+                    "SVC-3b",
+                )
+                .with_related(other.at, "the other `bind`"),
+            );
+        }
+    }
+
+    /// Adds a graph of the binding at `binding`, which `bind` is with its
+    /// generic arguments in place, and joins it to what it serves.
+    fn build(
+        &mut self,
+        binding: usize,
+        generics: Vec<GenericArgument>,
+        served: &[ServedInstance],
+        applied: Option<Box<Bind>>,
+        bind: &Bind,
+    ) {
+        let program = self.shared.bodies.program;
+        let this = self.state.plan.bindings[binding];
+        // A generic binding's is given once it is made (`Step::made`).
+        let body = match &bind.call.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } if !this.generic => self.shared.bodies.called(callee, arguments),
+            _ => None,
+        };
+        let path = self.path(binding);
+        let graph = self.state.plan.graphs.len();
+        let mut serves = Vec::new();
+        for one in served {
+            let arguments = (&one.generics[..], &one.type_packs[..]);
+            let number = self
+                .shared
+                .table
+                .number(program, one.interface, arguments, path.clone());
+            let Some(instance) = number else { continue };
+            let other = self.state.plan.serving.get(&instance).copied();
+            let mut displaced = false;
+            if let Some(other) = other {
+                let other = self.state.plan.bindings[self.state.plan.graphs[other.graph].binding];
+                // SVC-3b item 6: one written for the arguments specialises.
+                // The generic ones are held to each other as they are read.
+                displaced = this.generic;
+                if !displaced {
+                    self.fail(
+                        failure(
+                            codes::local::BOUND_TWICE,
+                            this.at,
+                            format!(
+                                "`{}` serves {}, and another `bind` serves it",
+                                self.name(this.adaptor),
+                                self.describe(instance)
+                            ),
+                            "SVC-11",
+                        )
+                        .with_related(other.at, "the other `bind`"),
+                    );
+                    continue;
+                }
+            } else {
+                let called = false;
+                self.state
+                    .plan
+                    .serving
+                    .insert(instance, Serving { graph, called });
+            }
+            serves.push(Served {
+                interface: one.interface,
+                instance,
+                displaced,
+            });
+        }
+        self.state.plan.graphs.push(AdaptorGraph {
+            binding,
+            generics,
+            body,
+            path,
+            applied,
+            serves,
+        });
+    }
+
+    /// Joins what each graph bound calls to what serves it. A generic
+    /// binding used adds a graph, and what that calls is joined in its
+    /// turn, once its body is made. Then holds each `max_burst` to its
+    /// bound.
+    fn join(&mut self) {
+        while let Some(graph) = self.state.plan.graphs.get(self.state.next) {
+            let next = self.state.next;
+            if graph.body.is_none()
+                && let Some((used, applied)) = self.state.uses.get(&next).cloned()
+            {
+                let made = match &applied.call.kind {
+                    ExprKind::Call {
+                        callee, arguments, ..
+                    } => self.shared.bodies.called(callee, arguments),
+                    _ => None,
+                };
+                match made {
+                    Some(body) => self.made(next, body),
+                    None if self.shared.asked.insert(used) => {
+                        self.shared.wanted.push(applied);
+                        return;
+                    }
+                    // Another run asked for it in this round.
+                    None if self.waits(&applied) => return,
+                    // The target's limits declined it (FN-17).
+                    None => {}
+                }
+            }
+            if let Some(body) = self.state.plan.graphs[next].body
+                && let Some(sites) = self.shared.sites.get(&body)
+            {
+                self.join_from(sites, Some(next));
+                self.channels(sites, next);
+            }
+            self.state.next += 1;
+        }
+        self.compare_bursts();
+        self.state.finished = true;
+    }
+
+    /// True where the instance of `applied` is made after this round.
+    fn waits(&self, applied: &Applied) -> bool {
+        let mut wanted = self.shared.wanted.iter();
+        wanted.any(|one| one.call == applied.call)
+    }
+
+    /// Gives the graph at `graph`, of a generic binding, its body.
+    fn made(&mut self, graph: usize, body: BodyId) {
+        let program = self.shared.bodies.program;
+        self.state.plan.graphs[graph].body = Some(body);
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        let BodyId::Instance(made) = body else {
+            return;
+        };
+        let made = &self.shared.bodies.made.instances()[made];
+        // GEN-7: the pass reports a body that rejects, at the `bind`.
+        self.state.failed |= program.instance(made.id).state() == InstanceState::Rejected;
+        let mut found = Diagnostics::new();
+        program.check_channel_sites(binding.adaptor, &made.body, &mut found);
+        for report in found.as_slice() {
+            self.fail(report.clone().with_related(binding.at, "the `bind`"));
+        }
+    }
+
+    /// Joins each instance that a client reaches from `root`, the entry's
+    /// call or the body of the graph `graph`.
+    fn join_from(&mut self, root: &Sites, graph: Option<usize>) {
+        for (instance, at) in self.reached(root) {
+            self.called(instance, at, graph);
+        }
+    }
+
+    /// Each instance whose client is reached from `root`, in the order
+    /// composed, with a call that names it: the nearest one that is not in
+    /// core's own source.
+    fn reached(&self, root: &Sites) -> Vec<(usize, Location)> {
+        let program = self.shared.bodies.program;
+        let in_core = |at: Location| {
+            let core = program.core().map(|core| &program.modules[core]);
+            core.is_some_and(|core| core.files.iter().any(|file| file.file == at.file))
+        };
+        let mut found: Vec<(usize, Location)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        // Each body with the last call outside core on the way to it.
+        let mut waiting = VecDeque::from([(root, None)]);
+        while let Some((sites, outside)) = waiting.pop_front() {
+            let place = |at: Location| match outside {
+                Some(outside) if in_core(at) => outside,
+                _ => at,
+            };
+            for client in &sites.clients {
+                if !found.iter().any(|(known, _)| *known == client.instance) {
+                    found.push((client.instance, place(client.at)));
+                }
+            }
+            for call in &sites.calls {
+                if seen.insert(call.body)
+                    && let Some(sites) = self.shared.sites.get(&call.body)
+                    && !sites.reaches.is_empty()
+                {
+                    waiting.push_back((sites, Some(place(call.at))));
+                }
+            }
+        }
+        found
+    }
+
+    /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
+    /// 7), a generic binding instantiated for it where none is written for
+    /// its arguments (SVC-3b items 5 and 6).
+    fn called(&mut self, instance: usize, at: Location, graph: Option<usize>) {
+        if !self.state.plan.serving.contains_key(&instance) && !self.instantiate(instance, at) {
+            return;
+        }
+        if let Some(serving) = self.state.plan.serving.get_mut(&instance) {
+            serving.called = true;
+            return;
+        }
+        let mut report = failure(
+            codes::local::NOT_BOUND,
+            at,
+            format!(
+                "{} is called, and no `bind` of the run serves it",
+                self.describe(instance)
+            ),
+            "SVC-11",
+        )
+        .with_related(self.run.at, "the run");
+        if let Some(graph) = graph {
+            let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+            report = report.with_related(
+                binding.at,
+                format!(
+                    "the call is in the graph of `{}`",
+                    self.name(binding.adaptor)
+                ),
+            );
+        }
+        self.fail(report);
+    }
+
+    /// Instantiates the generic binding that serves `instance`, if the run
+    /// has one. False where that failed, which is reported.
+    fn instantiate(&mut self, instance: usize, at: Location) -> bool {
+        let program = self.shared.bodies.program;
+        let called = self.shared.table.all[instance].clone();
+        let found = (0..self.state.plan.bindings.len()).find_map(|index| {
+            let binding = self.state.plan.bindings[index];
+            if !binding.generic || self.path(index) != called.path {
+                return None;
+            }
+            let arguments =
+                program.adaptor_arguments(binding.adaptor, called.interface, &called.generics)?;
+            Some((index, binding, arguments))
+        });
+        let Some((index, binding, generics)) = found else {
+            return true;
+        };
+        // GEN-13: "an implementation has a bound on the instances of one
+        // declaration, and rejects the program where they pass it".
+        let graphs = self.state.plan.graphs.iter();
+        let made = graphs.filter(|graph| graph.binding == index).count();
+        if made >= INSTANCES || !program.follows_arguments(binding.adaptor, &generics) {
+            self.fail(
+                Diagnostic::error(
+                    Category::Type,
+                    Code::Catalogued(hgl_analyser::codes::INSTANCE_LIMIT),
+                    binding.at,
+                    format!(
+                        "the instantiations of `{}` that this `bind` is used for do not end within \
+                         the {INSTANCES} this compiler follows, or their generic arguments grow \
+                         past what it does",
+                        self.name(binding.adaptor)
+                    ),
+                )
+                .with_rule("GEN-13")
+                .with_related(at, "this call uses the binding for one more"),
+            );
+            return false;
+        }
+        let name = program.instance_text(binding.adaptor, &generics, &[]);
+        let used = (self.run.module, binding.bind, name.clone());
+        let applied = self
+            .shared
+            .applications
+            .entry(used.clone())
+            .or_insert_with(|| {
+                let mut found = Diagnostics::new();
+                program
+                    .applied_bind(self.run.module, binding.bind, &generics, &mut found)
+                    .ok_or_else(|| found.as_slice().to_vec())
+            })
+            .clone();
+        let applied = match applied {
+            Ok(applied) => applied,
+            // SVC-35: "a run that calls the instance under the generic
+            // binding fails admission".
+            Err(reports) => {
+                for report in reports {
+                    self.fail(report.with_related(
+                        at,
+                        format!("this call uses the binding as `{name}` (SVC-35)"),
+                    ));
+                }
+                self.state.failed = true;
+                return false;
+            }
+        };
+        let served = program.served_instances(binding.adaptor, &generics);
+        self.build(
+            index,
+            generics,
+            &served,
+            Some(Box::new(applied.clone())),
+            &applied,
+        );
+        if !binding.native {
+            let graph = self.state.plan.graphs.len() - 1;
+            let applied = Applied {
+                call: applied.call,
+                used: at,
+            };
+            self.state.uses.insert(graph, (used, applied));
+        }
+        true
+    }
+
+    /// Joins the channel calls of the graph `graph`, whose body has
+    /// `sites` (SVC-12, SVC-13 item 4).
+    fn channels(&mut self, sites: &Sites, graph: usize) {
+        let program = self.shared.bodies.program;
+        for (call, channel) in sites.channels.iter().enumerate() {
+            let path = channel
+                .path
+                .clone()
+                .or_else(|| self.state.plan.graphs[graph].path.clone());
+            let arguments = (&channel.generics[..], &channel.type_packs[..]);
+            let number = self
+                .shared
+                .table
+                .number(program, channel.channel, arguments, path);
+            let Some(instance) = number else { continue };
+            self.called(instance, channel.at, Some(graph));
+            let first = *self
+                .state
+                .callers
+                .entry(instance)
+                .or_insert((graph, channel.at));
+            // A second call in one graph is its own failure (SVC-13 item 2).
+            if first.0 != graph {
+                let at = |graph: usize| {
+                    self.state.plan.bindings[self.state.plan.graphs[graph].binding].at
+                };
+                let report = failure(
+                    codes::local::CHANNEL_CALLERS,
+                    at(graph),
+                    format!(
+                        "two adaptor graphs call {}, and a channel's instance has at most one \
+                         caller",
+                        self.describe(instance)
+                    ),
+                    "SVC-13",
+                )
+                .with_related(at(first.0), "the `bind` of the first")
+                .with_related(channel.at, "the call");
+                self.fail(report);
+            }
+            self.state.plan.sends.push(Send {
+                graph,
+                call,
+                instance,
+                compared_at_start: false,
+            });
+        }
+    }
+
+    /// Holds each `max_burst` to the `max_pending` that the binding of its
+    /// channel writes (SVC-16 item 4). "A binding that writes no
+    /// `max_pending` ... gives this item nothing to compare."
+    fn compare_bursts(&mut self) {
+        for index in 0..self.state.plan.sends.len() {
+            let send = self.state.plan.sends[index];
+            let graph = &self.state.plan.graphs[send.graph];
+            let Some(channel) = graph
+                .body
+                .and_then(|body| self.shared.sites.get(&body))
+                .map(|sites| &sites.channels[send.call])
+            else {
+                continue;
+            };
+            let Received::Burst(Some(max_burst)) = &channel.received else {
+                continue;
+            };
+            let options = self.options(send.graph);
+            let taken = self.shared.bodies.program.range_bound(max_burst, &options);
+            let binding = self.state.plan.bindings[graph.binding];
+            if let Some(taken) = taken.filter(|taken| *taken <= 0) {
+                // SVC-16 item 2: analysis judges one that reads no option.
+                self.fail(
+                    failure(
+                        hgl_analyser::codes::local::CHANNEL_RECEIVING,
+                        max_burst.at,
+                        format!("`max_burst` is more than zero, and this is {taken}"),
+                        "SVC-16",
+                    )
+                    .with_related(binding.at, "the `bind` that gives its options"),
+                );
+                continue;
+            }
+            let Some(serving) = self.state.plan.serving.get(&send.instance) else {
+                continue;
+            };
+            let server = self.state.plan.graphs[serving.graph].binding;
+            let Some(max_pending) = self
+                .written(server)
+                .and_then(|bind| bind.max_pending.as_ref())
+            else {
+                continue;
+            };
+            let pending = self.shared.bodies.program.range_bound(max_pending, &[]);
+            let (Some(taken), Some(pending)) = (taken, pending) else {
+                self.state.plan.sends[index].compared_at_start = true;
+                continue;
+            };
+            if taken > pending {
+                let report = failure(
+                    codes::local::BURST_ABOVE_PENDING,
+                    max_burst.at,
+                    format!(
+                        "`max_burst` is {taken}, above the `max_pending` of {pending} that {} is \
+                         bound with",
+                        self.describe(send.instance)
+                    ),
+                    "SVC-16",
+                )
+                .with_related(max_pending.at, "`max_pending` is written here")
+                .with_related(binding.at, "the `bind` of the adaptor that calls it");
+                self.fail(report);
+            }
+        }
+    }
+
+    /// The options of the graph at `graph` whose values are known, each
+    /// under its local in the adaptor's body: what its `bind` gives, and
+    /// the default of each left out (SVC-11 item 4).
+    fn options(&self, graph: usize) -> Vec<(LocalId, Rc<Expr>)> {
+        let program = self.shared.bodies.program;
+        let graph = &self.state.plan.graphs[graph];
+        let (module, declaration) = self.state.plan.bindings[graph.binding].adaptor;
+        let locals = match graph.body {
+            Some(BodyId::Declared((module, declaration))) => {
+                match &program.modules[module].bodies[declaration] {
+                    Some(body) => &body.locals,
+                    None => return Vec::new(),
+                }
+            }
+            Some(BodyId::Instance(made)) => &self.shared.bodies.made.instances()[made].body.locals,
+            None => return Vec::new(),
+        };
+        let written = graph
+            .applied
+            .as_deref()
+            .or_else(|| self.written(graph.binding));
+        let Some(ExprKind::Call {
+            callee, arguments, ..
+        }) = written.map(|bind| &bind.call.kind)
+        else {
+            return Vec::new();
+        };
+        let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration)
+        else {
+            return Vec::new();
+        };
+        let mut known = Vec::new();
+        for (place, parameter) in signature.parameters.iter().enumerate() {
+            let local = locals
+                .iter()
+                .position(|local| local.kind == LocalKind::Parameter && local.at == parameter.at);
+            let given = arguments
+                .iter()
+                .find(|argument| argument.parameter == Some(place))
+                .map(|argument| argument.value.clone());
+            let value = given.or_else(|| match left_out(program, callee, place, parameter)? {
+                LeftOut::Default(default) => Some((*default).clone()),
+                LeftOut::Null => None,
+            });
+            let (Some(local), Some(mut value)) = (local, value) else {
+                continue;
+            };
+            if let Some(count) = program.range_bound(&value, &[]) {
+                value.kind = ExprKind::Literal(Value::Int(count));
+            }
+            // A local of the `bind`'s own is none of the adaptor's.
+            if !reads_local(&value) {
+                known.push((local, Rc::new(value)));
+            }
+        }
+        known
+    }
+}

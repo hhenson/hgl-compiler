@@ -1,0 +1,49 @@
+=== services 8
+#0 subscribe examples.market::quotes at "venue.b"
+#1 subscribe examples.market::quotes
+#2 feed examples.market::ticks
+#3 request examples.market::place
+#4 channel examples.market::fix_channel
+#5 feed examples.market::ticks at "venue.b"
+#6 request examples.market::place at "venue.b"
+#7 channel examples.market::fix_channel at "venue.b"
+--- body examples.market::fix
+  channel 0 examples.market::fix_channel at its adaptor's path burst `fix_channel(outbound(place.requests, quotes.keys))`
+  reads examples.market::place.requests `place.requests`
+  reads examples.market::quotes.keys `quotes.keys` `quotes.keys`
+  assigns Service examples.market::ticks statement 1 `ticks = ticks_of(msgs)`
+  assigns Service examples.market::quotes statement 2 `quotes = quotes_of(msgs, quotes.keys)`
+  assigns Service examples.market::place statement 3 `place = acks_of(msgs)`
+  reaches nothing
+--- body examples.market::wanted
+  child 0 If reaches #0 #1 `if open { return quotes{path: VENUE}(symbol) }`
+  client of #0 in child 0 `quotes{path: VENUE}(symbol)`
+  client of #1 in child 0 `quotes(symbol)`
+  reaches #0 #1
+--- body examples.market::strategy
+  client of #2 `ticks()`
+  client of #3 timeout `1s` `place{timeout: 1s}(order)`
+  composes examples.market::wanted `wanted(last.price > 1.0, last.symbol)`
+  reaches #0 #1 #2 #3
+--- plan examples.market.live run `run market::strategy()`
+  bind 0 examples.market::fix `bind market::fix`
+  bind 1 native examples.market::fix_socket `bind{max_pending: 10_000} market::fix_socket{host: "fix.exam`
+  bind 2 examples.market::fix `bind market::fix at "venue.b"`
+  bind 3 native examples.market::fix_socket `bind market::fix_socket{host: "fix-b.example", port: 9876} a`
+  graph 0 of bind 0 examples.market::fix serves #2, #1, #3
+  graph 1 of bind 1 no body serves #4
+  graph 2 of bind 2 examples.market::fix at "venue.b" serves #5, #0, #6
+  graph 3 of bind 3 no body at "venue.b" serves #7
+  #0 by graph 2
+  #1 by graph 0
+  #2 by graph 0
+  #3 by graph 0
+  #4 by graph 1
+  #5 by graph 2, not called
+  #6 by graph 2, not called
+  #7 by graph 3
+  graph 0 channel 0 to #4
+  graph 2 channel 0 to #7
+  entry
+    composes examples.market::strategy `market::strategy()`
+    reaches #0 #1 #2 #3

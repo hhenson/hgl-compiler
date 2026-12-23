@@ -398,13 +398,30 @@ pub fn keyed_map_call<'e>(
             }),
         });
     }
+    // SVC-3a items 2 and 3: each child's call is a client, with the
+    // options the service was given with. The `timeout` is evaluated where
+    // the service is given, as an argument of its own of the map's call.
+    let mut callee = (**target).clone();
+    if let Some((module, declaration)) = target.declaration()
+        && let Detail::Callable(own) = &program.modules[module].details[declaration]
+    {
+        for option in callee.take_service_options(own) {
+            let handed = arguments
+                .iter()
+                .position(|argument| argument.parameter == Some(signature.parameters.len()));
+            if own.parameters[option.parameter?].name != crate::program::INTERFACE_PATH {
+                inputs.push(KeyedMapInput::Configuration(handed?));
+            }
+            bound.push(option);
+        }
+    }
     // MAP-6: the join of several growing lists' lengths awaits #370.
     if splits == 0 || (key.is_none() && splits > 1) || supplied.len() != matched {
         return None;
     }
     let callback = Expr {
         kind: ExprKind::Call {
-            callee: (**target).clone(),
+            callee,
             arguments: bound,
             form: Form::Named,
             text: None,

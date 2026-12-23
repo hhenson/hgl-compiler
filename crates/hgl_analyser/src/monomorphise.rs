@@ -34,6 +34,11 @@
 //! ([`crate::instance_set`]); one the checks already made is read, not
 //! made again. Its own calls ask for more, through calls at any depth.
 //!
+//! An adaptor with generic parameters is written by instance too (SVC-3b
+//! item 3). A `bind` that writes its arguments asks for one, and one that
+//! leaves them out has an instance for each set of arguments in use,
+//! which lowering says as the search goes ([`monomorphise_with`]).
+//!
 //! It ends: an instance is made once for its key; no more instances of
 //! one declaration are made from one call than [`crate::INSTANCES`]; and
 //! the target's limits ([`CallableLimits`]) bound the size, depth and
@@ -126,6 +131,18 @@ pub struct Monomorphised {
     declined: std::cell::RefCell<Vec<(Location, CallableLimit)>>,
 }
 
+/// A call that a use of a generic binding makes of its adaptor, which no
+/// source writes: "each use instantiates it for its generic arguments"
+/// (SVC-3b item 5).
+#[derive(Debug, Clone)]
+pub struct Applied {
+    /// The adaptor with the generic arguments and the options in place,
+    /// where the `bind` is written ([`crate::hir::Bind::call`]).
+    pub call: Expr,
+    /// The call of an interface that uses the binding.
+    pub used: Location,
+}
+
 /// Makes the instances `program` asks for, under the target's `limits`
 /// (module docs). An instance the checks did not make, and whose reading
 /// reports an error, is reported in `diagnostics` once for each call
@@ -133,6 +150,20 @@ pub struct Monomorphised {
 pub fn monomorphise(
     program: &Program,
     limits: CallableLimits,
+    diagnostics: &mut Diagnostics,
+) -> Monomorphised {
+    monomorphise_with(program, limits, &mut |_| Vec::new(), diagnostics)
+}
+
+/// [`monomorphise`], where `more` says which adaptors the generic
+/// bindings of the program's runs are used for (SVC-3b items 4 and 5).
+/// Which they are depends on what the instances made so far call, so
+/// `more` is asked again whenever the search has nothing left to do, and
+/// the search ends when it gives nothing.
+pub fn monomorphise_with(
+    program: &Program,
+    limits: CallableLimits,
+    more: &mut dyn FnMut(&Monomorphised) -> Vec<Applied>,
     diagnostics: &mut Diagnostics,
 ) -> Monomorphised {
     let mut layouts = program.prepare_layout_queries();
@@ -152,7 +183,7 @@ pub fn monomorphise(
     // Each call asked from where the search starts is a root, and what
     // an instance asks for is asked from that instance's root: how many
     // instances of each declaration each root has made.
-    let roots: Vec<Location> = waiting.iter().map(|asked| asked.at).collect();
+    let mut roots: Vec<Root> = waiting.iter().map(|asked| Root::at(asked.at)).collect();
     let mut waiting: VecDeque<(Asked, usize, Option<usize>, Option<usize>)> = waiting
         .into_iter()
         .enumerate()
@@ -164,7 +195,23 @@ pub fn monomorphise(
     // `set.made`; [`Monomorphised::reaching`] adds those that reach a
     // rejected one through other instances once the search is done.
     let mut reached: Vec<BTreeSet<usize>> = Vec::new();
-    while let Some((next, root, parent, from)) = waiting.pop_front() {
+    loop {
+        let Some((next, root, parent, from)) = waiting.pop_front() else {
+            let more = more(&set);
+            if more.is_empty() {
+                break;
+            }
+            for Applied { call, used } in more {
+                for asked in set.asked_in(program, &mut layouts, &call) {
+                    waiting.push_back((asked, roots.len(), None, None));
+                    roots.push(Root {
+                        at: call.at,
+                        used: Some(used),
+                    });
+                }
+            }
+            continue;
+        };
         let declaration = (next.module, next.declaration);
         let Some(key) = key(
             program,
@@ -365,7 +412,7 @@ impl Monomorphised {
     fn report_faults(
         &self,
         program: &Program,
-        roots: &[Location],
+        roots: &[Root],
         reached: &[BTreeSet<usize>],
         diagnostics: &mut Diagnostics,
     ) {
@@ -390,16 +437,20 @@ impl Monomorphised {
                 callers
             });
             for root in Self::reaching(index, reached, callers) {
-                let path = self.making_path(roots[root], index);
+                let Root { at: root, used } = roots[root];
+                let path = self.making_path(root, index);
                 for report in instance.reports() {
                     let mut here = report
                         .clone()
                         .with_related(report.primary, "the instance's body rejects here");
-                    here.primary = roots[root];
+                    here.primary = root;
+                    if let Some(used) = used {
+                        here = here.with_related(used, "this call uses the binding");
+                    }
                     for &(at, made) in &path {
                         let message =
                             format!("this call makes the instance `{}`", self.names[made]);
-                        here = if at == roots[root] {
+                        here = if at == root {
                             here.with_note(message)
                         } else {
                             here.with_related(at, message)
@@ -1120,8 +1171,24 @@ pub fn core_function(program: &Program, name: &str) -> Option<(usize, usize)> {
     Some((core, declaration))
 }
 
-/// True for a temporal function, or a temporal candidate of an
-/// operator, that has generic parameters and a body.
+/// Where the search starts: a call outside every instance.
+#[derive(Debug, Clone, Copy)]
+struct Root {
+    /// Where the call is written.
+    at: Location,
+    /// The use that makes it, of a generic binding ([`Applied`]).
+    used: Option<Location>,
+}
+
+impl Root {
+    /// A call the source writes.
+    fn at(at: Location) -> Self {
+        Root { at, used: None }
+    }
+}
+
+/// True for a temporal function, a temporal candidate of an operator, or
+/// an adaptor (SVC-3b), that has generic parameters and a body.
 fn generic_temporal(program: &Program, module: usize, declaration: usize) -> bool {
     let Some(declared) = program.modules.get(module) else {
         return false;
@@ -1129,7 +1196,10 @@ fn generic_temporal(program: &Program, module: usize, declaration: usize) -> boo
     let temporal = declared
         .declarations
         .get(declaration)
-        .is_some_and(|declaration| declaration.kind.role() == Some(Role::Temporal));
+        .is_some_and(|declaration| {
+            declaration.kind.role() == Some(Role::Temporal)
+                || declaration.kind == DeclarationKind::Adaptor
+        });
     temporal && generic(program, module, declaration)
 }
 
