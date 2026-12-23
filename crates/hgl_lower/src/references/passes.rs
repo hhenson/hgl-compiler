@@ -4,20 +4,23 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::hir::{Expr, ExprKind};
+use hgl_analyser::{ConstantValue, Scalar, Type};
 
 use super::{DemandGraph, DemandNode};
 
 /// A literal collection can bound the number of passes even when some
 /// of its members or keys have no known identity until composition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct PassCount {
-    required: u64,
-    optional: u64,
+pub(crate) struct PassCount {
+    /// The passes there are however the graph is built.
+    pub(crate) required: u64,
+    /// The further ones there may be.
+    pub(crate) optional: u64,
 }
 
 impl PassCount {
-    pub(super) fn exact(required: u64) -> Self {
+    pub(crate) fn exact(required: u64) -> Self {
         Self {
             required,
             optional: 0,
@@ -26,7 +29,7 @@ impl PassCount {
 
     /// EXPR-9: distinct known keys survive. Each unknown key can add at
     /// most one member, and a nonempty literal always retains at least one.
-    pub(super) fn keyed(keys: impl Iterator<Item = Option<String>>, ty: &Type) -> Self {
+    pub(crate) fn keyed(keys: impl Iterator<Item = Option<String>>, ty: &Type) -> Self {
         let mut known = BTreeSet::new();
         let mut unknown = 0;
         for key in keys {
@@ -45,6 +48,57 @@ impl PassCount {
         Self {
             required,
             optional: upper - required,
+        }
+    }
+}
+
+/// How many passes a loop over the range from `lower` makes, where `bound`
+/// reads both ends. EXPR-16: a half-open range with reversed bounds is empty.
+pub(crate) fn range_count(
+    lower: &Expr,
+    upper: &Expr,
+    bound: &dyn Fn(&Expr) -> Option<i64>,
+) -> Option<PassCount> {
+    let (start, end) = (bound(lower)?, bound(upper)?);
+    Some(PassCount::exact(if start < end {
+        start.abs_diff(end)
+    } else {
+        0
+    }))
+}
+
+/// How many passes a composition loop over `sequence` makes (CTRL-15,
+/// EXPR-17). `bound` reads an end of a range, and `identity` a key or a
+/// member as it is told from another. `None` where it is known only when
+/// the graph is built.
+pub(crate) fn pass_count(
+    sequence: &Expr,
+    bound: &dyn Fn(&Expr) -> Option<i64>,
+    identity: &dyn Fn(&Expr) -> Option<String>,
+) -> Option<PassCount> {
+    match &sequence.kind {
+        ExprKind::Range { lower, upper } => range_count(lower, upper, bound),
+        // EXPR-9: the checked collection type distinguishes keyed
+        // collections from lists, including lists of pairs.
+        ExprKind::Sequence(entries) => Some(match &sequence.ty {
+            Type::Set(member) => PassCount::keyed(entries.iter().map(identity), member),
+            _ => PassCount::exact(entries.len() as u64),
+        }),
+        ExprKind::Pairs(entries) => Some(match &sequence.ty {
+            Type::Dict { key, .. } => {
+                PassCount::keyed(entries.iter().map(|(key, _)| identity(key)), key)
+            }
+            _ => PassCount::exact(entries.len() as u64),
+        }),
+        _ => {
+            let Type::List { size, .. } = &sequence.ty else {
+                return None;
+            };
+            let ConstantValue::Int(count) = crate::types::fixed_list_size(size.as_ref())?.value
+            else {
+                return None;
+            };
+            u64::try_from(count).ok().map(PassCount::exact)
         }
     }
 }

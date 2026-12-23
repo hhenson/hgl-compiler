@@ -14,7 +14,7 @@ use super::at;
 use crate::Lowered;
 use crate::instances::Instances;
 use crate::services::{
-    AdaptorGraph, Binding, BodyId, Composed, Id, Received, ServicePlan, Services, Sites,
+    AdaptorGraph, Binding, BodyId, Composed, Delivery, Id, Received, ServicePlan, Services, Sites,
 };
 
 /// Adds the services of `lowered` to `out`.
@@ -205,6 +205,8 @@ impl Names<'_> {
         for (number, graph) in plan.graphs.iter().enumerate() {
             self.graph(out, number, graph);
         }
+        let order: Vec<String> = plan.order.iter().map(usize::to_string).collect();
+        let _ = writeln!(out, "  order {}", order.join(" "));
         for (instance, serving) in &plan.serving {
             let called = if serving.called { "" } else { ", not called" };
             let _ = writeln!(out, "  #{instance} by graph {}{called}", serving.graph);
@@ -242,7 +244,17 @@ impl Names<'_> {
             .iter()
             .map(|served| {
                 let displaced = if served.displaced { " displaced" } else { "" };
-                format!("#{}{displaced}", served.instance)
+                let crosses = |name: &str, delivery: Option<Delivery>| match delivery {
+                    Some(Delivery::FedBack) => format!(" {name} fed back"),
+                    Some(Delivery::Direct) => format!(" {name} direct"),
+                    None => String::new(),
+                };
+                format!(
+                    "#{}{displaced}{}{}",
+                    served.instance,
+                    crosses("arrives", served.arrives),
+                    crosses("response", served.response)
+                )
             })
             .collect();
         let _ = writeln!(

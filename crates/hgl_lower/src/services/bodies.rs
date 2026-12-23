@@ -162,12 +162,12 @@ impl<'e> Path<'e> {
 
 /// What a call of an interface names: the interface and the options that
 /// say which instance and how.
-struct Named<'e> {
+pub(super) struct Named<'e> {
     interface: Id,
     kind: InterfaceKind,
     arguments: (&'e [GenericArgument], &'e [TypePackArgument]),
     /// The path it writes.
-    path: Path<'e>,
+    pub(super) path: Path<'e>,
     timeout: Option<&'e Expr>,
     reset: Option<&'e Expr>,
 }
@@ -176,7 +176,11 @@ impl<'e> Named<'e> {
     /// What `callee` called with `arguments` names; `None` where it is no
     /// interface. One given as a function has its options with it (SVC-3a
     /// item 3).
-    fn of(program: &Program, callee: &'e Callee, arguments: &'e [Argument]) -> Option<Self> {
+    pub(super) fn of(
+        program: &Program,
+        callee: &'e Callee,
+        arguments: &'e [Argument],
+    ) -> Option<Self> {
         let interface = callee.declaration()?;
         let unit = &program.modules[interface.0];
         let kind = unit.declarations[interface.1].kind.interface()?;

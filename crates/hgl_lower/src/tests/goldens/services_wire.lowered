@@ -17,6 +17,7 @@
   bind 1 examples.services.wire::echo `bind echo`
   graph 0 of bind 0 examples.services.wire::listener serves #0
   graph 1 of bind 1 examples.services.wire::echo serves #1
+  order 0 1
   #0 by graph 0
   #1 by graph 1
   graph 0 channel 0 to #1

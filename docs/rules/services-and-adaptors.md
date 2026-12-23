@@ -267,11 +267,15 @@ hgraph: planned
 
 ## SVC-21
 
-analyser: planned
+lowering: done
 
-- Determines service cycle latency solely from the serving adaptor's graph.
+- The latency of a service is read from its adaptor's graph alone (SVC-23, SVC-24): no client is judged.
 
 ## SVC-22
+
+lowering: done
+
+- `ServicePlan::order` puts an adaptor after those whose `feed` or `subscribe` it calls.
 
 hgraph: partial
 
@@ -280,9 +284,11 @@ hgraph: partial
 
 ## SVC-23
 
-lowering: planned
+lowering: partial
 
-- Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input; the result assigned for a served channel is not judged (item 2).
+- Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls.
+- Items 2 and 3: `Served::arrives` is fed back where an output of a service depends on the input. The result assigned for a served channel is not judged.
+- Left: a dependence that only the building of the graph decides (local `services.wired_timing`, #2592).
 
 hgraph: partial
 
@@ -291,9 +297,10 @@ hgraph: partial
 
 ## SVC-24
 
-analyser: planned
+lowering: partial
 
-- Routes graph-answered `request` outputs across feedback so requests take two cycles.
+- `Served::response` is fed back where the output of a `request` depends on its own `requests`. With `Served::arrives` it gives the three rows of the table.
+- Left: as SVC-23 (#2592).
 
 hgraph: done
 
@@ -301,9 +308,10 @@ hgraph: done
 
 ## SVC-25
 
-analyser: planned
+lowering: partial
 
-- Treats channel outputs as cycle-independent of channel inputs.
+- Treats channel outputs as cycle-independent of channel inputs: in `services::flow` nothing reaches what a channel call gives, nor a channel's `status` and `error`.
+- Left: the cycle check that reads it (SVC-39, #1998).
 
 ## SVC-27
 
@@ -402,9 +410,12 @@ analyser: done
 
 ## SVC-39
 
-lowering: planned
+lowering: partial
 
-- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed. Separately, rejects any cycle of calls among adaptors containing a `feed`, `subscribe` or `publish` even when feedback breaks every connection cycle (item 4).
+- Items 1 to 3: `services::flow` gives the steps of one graph, an entry's or an adaptor's: what reaches each output and each key, request or value sent.
+- Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed.
+- Items 4 and 5: a cycle of calls among adaptors fails admission (local `admission.call_cycle`) unless each call on it is of a `request`.
+- Left: joining the graphs of a run and the cycle check (items 1 to 3, #1998).
 
 ## SVC-40
 

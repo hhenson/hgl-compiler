@@ -9,6 +9,7 @@ use hgl_source::SourceMap;
 
 mod check;
 mod copies;
+mod flow;
 mod golden;
 mod instances;
 mod nodes;
@@ -16,6 +17,7 @@ mod runs;
 mod selection;
 mod service_bodies;
 mod service_plans;
+mod service_timing;
 mod services;
 mod types;
 
