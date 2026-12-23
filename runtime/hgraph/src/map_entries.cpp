@@ -224,6 +224,9 @@ enum class Keys { Changed, All };
 bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source,
                          Keys which = Keys::Changed);
 
+/// [`forward_silent_keys`] of the keys of `which`.
+void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which);
+
 /// Bring the keys of the dictionary `held`, and of the rows in it, in step with
 /// `row`, and give whether one of these has no value. A node that copies `row`
 /// need not have run when a key changed, so this goes by the time of the last
@@ -254,12 +257,21 @@ bool forward_silent_row(const hgraph::TSOutputView& held, const hgraph::TSInputV
 /// entry of the dictionary around it. Bring the keys of such rows in step, and
 /// give whether some row has no value.
 bool forward_silent_rows(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which) {
-    if (!is_dictionary(source.schema()->element_ts())) {
+    if (!holds_dictionary(*source.schema()->element_ts())) {
         return false;
     }
     bool found = false;
     const auto output = target.as_dict();
     const auto input = source.as_dict();
+    if (!is_dictionary(source.schema()->element_ts())) {
+        // A tuple or a list with a dictionary in it.
+        for (const auto& [key, part] : input.items()) {
+            if (output.contains(key)) {
+                forward_keys_within(output.at(key), part, which);
+            }
+        }
+        return false;
+    }
     for (const auto& [key, row] : input.items()) {
         found = found || !row.valid();
         if (output.contains(key)) {
@@ -401,7 +413,6 @@ void withdraw_missing(const hgraph::TSOutputView& target, const hgraph::TSInputV
 
 namespace {
 
-/// [`forward_silent_keys`] of the keys of `which`.
 void forward_keys_within(const hgraph::TSOutputView& target, const hgraph::TSInputView& source, Keys which) {
     const auto kind = source.schema()->kind;
     if (kind == hgraph::TSTypeKind::TSD) {
@@ -443,7 +454,7 @@ void sample_map_entry(const hgraph::TSOutputView& target, const hgraph::TSInputV
             .membership = true,
         });
         detail::clear_windows(target, detail::WindowReset::Withdrawn);
-        if (!is_dictionary(schema) && holds_dictionary(*schema)) {
+        if (holds_dictionary(is_dictionary(schema) ? *schema->element_ts() : *schema)) {
             // SET-1: it leaves the keys of a dictionary without a value as they
             // are here.
             forward_keys_within(target, source, Keys::All);

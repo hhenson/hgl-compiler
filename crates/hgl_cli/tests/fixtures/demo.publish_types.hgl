@@ -146,6 +146,63 @@ test a_key_without_a_value_in_a_row {
          ["3 children, tick 1", "3 children, tick 1"], ["3 children, tick 2", "3 children, tick 2"]]
 }
 
+# The same where the dictionaries around the key have no value: "x" has none, and
+# "y" gives the entry its own. Three and five deep.
+fn planes(d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> => map(positives, d)
+fn cubes(d: dict<str, dict<str, dict<i64, i64>>>) -> dict<str, dict<str, dict<i64, i64>>> => map(planes, d)
+fn fours(d: dict<str, dict<str, dict<str, dict<i64, i64>>>>) -> dict<str, dict<str, dict<str, dict<i64, i64>>>> =>
+    map(cubes, d)
+fn number(names: set<i64>) -> str { when { return format("{} children", count(names)) } }
+fn in_x(d: dict<str, dict<str, dict<i64, i64>>>) -> str => number(keys(map(child, d["x"]["a"])))
+fn in_x_deep(d: dict<str, dict<str, dict<str, dict<str, dict<i64, i64>>>>>) -> str =>
+    number(keys(map(child, d["x"]["a"]["a"]["a"])))
+adaptor cubes_now serves now<dict<str, dict<str, dict<i64, i64>>>>, line { line = only(map(in_x, now.event)) }
+adaptor cubes_later serves later<dict<str, dict<str, dict<i64, i64>>>>, told_later {
+    told_later = only(map(in_x, later.event))
+}
+adaptor deep_now serves now<dict<str, dict<str, dict<str, dict<str, dict<i64, i64>>>>>>, line {
+    line = only(map(in_x_deep, now.event))
+}
+adaptor deep_later serves later<dict<str, dict<str, dict<str, dict<str, dict<i64, i64>>>>>>, told_later {
+    told_later = only(map(in_x_deep, later.event))
+}
+fn silent_cubes(d: dict<str, dict<str, dict<i64, i64>>>) -> list<str, 2> {
+    let event = cubes(d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+fn silent_deep(d: dict<str, dict<str, dict<str, dict<str, dict<i64, i64>>>>>) -> list<str, 2> {
+    let event = map(fours, d)
+    now(event)
+    later(event)
+    return both(told(), told_later())
+}
+test a_key_three_deep_under_a_row_without_a_value {
+    bind cubes_now
+    bind cubes_later
+    bind teller
+    assert eval silent_cubes(d: [
+        {"x": {"a": {1: 0}}, "y": {"b": {2: 7}}},
+        {"x": {"a": {1: 0, 3: 0}}, "y": {"b": {2: 7}}},
+        {"x": {"a": {3: 0}}, "y": {"b": {2: 8}}},
+        {"x": {"a": {3: 0, 4: 5}}, "y": {"b": {2: 8}}}]) ==
+        [_, ["1 children", "1 children"], ["2 children", "2 children"],
+         ["1 children", "1 children"], ["2 children", "2 children"]]
+}
+test a_key_five_deep_under_rows_without_a_value {
+    bind deep_now
+    bind deep_later
+    bind teller
+    assert eval silent_deep(d: [
+        {"x": {"a": {"a": {"a": {1: 0}}}}, "y": {"a": {"a": {"a": {2: 7}}}}},
+        {"x": {"a": {"a": {"a": {1: 0, 3: 0}}}}, "y": {"a": {"a": {"a": {2: 7}}}}},
+        {"x": {"a": {"a": {"a": {3: 0}}}}, "y": {"a": {"a": {"a": {2: 8}}}}},
+        {"x": {"a": {"a": {"a": {3: 0, 4: 5}}}}, "y": {"a": {"a": {"a": {2: 8}}}}}]) ==
+        [_, ["1 children", "1 children"], ["2 children", "2 children"],
+         ["1 children", "1 children"], ["2 children", "2 children"]]
+}
+
 fn members(events: dict<requestor_id, set<i64>>) -> str {
     when modified(events) {
         for client, change in delta_value(events).updated { return format("{} {}", change.added, change.removed) }
