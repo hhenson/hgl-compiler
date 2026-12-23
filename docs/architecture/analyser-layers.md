@@ -55,7 +55,7 @@ clean-up itself.
 | 13 | Typing: driver | Runs typing over every declaration |
 | 14 | Instances | A generic declaration for the types of one call; const inputs |
 | 15 | Whole-program checks | Constant and time cycles |
-| 16 | Output | What the stages after the analyser read |
+| 16 | Output | What the stages after the analyser read; the walk that answers the `type(e)` queries of each struct layout a lowering reaches (`layout_applications`) |
 | 17 | Entry | The order of the passes |
 
 Layers 7 to 12 rest on call direction, not on a written design; the stage that

@@ -289,7 +289,7 @@ impl crate::Program {
 }
 
 // Layout and storage summaries (TYPE-1, TYPE-18): filled by
-// `layout_queries`, `key_types` and `type_values`.
+// `layout_applications`, `key_types` and `type_values`.
 
 /// A query's location and the identities of the arguments it is checked with.
 pub(crate) type QueryKey = (Location, Vec<(Location, String)>);
