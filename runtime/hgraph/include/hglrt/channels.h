@@ -32,6 +32,7 @@
 #include <hglrt/failure.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/services.h>
 #include <hglrt/structs.h>
 #include <hglrt/values.h>
 
@@ -89,13 +90,16 @@ struct Names {
 struct Settings {
     Names names{};
     Form form = Form::plain;
-    /// How many arrivals may be pending (CSVC-2, CSVC-10).
-    i64 max_pending = 10'000;
+    /// How many arrivals may be pending (CSVC-2), where the `bind` writes it.
+    std::optional<i64> max_pending{};
     /// How many settings may wait (CSVC-34).
     i64 max_status_pending = 100;
     /// The most arrivals one cycle takes under `burst`, or all (SVC-16).
     std::optional<i64> max_burst{};
 };
+
+/// The bound on the pending arrivals of a `bind` that writes none (CSVC-10).
+inline constexpr i64 default_max_pending = 10'000;
 
 /// A status as a cycle delivers it, with the error of a `failed` (CSVC-13).
 struct Setting {
@@ -106,7 +110,7 @@ struct Setting {
 /// A channel instance that a native adaptor serves, whatever its types: its
 /// life, its status and its reset. The run's calls are made on the run's
 /// thread, and the setters from any. `mutex_` guards every member but
-/// `delivered_` and `resets_`, which only the run's thread reads. No call of
+/// `delivered_`, `resets_` and `beside_`, which only the run's thread reads. No call of
 /// the adaptor's is made with it held.
 class Instance {
   public:
@@ -116,6 +120,12 @@ class Instance {
     virtual ~Instance() = default;
 
     // ---- The run ----
+
+    /// Fails where `max_burst` is not what SVC-16, items 2 and 4, ask of it.
+    void judge(std::optional<i64> max_burst) const;
+    /// Says that a call receives the arrivals in `form`, before the run: an
+    /// instance made as `Form::uncalled` has none until then (CSVC-39).
+    void receives(Form form, std::optional<i64> max_burst);
 
     /// Gives what makes a cycle due. It is called with the instance's lock held.
     void wakes(std::function<void()> wake);
@@ -144,6 +154,10 @@ class Instance {
 
     /// The call is live from `now`, or no longer (CSVC-19).
     void live(bool is_live, datetime now);
+
+    /// Gives the node that sends beside the call's child, which is evaluated
+    /// in each cycle in which the call becomes live.
+    void sends_beside(services::detail::Wake node) { beside_ = node; }
 
     /// Whether the call sends its argument at `now`: it is live, and the
     /// argument ticked or the call's child starts in this cycle (CSVC-20).
@@ -184,7 +198,8 @@ class Instance {
     /// nor in the cycle of the reset that starts it (CSVC-40, CSVC-42).
     [[nodiscard]] bool receives();
 
-    /// Makes a cycle due for an arrival, where the call is live (CSVC-19).
+    /// Makes a cycle due for an arrival, where the call is live (CSVC-19). It is
+    /// a later one than any under way (SVC-19).
     void arrived(const Lock& held);
 
     /// Whether the run is calling the adaptor on this thread.
@@ -196,7 +211,7 @@ class Instance {
     /// one is forgotten after it (CSVC-42, item 5).
     [[nodiscard]] std::size_t resets() const noexcept { return resets_; }
 
-    const Settings settings_;
+    Settings settings_;
     bool open_ = false;
 
   private:
@@ -217,6 +232,8 @@ class Instance {
     std::optional<Setting> delivered_;
     std::optional<std::thread::id> caller_;
     std::optional<datetime> live_since_;
+    /// Read by the run's thread alone.
+    services::detail::Wake beside_{};
     std::size_t resets_ = 0;
     Terminal terminal_ = Terminal::none;
     bool started_ = false;
@@ -334,7 +351,7 @@ class Receiving : public Linked<connector<D>> {
     };
 
     [[nodiscard]] bool room() const {
-        return pending_.size() < static_cast<std::size_t>(this->settings_.max_pending);
+        return pending_.size() < static_cast<std::size_t>(this->settings_.max_pending.value_or(default_max_pending));
     }
 
     /// Whether an open instance takes `delta`, which it then moves from. No
@@ -474,8 +491,10 @@ struct unchanged<S> {
 
 /// A channel instance served by the provider `P`, the class that `hgl prepare`
 /// writes for the native adaptor: `P::options`, `P::connector`, `P::make`,
-/// `start`, `stop` and, where the channel has a parameter, `on_input`.
-template <class P>
+/// `start`, `stop` and, where the channel has a parameter, `on_input`. `Sent` is
+/// what the call sends, which the caller of `give` converts where the
+/// provider's header has a type of its own for it.
+template <class P, class Sent = typename detail::sent<P>::type>
 class Channel final : public detail::offered<typename P::connector>::base {
     using Base = typename detail::offered<typename P::connector>::base;
 
@@ -483,7 +502,7 @@ class Channel final : public detail::offered<typename P::connector>::base {
     /// `delta<R>` of the result type R, or void.
     using result_delta = typename detail::offered<typename P::connector>::type;
     /// The parameter's type, or void.
-    using parameter = typename detail::sent<P>::type;
+    using parameter = Sent;
 
     Channel(typename P::options options, Settings settings)
         : Base(std::move(settings)), options_(std::move(options)) {}
@@ -494,10 +513,10 @@ class Channel final : public detail::offered<typename P::connector>::base {
 
     /// Sends `value`, a whole value of the parameter's type, whose form is
     /// `Schema`: gives it to the adaptor where publishing it over the last
-    /// one given is a tick (CSVC-33).
-    template <class Schema, class S>
+    /// one given is a tick (CSVC-33), as `crossing` makes it the provider's.
+    template <class Schema, class S, class Crossing = std::identity>
         requires std::is_same_v<S, parameter>
-    void give(const S& value, datetime now) {
+    void give(const S& value, datetime now, const Crossing& crossing = {}) {
         if (!this->receives()) {
             return;
         }
@@ -509,11 +528,16 @@ class Channel final : public detail::offered<typename P::connector>::base {
             return;
         }
         last_ = value;
-        this->call_input(now, [&] { adaptor_->on_input(value); });
+        this->call_input(now, [&] { adaptor_->on_input(crossing(value)); });
     }
 
   private:
-    void make_adaptor() override { adaptor_ = P::make(options_, *this); }
+    void make_adaptor() override {
+        adaptor_ = P::make(options_, *this);
+        if (adaptor_ == nullptr) {
+            fail_uncoded("its `make` gives no adaptor");
+        }
+    }
     void start_adaptor() override { adaptor_->start(); }
     void stop_adaptor() override { adaptor_->stop(); }
 
@@ -541,13 +565,16 @@ class Adaptors final : private hgraph::LifecycleObserver {
     ~Adaptors() override;
 
     /// Binds an instance that the provider `P` serves.
-    template <class P>
-    Channel<P>& bind(typename P::options options, Settings settings) {
-        auto made = std::make_unique<Channel<P>>(std::move(options), std::move(settings));
-        Channel<P>& channel = *made;
+    template <class P, class Sent = typename detail::sent<P>::type>
+    Channel<P, Sent>& bind(typename P::options options, Settings settings) {
+        auto made = std::make_unique<Channel<P, Sent>>(std::move(options), std::move(settings));
+        Channel<P, Sent>& channel = *made;
         instances_.push_back(std::move(made));
         return channel;
     }
+
+    /// Has `object`, which the nodes of the run read, live as long as this.
+    void keep(std::shared_ptr<void> object) { kept_.push_back(std::move(object)); }
 
     /// Wires the wake of `instance`, which every instance bound has, on the
     /// run's root graph: the push source its nodes read.
@@ -577,6 +604,7 @@ class Adaptors final : private hgraph::LifecycleObserver {
     void on_before_stop_graph(const hgraph::GraphView& graph) override;
     void on_after_stop_graph(const hgraph::GraphView& graph) override;
 
+    std::vector<std::shared_ptr<void>> kept_;
     std::vector<std::unique_ptr<Instance>> instances_;
     std::exception_ptr stop_failure_;
     bool observing_ = false;
@@ -638,6 +666,7 @@ struct Live {
 };
 
 /// What a call sends (CSVC-20): its argument, where it can be read whole. It
+/// has no output, so nothing says that a value was delivered (SVC-18). It
 /// is a node of its own, with no connection to `Take`, so that what is sent
 /// may depend on what is received in the cycle (SVC-25).
 template <class Schema, class C>
@@ -663,14 +692,16 @@ struct Give {
 
 /// `Give` for a call in a child whose argument is made outside it: it stands
 /// beside the child, so that the child's rank does not bind the argument's
-/// (SVC-25). It is ranked after the child, and `selector`, what selects the
-/// child, wakes it in the cycle the child starts.
+/// (SVC-25). It is ranked after the child, whose call wakes it as it becomes
+/// live, at whatever depth it stands.
 template <class Schema, class C>
 struct GiveBeside {
     static constexpr auto name = "hgl.channel.give";
 
+    static void start(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::NodeView node) {
+        channel.value().channel->sends_beside(services::detail::Wake{node});
+    }
     static void eval(hgraph::In<"value", Schema, hgraph::InputValidity::Unchecked> value,
-                     hgraph::In<"selector", hgraph::SIGNAL, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {
         Give<Schema, C>::send(*channel.value().channel, value, now);
     }
@@ -751,28 +782,12 @@ void give(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value, Channel<P>&
     hgraph::wire<Give<Schema, Channel<P>>>(wiring, value, Handle<Channel<P>>{&channel});
 }
 
-/// Wires what a call in the child `child` sends on `channel`, beside the child
-/// that `selector` selects, and ranked after it.
-template <class Schema, class Selector, class P>
-void give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value,
-                 const hgraph::Port<Selector>& selector, const hgraph::WiringPortRef& child,
-                 Channel<P>& channel) {
-    using Node = GiveBeside<Schema, Channel<P>>;
-    // `hgraph::wire` gives nothing back for a node with no output, and the rank
-    // needs the node.
-    const std::array<hgraph::WiringPortRef, 2> inputs{
-        hgraph::graph_wiring_detail::adapt_source_for_input(
-            wiring, hgraph::schema_descriptor<Schema>::ts_meta(), value.erased()),
-        hgraph::graph_wiring_detail::adapt_source_for_input(
-            wiring, hgraph::schema_descriptor<hgraph::SIGNAL>::ts_meta(), selector.erased())};
-    hgraph::Value scalars{hgraph::value_type_for_wiring(
-        hgraph::StaticNodeSignature<Node>::scalar_schema(), wiring.realization_options())};
-    scalars.as_bundle().begin_mutation()["channel"].set(Handle<Channel<P>>{&channel});
-    hgraph::NodeBuilder builder;
-    builder.implementation<Node>();
-    const hgraph::WiringPortRef node =
-        wiring.add_node(typeid(Node), std::move(builder), inputs, std::move(scalars));
-    wiring.add_rank_dependency(node.peered_node(), child.peered_node());
+/// Wires what the call of `channel` in a child sends, beside that child.
+/// Gives the node, which the caller ranks after the child.
+template <class Schema, class C>
+const hgraph::WiringInstance* give_beside(hgraph::Wiring& wiring, const hgraph::Port<Schema>& value,
+                                          C& channel) {
+    return services::detail::add<GiveBeside<Schema, C>>(wiring, value, Handle<C>{&channel}).peered_node();
 }
 
 /// Wires the status of `instance`, on the run's root graph: every instance has

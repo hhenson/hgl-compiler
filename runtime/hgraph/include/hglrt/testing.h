@@ -202,6 +202,13 @@ class Run {
 /// run escapes, as hgraph gives it.
 Run run(const Entry& entry, const Bounds& bounds = {}, Mode mode = Mode::simulation);
 
+/// Asks the run under way to stop, as its host may (CRUN-2): the cycle under
+/// way is completed, none follows, and the run has its output. For the native
+/// provider of a test, called in a cycle, so that a run in real time ends with
+/// what the test waits for and not by the clock. Does nothing where no run is
+/// under way.
+void stop_run() noexcept;
+
 /// The recording that the run `ran` put under `"run.output"`, of a result
 /// whose type is `T` (CEVAL-4). CEVAL-6: "A failed run or a missing
 /// recording makes eval fail."

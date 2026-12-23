@@ -267,7 +267,7 @@ Ran run_request(Row row, const Clients& clients, duration length = 1s) {
                 services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Inward>(wiring));
             }
             for (const WiringInstance* child : clients(wiring)) {
-                services::holds(child, {doubled});
+                services::holds(wiring, child, {doubled});
             }
             services::close(wiring, doubled);
         },
@@ -620,7 +620,7 @@ Ran run_subscribe(const Clients& clients) {
         hgraph::wire<ReadChange>(wiring, keys);
         services::serve_subscribe<i64, TS<i64>>(wiring, scaled, hgraph::wire<Scale>(wiring, keys));
         for (const WiringInstance* child : clients(wiring)) {
-            services::holds(child, {scaled});
+            services::holds(wiring, child, {scaled});
         }
         services::close(wiring, scaled);
     });
@@ -800,7 +800,7 @@ Ran run_feed(const Dense<i64>& values, const std::function<const WiringInstance*
         if (root) {
             hgraph::wire<ReadWindow>(wiring, hglrt::str{"root"}, services::feed<Window>(wiring, recent));
         }
-        services::holds(child(wiring), {recent});
+        services::holds(wiring, child(wiring), {recent});
         services::close(wiring, recent);
     });
 }
@@ -843,7 +843,7 @@ TEST_CASE("a child built later reads all of a feed's set as added (SVC-22, SVC-3
             services::serve_feed(wiring, recent,
                                  hgraph::wire<Collected>(wiring, replayed(wiring, Dense<i64>{1, 2, _, 4})));
             const auto on = replayed(wiring, Dense<i64>{0, _, 1, _, 0, 1});
-            services::holds(child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on, deferred)), {recent});
+            services::holds(wiring, child_node<TS<i64>>(wiring, switched<FeedsSet>(wiring, on, on, deferred)), {recent});
             services::close(wiring, recent);
         });
     };
@@ -896,7 +896,7 @@ TEST_CASE("a client in a child follows the output an adaptor designates (SVC-4, 
             services::serve_feed(wiring, recent, either.as<TS<i64>>());
             const auto boundary = hglrt::capture<GuardedValue>(wiring, replayed(wiring, by));
             hgraph::wire<Reads<TS<i64>>>(wiring, hglrt::captured_value(boundary));
-            services::holds(boundary.node(), {recent});
+            services::holds(wiring, boundary.node(), {recent});
             services::close(wiring, recent);
         });
     };

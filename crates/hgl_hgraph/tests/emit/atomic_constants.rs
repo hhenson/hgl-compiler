@@ -32,3 +32,30 @@ fn an_atomic_struct_constant_is_wired_on_one_endpoint() {
         assert!(unit.contains(&constant), "{constant} in\n{unit}");
     }
 }
+
+/// TYPE-9, SVC-16: an `atomic` list, as `burst` gives, is one endpoint that
+/// holds the ordinary list, and an index of it reads that list.
+#[test]
+fn an_atomic_list_is_one_endpoint_and_is_indexed_as_a_list() {
+    let source = "module demo.whole_lists\n\
+        fn first(values: atomic<list<i64>>) -> i64 { when { return values[0] } }\n\
+        fn wired(values: atomic<list<i64>>) -> i64 => first(values)\n\
+        test t { assert eval wired(values: [[1, 2]]) == [1] }\n";
+    let emitted = emit_with(
+        &[("demo.whole_lists.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-demo-whole_lists.cpp")
+        .unwrap()
+        .text;
+    assert!(
+        unit.contains("::hgraph::TS<::hglrt::list<::hgraph::Int>>"),
+        "{unit}"
+    );
+    assert!(!unit.contains("::hgraph::TSL<"), "{unit}");
+}

@@ -53,6 +53,7 @@ mod activity;
 mod anonymous;
 mod apps;
 mod calls;
+mod channels;
 mod composites;
 mod configuration;
 mod control;
@@ -129,6 +130,9 @@ pub(crate) struct Piece {
     /// Whether the piece uses the library's header of services (SVC-4 to
     /// SVC-11), which its unit then includes.
     pub(crate) services: bool,
+    /// Whether it uses the library's header of channels (SVC-12 to SVC-20),
+    /// which includes that of services.
+    pub(crate) channels: bool,
     /// What it reaches (`hgl_lower::pieces`): the first form in it that
     /// the target does not write yet, which leaves it out of the files,
     /// and the declarations of the program it names, whose definitions
@@ -188,6 +192,7 @@ pub(crate) fn module(
         runs,
         services,
         sites: None,
+        called: Vec::new(),
         test: None,
         diagnostics,
         piece: Piece::default(),
@@ -265,6 +270,10 @@ struct Emitter<'a> {
     /// What the body being written calls of services, or what the entry's
     /// call of the run being written does (`services`).
     sites: Option<&'a Sites>,
+    /// The C++ name of the parameter that names each channel instance the
+    /// body being written calls, in the order of its sites' channels
+    /// (`channels`).
+    called: Vec<String>,
     /// The position of the test being written, while one is.
     test: Option<usize>,
     /// Where what is not written yet is reported.
