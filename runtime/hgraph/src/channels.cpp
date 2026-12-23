@@ -1,0 +1,416 @@
+// The life, the status and the reset of a channel that a native adaptor
+// serves, and what gives it the run's marks (channels.h).
+#include <hglrt/channels.h>
+
+#include <hgraph/runtime/graph.h>
+#include <hgraph/runtime/push_source_node.h>
+#include <hgraph/util/date_time.h>
+
+#include <format>
+#include <ranges>
+
+namespace hglrt::channels {
+
+namespace {
+
+// The phases a failure names, as hgraph names those of a node.
+constexpr const char* start_phase = "start";
+constexpr const char* evaluation_phase = "evaluate";
+constexpr const char* stop_phase = "stop";
+
+/// `failure`, let out of a call of the adaptor `names`, as a failure that
+/// names it where CRUN-6 names a node (CSVC-30). An error that already has a
+/// context keeps it (ERR-8).
+[[noreturn]] void rethrow_naming(const Names& names, const char* phase, datetime now) {
+    error carried;
+    std::source_location where = std::source_location::current();
+    try {
+        throw;
+    } catch (const std::exception& failure) {
+        carried = carried_error(failure).value_or(make_error(failure.what()));
+        where = raised_at(failure).value_or(where);
+    } catch (...) {
+        carried = make_error("an exception that is no std::exception");
+    }
+    if (!carried.context.has_value()) {
+        std::string who = std::format("{} serving {}", names.adaptor, names.channel);
+        if (!names.path.empty()) {
+            who += std::format(" at \"{}\"", names.path);
+        }
+        carried.context = hgraph::ErrorContext{std::move(who), phase, now};
+    }
+    std::throw_with_nested(Failure(std::move(carried), where));
+}
+
+} // namespace
+
+// ---- An instance -------------------------------------------------------------
+
+Instance::Instance(Settings settings) : settings_(std::move(settings)) {}
+
+void Instance::wakes(std::function<void()> wake) {
+    const Lock held = locked();
+    wake_ = std::move(wake);
+}
+
+void Instance::start(datetime now) {
+    Lock held = locked();
+    call(held, start_phase, now, [this] { make_adaptor(); });
+    open_and_start(held, start_phase, now);
+}
+
+void Instance::open_and_start(Lock& held, const char* phase, datetime now) {
+    // CSVC-31: open "from when its `start` is called".
+    open_ = true;
+    started_ = true;
+    try {
+        call(held, phase, now, [this] { start_adaptor(); });
+    } catch (...) {
+        // CSVC-42, item 2: a `start` that fails has no `stop`, one that a
+        // terminal `failed` made in it asked for included.
+        started_ = false;
+        stop_due_ = false;
+        close(held);
+        throw;
+    }
+    stop_where_due(held, phase, now);
+}
+
+void Instance::call(Lock& held, const char* phase, datetime now, const std::function<void()>& made) {
+    caller_ = std::this_thread::get_id();
+    held.unlock();
+    try {
+        made();
+    } catch (...) {
+        held.lock();
+        caller_.reset();
+        rethrow_naming(settings_.names, phase, now);
+    }
+    held.lock();
+    caller_.reset();
+}
+
+void Instance::stop_where_due(Lock& held, const char* phase, datetime now) {
+    // `stop` closes nothing and starts nothing, so it asks for no other.
+    if (std::exchange(stop_due_, false)) {
+        started_ = false;
+        call(held, phase, now, [this] { stop_adaptor(); });
+    }
+}
+
+void Instance::begin_cycle(datetime now) {
+    Lock held = locked();
+    stop_where_due(held, evaluation_phase, now);
+    // `stop_where_due` may have let the lock go, but then the instance is
+    // closed and gains no setting: the one popped here has had its `stop`.
+    in_cycle_ = true;
+    reset_now_ = false;
+    delivered_.reset();
+    if (!std::exchange(begun_, true)) {
+        delivered_ = Setting{channel_status::not_connected};
+    } else if (!waiting_.empty()) {
+        delivered_ = std::move(waiting_.front());
+        waiting_.pop_front();
+        if (terminal_ == Terminal::waiting) {
+            // It discarded what waited, and nothing follows it (CSVC-40).
+            terminal_ = Terminal::delivered;
+        }
+    }
+    fix_arrivals();
+}
+
+void Instance::end_cycle() {
+    const Lock held = locked();
+    if (!std::exchange(in_cycle_, false)) {
+        return;
+    }
+    settle_arrivals();
+    if (!waiting_.empty() || (live_since_.has_value() && arrivals_pending())) {
+        wake(held);
+    }
+}
+
+void Instance::stop(datetime now) {
+    Lock held = locked();
+    close(held);
+    stop_due_ = std::exchange(started_, false);
+    stop_where_due(held, stop_phase, now);
+}
+
+void Instance::close() {
+    close(locked());
+}
+
+void Instance::close(const Lock&) {
+    open_ = false;
+    release_waiting();
+}
+
+void Instance::live(bool is_live, datetime now) {
+    const Lock held = locked();
+    live_since_ = is_live ? std::optional{now} : std::nullopt;
+}
+
+bool Instance::sends(bool ticked, datetime now) {
+    const Lock held = locked();
+    return live_since_.has_value() && (ticked || *live_since_ == now);
+}
+
+bool Instance::receives() {
+    const Lock held = locked();
+    return open_ && !reset_now_;
+}
+
+void Instance::call_input(datetime now, const std::function<void()>& entry) {
+    Lock held = locked();
+    // Another thread may have ended the adaptor since `receives`.
+    if (open_) {
+        call(held, evaluation_phase, now, entry);
+        stop_where_due(held, evaluation_phase, now);
+    }
+}
+
+void Instance::reset(datetime now) {
+    Lock held = locked();
+    if (terminal_ != Terminal::delivered) {
+        return;
+    }
+    terminal_ = Terminal::none;
+    reset_now_ = true;
+    ++resets_;
+    open_and_start(held, evaluation_phase, now);
+}
+
+void Instance::make_setting(Setting setting) {
+    const Lock held = locked();
+    if (!open_) {
+        return;
+    }
+    if (waiting_.size() >= static_cast<std::size_t>(settings_.max_status_pending)) {
+        terminate(make_error(std::format("the link's status changed more than {} times before one change was "
+                                         "delivered",
+                                         settings_.max_status_pending),
+                             std::string{codes::channel_flapping}),
+                  held);
+        return;
+    }
+    waiting_.push_back(std::move(setting));
+    wake(held);
+}
+
+void Instance::make_terminal(error failure) {
+    const Lock held = locked();
+    if (open_) {
+        terminate(std::move(failure), held);
+    }
+}
+
+void Instance::terminate(error failure, const Lock& held) {
+    waiting_.clear();
+    waiting_.push_back(Setting{channel_status::failed, std::move(failure)});
+    terminal_ = Terminal::waiting;
+    stop_due_ = true;
+    close(held);
+    wake(held);
+}
+
+void Instance::arrived(const Lock& held) {
+    if (live_since_.has_value()) {
+        wake(held);
+    }
+}
+
+bool Instance::called_here(const Lock&) const {
+    return caller_ == std::this_thread::get_id();
+}
+
+void Instance::wake(const Lock&) {
+    // A cycle under way wakes for what is left as it ends.
+    if (begun_ && !in_cycle_ && wake_) {
+        wake_();
+    }
+}
+
+// ---- The adaptors of a run -----------------------------------------------------
+
+Adaptors::~Adaptors() {
+    for (const auto& instance : instances_) {
+        instance->close();
+    }
+    while (!instances_.empty()) {
+        instances_.pop_back();
+    }
+}
+
+hgraph::Port<hgraph::TS<i64>> Adaptors::wake(hgraph::Wiring& wiring, Instance& instance) {
+    const hgraph::TSValueTypeMetaData& schema = *hgraph::schema_descriptor<hgraph::TS<i64>>::ts_meta();
+    hgraph::PushSourceNodeExtension extension;
+    extension.on_start = [this, &instance](hgraph::PushSourceSender sender, const hgraph::NodeView& node,
+                                           datetime) {
+        instance.wakes([sender = std::move(sender)] { (void)sender.try_send(i64{0}); });
+        if (!std::exchange(observing_, true)) {
+            node.graph().lifecycle_observers().add(this);
+        }
+    };
+    struct Wake {};
+    return hgraph::Port<hgraph::TS<i64>>{
+        wiring, wiring.add_unique_node(typeid(Wake),
+                                       hgraph::make_push_source_node_with_view(
+                                           schema, hgraph::make_push_source_conflating_policy(schema),
+                                           std::move(extension)),
+                                       std::span<const hgraph::WiringPortRef>{}, hgraph::Value{})};
+}
+
+void Adaptors::start(datetime now) {
+    for (auto next = instances_.begin(); next != instances_.end(); ++next) {
+        try {
+            (*next)->start(now);
+        } catch (...) {
+            // No stop hook follows a failure here. The failure is `start`'s:
+            // one of a `stop` after it is dropped, as hgraph drops a node's.
+            for (const auto& before : std::ranges::subrange(instances_.begin(), next) | std::views::reverse) {
+                try {
+                    before->stop(now);
+                } catch (...) {
+                }
+            }
+            throw;
+        }
+    }
+}
+
+void Adaptors::begin_cycle(datetime now) {
+    for (const auto& instance : instances_) {
+        instance->begin_cycle(now);
+    }
+}
+
+void Adaptors::end_cycle() {
+    for (const auto& instance : instances_) {
+        instance->end_cycle();
+    }
+}
+
+void Adaptors::stop(datetime now) noexcept {
+    for (const auto& instance : instances_ | std::views::reverse) {
+        try {
+            instance->stop(now);
+        } catch (...) {
+            if (stop_failure_ == nullptr) {
+                stop_failure_ = std::current_exception();
+            }
+        }
+    }
+}
+
+void Adaptors::stopped() {
+    if (stop_failure_ != nullptr) {
+        std::rethrow_exception(std::exchange(stop_failure_, nullptr));
+    }
+}
+
+void Adaptors::on_after_start_graph(const hgraph::GraphView& graph) {
+    if (graph.is_root()) {
+        start(graph.evaluation_time());
+    }
+}
+
+void Adaptors::on_before_graph_evaluation(const hgraph::GraphView& graph) {
+    if (!graph.is_root()) {
+        return;
+    }
+    const datetime now = graph.evaluation_time();
+    // CSVC-1, item 1: a cycle runs once the host clock has reached its time.
+    // hgraph begins one that a wake makes due right after another up to one
+    // smallest step early. A clock that was set back is not waited for.
+    for (auto clock = hgraph::engine_clock::now(); clock < now && now - clock <= hgraph::MIN_TD;
+         clock = hgraph::engine_clock::now()) {
+        std::this_thread::yield();
+    }
+    begin_cycle(now);
+}
+
+void Adaptors::on_after_graph_evaluation(const hgraph::GraphView& graph) {
+    if (graph.is_root()) {
+        end_cycle();
+    }
+}
+
+void Adaptors::on_before_stop_graph(const hgraph::GraphView& graph) {
+    if (graph.is_root()) {
+        stop(graph.evaluation_time());
+    }
+}
+
+void Adaptors::on_after_stop_graph(const hgraph::GraphView& graph) {
+    if (graph.is_root()) {
+        graph.lifecycle_observers().remove(this);
+        observing_ = false;
+        stopped();
+    }
+}
+
+// ---- The nodes -----------------------------------------------------------------
+
+void Status::eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                  hgraph::Scalar<"channel", Handle<Instance>> channel,
+                  hgraph::Out<hgraph::TS<channel_status>> out) {
+    if (const auto& delivered = channel.value().channel->delivered(); delivered.has_value()) {
+        out.set(delivered->status);
+    }
+}
+
+void StatusError::eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
+                       hgraph::Scalar<"channel", Handle<Instance>> channel,
+                       hgraph::Out<hgraph::TS<error>> out) {
+    if (const auto& delivered = channel.value().channel->delivered();
+        delivered.has_value() && delivered->failure.has_value()) {
+        out.set(*delivered->failure);
+    }
+}
+
+namespace {
+/// Whether a connection that `input` reads ticked at `now`. One assembled from
+/// others (`[bid, ask]`) has no output of its own: it ticks as a position does.
+bool ticked_at(const hgraph::TSInputView& input, datetime now) {
+    if (const hgraph::TSOutputView source = input.bound_output(); source.bound()) {
+        return source.last_modified_time() == now;
+    }
+    const auto any = [&](const auto& positions) {
+        for (std::size_t index = 0; index < positions.size(); ++index) {
+            if (ticked_at(input.indexed_child_at(index), now)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (const auto* schema = input.schema(); schema == nullptr) {
+        return false;
+    } else if (schema->kind == hgraph::TSTypeKind::TSB) {
+        return any(input.as_bundle());
+    } else if (schema->kind == hgraph::TSTypeKind::TSL) {
+        return any(input.as_list());
+    }
+    return false;
+}
+} // namespace
+
+void Reset::eval(hgraph::In<"reset", hgraph::SIGNAL, hgraph::InputValidity::Unchecked> reset,
+                 hgraph::Scalar<"channel", Handle<Instance>> channel, hgraph::DateTime now) {
+    if (ticked_at(reset, now)) {
+        channel.value().channel->reset(now);
+    }
+}
+
+hgraph::Port<hgraph::TS<channel_status>> status(hgraph::Wiring& wiring,
+                                                const hgraph::Port<hgraph::TS<i64>>& wake,
+                                                Instance& instance) {
+    return hgraph::wire<Status>(wiring, wake, Handle<Instance>{&instance});
+}
+
+hgraph::Port<hgraph::TS<error>> status_error(hgraph::Wiring& wiring,
+                                             const hgraph::Port<hgraph::TS<i64>>& wake, Instance& instance) {
+    return hgraph::wire<StatusError>(wiring, wake, Handle<Instance>{&instance});
+}
+
+} // namespace hglrt::channels
