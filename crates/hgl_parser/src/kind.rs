@@ -233,8 +233,8 @@ define_syntax_kinds! {
         TestContext,
 
         // ---- Services (services-and-adaptors.md) ----
-        /// `export feed ticks() -> Tick`, or a `subscribe`, `request` or
-        /// `channel`: an interface, a name with a signature (SVC-2)
+        /// `export feed ticks() -> Tick`, or a `subscribe`, `request`,
+        /// `publish` or `channel`: an interface, a name with a signature (SVC-2)
         InterfaceDecl,
         /// `export adaptor fix serves ticks, quotes { ... }` (SVC-10)
         AdaptorDecl,

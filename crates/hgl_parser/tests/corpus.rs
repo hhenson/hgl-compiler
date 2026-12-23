@@ -39,8 +39,6 @@ const DIAGNOSTICS: &str = "hgl_core/spec/diagnostics.md";
 
 const COMPOUND: &str = "hgl_core/spec/compound-assignment.md";
 
-const CORE_SERVICES: &str = "hgl_core/spec/services.md";
-
 const MAPPING: &str = "hgl_core/spec/mapping.md";
 
 const CONTROL_FLOW: &str = "hgl_spec/spec/language/control-flow-and-sources.md";
@@ -48,8 +46,6 @@ const CONTROL_FLOW: &str = "hgl_spec/spec/language/control-flow-and-sources.md";
 const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
-
-const SERVICES: &str = "hgl_spec/spec/language/services-and-adaptors.md";
 
 const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
 
@@ -103,31 +99,6 @@ const PENDING: &[Pending] = &[
         file: MAPPING,
         opening: "export enum Join { inner, outer, left }",
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "struct Event {",
-        reason: "SVC-51: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export publish audit(event: Event)",
-        reason: "SVC-53: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: SERVICES,
-        opening: "export publish recent(prices: rolling_window<f64, 3>)",
-        reason: "SVC-53: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: CORE_SERVICES,
-        opening: "export publish recent(prices: rolling_window<f64, 3>)",
-        reason: "CSVC-5, CSVC-44, CSVC-46: `publish` declaration syntax (#2009)",
-    },
-    Pending {
-        file: CORE_SERVICES,
-        opening: "export publish quotes(prices: rolling_window<f64, 10us>)",
-        reason: "CSVC-5: `publish` declaration syntax (#2009)",
     },
     Pending {
         file: CONTROL_FLOW,

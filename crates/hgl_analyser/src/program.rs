@@ -861,6 +861,8 @@ pub enum InterfaceKind {
     Subscribe,
     /// `request`: a request and its reply (SVC-6).
     Request,
+    /// `publish`: a stream of each client, with no output (SVC-50).
+    Publish,
     /// `channel`: a link to what is outside a run (SVC-13).
     Channel,
 }
@@ -872,6 +874,7 @@ impl InterfaceKind {
             "feed" => InterfaceKind::Feed,
             "subscribe" => InterfaceKind::Subscribe,
             "request" => InterfaceKind::Request,
+            "publish" => InterfaceKind::Publish,
             "channel" => InterfaceKind::Channel,
             _ => return None,
         })
@@ -883,6 +886,7 @@ impl InterfaceKind {
             InterfaceKind::Feed => "feed",
             InterfaceKind::Subscribe => "subscribe",
             InterfaceKind::Request => "request",
+            InterfaceKind::Publish => "publish",
             InterfaceKind::Channel => "channel",
         }
     }

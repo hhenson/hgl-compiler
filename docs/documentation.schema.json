@@ -56,7 +56,7 @@
             "function", "nativeFunction", "nativeImplementation", "operator", "candidate",
             "nativeCandidate", "nativeCandidateImplementation", "struct", "field",
             "enum", "enumMember", "nativeType", "nativeProperty", "constant", "test",
-            "feed", "subscribe", "request", "channel", "adaptor",
+            "feed", "subscribe", "request", "publish", "channel", "adaptor",
             "nativeAdaptor", "nativeAdaptorImplementation"
           ]
         },

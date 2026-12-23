@@ -454,8 +454,8 @@ pub(crate) enum OwnerRole {
     Constant,
     /// `instantiate`.
     Instantiate,
-    /// `feed`, `subscribe`, `request` or `channel` (SVC-2). Which one is
-    /// its word, the last of the descriptor's modifiers.
+    /// `feed`, `subscribe`, `request`, `publish` or `channel` (SVC-2). Which
+    /// one is its word, the last of the descriptor's modifiers.
     Interface,
     /// `adaptor name serves a, b { … }` (SVC-10).
     Adaptor,

@@ -29,8 +29,8 @@ enum Item {
     /// A statement that sets an application's store: `inject ...`, or
     /// a call.
     Store,
-    /// `feed`, `subscribe`, `request` or `channel` and a name: an
-    /// interface (SVC-2).
+    /// `feed`, `subscribe`, `request`, `publish` or `channel` and a name:
+    /// an interface (SVC-2).
     Interface,
     /// `adaptor` and a name (SVC-10).
     Adaptor,
@@ -227,8 +227,8 @@ impl Parser<'_> {
             Ident if self.nth_word(n, "const") && self.nth(n + 1) == Ident => Item::Constant,
             Ident if self.nth_word(n, "native") && self.nth_word(n + 1, "type") => Item::NativeType,
             // SVC-2 item 7, LEX-10: `feed`, `subscribe`, `request`,
-            // `channel` and `adaptor` begin a declaration where a
-            // top-level item begins, after `export` too, and a name
+            // `publish`, `channel` and `adaptor` begin a declaration where
+            // a top-level item begins, after `export` too, and a name
             // follows the word; `adaptor` after `native` as well.
             // Elsewhere each is a name: `fn feed()` declares a function,
             // and `feed(1)` is a call (a store statement, above).
