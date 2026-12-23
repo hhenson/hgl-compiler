@@ -1009,3 +1009,44 @@ fn an_instance_judges_a_sequence_it_selects() {
         checked.report
     );
 }
+
+/// GEN-7 and CTRL-15: once the sequence is a connection whose members
+/// change the loop rejects, and what its body assigns or returns adds
+/// nothing.
+#[test]
+fn graph_instances_reject_a_loop_whose_sequence_settles_to_change() {
+    let checked = module(concat!(
+        "operator items<T>(input: T) -> list<i64>\n",
+        "impl const fn items<T>(input: T) -> list<i64> => [1]\n",
+        "impl fn items(input: i64) -> list<i64> { when { return [input] } }\n",
+        "const fn bump(var output: i64) { output = 1 }\n",
+        "fn writes<T>(const input: T) -> i64 {\n",
+        "    var output = 0\n",
+        "    var row = [0]\n",
+        "    for item in items(input) {\n",
+        "        output = 1\n",
+        "        row[0] = 2\n",
+        "        bump(output)\n",
+        "        var inside = 0\n",
+        "        bump(inside)\n",
+        "    }\n",
+        "    return output\n",
+        "}\n",
+        "fn early<T>(const input: T) -> i64 {\n",
+        "    for item in items(input) { return 1 }\n",
+        "    return 0\n",
+        "}\n",
+        "fn ordinary() -> i64 => writes(\"s\") + early(\"s\")\n",
+        "fn bad_write() -> i64 => writes(1)\n",
+        "fn bad_return() -> i64 => early(1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:23:26 type/for.sequence CTRL-15",
+            "m.hgl:24:27 type/for.sequence CTRL-15",
+        ],
+        "{}",
+        checked.report
+    );
+}
