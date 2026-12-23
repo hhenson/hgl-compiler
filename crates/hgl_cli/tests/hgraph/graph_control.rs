@@ -1027,7 +1027,8 @@ fn capture_routes_run_on_the_sdk() {
 /// anonymous function that both projects a connection and gives it to a
 /// `ref` reader keeps its designation, as a parameter and as a capture,
 /// called, mapped and folded, in and out of a branch. A fold in a branch
-/// reads its ordinary captures.
+/// reads its ordinary captures, and any fold a struct or fixed list made of
+/// separate connections (EXPR-9, EXPR-15, #2614).
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn anonymous_routes_run_on_the_sdk() {
@@ -1049,7 +1050,7 @@ fn anonymous_routes_run_on_the_sdk() {
         text(&output.stderr)
     );
     assert!(
-        stdout.ends_with("executable cases: 64 passed, 0 failed, 0 not run\n"),
+        stdout.ends_with("executable cases: 74 passed, 0 failed, 0 not run\n"),
         "{stdout}"
     );
 }
