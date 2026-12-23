@@ -11,7 +11,7 @@ use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, open, widen_tail};
-use super::forms::iterates;
+use super::forms::{iterates, received_type};
 use super::held::held_type;
 use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
@@ -74,6 +74,39 @@ fn extent_text(node: &SourceUse, value: &ConstantValue) -> String {
         return format!("if ({last}) > ({first}) {{ ({last}) - ({first}) }} else {{ 0 }}");
     }
     node.text().to_string()
+}
+
+/// CTRL-15: "Over a connection of a tuple a `for` rejects, and so it does
+/// over one of `list<T>`, `set<T>`, or `dict<K, V>`, whose members change
+/// while the program runs (CTRL-7)." `list<T, unbounded>` grows as
+/// `list<T>` does, and a nullable or result connection is read as the
+/// collection it gives (ERR-12, ERR-15). A loop form iterates what a
+/// `for` does (EXPR-17). `over` is the category of `sequence`.
+pub(super) fn changing_sequence(sequence: &Expr, over: ValueCategory) -> bool {
+    let ty = received_type(&sequence.ty, iterates);
+    over == ValueCategory::Connection
+        && (matches!(ty, Type::Tuple(_)) || iterates(ty) && fixed_list_extent(ty).is_none())
+}
+
+/// The report of a [`changing_sequence`], at the sequence. The catalogue
+/// row is proposed.
+pub(super) fn changing_sequence_error(sequence: &Expr) -> Diagnostic {
+    let ty = received_type(&sequence.ty, iterates);
+    let message = if matches!(ty, Type::Tuple(_)) {
+        format!("this is a connection of `{ty}`, and a graph does not loop over a tuple")
+    } else {
+        format!(
+            "this is a connection of `{ty}`, whose members are not fixed where the graph is \
+             built, and a graph's loop is unrolled there"
+        )
+    };
+    error(
+        Category::Type,
+        codes::FOR_SEQUENCE,
+        sequence.at,
+        message,
+        "CTRL-15",
+    )
 }
 
 pub(super) use super::read_state::ValueUse;
@@ -819,15 +852,13 @@ impl<'a> Typer<'a> {
         } else {
             self.loop_bindings(&sequence, names.len())
         };
-        // CTRL-15: what the loop binds, and whether it makes one child
-        // for each member.
+        // CTRL-15: what the loop binds.
         let over = if self.modes.graph {
             self.category(&sequence)
         } else {
             ValueCategory::Value
         };
-        let (categories, children) = bound_by_loop(over, &sequence.ty, names.len());
-        let outside = self.flow.locals.len();
+        let categories = bound_by_loop(over, &sequence.ty, names.len());
         let names: Vec<LocalId> = names
             .iter()
             .zip(types)
@@ -838,14 +869,6 @@ impl<'a> Typer<'a> {
             .collect();
         for (local, category) in names.iter().zip(categories) {
             self.flow.locals[*local].category = category;
-        }
-        // Each such loop says which `var`s are outside it: one declared
-        // in an enclosing loop's body is outside the loop nested there.
-        // A loop that makes no children keeps the boundary of the one
-        // it stands in.
-        let outer = self.flow.dynamic;
-        if children {
-            self.flow.dynamic = Some(outside);
         }
         let range_scope = self.enter_range_bindings(&sequence, &names);
         // GEN-10: a positive `each` over the struct's field types makes
@@ -866,7 +889,6 @@ impl<'a> Typer<'a> {
         self.flow.field_names.truncate(field_names);
         self.flow.field_items.truncate(field_items);
         self.flow.unrolled_range_bindings.truncate(range_scope);
-        self.flow.dynamic = outer;
         Stmt::For {
             names,
             sequence,
@@ -1222,7 +1244,7 @@ impl<'a> Typer<'a> {
         } else {
             ValueCategory::Value
         };
-        let (item_categories, _) = bound_by_loop(over, &sequence.ty, names.len());
+        let item_categories = bound_by_loop(over, &sequence.ty, names.len());
         let bindings: Vec<LocalId> = names
             .iter()
             .zip(binding_types)
@@ -1581,6 +1603,14 @@ impl<'a> Typer<'a> {
     /// The source check for a `for` sequence and its binding types.
     pub(super) fn loop_bindings(&mut self, sequence: &Expr, count: usize) -> Vec<Type> {
         let ty = &sequence.ty;
+        // CTRL-15: no number of names repairs a sequence that rejects, so
+        // it is asked before they are counted.
+        let changing = self.modes.graph && changing_sequence(sequence, self.category(sequence));
+        if changing {
+            self.results
+                .diagnostics
+                .emit(changing_sequence_error(sequence));
+        }
         if let Some(types) = iteration_types(ty, count) {
             // TIME-1, TYPE-9, TYPE-11: a hook, and a node's condition, read
             // the collection's value, whose items are values: an atomic
@@ -1598,7 +1628,7 @@ impl<'a> Typer<'a> {
                 })
                 .collect();
         }
-        if !open(ty) {
+        if !open(ty) && !changing {
             let message = if matches!(sequence.kind, ExprKind::Range { .. }) {
                 "a range gives one iteration binding".to_string()
             } else if count == 1 {

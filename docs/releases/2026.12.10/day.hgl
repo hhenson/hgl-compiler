@@ -1,0 +1,14 @@
+application notes.day
+
+use notes.desk as desk
+
+fn quantities() -> i64 {
+    yield 1s: 10
+    yield 2s: 20
+}
+
+fn orders() -> str => desk::order("VOD.L", quantities())
+
+bind desk::office{prices: ["VOD.L": 70], limit: 1_000}
+
+eval orders()

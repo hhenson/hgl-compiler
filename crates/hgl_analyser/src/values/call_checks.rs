@@ -10,7 +10,6 @@ use hgl_diagnostics::{Category, Location};
 use super::arguments::Takes;
 use super::evals::holds_trace;
 use super::fit::{placed, whole};
-use super::places::child_loop_write;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
@@ -108,13 +107,7 @@ impl<'a> Typer<'a> {
         // a graph are held to CTRL-14 and CTRL-15, like other assignments.
         if self.modes.graph {
             for (local, at, inside) in assigned {
-                if self.flow.dynamic.is_some_and(|outside| local < outside) {
-                    self.results
-                        .diagnostics
-                        .emit(child_loop_write(&self.flow.locals[local], at));
-                } else {
-                    self.assigned_category(local, (ValueCategory::Value, at), inside);
-                }
+                self.assigned_category(local, (ValueCategory::Value, at), inside);
             }
         }
         self.store_call(kind, connected);

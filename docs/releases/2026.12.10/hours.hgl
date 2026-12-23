@@ -1,0 +1,9 @@
+module notes.hours
+
+/** When the desk opens, by London's clock. */
+const opens: zoned_datetime = @2026-10-26T08:00[Europe/London]
+
+test the_zone_gives_the_offset {
+    assert opens == @2026-10-26T08:00+00:00[Europe/London]
+    assert opens =={utc: true} @2026-10-26T04:00[America/New_York]
+}

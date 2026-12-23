@@ -14,6 +14,7 @@ it explains:
 | --- | --- |
 | `examples/NAME/README.md` | `examples/NAME/` |
 | `docs/releases/VERSION.md` | `docs/releases/VERSION/` |
+| [`docs/cheat-sheet.md`](cheat-sheet.md) | `docs/cheat-sheet/` |
 
 The examples are found by listing `examples/`, and the release notes by
 listing `docs/releases/`. Another kind of document is
@@ -78,6 +79,13 @@ expected output.
 6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
    under a `##` heading that is its feature area, and each of its links
    resolves.
+7. **The cheat sheet.** The code in the first cell of each table row is in
+   a source, line breaks aside. What the release refuses or the target
+   declines is in the sources named `not_yet_*.hgl`, and a row says "not
+   yet" where its code is only there. The page shows no command: the tests
+   of its sources run on `hgraph`, where each passes but those of the
+   `not_yet_*.hgl` sources, which must not run. So a change that closes a
+   gap fails here until it corrects the row.
 
 The sources of each document are accepted: `hgl test DIR` exits 0, or 2
 where it runs no test, as with no target it runs none. A rejection case
@@ -85,7 +93,7 @@ where it runs no test, as with no target it runs none. A rejection case
 
 ## Where it is checked
 
-- `cargo test --workspace` checks items 2 to 6 for every checked document
+- `cargo test --workspace` checks items 2 to 7 for every checked document
   in `crates/hgl_cli/tests/documents.rs` without a C++ SDK.
   `every_checked_document_has_an_ignored_test`, in the `hgraph` test
   program but not ignored, checks that each document has a test there that
@@ -93,15 +101,16 @@ where it runs no test, as with no target it runs none. A rejection case
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
-  item 1 for every document in `crates/hgl_cli/tests/hgraph/documents.rs`,
-  one test per document. Run them locally with
+  item 1 for every document, and the run of item 7, in
+  `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
+  them locally with
   `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or
 unlinked rule, a missing heading, a `Run it` with no successful run, an
-unlisted directory, and a document whose SDK test is missing or not
-ignored.
+unlisted directory, a table row its sources do not bear out, and a document
+whose SDK test is missing or not ignored.
 
 ## Writing an example
 

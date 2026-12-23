@@ -469,7 +469,7 @@ fn ordinary_iterables_keep_values_and_size_connections() {
 /// is known only when the graph is built. The connected result is
 /// `list<T>` with no size; ordinary entries give the ordinary `list<T>`.
 /// A place that takes `list<T, N>` rejects with `type.mismatch` (#1637).
-/// Over a connection of `list<T>` the loop keeps `list.size` (#1290).
+/// Over a connection of `list<T>` the loop rejects (CTRL-15).
 #[test]
 fn composition_loops_counted_when_built_give_unsized_lists() {
     let checked = module(concat!(
@@ -519,7 +519,7 @@ fn composition_loops_counted_when_built_give_unsized_lists() {
         [
             ("[for x in xs: x + offset]", "type/type.mismatch"),
             ("[for x in xs: x + offset]", "type/type.mismatch"),
-            ("values", "type/list.size"),
+            ("values", "type/for.sequence"),
         ],
         "{}",
         rejected.report
@@ -554,7 +554,7 @@ fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
 /// GEN-7, EXPR-17, ERR-12: an iterable that awaits selection is counted
 /// in the instance. A call that selects a value candidate gives a count
 /// known only when the graph is built, so `list<T>`; a temporal candidate
-/// gives a changing-list connection, which keeps `list.size` (#1290).
+/// gives a changing-list connection, which rejects (`for.sequence`).
 /// A nullable iterable is read as its list, and a fixed result then
 /// rejects the settled `list<T>` (TYPE-10, #1637).
 #[test]
@@ -597,7 +597,7 @@ fn composition_loops_counted_when_built_settle_in_the_instance() {
             .map(|f| (f.primary.as_str(), f.code.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("items(seed)", "type/list.size"),
+            ("items(seed)", "type/for.sequence"),
             (
                 "late_sized(seed: \"ordinary\", xs: xs, offset: offset)",
                 "type/type.mismatch"
@@ -630,7 +630,7 @@ fn composition_loops_counted_when_built_settle_in_the_instance() {
 /// the number of names must fit it: one over a list or a set, two over a
 /// dictionary (`type.mismatch`). GEN-7 I3: a fixed result over an
 /// iterable that awaits selection is fitted only in the instance, so a
-/// temporal candidate reports `list.size` alone at the call and an
+/// temporal candidate reports `for.sequence` alone at the call and an
 /// ordinary one `type.mismatch` (TYPE-10), returned directly or bound,
 /// and with a connected entry, which settles the category but not the size.
 #[test]
@@ -702,8 +702,9 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
             ),
             (
                 "direct(seed: 1, o: o)",
-                "type/list.size",
-                "the number of passes of this list comprehension is not known at compile time"
+                "type/for.sequence",
+                "this is a connection of `list<i64>`, whose members are not fixed where the \
+                 graph is built, and a graph's loop is unrolled there"
             ),
             (
                 "direct(seed: \"s\", o: o)",
@@ -712,8 +713,9 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
             ),
             (
                 "bound(seed: 1, o: o)",
-                "type/list.size",
-                "the number of passes of this list comprehension is not known at compile time"
+                "type/for.sequence",
+                "this is a connection of `list<i64>`, whose members are not fixed where the \
+                 graph is built, and a graph's loop is unrolled there"
             ),
             (
                 "bound(seed: \"s\", o: o)",
@@ -722,8 +724,9 @@ fn deferred_composition_loops_check_names_and_fit_in_the_instance() {
             ),
             (
                 "connected(seed: 1, o: o)",
-                "type/list.size",
-                "the number of passes of this list comprehension is not known at compile time"
+                "type/for.sequence",
+                "this is a connection of `list<i64>`, whose members are not fixed where the \
+                 graph is built, and a graph's loop is unrolled there"
             ),
             (
                 "connected(seed: \"s\", o: o)",

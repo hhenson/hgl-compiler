@@ -79,9 +79,10 @@ pub struct Services {
     evals: BTreeMap<(usize, usize), Vec<(Location, ServicePlan)>>,
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
-    /// The report of each run that passes admission and is not written yet
-    /// (#2592, #2601), by where the run is.
-    unwritten: Vec<(Location, Diagnostic)>,
+    /// The first report of each run that has no plan for it, by where the
+    /// run is: it fails admission (RUN-2), or passes and is not written yet
+    /// (#2592, #2601).
+    refused: Vec<(Location, Diagnostic)>,
 }
 
 /// What serves the services of one run.
@@ -107,9 +108,12 @@ pub struct ServicePlan {
     /// What the call of the run's entry composes.
     pub entry: Sites,
     /// The graphs, by their places in [`ServicePlan::graphs`], each after
-    /// those whose `feed` or `subscribe` it calls: what serves is ranked
-    /// before what reads it (SVC-22). A call of a `request` may go against
-    /// it (SVC-39 items 4 and 5).
+    /// those whose `feed`, `subscribe` or `publish` it calls (SVC-22, SVC-39
+    /// item 4). A call of a `request` may go against it (SVC-39 item 5).
+    /// This is the order to compose them in. An adaptor reads what its
+    /// clients send or publish after they do, where [`Served::arrives`] is
+    /// [`Delivery::Direct`], whatever its place here: one may both publish
+    /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
 }
 
@@ -339,8 +343,16 @@ impl Services {
         };
         let made = monomorphise_with(program, limits, &mut more, diagnostics);
         for (run, admission) in runs {
-            let plan = admission.and_then(|admission| admission.end(diagnostics));
-            let Some(plan) = plan else { continue };
+            let Some(admission) = admission else { continue };
+            let plan = match admission.end(diagnostics) {
+                Ok(Some(plan)) => plan,
+                Ok(None) => continue,
+                Err(report) => {
+                    let refused = report.map(|report| (run.at, *report));
+                    services.refused.extend(refused);
+                    continue;
+                }
+            };
             match run.test {
                 Some(test) => {
                     let plans = services.evals.entry((run.module, test)).or_default();
@@ -367,12 +379,12 @@ impl Services {
         timing::settle(self, program, instances, diagnostics);
     }
 
-    /// Why the run at `at` has no plan though it passes admission: a target
-    /// does not write it, and gives this report for it. `None` for any
-    /// other run.
-    pub fn unwritten(&self, at: Location) -> Option<&Diagnostic> {
-        let mut unwritten = self.unwritten.iter();
-        unwritten.find(|(run, _)| *run == at).map(|(_, why)| why)
+    /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11),
+    /// or is not written yet. A target does not write it, and gives this
+    /// report for it. `None` for any other run.
+    pub fn refused(&self, at: Location) -> Option<&Diagnostic> {
+        let mut refused = self.refused.iter();
+        refused.find(|(run, _)| *run == at).map(|(_, why)| why)
     }
 
     /// True where the program has no service: nothing here says anything.

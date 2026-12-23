@@ -518,7 +518,9 @@ void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
         if (max_burst.has_value()) {
             services::detail::check_max_burst(*max_burst);
         }
-        services::detail::composing()->instances.find(name)->second.max_burst = max_burst;
+        services::detail::Instance& instance = services::detail::composing()->instances.find(name)->second;
+        instance.max_burst = max_burst;
+        instance.link->receives(form);
         return;
     }
     services::detail::ChannelSite& site = detail::site_of(name);

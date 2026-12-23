@@ -1131,7 +1131,7 @@ fn settle_loop_bindings(
     if over == Unsettled || over == Connection && open(ty) {
         return changed;
     }
-    let (categories, _) = bound_by_loop(over, ty, names.len());
+    let categories = bound_by_loop(over, ty, names.len());
     for (&local, given) in names.iter().zip(categories) {
         if locals[local].category == Unsettled && given != Unsettled {
             locals[local].category = given;
@@ -1778,9 +1778,10 @@ pub(super) fn composed_extent<'a>(
 /// `dict<K, V>` and a call of a value function that gives one among them".
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
-/// stays `list.size`. A range is not among those listed and keeps it too,
-/// as does a connection, whose members change (#1290). A nullable or
-/// result iterable is read as the collection it gives (ERR-12, ERR-15).
+/// stays `list.size`. A range is not among those listed and keeps it too.
+/// A connection whose members change rejects before it is counted
+/// ([`super::control::changing_sequence`]). A nullable or result iterable is read as the
+/// collection it gives (ERR-12, ERR-15).
 pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
     over == ValueCategory::Value
         && iterates(received_type(&sequence.ty, iterates))
@@ -1790,37 +1791,24 @@ pub(super) fn counted_when_built(sequence: &Expr, over: ValueCategory) -> bool {
         )
 }
 
-/// What a `for` binds, and whether it makes one child for each member,
-/// by what it loops over (CTRL-15).
+/// What a loop binds, by what it loops over (CTRL-15).
 ///
 /// "`for item in items` over an ordinary list, set, or dictionary
 /// composes its body once for each element, with ordinary values bound
 /// ... Over a connection of `list<T, N>` it composes its body `N` times,
-/// `item` a connection of `T` ... Over a connection of `list<T>`,
-/// `set<T>`, or `dict<K, V>` it makes one child for each member
-/// (CTRL-7): `item` is a connection of `T` for a list and an ordinary
-/// `T`, the member itself, for a set; `key` is an ordinary `K` and
-/// `value` a connection of `V` for a dictionary."
-pub(super) fn bound_by_loop(
-    over: ValueCategory,
-    ty: &Type,
-    names: usize,
-) -> (Vec<ValueCategory>, bool) {
+/// `item` a connection of `T`". A connection whose members change, or of
+/// a tuple, has rejected ([`super::control::changing_sequence`]): its names stay unsettled,
+/// so that the body adds no report.
+pub(super) fn bound_by_loop(over: ValueCategory, ty: &Type, names: usize) -> Vec<ValueCategory> {
     use ValueCategory::{Connection, Unsettled, Value};
-    match (over, ty) {
-        (Connection, Type::List { size, .. }) => {
-            // `list<T, unbounded>` grows as `list<T>` does.
-            let fixed = size
-                .as_ref()
-                .is_some_and(|size| !matches!(size.value, ConstantValue::Unbounded));
-            (vec![Connection; names], !fixed)
-        }
-        (Connection, Type::Set(_)) => (vec![Value; names], true),
-        (Connection, Type::Dict { .. }) if names == 2 => (vec![Value, Connection], true),
+    let bound = match over {
+        Connection if fixed_list_extent(ty).is_some() => Connection,
+        Connection if iterates(ty) || matches!(ty, Type::Tuple(_)) => Unsettled,
         // What is looped over is not settled: neither is what is bound.
-        (Unsettled, _) => (vec![Unsettled; names], false),
-        _ => (vec![Value; names], false),
-    }
+        Unsettled => Unsettled,
+        _ => Value,
+    };
+    vec![bound; names]
 }
 
 /// The types of the loop bindings in order, for the supported shape.
