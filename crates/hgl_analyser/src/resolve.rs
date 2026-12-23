@@ -135,6 +135,30 @@ pub(crate) fn resolve(program: &mut Program, store: &BodyStore, diagnostics: &mu
     }
 }
 
+impl Program {
+    /// ERR-10: true where the function or test around `at` acknowledges the
+    /// warning `code` with `@suppress_warning("code")`.
+    pub fn acknowledges_warning_at(&self, at: Location, code: &str) -> bool {
+        let holds = |span: Span| span.start <= at.span.start && at.span.end <= span.end;
+        self.modules.iter().any(|module| {
+            let in_file = |file: usize| module.files[file].file == at.file;
+            let functions = module
+                .declarations
+                .iter()
+                .filter(|declared| in_file(declared.file) && holds(declared.span))
+                .filter_map(|declared| declared.owner);
+            let tests = module
+                .tests
+                .iter()
+                .filter(|test| in_file(test.file) && holds(test.span))
+                .map(|test| test.owner);
+            functions
+                .chain(tests)
+                .any(|owner| suppresses_warning(self.body_tree.owner(owner), code))
+        })
+    }
+}
+
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
 /// its `@suppress_warning("code")` annotations names it.
 pub(crate) fn suppresses_warning(body: &OwnerBody, code: &str) -> bool {

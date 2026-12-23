@@ -723,6 +723,14 @@ impl Emitter<'_> {
                 integer_literal(*count)
             ),
             Value::Duration(micros) => format!("::hgraph::TimeDelta{{{micros}}}"),
+            Value::Temporal(temporal) if temporal.leaves_out_offset() => {
+                match self.local_zoned_literal(temporal, at) {
+                    Some(written) => written,
+                    None => {
+                        self.missing_reason(at, reasons::with(&reasons::TEMPORAL_LITERAL, &[&ty]))
+                    }
+                }
+            }
             Value::Temporal(temporal) => match temporal_literal(temporal, ty) {
                 Some(written) => written,
                 None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_LITERAL, &[&ty])),
@@ -733,6 +741,42 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// A `zoned_datetime` literal with no offset, written at `at` (LEX-12):
+    /// the library finds the offset where it is evaluated. It is given the
+    /// literal's place, which tells one literal's warning from another's,
+    /// and whether the function around it acknowledges
+    /// `date_time.offset_chosen` (ERR-10).
+    fn local_zoned_literal(
+        &mut self,
+        temporal: &hgl_analyser::hir::Temporal,
+        at: Location,
+    ) -> Option<String> {
+        let local = temporal_literal(temporal, &Type::Scalar(Scalar::CivilDatetime))?;
+        let zone = names::string(temporal.zone.as_deref()?);
+        let source = self.program.source(at.file)?;
+        let written = source.line_col(at.span.start);
+        let line = source.line_number(at.span.start);
+        // The driver's own name of the place, as in a failure's.
+        let (file, line) = self
+            .position
+            .and_then(|position| position(at, line))
+            .unwrap_or_else(|| (source.name().to_string(), line));
+        let acknowledged = self
+            .program
+            .acknowledges_warning_at(at, "date_time.offset_chosen");
+        Some(format!(
+            "::{library}::zoned_datetime_from_local({local}, {zone}, {{{}, {line}, {}}}, ::{library}::OffsetChoice::{})",
+            names::string(&file),
+            written.column,
+            if acknowledged {
+                "acknowledged"
+            } else {
+                "warned"
+            },
+            library = runtime::NAMESPACE,
+        ))
+    }
+
     /// Checks `any` / `any?` conversions that `hgl_analyser` currently
     /// leaves open (`TYPE-8` analyser is planned) before emitting C++:
     /// refuses `null` or `T?` into unqualified `any` (`TYPE-14`) and refuses

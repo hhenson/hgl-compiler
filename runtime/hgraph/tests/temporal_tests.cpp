@@ -4,12 +4,18 @@
 #include <hglrt/temporal.h>
 #include <hglrt/value_text.h>
 
+#include <hgraph/runtime/logger.h>
+
 #include <doctest/doctest.h>
+
+#include <spdlog/sinks/ostream_sink.h>
 
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -342,4 +348,109 @@ TEST_CASE("a timezone and a zoned_time name themselves and write as HGL writes t
     CHECK(hglrt::text_of(london) == "@[Europe/London]");
     const hglrt::zoned_time opening = hglrt::zoned_time_literal(hgraph::time_of_day(9, 30), "UTC");
     CHECK(hglrt::text_of(opening) == "@09:30:00[UTC]");
+}
+
+namespace {
+
+using hglrt::OffsetChoice;
+using hglrt::text_of;
+
+/// `local` as a literal of column `column` of one file writes it.
+hglrt::zoned_datetime from_local(hgraph::CivilDateTime local, std::string_view zone, std::uint32_t column = 1,
+                                 OffsetChoice choice = OffsetChoice::acknowledged) {
+    return hglrt::zoned_datetime_from_local(local, zone, {"offset_tests.hgl", 7, column}, choice);
+}
+
+hgraph::CivilDateTime clock_at(int y, unsigned m, unsigned d, int hour, int minute) {
+    return hgraph::CivilDateTime{year_month_day{year{y} / m / d}, hour, minute, 0, 0};
+}
+
+/// The warnings of the process's log while `call` runs.
+template <class Call>
+std::string warned(Call&& call) {
+    std::ostringstream text;
+    auto logger = std::make_shared<spdlog::logger>(
+        "test", std::make_shared<spdlog::sinks::ostream_sink_mt>(text));
+    logger->set_pattern("%l %v");
+    logger->set_level(spdlog::level::warn);
+    hgraph::log::set_logger(logger);
+    call();
+    hgraph::log::set_logger(nullptr);
+    return text.str();
+}
+
+} // namespace
+
+TEST_CASE("a zoned datetime with no offset takes its zone's (LEX-12)") {
+    const auto london = [](unsigned month, unsigned day, int hour, int minute) {
+        return text_of(from_local(clock_at(2026, month, day, hour, minute), "Europe/London"));
+    };
+    CHECK(from_local(clock_at(2026, 9, 3, 9, 30), "Europe/London") ==
+          hglrt::zoned_datetime_literal(sys_days{year{2026} / 9 / 3} + 8h + 30min, 3600, "Europe/London"));
+    // The clocks go back at 01:00 UTC: 01:00 to 01:59 occur twice.
+    CHECK(london(10, 25, 0, 59) == "@2026-10-25T00:59:00+01:00[Europe/London]");
+    CHECK(london(10, 25, 1, 0) == "@2026-10-25T01:00:00+01:00[Europe/London]");
+    CHECK(london(10, 25, 1, 30) == "@2026-10-25T01:30:00+01:00[Europe/London]");
+    CHECK(london(10, 25, 2, 0) == "@2026-10-25T02:00:00+00:00[Europe/London]");
+    // They go forward at 01:00 UTC: 01:00 to 01:59 do not occur.
+    CHECK(london(3, 29, 0, 59) == "@2026-03-29T00:59:00+00:00[Europe/London]");
+    CHECK(london(3, 29, 1, 0) == "@2026-03-29T02:00:00+01:00[Europe/London]");
+    CHECK(london(3, 29, 1, 30) == "@2026-03-29T02:30:00+01:00[Europe/London]");
+    CHECK(london(3, 29, 2, 0) == "@2026-03-29T02:00:00+01:00[Europe/London]");
+    // A gap of half an hour, and one of a day.
+    CHECK(text_of(from_local(clock_at(2026, 10, 4, 2, 15), "Australia/Lord_Howe")) ==
+          "@2026-10-04T02:45:00+11:00[Australia/Lord_Howe]");
+    CHECK(text_of(from_local(clock_at(2011, 12, 30, 12, 0), "Pacific/Apia")) ==
+          "@2011-12-31T12:00:00+14:00[Pacific/Apia]");
+}
+
+TEST_CASE("a zoned datetime with no offset fails for its zone, its instant and a year after 2037 (LEX-12)") {
+    CHECK(unresolved_zone([] { (void)from_local(clock_at(2026, 9, 3, 9, 30), "Nowhere/Atlantis"); }) ==
+          "the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue");
+    // Midnight in Tokyo is the day before in UTC, in the year 0.
+    CHECK(unresolved_zone([] { (void)from_local(clock_at(1, 1, 1, 0, 0), "Asia/Tokyo"); }) ==
+          "the instant of `0001-01-01T00:00` in the zone `Asia/Tokyo` is outside the years 1 to 9999");
+    CHECK(text_of(from_local(clock_at(1, 1, 1, 0, 0), "UTC")) == "@0001-01-01T00:00:00+00:00[UTC]");
+    // hgl-compiler#2559.
+    CHECK(text_of(from_local(clock_at(2037, 7, 1, 0, 0), "Europe/London")) ==
+          "@2037-07-01T00:00:00+01:00[Europe/London]");
+    const std::string ends = "the zone data ends in 2037, so `";
+    CHECK(unresolved_zone([] { (void)from_local(clock_at(2038, 7, 1, 0, 0), "Europe/London"); }) ==
+          ends + "2038-07-01T00:00` in the zone `Europe/London` needs its offset written");
+    CHECK(unresolved_zone([] { (void)from_local(clock_at(9999, 12, 31, 23, 59), "UTC"); }) ==
+          ends + "9999-12-31T23:59` in the zone `UTC` needs its offset written");
+}
+
+TEST_CASE("a repeated or skipped local time is warned of once for each literal (LEX-12, ERR-10)") {
+    const auto twice = [](std::uint32_t column, OffsetChoice choice) {
+        (void)from_local(clock_at(2026, 10, 25, 1, 30), "Europe/London", column, choice);
+    };
+    CHECK(warned([&] {
+              for (int count = 0; count < 3; ++count) {
+                  twice(10, OffsetChoice::warned);
+              }
+          }) ==
+          "warning date_time.offset_chosen: offset_tests.hgl:7:10: `2026-10-25T01:30` occurs twice in "
+          "`Europe/London`. The first is taken, `+01:00`. Write `+01:00` or `+00:00` after the time to say "
+          "which\n");
+    // Again in the process: none. Another literal: its own.
+    CHECK(warned([&] { twice(10, OffsetChoice::warned); }).empty());
+    CHECK(warned([&] { twice(11, OffsetChoice::acknowledged); }).empty());
+    CHECK_FALSE(warned([&] { twice(11, OffsetChoice::warned); }).empty());
+    CHECK(warned([] {
+              (void)from_local(clock_at(2026, 3, 29, 1, 30), "Europe/London", 12, OffsetChoice::warned);
+          }) ==
+          "warning date_time.offset_chosen: offset_tests.hgl:7:12: `2026-03-29T01:30` does not occur in "
+          "`Europe/London`: the clocks go forward. `2026-03-29T02:30+01:00` is taken\n");
+    CHECK(warned([] {
+              (void)from_local(clock_at(2026, 9, 3, 9, 30), "Europe/London", 13, OffsetChoice::warned);
+              (void)from_local(clock_at(2026, 10, 25, 2, 0), "Europe/London", 14, OffsetChoice::warned);
+              (void)from_local(clock_at(2026, 3, 29, 2, 0), "Europe/London", 15, OffsetChoice::warned);
+          }).empty());
+    // An offset with seconds is one that no literal can write (LEX-19).
+    CHECK(warned([] {
+              (void)from_local(clock_at(1883, 11, 18, 12, 1), "America/New_York", 16, OffsetChoice::warned);
+          }) ==
+          "warning date_time.offset_chosen: offset_tests.hgl:7:16: `1883-11-18T12:01` occurs twice in "
+          "`America/New_York`. The first is taken, `-04:56:02`.\n");
 }

@@ -200,8 +200,9 @@ bind market::fix<i64> #! type/generic.argument_count GEN-8
     );
 }
 
-/// SVC-41 and SVC-42 item 5: each instantiation is tested wherever a
-/// `bind` gives its arguments, a native adaptor's too.
+/// SVC-41, SVC-42 item 5 and TYPE-16: each instantiation is tested
+/// wherever a `bind` gives its arguments, a native adaptor's too, and
+/// reported at the `bind`.
 #[test]
 fn an_instantiation_a_bind_gives_is_tested() {
     marked(&[
@@ -214,6 +215,8 @@ fn quiet<R>(x: i64) -> R { when valid(x) { } }
 export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
 export adaptor stub<T> serves batches<T> { batches = quiet<dict<str, T>>(1) }
 export native adaptor source<T> serves batches<T>
+export feed changes<T>() -> delta<atomic<T>>
+export adaptor changing<T> serves changes<T> { changes = quiet(1) }
 "#,
         ),
         (
@@ -226,6 +229,7 @@ bind m::source<str>
 bind m::keying<f64> #! type/key.unstable SVC-42
 bind m::stub<rolling_window<i64, 3>> #! local:type/channel.type SVC-41
 bind m::source<rolling_window<i64, 3>> #! local:type/channel.type SVC-41
+bind m::changing<Type> #! shape/delta.unsupported_shape TYPE-16
 run strategy()
 "#,
         ),

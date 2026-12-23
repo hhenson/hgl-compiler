@@ -837,7 +837,7 @@ place gives it, an integer, a float, a string's characters, a bool,
 parts, an enum member by its name, a list or a tuple; a generic value
 parameter, or a symbol over one, as written (`N + 1`), which is worked
 out where the parameter is given a value; `Unevaluated` for what is not
-worked out; `Unknown` for what was reported. The written text stays
+worked out, a `zoned_datetime` with no offset among it (LEX-12, `constant/left_out.rs`); `Unknown` for what was reported. The written text stays
 beside it (`Constant::text`), for messages, and nothing compares or keys
 by it. Two questions are asked of two constants, each by one function,
 both in `type_facts`, beside the types they compare.
@@ -927,7 +927,7 @@ The pass is built form by form. So far it reads:
 
 | Form | Rule | What is done |
 | --- | --- | --- |
-| A literal | TYPE-1, TYPE-2, LEX-11 | The type its form gives: `1` is `i64`, `@2026-09-03T09:30` a `civil_datetime`, with an offset a `datetime`, with a zone too a `zoned_datetime`. A temporal literal's value is `hir::Temporal`, the parts it writes: a date, a time, an offset in minutes, a zone. Whatever reads the typed program has no literal to read again |
+| A literal | TYPE-1, TYPE-2, LEX-11 | The type its form gives: `1` is `i64`, `@2026-09-03T09:30` a `civil_datetime`, with an offset a `datetime`, with a zone, and an offset or none, a `zoned_datetime`. A temporal literal's value is `hir::Temporal`, the parts it writes: a date, a time, an offset in minutes, a zone. Whatever reads the typed program has no literal to read again |
 | `null` | TYPE-14 | The nullable type its place expects. Where the type expected has no `?`, or nothing gives it a type, it is rejected |
 | A name | UNIT-10, GEN-13, UNIT-13 | A parameter, a local, a constant of a module (`ExprKind::Constant`), or a generic value parameter, with its type |
 | A symbol | NUM-1, OPS-1, OPS-2, OPS-3, EXPR-10, GEN-5 | The call of the core operator it stands for, `add_` for `+`: its operands select one of that operator's value candidates, core's or a module's own, and the result is that candidate's. No candidate for the operands is a rejection. Configuration, `a /{zero: .error} b`, gives the call its named arguments. See "Symbols" below |
