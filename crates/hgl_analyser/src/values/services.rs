@@ -179,9 +179,12 @@ impl<'a> Typer<'a> {
 
     /// Holds the generic arguments of each `serves` to what a call that
     /// writes them is held to (SVC-3b item 7): the sizes, the keys and
-    /// the parameter they make (GEN-1a, SVC-42 item 5), and the
-    /// interface's `requires`, which the adaptor's own makes known to
-    /// hold where it gives its own parameters (GEN-7c).
+    /// the parameter they make (GEN-1a, SVC-42 item 5), the operands of
+    /// `delta` (TYPE-16) and the members of its pack that they select
+    /// (GEN-17b item 5), and the interface's `requires`, which the
+    /// adaptor's own makes known to hold where it gives its own
+    /// parameters (GEN-7c). An interface with no generic parameter may
+    /// state a `requires` too.
     pub(super) fn check_served(&mut self) {
         self.check_instances(self.serves(), None);
     }
@@ -209,9 +212,6 @@ impl<'a> Typer<'a> {
             let Some(signature) = signature_of(program, interface) else {
                 continue;
             };
-            if signature.generics.is_empty() {
-                continue;
-            }
             let Some(given) = ServedArguments::of(served, signature) else {
                 continue;
             };
@@ -231,11 +231,43 @@ impl<'a> Typer<'a> {
             if self.results.diagnostics.len() != reported {
                 continue;
             }
+            let map: Vec<(Location, &Argument)> =
+                own.iter().copied().zip(&given.generics).collect();
+            let packs = PackTypes::new(&signature.generics, &given.type_packs);
+            self.served_deltas((served.at, interface), |ty| packs.project(ty, &map).ok());
+            if self.results.diagnostics.len() != reported {
+                continue;
+            }
+            if let Some(missing) = packs.written_member_fault(
+                program,
+                &program.modules[interface.0],
+                interface.1,
+                &map,
+            ) {
+                self.pack_member_fault(served.at, &missing);
+                continue;
+            }
             if given.type_packs.is_empty() {
                 self.requires_met(at, interface, &given.generics);
             } else {
                 self.pack_requires_met(at, interface, &given.generics, &given.type_packs);
             }
+        }
+    }
+
+    /// Tests the operand of each `delta` the interface `id` writes, as
+    /// `project` gives it for the `serves` at `at`: a value that holds a
+    /// `Type` has no delta (TYPE-16, TYPE-18, Proposed). The interface's
+    /// types are normalized, and an operand is read as it was written.
+    fn served_deltas(&mut self, (at, id): (Location, Id), project: impl Fn(&Type) -> Option<Type>) {
+        let mut found = Diagnostics::new();
+        crate::type_values::instance_deltas(self.env.program, id, project, &mut found);
+        for report in found.as_slice() {
+            let mut told = report.clone();
+            told.primary = at;
+            self.results
+                .diagnostics
+                .emit(told.with_related(report.primary, "the interface's type rejects here"));
         }
     }
 

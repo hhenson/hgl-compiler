@@ -39,7 +39,7 @@ analyser: partial
 
 - Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
 - SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
-- SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`).
+- SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
 - Left: the instances a run calls and how a `bind` chooses among generic adaptors (items 3 and 4, SVC-3b items 2, 4 to 6; #1997).
 
@@ -78,7 +78,7 @@ hgraph: planned
 analyser: partial
 
 - Items 1 and 4: a call is `response<Req, Resp>`; a `request` declares `timeout: duration` with a default; a call's is fixed when the graph is built (`connection.as_constant`) and more than zero (local `service.timeout`), judged in the instance where a generic argument gives it, a declared default that a call or a reference leaves in place among them, worked out as a constant is (OPS-1).
-- Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, `W * 0.5`, is not judged (OPS-1).
+- Left: a `timeout` only the building of the graph gives, a `const` parameter's, fails the construction (stage 2). One whose value the analyser does not work out, the difference of two instants, is not judged (OPS-1).
 
 hgraph: planned
 
@@ -288,7 +288,7 @@ hgraph: planned
 
 analyser: partial
 
-- Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument, and none can be written after a type pack (GEN-8b; local `adaptor.generics`).
+- Items 1 to 3 and the table: an adaptor's generic parameters pair off with those of each interface it serves, in kind and type; one with none writes every argument, and none can be written after a type pack (GEN-8b; local `adaptor.generics`). A constant written for a parameter with no type is of the type its use gives (GEN-13b; `type.mismatch`).
 - Left: an instance a generic binding does not admit fails admission (#1997).
 
 ## SVC-36

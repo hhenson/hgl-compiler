@@ -676,3 +676,28 @@ fn used() -> i64 => plain(limit)
 "#,
     );
 }
+
+/// SVC-2 item 3, TYPE-10: a size worked out through a fraction is
+/// compared by its value.
+#[test]
+fn a_size_through_a_fraction_is_compared() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+request one{timeout: duration = 1s}(x: atomic<list<i64, 1>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64>
+request two{timeout: duration = 1s}(x: atomic<list<i64, 2>>) -> response<atomic<list<i64, (2h * 0.5) // 1h>>, i64> #! local:type/interface.form SVC-2
+"#,
+    )]);
+}
+
+/// SVC-7 item 4, OPS-1: a `timeout` that scales a generic argument by a
+/// fraction is judged by its value.
+#[test]
+fn a_timeout_scaled_by_a_fraction_is_judged() {
+    clients(
+        r#"request r<const W: duration>{timeout: duration = W * 0.5}(x: i64) -> response<i64, i64>
+fn zero(x: i64) -> i64 => r<0s>(x).outcome #! local:type/service.timeout SVC-7
+fn two(x: i64) -> i64 => r<2s>(x).outcome
+"#,
+    );
+}
