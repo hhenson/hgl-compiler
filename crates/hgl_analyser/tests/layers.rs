@@ -82,7 +82,7 @@ fn guard(files: &BTreeMap<String, String>, table_text: &str, foreign: &Foreign) 
     krate.register_impls();
     krate.resolve_signatures();
     let facts = krate.walk();
-    let measured = measure::measure(&krate, &facts, foreign.states);
+    let measured = measure::measure(&krate, &facts, foreign.states, &table.doors);
     let found = table::found(&krate, &facts, &table, &measured);
     let problems = table::check(&krate, &table, &found);
     let uses = facts
@@ -216,13 +216,15 @@ fn table_text(
     counts: &[(&str, u64)],
 ) -> String {
     let mut text = String::from("families = []\ndoors = []\n[counts]\n");
+    let given = |name: &str| counts.iter().find(|(c, _)| *c == name).map(|c| c.1);
     for name in measure::COUNTS {
-        // A unit alone is a cycle of one.
-        let default = u64::from(*name == "largest_cycle");
-        let n = counts
-            .iter()
-            .find(|(c, _)| c == name)
-            .map_or(default, |c| c.1);
+        let n = given(name).unwrap_or_else(|| match *name {
+            // A unit alone is a cycle of one.
+            "largest_cycle" => 1,
+            // With no door the two are one number.
+            "largest_cycle_without_doors" => given("largest_cycle").unwrap_or(1),
+            _ => 0,
+        });
         text.push_str(&format!("{name} = {n}\n"));
     }
     text.push_str("[layers]\n");
@@ -338,25 +340,86 @@ fn a_layer_for_no_unit_fails() {
     assert!(has(&found, "`gone` is no unit"), "{found:?}");
 }
 
-#[test]
-fn a_door_may_call_upward_without_a_row() {
-    let table = table_text(UP_LAYERS, &[], &[]).replace("doors = []", "doors = [\"low\"]");
-    assert_eq!(problems(&up_sources(), &table), Vec::<String>::new());
+/// `low` and `high` call each other, `low` through `call`.
+fn cycle_sources(low: &str) -> BTreeMap<String, String> {
+    sources(&[
+        ("lib.rs", "mod low;\nmod high;\n"),
+        ("low.rs", low),
+        (
+            "high.rs",
+            "pub struct T;\nimpl T {\n    pub fn back(&self) {}\n}\n\
+             pub fn top() { crate::low::up(); }\npub fn other() {}\n",
+        ),
+    ])
+}
+
+/// [`table_text`] with the door `low` -> `call` in `high`.
+fn with_door(table: &str, call: &str) -> String {
+    let door = format!(
+        "[[doors]]\nfrom = \"low\"\nto = \"high\"\ncall = \"{call}\"\nreason = \"a recursion\"\n"
+    );
+    table.replace("doors = []\n", &door)
 }
 
 #[test]
-fn a_door_that_is_no_unit_fails_and_so_do_four_doors() {
-    let table = table_text(UP_LAYERS, &[("low", "high", 1)], &[]);
+fn a_door_leaves_only_the_second_cycle_and_keeps_its_row() {
+    let files = cycle_sources("pub fn up() {\n    crate::high::top();\n}\n");
+    let rows = [("low", "high", 1)];
+    let no_door = table_text(UP_LAYERS, &rows, &[("largest_cycle", 2)]);
+    assert_eq!(problems(&files, &no_door), Vec::<String>::new());
+    let one = with_door(
+        &table_text(
+            UP_LAYERS,
+            &rows,
+            &[("largest_cycle", 2), ("largest_cycle_without_doors", 1)],
+        ),
+        "top",
+    );
+    assert_eq!(problems(&files, &one), Vec::<String>::new());
+    let no_row = with_door(&table_text(UP_LAYERS, &[], &[("largest_cycle", 2)]), "top");
+    assert!(has(&problems(&files, &no_row), "no row"));
+}
+
+#[test]
+fn a_door_does_not_hide_another_use_of_the_same_unit() {
+    let files =
+        cycle_sources("pub fn up() {\n    crate::high::top();\n    crate::high::other();\n}\n");
+    let cycle = [("largest_cycle", 2)];
+    let table = with_door(&table_text(UP_LAYERS, &[("low", "high", 2)], &cycle), "top");
+    assert_eq!(problems(&files, &table), Vec::<String>::new());
+}
+
+#[test]
+fn a_door_names_a_method_with_its_type() {
+    let files = cycle_sources("pub fn up() {}\npub fn m(t: &crate::high::T) {\n    t.back();\n}\n");
+    // The parameter's type is a use of its own, so the units stay in a cycle.
+    let cycle = [("largest_cycle", 2)];
+    let table = table_text(UP_LAYERS, &[("low", "high", 2)], &cycle);
+    assert_eq!(
+        problems(&files, &with_door(&table, "T::back")),
+        Vec::<String>::new()
+    );
+    assert!(has(
+        &problems(&files, &with_door(&table, "back")),
+        "`low` -> `back` in `high`: no such call"
+    ));
+}
+
+#[test]
+fn a_door_to_no_unit_or_to_a_lower_layer_fails() {
+    let table = with_door(&table_text(UP_LAYERS, &[("low", "high", 1)], &[]), "top");
+    assert_eq!(problems(&up_sources(), &table), Vec::<String>::new());
     let found = problems(
         &up_sources(),
-        &table.replace("doors = []", "doors = [\"nowhere\"]"),
+        &table.replace("to = \"high\"", "to = \"gone\""),
     );
-    assert!(has(&found, "`nowhere` is no unit"), "{found:?}");
-    let four = "doors = [\"lib\", \"low\", \"high\", \"extra\"]";
-    assert!(has(
-        &problems(&up_sources(), &table.replace("doors = []", four)),
-        "the most is 3"
-    ));
+    assert!(has(&found, "`gone` is no unit"), "{found:?}");
+    let down = [("lib", 3), ("low", 2), ("high", 1)];
+    let found = problems(
+        &up_sources(),
+        &with_door(&table_text(&down, &[], &[]), "top"),
+    );
+    assert!(has(&found, "does not go to a higher layer"), "{found:?}");
 }
 
 #[test]
@@ -785,7 +848,20 @@ fn a_table_that_says_less_than_it_means_is_an_error_naming_the_key() {
         ),
         ("[exceptions.\"a\"]\n", "`exceptions.a` has no row"),
         ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
-        ("doors = [\"a\", \"a\"]\n", "`doors` names `a` twice"),
+        ("doors = [\"a\"]\n", "`doors` holds a non-table"),
+        (
+            "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\n",
+            "`a` -> `f` in `b` has no `reason`",
+        ),
+        (
+            "[[doors]]\nfrom = \"a\"\nunits = \"b\"\n",
+            "unknown key `units`",
+        ),
+        (
+            "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"r\"\n\
+             [[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"s\"\n",
+            "names `a` -> `f` in `b` twice",
+        ),
     ];
     for (text, wanted) in cases {
         let error = Table::parse(text).expect_err(text);

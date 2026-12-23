@@ -16,10 +16,6 @@ use std::path::Path;
 
 use crate::Result;
 
-/// Counts the table records without holding them down: the largest cycle may
-/// rise when a split adds a unit.
-const RECORDED: &[&str] = &["largest_cycle"];
-
 /// What the comparison reads from one table.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Summary {
@@ -30,7 +26,7 @@ pub(crate) struct Summary {
     /// The uses the rows add up to.
     uses: u64,
     counts: BTreeMap<String, u64>,
-    /// Units allowed to call upward, whose calls need no row.
+    /// The upward calls that stay, as `from -> call in to`.
     doors: BTreeSet<String>,
     /// Files that hold their private children, so make one unit.
     families: BTreeSet<String>,
@@ -74,6 +70,30 @@ fn names(root: &toml::Table, key: &str) -> Result<BTreeSet<String>> {
     Ok(out)
 }
 
+/// The doors, each a table of the strings `from`, `to`, `call` and `reason`, none twice;
+/// absent is empty.
+fn doors(root: &toml::Table) -> Result<BTreeSet<String>> {
+    let Some(value) = root.get("doors") else {
+        return Ok(BTreeSet::new());
+    };
+    let mut out = BTreeSet::new();
+    for item in value.as_array().ok_or("`doors` is not a list")? {
+        let item = item.as_table().ok_or("`doors` holds a non-table")?;
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(toml::Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| format!("a door of `doors` has no `{key}`"))
+        };
+        text("reason")?;
+        let name = format!("{} -> {} in {}", text("from")?, text("call")?, text("to")?);
+        if !out.insert(name.clone()) {
+            return Err(format!("`doors` names `{name}` twice").into());
+        }
+    }
+    Ok(out)
+}
+
 /// The sections of a table, and the lists. A key outside them is an error: a misspelt
 /// section would otherwise read as empty and let the totals fall unseen.
 const KEYS: &[&str] = &["families", "doors", "counts", "layers", "exceptions"];
@@ -91,7 +111,7 @@ impl Summary {
             return Err(format!("unknown section `{key}`").into());
         }
         let mut summary = Summary {
-            doors: names(&root, "doors")?,
+            doors: doors(&root)?,
             families: names(&root, "families")?,
             ..Summary::default()
         };
@@ -171,16 +191,16 @@ pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     out.total("rows", base.rows, head.rows);
     out.total("uses", base.uses, head.uses);
     for (name, &was) in &base.counts {
-        let held = !RECORDED.contains(&name.as_str());
         match head.counts.get(name) {
-            Some(&now) if held => out.total(name, was, now),
-            Some(&now) => out
-                .report
-                .push(format!("{} (recorded)", line(name, was, now))),
-            None if held => out
+            Some(&now) => out.total(name, was, now),
+            None => out
                 .rises
                 .push(format!("count `{name}` was removed from the table")),
-            None => {}
+        }
+    }
+    for (name, now) in &head.counts {
+        if !base.counts.contains_key(name) {
+            out.report.push(format!("{name}: new, {now}"));
         }
     }
     for (unit, &layer) in &head.layers {
@@ -195,7 +215,7 @@ pub(crate) fn compare(base: &Summary, head: &Summary) -> Comparison {
     for unit in base.layers.keys().filter(|u| !head.layers.contains_key(*u)) {
         out.report.push(format!("{unit}: removed"));
     }
-    // A door's upward calls need no row, so adding one drops rows unseen: say so.
+    // A new door lowers `largest_cycle_without_doors` with no change of the code: say so.
     out.changed("door", &base.doors, &head.doors);
     out.changed("family", &base.families, &head.families);
     out
@@ -325,15 +345,27 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_cycle_is_recorded_and_not_held() {
-        let base = table(LAYERS, &[], &[("largest_cycle", 100)]);
-        let head = table(LAYERS, &[], &[("largest_cycle", 101)]);
+    fn each_largest_cycle_is_held() {
+        for name in ["largest_cycle", "largest_cycle_without_doors"] {
+            let base = table(LAYERS, &[], &[(name, 80)]);
+            let head = table(LAYERS, &[], &[(name, 81)]);
+            assert_eq!(
+                compare(&base, &head).rises,
+                [format!("{name} rose from 80 to 81")]
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_the_base_does_not_have_is_reported() {
+        let base = table(LAYERS, &[], &[]);
+        let head = table(LAYERS, &[], &[("largest_cycle_without_doors", 81)]);
         let result = compare(&base, &head);
         assert!(result.rises.is_empty());
         assert!(
             result
                 .report
-                .contains(&"largest_cycle: 100 -> 101 (recorded)".to_string())
+                .contains(&"largest_cycle_without_doors: new, 81".to_string())
         );
     }
 
@@ -350,10 +382,21 @@ mod tests {
 
     #[test]
     fn a_door_or_a_family_added_or_removed_is_reported() {
-        let base = Summary::parse("doors = [\"a\"]\nfamilies = [\"x\"]\n").unwrap();
-        let head = Summary::parse("doors = [\"b\"]\nfamilies = [\"x\", \"y\"]\n").unwrap();
+        let table = |families: &str, call: &str| {
+            Summary::parse(&format!(
+                "families = {families}\n[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"{call}\"\n\
+                 reason = \"r\"\n"
+            ))
+            .unwrap()
+        };
+        let base = table("[\"x\"]", "f");
+        let head = table("[\"x\", \"y\"]", "g");
         let report = compare(&base, &head).report;
-        for line in ["door added: b", "door removed: a", "family added: y"] {
+        for line in [
+            "door added: a -> g in b",
+            "door removed: a -> f in b",
+            "family added: y",
+        ] {
             assert!(report.contains(&line.to_string()), "{report:?}");
         }
         assert!(!report.iter().any(|l| l.contains("family removed")));
@@ -384,7 +427,16 @@ mod tests {
             ),
             ("[exceptions.\"a\"]\n", "`exceptions.a` has no row"),
             ("families = [\"a\", \"a\"]\n", "`families` names `a` twice"),
-            ("doors = [\"a\", \"a\"]\n", "`doors` names `a` twice"),
+            ("doors = [\"a\"]\n", "`doors` holds a non-table"),
+            (
+                "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\n",
+                "has no `reason`",
+            ),
+            (
+                "[[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"r\"\n\
+                 [[doors]]\nfrom = \"a\"\nto = \"b\"\ncall = \"f\"\nreason = \"r\"\n",
+                "`doors` names `a -> f in b` twice",
+            ),
             (
                 "[exceptions.\"a\"]\n\"b\" = 9223372036854775807\n\"c\" = 9223372036854775807\n\"d\" = 9223372036854775807\n",
                 "add up to more than a count holds",

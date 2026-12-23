@@ -9,16 +9,58 @@
 # Files that hold their private children: one unit each.
 families = ["values/candidates", "values/requirements", "values/anonymous", "values/candidate_contracts", "read", "signatures", "cycles", "body/build", "body/written"]
 
-# Units allowed to call a higher layer: one forwarding file for each of the three
-# recursions (R1, R2, R3 of #1951). None yet; the stage that makes a door adds it.
-doors = []
+# Doors: the calls to a higher layer that the language's three recursions need (R1, R2,
+# R3 of #1951), one by one, each with its reason. A door's uses keep their row below;
+# only `largest_cycle_without_doors` leaves them out. A new door needs the architect.
+[[doors]]
+from = "values/operands"
+to = "values/expressions"
+call = "Typer::expression"
+reason = "R1: a call reads an operand again for each candidate (GEN-5, EXPR-5); `read_source` forwards it"
 
-# Counts held. Each falls, never rises; `largest_cycle` is recorded, not held.
+[[doors]]
+from = "values/lifting"
+to = "values/calls"
+call = "Typer::settle_function_call"
+reason = "R2: a function call whose types a graph left open is chosen once they settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+to = "values/operators"
+call = "Typer::settle_operator"
+reason = "R2: an operator call left open is chosen once its operands settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+to = "values/symbols"
+call = "Typer::settle_symbol"
+reason = "R2: a symbol's operator left open is chosen once its operands settle (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+to = "values/members"
+call = "Typer::settle_member"
+reason = "R2: a member left open is read once its base settles (FN-3)"
+
+[[doors]]
+from = "values/lifting"
+to = "values/arguments"
+call = "Typer::infer_settled_fields"
+reason = "R2: a struct's types left open are inferred once its fields settle (FN-3)"
+
+[[doors]]
+from = "values/instance_requests"
+to = "instance"
+call = "Program::checked_instance"
+reason = "R3: a generic declaration is read again for each instance (GEN-7); `make_instance` asks once for a key"
+
+# Counts held. Each falls, never rises.
 [counts]
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
 largest_cycle = 84
+largest_cycle_without_doors = 83
 modes_writers = 14
 program_writers = 23
 results_writers = 12

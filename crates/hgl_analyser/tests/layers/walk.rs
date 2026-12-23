@@ -261,6 +261,8 @@ const MUTATORS: &[&str] = &[
 pub(crate) struct Facts {
     /// Uses by `(unit using, unit used)`, units named by index.
     pub(crate) uses: BTreeMap<(usize, usize), u64>,
+    /// The same uses by `(unit using, definition used)`: what a door is matched with.
+    pub(crate) named: BTreeMap<(usize, DefId), u64>,
     /// For each type, the units that write one of its fields.
     pub(crate) writers: BTreeMap<DefId, BTreeSet<usize>>,
     /// Method calls on a value of unknown type that several units could define: not counted.
@@ -350,9 +352,10 @@ impl<'c, 'a> Walker<'c, 'a> {
     /// Records that this unit uses `to`.
     fn used(&mut self, to: DefId) {
         let from = self.unit();
-        let to = self.cx.modules[self.cx.defs[to].module].unit;
-        if from != to {
-            *self.facts.uses.entry((from, to)).or_default() += 1;
+        let unit = self.cx.modules[self.cx.defs[to].module].unit;
+        if from != unit {
+            *self.facts.uses.entry((from, unit)).or_default() += 1;
+            *self.facts.named.entry((from, to)).or_default() += 1;
         }
     }
 
