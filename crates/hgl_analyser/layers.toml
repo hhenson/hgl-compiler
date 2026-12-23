@@ -103,7 +103,7 @@ largest_cycle = 87
 largest_cycle_without_doors = 60
 modes_writers = 14
 program_writers = 23
-results_writers = 12
+results_writers = 1
 
 # Each unit and its layer, 1 (ground) to 17 (entry); facts flow down.
 [layers]

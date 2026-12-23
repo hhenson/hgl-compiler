@@ -162,7 +162,7 @@ impl<'a> Typer<'a> {
             }
             _ => return value,
         };
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             use crate::selections::Read;
             let read = match taken {
                 Taken::Value => Read::ResultValue,
