@@ -642,3 +642,250 @@ adaptor stub serves wire, b {{
     assert_eq!(inside.len(), 1, "{inside:#?}");
     assert!(inside[0].starts_with("services.child_cycle"), "{inside:#?}");
 }
+
+/// What the bodies below assign into and call.
+const PLACES: &str = "struct Pair {
+    a: i64
+    b: i64
+}
+struct Nest {
+    pair: Pair
+    c: i64
+}
+const fn clear(var n: i64) { n = 0 }
+const fn raise(var n: i64) { n = 1 }
+const fn first_of(n: i64, var changed: i64) { changed = n }
+const fn unknown() -> i64 {
+    var n = 0
+    while n < 1_000_000 { n += 1 }
+    return n - 1_000_000
+}
+";
+
+/// `spied` runs of clients that close no cycle, and of clients that do.
+#[track_caller]
+fn judged(open: &[&str], closed: &[&str]) {
+    let mut wrong = Vec::new();
+    for body in open {
+        let text = spied(body) + PLACES;
+        let found = reports(&[("m.hgl", &text)]);
+        if !found.is_empty() {
+            wrong.push(format!("closes no cycle:\n{body}\n{found:#?}"));
+        }
+    }
+    for body in closed {
+        let text = spied(body) + PLACES;
+        let found = failures(&[("m.hgl", &text)]);
+        if found.len() != 1 || !found[0].starts_with(CYCLE) {
+            wrong.push(format!("closes a cycle:\n{body}\n{found:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// EXPR-15, SVC-39: an assignment into a place of a connection takes the
+/// child away that was there, and leaves the others (hgl-compiler#2611).
+#[test]
+fn a_place_of_a_connection_is_replaced() {
+    judged(
+        &[
+            "    var p = Pair(a: echo_sent(), b: y)
+    p.a = y
+    return ask(p.a).request",
+            // The other child keeps what reaches it, and only that.
+            "    var p = Pair(a: y, b: y)
+    p.b = echo_sent()
+    return ask(p.a).request",
+            // At depth.
+            "    var n = Nest(pair: Pair(a: echo_sent(), b: y), c: y)
+    n.pair.a = y
+    return ask(n.pair.a + n.pair.b + n.c).request",
+            // A position of a tuple.
+            "    var t = (echo_sent(), y)
+    t[0] = y
+    return ask(t[0]).request",
+            // GEN-21c.7: a place in a connection of a `T?`.
+            "    var p: Pair? = Pair(a: echo_sent(), b: y)
+    p.a = y
+    return ask(p.a).request",
+            // GEN-21e: the parents are read after the value.
+            "    var p = Pair(a: echo_sent(), b: echo_sent())
+    p.a = {
+        p = Pair(a: y, b: y)
+        y
+    }
+    return ask(p.b).request",
+        ],
+        &[
+            "    var p = Pair(a: y, b: y)
+    p.a = echo_sent()
+    return ask(p.a).request",
+            "    var p = Pair(a: y, b: echo_sent())
+    p.a = y
+    return ask(p.b).request",
+            "    var n = Nest(pair: Pair(a: y, b: y), c: y)
+    n.pair.a = echo_sent()
+    return ask(n.pair.a).request",
+            "    var t = (y, y)
+    t[1] = echo_sent()
+    return ask(t[1]).request",
+            "    var p: Pair? = Pair(a: y, b: y)
+    p.a = echo_sent()
+    return ask(p.a).request",
+            // A compound assignment reads the place.
+            "    var p = Pair(a: echo_sent(), b: y)
+    p.a += y
+    return ask(p.a).request",
+            // GEN-21e.3: and writes back to the parents it read.
+            "    var p = Pair(a: y, b: echo_sent())
+    p.a += {
+        p = Pair(a: y, b: y)
+        y
+    }
+    return ask(p.b).request",
+            // CTRL-2: the other branch leaves what was there.
+            "    var p = Pair(a: echo_sent(), b: y)
+    if on(y) { p.a = y }
+    return ask(p.a).request",
+        ],
+    );
+}
+
+/// EXPR-7, GEN-21, SVC-39: an element of a fixed list is a child where
+/// composition settles its position. A list that grows, a dictionary and
+/// an index that is a connection are a node's.
+#[test]
+fn an_element_of_a_connection_is_replaced() {
+    judged(
+        &[
+            "    var xs: list<i64, 2> = [y, echo_sent()]
+    xs[-1] = y
+    return ask(xs[1]).request",
+            "    var n = 0
+    var xs: list<i64, 2> = [echo_sent(), y]
+    xs[n] = y
+    return ask(xs[0]).request",
+        ],
+        &[
+            "    var xs: list<i64, 2> = [y, y]
+    xs[1] = echo_sent()
+    return ask(xs[1]).request",
+            // The index of a place is read.
+            "    var xs: list<i64, 2> = [y, y]
+    xs[echo_sent()] = y
+    return ask(xs[1]).request",
+            "    var xs: list<i64, 2> = [echo_sent(), y]
+    xs[y] = y
+    return ask(xs[0]).request",
+            "    var d: dict<i64, i64> = known(y)
+    d[1] = echo_sent()
+    return ask(d[1]).request",
+            "    var d: dict<i64, i64> = known(echo_sent())
+    d[1] = y
+    return ask(d[1]).request",
+            // The other field of each element stays certain.
+            "    let at = unknown()
+    var xs: list<Pair, 2> = [Pair(a: y, b: echo_sent()), Pair(a: y, b: y)]
+    xs[at].a = y
+    return ask(xs[0].b).request",
+        ],
+    );
+    // An element at a position that only the building of the graph has.
+    for (first, then) in [("echo_sent()", "y"), ("y", "echo_sent()")] {
+        let text = spied(&format!(
+            "    let at = unknown()
+    var xs: list<i64, 2> = [{first}, y]
+    xs[at] = {then}
+    return ask(xs[0]).request"
+        )) + PLACES;
+        let found = reports(&[("m.hgl", &text)]);
+        assert_eq!(found.len(), 1, "{then}: {found:#?}");
+        assert!(
+            found[0].starts_with("services.wired_timing SVC-39"),
+            "{then}: {found:#?}"
+        );
+    }
+}
+
+/// EXPR-15, SVC-21, SVC-23: and so in the body of an adaptor.
+#[test]
+fn a_place_of_a_connection_decides_the_feedback() {
+    for (first, then, expected) in [
+        ("count_of(s1.keys)", "one()", vec![]),
+        ("one()", "count_of(s1.keys)", vec!["s1.keys"]),
+    ] {
+        let adaptor = format!(
+            "{PLACES}adaptor x serves s1 {{
+    var p = Pair(a: {first}, b: one())
+    p.a = {then}
+    s1 = known(p.a)
+}}"
+        );
+        fed_back(&adaptor, &expected);
+    }
+}
+
+/// FN-15, CTRL-1, SVC-39: a call assigns the place given to a `var`
+/// parameter, so a value known before it is not known after it. Nothing
+/// is refused for certain that hangs on one, nor admitted without a word
+/// (hgl-compiler#2611).
+#[test]
+fn a_value_that_a_call_changes_is_not_known_after_it() {
+    for (value, call, choice) in [
+        ("1", "clear(n)", "n > 0"),
+        ("0", "raise(n)", "n > 0"),
+        ("1", "first_of(0, n)", "n > 0"),
+        ("Pair(a: 1, b: 1)", "clear(n.a)", "n.a > 0"),
+    ] {
+        let text = spied(&format!(
+            "    var n = {value}
+    {call}
+    var x = y
+    if {choice} {{ x = echo_sent() }}
+    return ask(x).request"
+        )) + PLACES;
+        let found = reports(&[("m.hgl", &text)]);
+        assert_eq!(found.len(), 1, "{call}: {found:#?}");
+        assert!(
+            found[0].starts_with("services.wired_timing SVC-39"),
+            "{call}: {found:#?}"
+        );
+        assert!(failures(&[("m.hgl", &text)]).is_empty(), "{call}");
+    }
+    // What is given to another parameter stays known.
+    judged(
+        &["    var n = 0
+    var m = 1
+    first_of(n, m)
+    var x = y
+    if n > 0 { x = echo_sent() }
+    return ask(x).request"],
+        &["    var n = 1
+    var m = 0
+    first_of(n, m)
+    var x = y
+    if n > 0 { x = echo_sent() }
+    return ask(x).request"],
+    );
+}
+
+/// FN-15, SVC-23: and so in the body of an adaptor.
+#[test]
+fn a_value_that_a_call_changes_decides_no_feedback() {
+    for (value, call) in [("1", "clear(n)"), ("0", "raise(n)")] {
+        let adaptor = format!(
+            "{PLACES}adaptor x serves s1 {{
+    var n = {value}
+    {call}
+    let c = if n > 0 {{ count_of(s1.keys) }} else {{ one() }}
+    s1 = known(c)
+}}"
+        );
+        let found = reports(&[("m.hgl", &text(&adaptor, "x", "one()"))]);
+        assert_eq!(found.len(), 1, "{call}: {found:#?}");
+        assert!(
+            found[0].starts_with("services.wired_timing SVC-23"),
+            "{call}: {found:#?}"
+        );
+    }
+}
