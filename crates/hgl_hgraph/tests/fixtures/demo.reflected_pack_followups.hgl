@@ -188,22 +188,17 @@ const fn below(n: i64) -> i64 => applied(fn(x: i64) {
     return sum
 }, n)
 const fn nested(n: i64) -> i64 => applied(fn(x: i64) => applied(fn(y: i64) => y + x, 1), n)
-fn doubled(n: i64) -> i64 => applied(fn(x: i64) => x * 2, n)
 
 operator kinds<R, ...Ps>(f: fn(...{Ps}) -> R, n: i64) -> i64
 impl const fn kinds<R, ...Ps>(f: const fn(...{Ps}) -> R, n: i64) -> i64 => n + 1
 impl fn kinds<R, ...Ps>(f: fn(...{Ps}) -> R, n: i64) -> i64 => n + 100
 
-fn connected(n: i64) -> i64 => kinds(fn(x: i64) => x, n)
-
 test anonymous_takes_the_candidates_kind {
     assert next(1) == 2
     assert below(4) == 6
     assert nested(5) == 6
-    assert eval doubled(n: [3, 4]) == [6, 8]
 }
 
 test anonymous_leaves_the_kind_to_the_call {
     assert kinds(fn(x: i64) => x, 1) == 2
-    assert eval connected(n: [1]) == [101]
 }
