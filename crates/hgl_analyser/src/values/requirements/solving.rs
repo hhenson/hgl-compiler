@@ -376,13 +376,9 @@ impl<'a> Typer<'a> {
         if held.is_none() || !self.solver.take_back_cycles(cycles) {
             return;
         }
-        for index in (reported..self.results.diagnostics.len()).rev() {
-            if self.results.diagnostics.as_slice()[index].code
-                == Code::Catalogued(codes::REQUIRES_CYCLE)
-            {
-                self.results.diagnostics.remove(index);
-            }
-        }
+        self.results.retract_diagnostics(reported, |report, _| {
+            report.code == Code::Catalogued(codes::REQUIRES_CYCLE)
+        });
     }
 
     /// Each of the constraint calls `calls`, written in the `requires`
@@ -725,7 +721,7 @@ impl<'a> Typer<'a> {
                 comparison,
             }) => {
                 if let (Some(site), Some(comparison), Some(reports)) =
-                    (site, comparison, self.results.reports)
+                    (site, comparison, self.results.reports())
                 {
                     let unit = &program.modules[operator.module];
                     let op = &unit.declarations[operator.declaration];
@@ -1519,7 +1515,7 @@ impl<'a> Typer<'a> {
             });
         self.solver.end_admission(admission);
         let mut comparison = None;
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             use crate::selections::{Form, Origin, Outcome, Setting};
             let op = &program.modules[operator.module].declarations[operator.declaration];
             if !testing_requirement && let Some(arg) = given.first() {

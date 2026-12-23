@@ -255,16 +255,9 @@ impl<'a> Typer<'a> {
     /// holds; a part's report is judged by its type where it is made
     /// ([`Typer::check_parts`]).
     fn drop_repeated_reports(&mut self, before: usize) {
-        let mut index = self.results.diagnostics.len();
-        while index > before {
-            index -= 1;
-            let reports = self.results.diagnostics.as_slice();
-            let report = &reports[index];
-            if !super::part_equalities::is_part_report(report) && reports[..index].contains(report)
-            {
-                self.results.diagnostics.remove(index);
-            }
-        }
+        self.results.retract_diagnostics(before, |report, earlier| {
+            !super::part_equalities::is_part_report(report) && earlier.contains(report)
+        });
     }
 
     /// The functions given as values in the lambda written at `lambda`
@@ -822,7 +815,7 @@ impl<'a> Typer<'a> {
         );
         // FN-17, GEN-7: the receiving template is evidence for the
         // selection. A generic input or result can change the winner.
-        if self.results.reports.is_some() && !self.env.signature.generics.is_empty() {
+        if self.results.reports().is_some() && !self.env.signature.generics.is_empty() {
             let own = self.env.generic_locations();
             if template.types().any(|ty| mentions(ty, &own))
                 || template
@@ -1029,7 +1022,7 @@ impl<'a> Typer<'a> {
                 &chosen.generics,
                 &[],
                 self.results
-                    .reports
+                    .reports()
                     .map(|_| Location::new(self.env.file, name.span)),
             );
             // OPS-2, GEN-5: a callback that selects core's structural
@@ -1336,10 +1329,10 @@ impl<'a> Typer<'a> {
             public,
             &map,
             &own,
-            self.results.reports.map(|_| &mut origins),
+            self.results.reports().map(|_| &mut origins),
         );
         let fixed = &bindings.explicit.fixed;
-        let written_result = self.results.reports.and_then(|_| {
+        let written_result = self.results.reports().and_then(|_| {
             origins
                 .written(public, fixed, signature.result.as_ref(), among.as_deref())
                 .cloned()

@@ -359,12 +359,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     typer.body()
                 }
@@ -382,12 +384,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     if crate::phases::is_source(program, declaration) {
                         typer.source()
@@ -414,12 +418,14 @@ pub(crate) fn check(
                         Typer::new(program, module, declaration, signature, found, diagnostics)
                             .report_calls(reports, Part::Body)
                             .record_direct_anonymous(&direct);
-                    typer.results.deferred_type_fit = Some(&deferred_fit);
-                    typer.results.generic_field_loop = Some(&generic_field_loop);
-                    if signature.generics.is_empty() {
+                    let generic = !signature.generics.is_empty();
+                    typer.results.collect_deferrals(
+                        &deferred_fit,
+                        &generic_field_loop,
+                        generic.then_some(&body_inferred_keys),
+                    );
+                    if !generic {
                         typer = typer.record_resolved_written(&resolved_written);
-                    } else {
-                        typer.results.inferred_keys = Some(&body_inferred_keys);
                     }
                     let reported = typer.results.diagnostics.len();
                     typer.check_served();
@@ -428,7 +434,7 @@ pub(crate) fn check(
                         callback_phase_bodies.push((index, position));
                         typer.check_open_pair_reports(found, reported);
                     }
-                    if typer.results.unsettled_list_size {
+                    if typer.results.unsettled_list_size() {
                         deferred_list_sizes.push((index, position));
                     }
                     if !typer.sources.is_empty() {
@@ -1052,7 +1058,7 @@ fn read_instance_body<'e>(
     let mut typer = Typer::read(env, found.selecting, diagnostics)
         .report_calls(comparison.as_ref().map(|(_, reports)| reports), Part::Body);
     let selected = RefCell::new(Vec::new());
-    typer.results.selected_pack_branches = Some(&selected);
+    typer.results.collect_pack_branches(&selected);
     // FN-17, GEN-17: a concrete pack may reveal a pair that the source
     // reading could not visit. Use this instance's actual callback bindings.
     let (body, sources) = if owner.phases[declaration] == Some(Phase::Graph) {
@@ -1221,14 +1227,14 @@ impl<'a> Typer<'a> {
     /// Records resolved non-generic body written types so `Module::written`
     /// is updated after typing the module.
     fn record_resolved_written(mut self, target: &'a RefCell<ResolvedWritten>) -> Self {
-        self.results.resolved_written = Some(target);
+        self.results.collect_written(Some(target));
         self
     }
 
     /// Keeps the checked bodies of directly invoked anonymous functions
     /// so the cycle check can read their calls (UNIT-8).
     fn record_direct_anonymous(mut self, target: &'a RefCell<Vec<DirectAnonymous>>) -> Self {
-        self.results.direct_anonymous = Some(target);
+        self.results.collect_direct_bodies(target);
         self
     }
 
