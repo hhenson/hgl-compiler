@@ -139,6 +139,7 @@ pub(crate) const CONVERTED: &[&str] = &[
     "lookup.rs",
     // Slice 6: instance reads.
     "values/tables.rs",
+    "values/instance_requests.rs",
     "obligations.rs",
     "instance.rs",
     "instance_set.rs",
@@ -300,6 +301,7 @@ pub(crate) const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("lookup.rs", 0),
     // Slice 6: instance reads.
     ("values/tables.rs", 0),
+    ("values/instance_requests.rs", 0),
     ("obligations.rs", 0),
     ("instance.rs", 0),
     ("instance_set.rs", 0),

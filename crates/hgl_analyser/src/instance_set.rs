@@ -910,7 +910,7 @@ pub(crate) struct Request<'a> {
 
 impl Request<'_> {
     /// The request's key.
-    fn key(&self, program: &Program) -> InstanceKey {
+    pub(crate) fn key(&self, program: &Program) -> InstanceKey {
         let (module, declaration) = self.declaration;
         let signature = match program
             .modules
@@ -1182,67 +1182,34 @@ impl Program {
         .key(self)
     }
 
-    /// The instance a request makes, made once for its key: the
-    /// declaration's signature and body as the request takes them
-    /// ([`Instance`]). `None` for a declaration that is no function, or
-    /// has no body. Only the analyser's checks and its monomorphisation
-    /// pass make instances; every later stage reads them by ID.
-    ///
-    /// `generics` is what each generic parameter stands for, in the
-    /// order declared, and `requirements` what answers each requirement
-    /// the declaration states: both as a call records them
-    /// ([`Callee::Function`], [`Callee::Candidate`]). `inputs` gives the
-    /// functions, packs, const inputs and test scope the call supplies.
-    pub(crate) fn make_instance(
+    /// What was entered for `key` ([`Program::enter_instance`]): `None`
+    /// where it was not asked for yet, and `Some(None)` where it makes no
+    /// instance.
+    pub(crate) fn asked_instance(&self, key: &InstanceKey) -> Option<Option<InstanceId>> {
+        self.instance_set.borrow().by_key.get(key).copied()
+    }
+
+    /// Enters what `key`, a request for `declaration`, makes, with what
+    /// reading it reported, and gives its ID. What was entered for the key
+    /// before stays. Called with the body read already: reading it can ask
+    /// for other instances, and the table is borrowed here.
+    pub(crate) fn enter_instance(
         &self,
         declaration: (usize, usize),
-        generics: &[Argument],
-        requirements: &[Answer],
-        inputs: InstanceInputs<'_>,
+        key: InstanceKey,
+        made: Option<(CheckedInstance, Faults)>,
     ) -> Option<InstanceId> {
-        let inputs = self.relevant_inputs(declaration, inputs);
-        let request = Request {
-            declaration,
-            generics,
-            requirements,
-            inputs,
-        };
-        let key = request.key(self);
-        if let Some(found) = self.instance_set.borrow().by_key.get(&key) {
-            return *found;
-        }
-        // TIME-12: the making call's fixed store inputs are this
-        // instance's, whichever stage asks for it first.
-        let made = {
-            let _store_inputs = self.store_input_scope(declaration, inputs.constants);
-            let placing = std::cell::RefCell::new(Diagnostics::new());
-            let mut body = Diagnostics::new();
-            self.checked_instance(
-                declaration,
-                generics,
-                requirements,
-                inputs,
-                &placing,
-                &mut body,
-            )
-            .map(|checked| Instance {
-                key: key.clone(),
-                checked,
-                faults: Faults {
-                    placing: placing.into_inner(),
-                    body,
-                },
-            })
-        };
-        // A borrow is held only after the body is read: reading it can
-        // ask for other instances.
         let mut set = self.instance_set.borrow_mut();
         if let Some(found) = set.by_key.get(&key) {
             return *found;
         }
-        let id = made.map(|instance| {
+        let id = made.map(|(checked, faults)| {
             let id = InstanceId(set.instances.len());
-            set.instances.push(Arc::new(instance));
+            set.instances.push(Arc::new(Instance {
+                key: key.clone(),
+                checked,
+                faults,
+            }));
             set.by_declaration.entry(declaration).or_default().push(id);
             id
         });
@@ -1270,7 +1237,7 @@ impl Program {
     /// The inputs that decide an instance: pack entries count only for a
     /// declaration with a pack parameter, or a body that forwards packs
     /// and so reads them (FN-8, FN-19).
-    fn relevant_inputs<'a>(
+    pub(crate) fn relevant_inputs<'a>(
         &self,
         (module, declaration): (usize, usize),
         inputs: InstanceInputs<'a>,
