@@ -363,8 +363,8 @@ impl<'c, 'a> Walker<'c, 'a> {
         let unit = self.cx.modules[self.cx.defs[to].module].unit;
         if from != unit {
             *self.facts.uses.entry((from, unit)).or_default() += 1;
-            let use_of = (from, self.function.clone(), to);
-            *self.facts.named.entry(use_of).or_default() += 1;
+            let named = (from, self.function.clone(), to);
+            *self.facts.named.entry(named).or_default() += 1;
         }
     }
 
