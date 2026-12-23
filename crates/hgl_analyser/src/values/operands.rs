@@ -706,9 +706,27 @@ impl Typer<'_> {
     ) -> crate::hir::Expr {
         self.expression(node, expected)
     }
+
+    /// Dispatch a borrowed operand with the same expected type.
+    pub(super) fn expression_use(
+        &mut self,
+        value: Written<'_>,
+        expected: Option<&crate::Type>,
+    ) -> crate::hir::Expr {
+        self.read_source(&value.retain(), expected)
+    }
 }
 
 impl SourceUse {
+    /// GEN-15: test an operation beneath transparent constraint groups.
+    pub(super) fn condition_term(&self) -> Self {
+        let term = self.view().own().used.term;
+        self.to(crate::body::Use {
+            term,
+            at: self.body().term_site(term),
+        })
+    }
+
     /// GEN-3: an operation in a requirement.
     pub(super) fn predicate(&self) -> Option<crate::body::terms::Predicate> {
         match self.term() {

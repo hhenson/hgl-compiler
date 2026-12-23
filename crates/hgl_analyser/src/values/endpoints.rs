@@ -5,21 +5,18 @@
 //! named as an endpoint is read in [`super::children`].
 
 use super::SourceUse;
-use crate::body::{
-    Slot, Term, TokenSite,
-    terms::{CoreName, Head},
-};
+use crate::body::{Slot, TokenSite};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 use super::fit::{not_null, nullable, reads_cycle, whole};
 use super::forwarded_packs::ForwardedInput;
 use super::inference::type_pack;
-use super::node::RefRead;
 use super::operands::ungrouped;
+use super::references::RefRead;
 use super::{BOOL, Fact, Typer, children};
 use crate::hir::{
-    EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, PackEndpointSelection, PackKey, Stmt,
-    ValueCategory, walk_statement_nodes,
+    EndpointOperation, Expr, ExprKind, Hook, LocalId, Node, Stmt, ValueCategory,
+    walk_statement_nodes,
 };
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
@@ -400,26 +397,6 @@ if only.sequence() && only.view().entries().next().is_none());
         (ExprKind::Endpoint { operation, inputs }, ty)
     }
 
-    /// FN-19: a direct selection of one of this node's temporal inputs.
-    /// A subsequent field or index is handled by the child endpoint reader.
-    fn pack_endpoint_base(&self, node: &SourceUse) -> Option<(LocalId, SourceUse)> {
-        if !node.direct()
-            || !matches!(
-                node.term(),
-                Term::Apply {
-                    head: Head::Identity(CoreName::GetItem),
-                    ..
-                }
-            )
-        {
-            return None;
-        }
-        let base = node.operand(crate::body::terms::Operand::Base)?.ungrouped();
-        let pack = self.source_local(&base)?;
-        (self.is_temporal_input(pack) && self.env.signature.parameters.get(pack)?.pack.is_some())
-            .then_some((pack, base))
-    }
-
     /// Core's bound activity query names one packed direct input (TIME-9, FN-19).
     pub(super) fn packed_activity(
         &mut self,
@@ -438,48 +415,6 @@ if only.sequence() && only.view().entries().next().is_none());
         );
         self.endpoint_generics(name, given, &kind);
         Some((kind, ty))
-    }
-
-    /// The identity of a selected input. A declaration can know a written
-    /// key before it knows the shape of that entry (FN-19, GEN-7).
-    pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
-        match &value.kind {
-            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
-                pack: *pack,
-                key: Some(key.clone()),
-            }),
-            ExprKind::DeferredPackRead => {
-                // A positional argument wrapper can have the same span
-                // as the selection it holds.
-                let written = self
-                    .retained_operand(super::Read::Selection, value.at)?
-                    .retain()
-                    .condition_term();
-                if written.span() != value.at.span {
-                    return None;
-                }
-                let (pack, _) = self.pack_endpoint_base(&written)?;
-                Some(PackEndpointSelection {
-                    pack,
-                    key: self.endpoint_key(written.view()),
-                })
-            }
-            _ => None,
-        }
-    }
-
-    /// The constant key in a direct pack selection that awaits its instance.
-    pub(super) fn endpoint_key(&self, written: super::Written<'_>) -> Option<PackKey> {
-        match self
-            .read_value(written.operand(crate::body::terms::Operand::Key)?, None)
-            .ok()?
-        {
-            ConstantValue::Int(position) => {
-                Some(PackKey::Position(usize::try_from(position).ok()?))
-            }
-            ConstantValue::Str(name) => Some(PackKey::Name(name)),
-            _ => None,
-        }
     }
 
     /// Read a named endpoint selection without reading any of its payloads.

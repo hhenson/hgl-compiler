@@ -12,10 +12,10 @@ use hgl_source::Span;
 use super::Typer;
 use super::evals::{holds_trace, publications};
 use super::expressions::ExpressionFit;
-use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, whole};
+use super::fit::{field_value_type, fixed_list_for_parameter, is_atomic_field, placed, whole};
 use super::held::ordinary_place;
 use super::inference::{
-    Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions, placed,
+    Inferred, Places, bare_parameter, has_tuple_equation, infer_complete, mentions,
     revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};

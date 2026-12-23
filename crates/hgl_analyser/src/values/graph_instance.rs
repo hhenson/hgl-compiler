@@ -11,17 +11,17 @@ use crate::{LocalKind, codes, error};
 
 use super::arguments::Takes;
 use super::control::{
-    RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error, composed_extent,
-    comprehension_extent_error, counted_when_built, duplicate_switch_label, iterates,
-    iteration_types, range_connection,
+    RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
+    comprehension_extent_error, duplicate_switch_label, range_connection,
 };
 use super::fit::{field_value_type, not_null, open, whole};
+use super::forms::{index_collection, indexed_payload, iterates};
 use super::inference::type_pack;
 use super::lifting::{
-    assignment_category, block_tail, contextual_tail_use, record, record_with,
-    resolve_contextual_tail,
+    assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
+    iteration_types, record, record_with, resolve_contextual_tail,
 };
-use super::members::{index_collection, index_operand, index_uses_generic_value, indexed_payload};
+use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
 use super::results::{error_fields, tagged_side};
 use super::shared_packs::{

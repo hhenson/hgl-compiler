@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 
+use super::lifting::sequence_element;
 use super::{SourceUse, Written};
 use crate::body::{
     Term, Use,
@@ -21,8 +22,8 @@ use super::fit::{
     is_integer_literal, not_null, nullable, open, whole,
 };
 use super::held::{held_type, ordinary_place};
-use super::node::RefRead;
 use super::operands::{Read, contextual_leaf, takes_its_type, written_null};
+use super::references::RefRead;
 use super::results::proof_binding;
 use super::{Fact, Typer, children};
 use crate::hir::{
@@ -46,10 +47,6 @@ impl ExpressionFit {
 }
 
 impl<'a> Typer<'a> {
-    /// Dispatch a borrowed operand with the same expected type.
-    pub(super) fn expression_use(&mut self, value: Written<'_>, expected: Option<&Type>) -> Expr {
-        self.expression(&value.retain(), expected)
-    }
     // ---- Expressions ----
 
     /// The expression `node`, typed. `expected` is the type its place
@@ -365,9 +362,9 @@ impl<'a> Typer<'a> {
                 head: Head::Callable(callee),
                 ..
             } => match node.body().term(callee.term) {
-                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => {
-                    self.delta_constructor(node.view())
-                }
+                Term::Ref(NameKey::Builtin(word)) if word.as_ref() == "delta" => self
+                    .delta_constructor(node.view())
+                    .unwrap_or_else(|| self.unread_call(node)),
                 Term::Ref(NameKey::Builtin(_)) => {
                     self.type_call(self.env.program.operand_use(node.owner, node.used))
                 }
@@ -1316,17 +1313,6 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// True when `local` is a temporal input of a temporal function.
-    pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
-        self.env
-            .signature
-            .parameters
-            .get(local)
-            .is_some_and(|parameter| {
-                !parameter.constant && !matches!(parameter.ty, Type::Function(_))
-            })
-    }
-
     fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1898,25 +1884,6 @@ impl<'a> Typer<'a> {
             self.signal_position(at, &what, "TYPE-5");
         }
     }
-}
-
-/// EXPR-9: the first entry that supplies a type fixes the element type,
-/// with numeric widening and the nullable form for a literal null.
-pub(super) fn sequence_element(known: &[&Type], has_null: bool) -> Option<Type> {
-    let first = *known.first()?;
-    let numbers = |ty: &Type| matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64));
-    let ty = if known.iter().all(|ty| numbers(ty))
-        && known.iter().any(|ty| **ty == Type::Scalar(Scalar::F64))
-    {
-        Type::Scalar(Scalar::F64)
-    } else {
-        first.clone()
-    };
-    Some(if has_null && !matches!(ty, Type::Nullable(_)) {
-        Type::Nullable(Box::new(ty))
-    } else {
-        ty
-    })
 }
 
 /// What [`null_tests`] asks of the function a condition is read in.

@@ -2,7 +2,7 @@
 //! made wrong in one way breaks the rule for it (#1042, "What holds of
 //! them", rule 3; #1657).
 
-use hgl_analyser::hir::{Body, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, ExprKind, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
@@ -347,14 +347,12 @@ fn a_typed_tree_step_after_a_lowered_one_fails() {
     );
 }
 
-/// #1290: the one statement [`selection::statement`] leaves whole is a
-/// `for` it does not compose by passes; any other fails.
+/// #1657: [`selection::statement`] leaves no statement whole.
 #[test]
-fn a_whole_typed_tree_statement_other_than_for_fails() {
+fn a_whole_typed_tree_statement_fails() {
     let program = program(&[("m.hgl", SOURCE)]);
     let body = body(&program, "m", "nested");
     let statement = body.statements[0].clone();
-    assert!(!matches!(statement, Stmt::For { .. }));
     let lowered = selection::Lowered::Step {
         step: Step::Hir(statement),
         ends: false,

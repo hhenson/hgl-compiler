@@ -43,7 +43,7 @@ function = "Typer::read_source"
 to = "values/expressions"
 call = "Typer::expression"
 uses = 1
-reason = "R1: a call reads an operand again for each candidate (GEN-5, EXPR-5)"
+reason = "R1: a form reads an expression written inside it, and a call reads its operand again for each candidate (EXPR-5, GEN-5)"
 
 [[doors]]
 from = "values/lifting"
@@ -99,7 +99,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 16
 functions_over_150 = 91
 functions_over_400 = 7
-largest_cycle = 84
+largest_cycle = 86
 largest_cycle_without_doors = 60
 modes_writers = 14
 program_writers = 23
@@ -185,6 +185,7 @@ results_writers = 12
 "values/type_queries" = 8
 "values/constants" = 8
 "values/places" = 8
+"values/references" = 8
 # 9 Typing: generic selection
 "values/inference" = 9
 "values/requirements" = 9
@@ -236,6 +237,7 @@ results_writers = 12
 "values" = 13
 "values/instantiations" = 13
 "values/application_views" = 13
+"values/defaults" = 13
 "values/candidate_contracts" = 13
 # 14 Instances
 "instance" = 14
@@ -277,7 +279,7 @@ results_writers = 12
 "store_keys" = 2
 
 [exceptions."values/anonymous"]
-"values/control" = 5
+"values/control" = 1
 "values/expectations" = 1
 "values/statements" = 1
 
@@ -292,11 +294,7 @@ results_writers = 12
 "values/results" = 1
 
 [exceptions."values/attribute_reads"]
-"values/expressions" = 1
 "values/members" = 4
-
-[exceptions."values/braces"]
-"values/expressions" = 1
 
 [exceptions."values/call_checks"]
 "const_inputs" = 1
@@ -310,8 +308,8 @@ results_writers = 12
 "values/anonymous" = 1
 "values/endpoints" = 4
 "values/evals" = 2
-"values/expressions" = 3
-"values/node" = 4
+"values/expressions" = 2
+"values/node" = 1
 "values/results" = 2
 
 [exceptions."values/candidates"]
@@ -326,26 +324,8 @@ results_writers = 12
 "values/results" = 2
 "values/symbols" = 1
 
-[exceptions."values/capabilities"]
-"values/expressions" = 1
-
-[exceptions."values/children"]
-"values/control" = 1
-"values/endpoints" = 1
-"values/expressions" = 6
-"values/node" = 7
-
 [exceptions."values/constants"]
-"values/candidates" = 2
-"values/expressions" = 6
-"values/inference" = 1
-"values/reports" = 2
 "values/requirements" = 1
-
-[exceptions."values/deltas"]
-"values/calls" = 2
-"values/expressions" = 2
-"values/inference" = 1
 
 [exceptions."values/dependent_packs"]
 "values/expressions" = 1
@@ -354,20 +334,17 @@ results_writers = 12
 
 [exceptions."values/endpoints"]
 "values/control" = 1
-"values/node" = 9
+"values/node" = 5
 
 [exceptions."values/expressions"]
 "instance" = 2
 "values/control" = 10
 "values/evals" = 6
-"values/node" = 13
+"values/node" = 5
 "values/statements" = 1
 
 [exceptions."values/fit"]
 "values/arguments" = 6
-"values/calls" = 1
-"values/candidates" = 1
-"values/reports" = 1
 "values/requirements" = 1
 "values/shared_packs" = 4
 
@@ -375,15 +352,11 @@ results_writers = 12
 "formatting" = 48
 "values" = 3
 
-[exceptions."values/forms"]
-"values/candidates" = 1
-
 [exceptions."values/forwarded_packs"]
 "const_inputs" = 9
 "instance" = 2
 "store_keys" = 2
 "values" = 2
-"values/expressions" = 3
 "values/node" = 6
 
 [exceptions."values/function_arguments"]
@@ -399,7 +372,6 @@ results_writers = 12
 "values/expressions" = 2
 "values/forwarded_packs" = 2
 "values/function_arguments" = 3
-"values/members" = 1
 
 [exceptions."values/instance_requests"]
 "instance" = 1
@@ -410,12 +382,9 @@ results_writers = 12
 [exceptions."values/lifting"]
 "const_inputs" = 2
 "values/arguments" = 1
-"values/calls" = 3
-"values/control" = 9
-"values/expressions" = 1
-"values/members" = 5
+"values/calls" = 2
+"values/members" = 1
 "values/operators" = 1
-"values/results" = 3
 "values/symbols" = 1
 
 [exceptions."values/members"]
@@ -432,14 +401,7 @@ results_writers = 12
 
 [exceptions."values/operators"]
 "values/expressions" = 7
-"values/members" = 1
 "values/readings" = 1
-
-[exceptions."values/provisional_types"]
-"values/members" = 1
-
-[exceptions."values/reports"]
-"values/expressions" = 4
 
 [exceptions."values/requirements"]
 "const_inputs" = 10
@@ -448,14 +410,10 @@ results_writers = 12
 "obligations" = 1
 "store_keys" = 2
 "values" = 4
-"values/calls" = 1
 "values/endpoints" = 2
 "values/members" = 1
 "values/operators" = 26
 "values/part_equalities" = 2
-
-[exceptions."values/sizes"]
-"values/expressions" = 2
 
 [exceptions."values/symbols"]
 "values/control" = 1
