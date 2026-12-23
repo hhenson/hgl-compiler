@@ -39,13 +39,19 @@ hgraph::Value values_of(const hgraph::TSWDataView& window, std::size_t count, st
     return values.build();
 }
 
-/// SET-1: a part with no value, and the keys that its dictionaries hold.
+/// SET-1: a part with no value, and the keys that its dictionaries hold, at any
+/// depth.
 Crossing without_value(const hgraph::TSInputView& near) {
     Crossing crossing{.kind = Kind::withdrawn};
     if (is_dictionary(near)) {
         const auto entries = near.as_dict();
         for (const auto& [key, child] : entries.items()) {
             crossing.entries.emplace_back(hgraph::Value{key}, without_value(child));
+        }
+    } else if (keyed_detail::holds_dictionary(*near.schema())) {
+        const auto size = near.data_view().indexed_child_count();
+        for (std::size_t i = 0; i < size; ++i) {
+            crossing.parts.emplace_back(i, without_value(near.indexed_child_at(i)));
         }
     }
     return crossing;
@@ -114,6 +120,48 @@ bool keys_behind(const hgraph::TSInputView& near, Far far) {
         return view.data_view().as_dict().key_set().last_modified_time();
     };
     return changed(near) >= changed(*far);
+}
+
+/// [`keys_behind`] of a dictionary in `near`, which has no value, at any depth. A
+/// row's keys change with no change to those of the dictionary around it.
+bool keys_behind_within(const hgraph::TSInputView& near, Far far) {
+    if (far == nullptr) {
+        return true;
+    }
+    if (is_dictionary(near)) {
+        if (keys_behind(near, far)) {
+            return true;
+        }
+        if (!keyed_detail::holds_dictionary(*near.schema()->element_ts())) {
+            return false;
+        }
+        const auto entries = near.as_dict();
+        const auto before = far->as_dict();
+        for (const auto& [key, child] : entries.items()) {
+            if (!before.contains(key)) {
+                return true;
+            }
+            const auto held = before.at(key);
+            if (keys_behind_within(child, &held)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (!keyed_detail::holds_dictionary(*near.schema())) {
+        return false;
+    }
+    const auto size = near.data_view().indexed_child_count();
+    if (size != far->data_view().indexed_child_count()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto held = far->indexed_child_at(i);
+        if (keys_behind_within(near.indexed_child_at(i), &held)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// `clients`: this is the whole dictionary. Each of its entries has a value
@@ -223,7 +271,7 @@ std::optional<Crossing> capture_indexed(const hgraph::TSInputView& near, Far far
 std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool sampled) {
     if (!near.valid()) {
         // A key of its own, or one with keys inside, is held with no value.
-        if (far == nullptr || far->valid() || (is_dictionary(near) && keys_behind(near, far))) {
+        if (far == nullptr || far->valid() || keys_behind_within(near, far)) {
             return without_value(near);
         }
         return std::nullopt;
@@ -247,6 +295,12 @@ std::optional<Crossing> capture(const hgraph::TSInputView& near, Far far, bool s
 void withdraw(const hgraph::TSOutputView& far, const Crossing& crossing) {
     if (far.schema()->kind != TSTypeKind::TSD) {
         keyed_detail::withdraw_entry(far);
+        for (const auto& [index, child] : crossing.parts) {
+            // A growing list can have fewer here.
+            if (index < far.data_view().indexed_child_count()) {
+                withdraw(far.indexed_child_at(index), child);
+            }
+        }
         return;
     }
     const auto entries = far.as_dict();
