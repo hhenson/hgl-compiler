@@ -878,7 +878,7 @@ pub enum IfInference {
 }
 
 /// The members an adaptor reads through an interface's name (SVC-9,
-/// SVC-17, SVC-32, SVC-33).
+/// SVC-17, SVC-32, SVC-33, SVC-52).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceMember {
     /// `keys` of a `subscribe`: the keys in use, a set.
@@ -886,7 +886,9 @@ pub enum ServiceMember {
     /// `requests` of a `request`: the outstanding ones, a dictionary.
     Requests,
     /// What is sent on a channel the adaptor serves, a connection of its
-    /// parameter's type. It is written with the parameter's name (SVC-32).
+    /// parameter's type (SVC-32), or what the clients of a `publish` it
+    /// serves publish, a dictionary by `requestor_id` (SVC-52). It is
+    /// written with the parameter's name.
     Sent,
     /// `status` of a channel the adaptor calls: core's `channel_status`.
     Status,
@@ -897,7 +899,7 @@ pub enum ServiceMember {
 
 impl ServiceMember {
     /// The member's name; for [`ServiceMember::Sent`], which each channel
-    /// names itself, a word for it.
+    /// and each `publish` names itself, a word for it.
     pub fn as_str(self) -> &'static str {
         match self {
             ServiceMember::Keys => "keys",

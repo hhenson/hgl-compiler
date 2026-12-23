@@ -102,14 +102,12 @@ pub const CHANNELS: Reason = Reason {
 };
 
 /// SVC-50, SVC-51: what reaches a `publish`: a call of one, or a `bind` of
-/// an adaptor that serves one. Analysis rejects both so far
-/// (`services.unsupported`), so this stands where a change there would
-/// otherwise let one through.
+/// an adaptor that serves one. A target says it once for a program.
 pub const PUBLISHES: Reason = Reason {
     name: "PUBLISHES",
     text: "a program that reaches a `publish`",
     rule: Some("SVC-50"),
-    issue: Some(2010),
+    issue: Some(2012),
 };
 
 /// FN-3: this call.

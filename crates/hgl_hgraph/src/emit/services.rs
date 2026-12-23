@@ -20,8 +20,7 @@
 //! before them (SVC-22).
 //!
 //! A channel and a native adaptor are not written yet (#2000, #2001), and
-//! are reported once for a program. So is a `publish` (#2010), which
-//! analysis rejects before it gets here.
+//! are reported once for a program. So is a `publish` (#2012).
 
 use hgl_analyser::hir::{Bind, Body, ExprKind};
 use hgl_analyser::{InterfaceKind, Program, Signature};
@@ -332,7 +331,7 @@ impl<'a> Emitter<'a> {
         let program = self.program;
         let services = self.services;
         // #2000, #2001: a channel, called or served, and a native adaptor.
-        // #2010: a `publish` served.
+        // #2012: a `publish` served.
         for (number, binding) in plan.bindings.iter().enumerate() {
             let graphs = plan.graphs.iter().enumerate();
             let unwritten = |graph: usize| {
