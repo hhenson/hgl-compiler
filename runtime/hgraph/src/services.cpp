@@ -434,10 +434,14 @@ Within::Within(std::shared_ptr<Set> set) noexcept
     : before_(std::exchange(current, std::move(set))), counts_before_(std::exchange(current_counts, &counts_)) {
     if (current) {
         ++current->compositions;
+        noted_before_ = std::exchange(current->in_children, {});
     }
 }
 
 Within::~Within() {
+    if (current) {
+        current->in_children = std::move(noted_before_);
+    }
     current = std::move(before_);
     current_counts = counts_before_;
 }
@@ -548,7 +552,7 @@ Shared<Chosen> chosen_at(std::string_view name, std::size_t site) {
 void composed_later(std::initializer_list<Held> held) {
     for (const Held& call : held) {
         if (current) {
-            current->in_children.insert_or_assign(std::string{call.name}, nullptr);
+            note_in_child(call.name);
         }
         if (CallSite* site = site_of(call.name, call.site); site != nullptr) {
             site->later = true;
@@ -583,15 +587,15 @@ Instance& found(std::string_view name, Kind kind, std::type_index types) {
     misused(name, "is not open in the run being composed");
 }
 
-void note_in_child(const hgraph::Wiring& wiring, std::string_view name) {
-    current->in_children.insert_or_assign(std::string{name}, &wiring);
+void note_in_child(std::string_view name) {
+    current->in_children.emplace(name);
 }
 
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance) {
     const bool child = wiring.kind() != hgraph::WiringKind::TopLevel;
     if (child) {
         instance.client_in_child = true;
-        note_in_child(wiring, name);
+        note_in_child(name);
     }
     if (instance.closed && (!child || !instance.child_named)) {
         misused(name, "is closed, and names no child that holds this client");
@@ -620,13 +624,22 @@ void served(std::string_view name, Instance& instance, hgraph::WiringPortRef out
 
 } // namespace detail
 
+Children::Children() : set_(detail::composing()) {
+    if (set_) {
+        before_ = std::exchange(set_->in_children, {});
+    }
+}
+
+Children::~Children() {
+    if (set_) {
+        set_->in_children.merge(before_);
+    }
+}
+
 void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
     const auto set = detail::composing();
     for (const auto& [name, place] : names) {
-        // One that this graph has itself, or that an earlier child of it holds,
-        // is not in this child.
-        const auto held = set ? set->in_children.find(name) : decltype(set->in_children.find(name)){};
-        if (set && (held == set->in_children.end() || held->second == &wiring)) {
+        if (set && !set->in_children.contains(name)) {
             continue;
         }
         const detail::CallSite* site = detail::site_of(name, place);
@@ -636,12 +649,6 @@ void counts(const hgraph::Wiring& wiring, std::initializer_list<Held> names) {
         const auto at = set ? set->instances.find(name) : decltype(set->instances.find(name)){};
         if (set && at != set->instances.end() && at->second.kind == detail::Kind::channel) {
             detail::count_call(wiring, name, place);
-        }
-    }
-    for (const auto& [name, place] : names) {
-        if (const auto held = set ? set->in_children.find(name) : decltype(set->in_children.find(name)){};
-            set && held != set->in_children.end()) {
-            held->second = &wiring;
         }
     }
 }

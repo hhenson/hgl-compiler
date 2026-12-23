@@ -95,6 +95,8 @@ fn a_child_that_holds_a_client_is_named() {
     in_order(
         &text,
         &[
+            "const ::hglrt::services::Children children_;",
+            "branches_.push_back(",
             "::hglrt::services::holding(wiring_, ",
             "{\"market::ticks\"})",
         ],

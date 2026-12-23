@@ -529,11 +529,10 @@ struct Set {
     /// calls it (SVC-13, item 4).
     std::map<std::pair<std::string, std::size_t>, std::shared_ptr<CallSites>> sites{};
     /// The instances whose client, or whose channel call, stands in a child
-    /// composed since the root graph last named one, each with the graph that has
-    /// it or has named the child that does. It is null for one that a child
-    /// composed later may hold. An ordinary value may leave the others that the
-    /// child is written with out of it (CTRL-15).
-    std::map<std::string, const hgraph::Wiring*, std::less<>> in_children{};
+    /// composed since the root graph last named one, or since the innermost
+    /// `Children` began, or may stand in one composed later. An ordinary value may
+    /// leave the others that a child is written with out of it (CTRL-15).
+    std::set<std::string, std::less<>> in_children{};
     /// How often graphs of the run began to be composed: once before it, and
     /// once for each child composed while it is under way.
     std::size_t compositions = 0;
@@ -557,6 +556,7 @@ class Within {
 
   private:
     std::shared_ptr<Set> before_;
+    std::set<std::string, std::less<>> noted_before_{};
     Counts counts_{};
     Counts* counts_before_;
 };
@@ -585,8 +585,8 @@ Instance& found(std::string_view name, Kind kind, std::type_index types);
 /// Notes that `wiring` composes a client of `instance`: whether in a child.
 bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance);
 
-/// Notes that the child `wiring` composes a client of `name`, or its call.
-void note_in_child(const hgraph::Wiring& wiring, std::string_view name);
+/// Notes that a child composes a client of `name`, or its call.
+void note_in_child(std::string_view name);
 /// Fails the construction of a graph whose `timeout` is not more than zero
 /// (SVC-7, item 4; RUN-4).
 void check_timeout(duration timeout);
@@ -1163,6 +1163,21 @@ class Composing {
 
   private:
     detail::Within within_;
+};
+
+/// The children of one `if` or `switch`, from before they are composed until
+/// `holding` has named their node: it finds what they hold, and nothing that the
+/// graphs around them composed before.
+class Children {
+  public:
+    Children();
+    ~Children();
+    Children(const Children&) = delete;
+    Children& operator=(const Children&) = delete;
+
+  private:
+    std::shared_ptr<detail::Set> set_;
+    std::set<std::string, std::less<>> before_{};
 };
 
 /// A client, or the call of a channel, that a child holds: the instance it

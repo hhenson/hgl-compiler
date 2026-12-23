@@ -582,3 +582,27 @@ test a_call_in_one_pass_of_a_loop {
     bind drains
     assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
 }
+# The same one child deeper, and in a child composed as it is selected, which the
+# division has it be (ERR-5).
+adaptor in_one_pass_within serves link_state {
+    let open = opens()
+    if open { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
+    link_state = seen(sink.status)
+}
+adaptor in_one_pass_later{by: i64} serves link_state {
+    let open = opens()
+    if open {
+        if 6 / by > 2 { for calls in [true, false] { if open { if open { if calls { sink(3) } } } } }
+    }
+    link_state = seen(sink.status)
+}
+test a_call_in_one_pass_of_a_loop_in_a_child {
+    bind in_one_pass_within
+    bind drains
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}
+test a_call_in_one_pass_of_a_loop_in_a_child_composed_later {
+    bind in_one_pass_later{by: 2}
+    bind drains
+    assert eval sees() == ["connected", "connecting", _, _, _, _, "connecting"]
+}

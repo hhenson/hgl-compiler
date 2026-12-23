@@ -505,7 +505,7 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
         fail_uncoded(std::format("a graph has a second call of the channel {}", name));
     }
     if (!root) {
-        services::detail::note_in_child(wiring, name);
+        services::detail::note_in_child(name);
     }
     if (several) {
         return site;

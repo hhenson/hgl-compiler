@@ -144,7 +144,7 @@ fn channels_run_on_the_sdk() {
     runs(
         "channels",
         include_str!("../fixtures/demo.channels.hgl"),
-        46,
+        48,
     );
 }
 

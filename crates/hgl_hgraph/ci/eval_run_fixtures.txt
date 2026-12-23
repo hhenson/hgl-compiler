@@ -21,7 +21,7 @@ crates/hgl_cli/tests/fixtures/demo.atomic_collections.hgl	12	compiler	Hgraph one
 crates/hgl_cli/tests/fixtures/demo.atomic_fields.hgl	11	compiler	Hgraph reads, writes and `let` bindings of a struct's atomic field, and of a bound atomic entry #2433
 crates/hgl_cli/tests/fixtures/demo.branch_samples.hgl	16	compiler	the routes by which hgraph selections, their references, bundles and nested child graphs carry a branch's sample #2276
 crates/hgl_cli/tests/fixtures/demo.channel_failure.hgl	1	compiler	The failure that the emitted status setter reports (SVC-49, #2000)
-crates/hgl_cli/tests/fixtures/demo.channels.hgl	45	compiler	The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
+crates/hgl_cli/tests/fixtures/demo.channels.hgl	48	compiler	The emitted nodes of a channel that an adaptor of HGL serves: sends, takes, status, children, a burst of `bool`, and the one of several emitted calls that is composed (SVC-12, SVC-13, #2000, #2729)
 crates/hgl_cli/tests/fixtures/demo.channels/channels.hgl	3	compiler	Emitted calls of channels that native adaptors serve, in real time, and the one endpoint of an atomic list (SVC-12 to SVC-20, SVC-30, SVC-33, SVC-40, SVC-47, #2001)
 crates/hgl_cli/tests/fixtures/demo.channels/chosen.hgl	0	compiler	The one of several emitted calls of a native channel that is composed: its form, bound, members and child (SVC-13, SVC-16, SVC-17, SVC-40, #2729)
 crates/hgl_cli/tests/fixtures/demo.channels/failing.hgl	0	compiler	Emitted runs of channels that fail as they are built (SVC-13, SVC-16, SVC-20, #2001)
@@ -50,6 +50,7 @@ crates/hgl_cli/tests/fixtures/demo.publish_windows.hgl	14	compiler	A window of a
 crates/hgl_cli/tests/fixtures/demo.publishes.hgl	15	compiler	The emitted nodes of a `publish`: its calls, dictionary, adaptor and feedback (SVC-50 to SVC-55, #2012)
 crates/hgl_cli/tests/fixtures/demo.restored_entries.hgl	11	compiler	Hgraph direct keyed writes into a child kept from a removed entry, at every depth #2227
 crates/hgl_cli/tests/fixtures/demo.result_marks.hgl	6	compiler	the wiring of a plain output where the function type marks its result `ref`, for each kind of function given (#2381)
+crates/hgl_cli/tests/fixtures/demo.service_choice.hgl	14	compiler	The one of several emitted calls of a service that is composed, and the rank of the child that leaves the others out (CTRL-15, SVC-39, #2729)
 crates/hgl_cli/tests/fixtures/demo.service_replies.hgl	9	compiler	Replies, time-outs and responses that wait of an emitted `request` (SVC-7, SVC-8, #1999)
 crates/hgl_cli/tests/fixtures/demo.service_runs/live.hgl	0	compiler	An emitted application of services in real time (SVC-11, #1999)
 crates/hgl_cli/tests/fixtures/demo.service_runs/service_runs.hgl	0	compiler	The module of the emitted applications of services (#1999)
