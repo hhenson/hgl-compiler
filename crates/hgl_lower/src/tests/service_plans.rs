@@ -15,15 +15,16 @@ use crate::Lowered;
 use crate::instances::CallableLimits;
 use crate::services::{BodyId, ChildKind, Composed, ServicePlan};
 
-const LIMITS: CallableLimits = CallableLimits {
+pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
     depth: 64,
     growth: 4,
 };
 
-const MARKET: (&str, &str) = ("market.hgl", include_str!("fixtures/services/market.hgl"));
-const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
-const DESK: (&str, &str) = ("desk.hgl", include_str!("fixtures/services/desk.hgl"));
+pub(super) const MARKET: (&str, &str) =
+    ("market.hgl", include_str!("fixtures/services/market.hgl"));
+pub(super) const LIVE: (&str, &str) = ("live.hgl", include_str!("fixtures/services/live.hgl"));
+pub(super) const DESK: (&str, &str) = ("desk.hgl", include_str!("fixtures/services/desk.hgl"));
 const WIRE: (&str, &str) = ("wire.hgl", include_str!("fixtures/services/wire.hgl"));
 
 /// The printed services of `lowered`, each place as its source text.
@@ -54,10 +55,23 @@ fn printed(sources: &SourceMap, lowered: &Lowered) -> String {
 
 /// Each report of the admission of `files`: its code, its rule, the source
 /// text it is at, and its message.
-fn failures(files: &[(&str, &str)]) -> Vec<String> {
+pub(super) fn failures(files: &[(&str, &str)]) -> Vec<String> {
+    reported(files, |program, diagnostics| {
+        crate::admit(program, LIMITS, diagnostics);
+    })
+}
+
+/// [`failures`], of the lowering of `files`.
+pub(super) fn reports(files: &[(&str, &str)]) -> Vec<String> {
+    reported(files, |program, diagnostics| {
+        crate::lower(program, LIMITS, diagnostics);
+    })
+}
+
+fn reported(files: &[(&str, &str)], stage: impl FnOnce(&Program, &mut Diagnostics)) -> Vec<String> {
     let (sources, program) = analysed(files);
     let mut diagnostics = Diagnostics::new();
-    crate::admit(&program, LIMITS, &mut diagnostics);
+    stage(&program, &mut diagnostics);
     diagnostics
         .as_slice()
         .iter()
@@ -156,7 +170,7 @@ fn the_plan_of_wire() {
 }
 
 /// `file` with `from` written as `to`.
-fn with(file: (&'static str, &str), from: &str, to: &str) -> (&'static str, String) {
+pub(super) fn with(file: (&'static str, &str), from: &str, to: &str) -> (&'static str, String) {
     assert_eq!(file.1.matches(from).count(), 1, "`{from}` once");
     (file.0, file.1.replace(from, to))
 }

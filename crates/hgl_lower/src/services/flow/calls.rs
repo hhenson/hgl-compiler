@@ -4,13 +4,14 @@
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
-use hgl_analyser::{Detail, INTERFACE_PATH, InterfaceKind, Phase, Type};
+use hgl_analyser::{Detail, InterfaceKind, Phase, Type};
 use hgl_diagnostics::Location;
 
+use super::super::bodies::Named;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
 use super::walk::{node, read, source};
-use super::{BodyKey, CallId, Flows, Given, Id, ServiceCall};
+use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
 use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
     ordered_list_reduction,
@@ -139,7 +140,7 @@ impl<'a> Flows<'a> {
         };
         let (key, body, signature) = match instance {
             Some(instance) => (
-                BodyKey::Instance(instance.position),
+                BodyId::Instance(instance.position),
                 Some(&instance.body),
                 &instance.signature,
             ),
@@ -148,7 +149,7 @@ impl<'a> Flows<'a> {
                     return node(all(&given), path);
                 };
                 let body = owner.bodies.get(declaration).and_then(Option::as_ref);
-                (BodyKey::Declared((module, declaration)), body, signature)
+                (BodyId::Declared((module, declaration)), body, signature)
             }
         };
         let Some(body) = body else {
@@ -237,7 +238,6 @@ impl<'a> Flows<'a> {
             return Shape::Leaf(all(&given).possible());
         };
         let mut sent: Option<(Flow, bool)> = None;
-        let mut written = None;
         for (argument, given) in arguments.iter().zip(&given) {
             let Some(parameter) = argument
                 .parameter
@@ -250,14 +250,15 @@ impl<'a> Flows<'a> {
             if !parameter.configuration {
                 let straight = made_outside(&argument.value, path);
                 sent = Some((given.shape.whole(), straight));
-            } else if parameter.name == INTERFACE_PATH {
-                written = Some(argument.value.clone());
             }
         }
+        // Analysis has rejected a path that is not constant (SVC-3).
+        let named = Named::of(program, callee, arguments);
         let call = self.numbered(ServiceCall {
             interface,
-            arguments: callee.generics().to_vec(),
-            path: written,
+            generics: callee.generics().to_vec(),
+            type_packs: callee.type_packs().to_vec(),
+            path: named.and_then(|named| named.path.flatten()),
             at,
         });
         let channel = kind == InterfaceKind::Channel;

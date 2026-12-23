@@ -25,25 +25,37 @@
 //! A run that fails admission (RUN-2) is reported where it is found, and
 //! has no plan.
 //!
+//! Once admitted, a run is timed: what its graphs depend on ([`flow`])
+//! says where a feedback stands and which adaptor is ranked first
+//! (SVC-22 to SVC-24, SVC-39 item 4).
+//!
+//! ```text
+//! ServicePlan and Flows --[timing]--> its feedbacks and order, or a report
+//! ```
+//!
 //! [`flow`] stands beside these: which connections reach which in a graph
 //! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Stmt};
+use hgl_analyser::hir::{Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value};
 use hgl_analyser::monomorphise::{Monomorphised, monomorphise_with};
-use hgl_analyser::{Argument as GenericArgument, CallableLimits, Program};
+use hgl_analyser::{Argument as GenericArgument, CallableLimits, Detail, LocalKind, Program};
 use hgl_diagnostics::{Diagnostics, Location};
 
 mod admission;
 mod bodies;
 pub mod flow;
+mod timing;
 
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
     OutputKind, Received, ServiceInstance, Sites,
 };
 
+use crate::calls::{LeftOut, left_out};
+use crate::instances::Instances;
 use admission::{Admission, Applications, Shared};
 use bodies::{Bodies, Table};
 
@@ -84,6 +96,11 @@ pub struct ServicePlan {
     pub sends: Vec<Send>,
     /// What the call of the run's entry composes.
     pub entry: Sites,
+    /// The graphs, by their places in [`ServicePlan::graphs`], each after
+    /// those whose `feed` or `subscribe` it calls: what serves is ranked
+    /// before what reads it (SVC-22). A call of a `request` may go against
+    /// it (SVC-39 items 4 and 5).
+    pub order: Vec<usize>,
 }
 
 /// One `bind` of a run (SVC-11).
@@ -137,6 +154,25 @@ pub struct Served {
     /// its generic arguments (SVC-3b item 6): this graph is built with no
     /// client of it, and what it assigns for it goes nowhere.
     pub displaced: bool,
+    /// How the key or the request that a client sends reaches this graph:
+    /// fed back where an output of the graph depends on it (SVC-23).
+    /// `None` for a `feed`, which takes nothing, and for a channel, whose
+    /// sends are never fed back (SVC-25).
+    pub arrives: Option<Delivery>,
+    /// Of a `request`, how a response reaches the client: fed back where
+    /// this output depends on its own `requests` (SVC-24). `None` for any
+    /// other interface, whose clients read in the cycle it is published.
+    pub response: Option<Delivery>,
+}
+
+/// How one side of a service reaches the other. A target inserts these
+/// feedbacks and no other (SVC-24 item 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// In the cycle it is sent or published.
+    Direct,
+    /// Through a feedback, one smallest step later (TIME-2).
+    FedBack,
 }
 
 /// What serves an instance in a run.
@@ -304,6 +340,19 @@ impl Services {
         (made, services)
     }
 
+    /// Times each plan: its feedbacks and the order of its graphs. One that
+    /// cannot be timed, or whose adaptors call in a cycle (SVC-39 item 4),
+    /// is taken out, and `diagnostics` says why. The `instances` are those
+    /// the plans were made with.
+    pub(crate) fn time(
+        &mut self,
+        program: &Program,
+        instances: &Instances,
+        diagnostics: &mut Diagnostics,
+    ) {
+        timing::settle(self, program, instances, diagnostics);
+    }
+
     /// True where the program has no service: nothing here says anything.
     pub fn is_empty(&self) -> bool {
         self.table.all.is_empty() && self.evals.is_empty() && self.applications.is_empty()
@@ -379,6 +428,56 @@ fn bind_of(program: &Program, module: usize, position: usize) -> Option<&Bind> {
             Stmt::Bind(bind) => Some(&**bind),
             _ => None,
         })
+}
+
+/// The options of the adaptor that `bind` binds whose values are known,
+/// each under its local among the `locals` of the adaptor's body: what
+/// `bind` gives, and the default of each left out (SVC-11 item 4).
+fn options(program: &Program, bind: &Bind, locals: &[Local]) -> Vec<(LocalId, Rc<Expr>)> {
+    let (module, declaration) = bind.adaptor;
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &bind.call.kind
+    else {
+        return Vec::new();
+    };
+    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
+        return Vec::new();
+    };
+    let mut known = Vec::new();
+    for (place, parameter) in signature.parameters.iter().enumerate() {
+        let local = locals
+            .iter()
+            .position(|local| local.kind == LocalKind::Parameter && local.at == parameter.at);
+        let given = arguments
+            .iter()
+            .find(|argument| argument.parameter == Some(place))
+            .map(|argument| argument.value.clone());
+        let value = given.or_else(|| match left_out(program, callee, place, parameter)? {
+            LeftOut::Default(default) => Some((*default).clone()),
+            LeftOut::Null => None,
+        });
+        let (Some(local), Some(mut value)) = (local, value) else {
+            continue;
+        };
+        if let Some(count) = program.range_bound(&value, &[]) {
+            value.kind = ExprKind::Literal(Value::Int(count));
+        }
+        // A local of the `bind`'s own is none of the adaptor's.
+        if !reads_local(&value) {
+            known.push((local, Rc::new(value)));
+        }
+    }
+    known
+}
+
+/// An instance as a report names it: `` `quotes` at "venue.b" ``.
+fn short(program: &Program, instance: &ServiceInstance) -> String {
+    let name = program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
+    match &instance.path {
+        Some(path) => format!("`{name}` at {path:?}"),
+        None => format!("`{name}`"),
+    }
 }
 
 /// True where `value` reads a local of the body it stands in.

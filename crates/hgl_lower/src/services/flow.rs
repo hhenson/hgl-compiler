@@ -39,12 +39,13 @@
 //! * `calls` reads calls, and what composes a temporal child.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
-use hgl_analyser::hir::{Body, Expr};
+use hgl_analyser::hir::{Body, Expr, LocalId, TypePackArgument};
 use hgl_analyser::{Argument as GenericArgument, Program};
 use hgl_diagnostics::Location;
 
-use super::Id;
+use super::{BodyId, Id};
 use crate::instances::Instances;
 
 mod calls;
@@ -65,13 +66,18 @@ pub struct CallId(usize);
 /// written. One place in a body that two graphs compose for two generic
 /// arguments is two.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ServiceCall {
     /// The interface.
     pub interface: Id,
     /// Its generic arguments (SVC-3b).
-    pub arguments: Vec<GenericArgument>,
-    /// The `path` the call writes (SVC-3 item 2).
-    pub path: Option<Expr>,
+    pub generics: Vec<GenericArgument>,
+    /// The types of its type pack.
+    pub type_packs: Vec<TypePackArgument>,
+    /// The path the call writes, or the function given (SVC-3 item 2,
+    /// SVC-3a). With none it is the default instance, or for a channel
+    /// the one at the path its adaptor is bound at (SVC-12).
+    pub path: Option<String>,
     /// Where it is written.
     pub at: Location,
 }
@@ -108,19 +114,11 @@ pub struct Summary {
 /// One set of facts a body is walked with.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Key {
-    body: BodyKey,
+    body: BodyId,
     /// What reaches each parameter.
     given: Vec<Shape>,
     /// The text of each parameter whose value is known.
     known: Vec<(usize, String)>,
-}
-
-/// A body that is walked once for each [`Key`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum BodyKey {
-    Declared(Id),
-    /// By its position in [`Instances::at`].
-    Instance(usize),
 }
 
 /// What a call gives one parameter.
@@ -192,21 +190,24 @@ impl<'a> Flows<'a> {
         &self.calls[id.0]
     }
 
-    /// What the body of the declaration `id` does, an adaptor's say, with
-    /// the values of the `options` that are known: each parameter's
-    /// position and its value code, which reads no local. `None` where it
-    /// has no body in HGL.
-    pub fn declared(&mut self, id: Id, options: &[(usize, &Expr)]) -> Option<Summary> {
+    /// What `body` does, an adaptor's say, with the values of the
+    /// `options` that are known: each a parameter's local, which is its
+    /// position, and value code that reads no local. `None` where it has
+    /// no body in HGL.
+    pub fn graph(&mut self, body: BodyId, options: &[(LocalId, Rc<Expr>)]) -> Option<Summary> {
         let program = self.program;
-        let body = program.modules[id.0].bodies.get(id.1)?.as_ref()?;
-        Some(self.root(BodyKey::Declared(id), body, options))
-    }
-
-    /// [`Flows::declared`], of the instance at `position` of the
-    /// program's instances.
-    pub fn instance(&mut self, position: usize, options: &[(usize, &Expr)]) -> Option<Summary> {
-        let instance = self.instances.at(position)?;
-        Some(self.root(BodyKey::Instance(position), &instance.body, options))
+        let composed = match body {
+            BodyId::Declared((module, declaration)) => {
+                program.modules[module].bodies.get(declaration)?.as_ref()?
+            }
+            BodyId::Instance(position) => &self.instances.at(position)?.body,
+        };
+        let count = options.iter().map(|(parameter, _)| parameter + 1).max();
+        let mut given = vec![Given::default(); count.unwrap_or(0)];
+        for (parameter, value) in options {
+            given[*parameter].known = self.known(value, None);
+        }
+        Some(summary(self.body(body, composed, given)))
     }
 
     /// What the call of a run's entry does.
@@ -216,29 +217,20 @@ impl<'a> Flows<'a> {
         summary(path.finish())
     }
 
-    fn root(&mut self, key: BodyKey, body: &'a Body, options: &[(usize, &Expr)]) -> Summary {
-        let count = options.iter().map(|(parameter, _)| parameter + 1).max();
-        let mut given = vec![Given::default(); count.unwrap_or(0)];
-        for (parameter, value) in options {
-            given[*parameter].known = self.known(value, None);
-        }
-        summary(self.body(key, body, given))
-    }
-
     /// What `body` does with what it is `given`. `None` where no path
     /// through it ends, as far as this round knows.
     ///
     /// A graph that calls itself is walked again until its summary stays
     /// the same. In the first round the inner call has no path that ends,
     /// so a branch with it says nothing beside one that does.
-    fn body(&mut self, body_key: BodyKey, body: &'a Body, mut given: Vec<Given>) -> Option<Exit> {
-        let depth = self.active.iter().filter(|key| key.body == body_key);
+    fn body(&mut self, id: BodyId, body: &'a Body, mut given: Vec<Given>) -> Option<Exit> {
+        let depth = self.active.iter().filter(|key| key.body == id);
         if depth.count() >= KNOWN_DEPTH {
             given.iter_mut().for_each(|given| given.known = None);
         }
         let known = given.iter().enumerate();
         let key = Key {
-            body: body_key,
+            body: id,
             given: given.iter().map(|given| given.shape.clone()).collect(),
             known: known
                 .filter_map(|(index, given)| Some((index, given.known.as_ref()?.key.clone())))

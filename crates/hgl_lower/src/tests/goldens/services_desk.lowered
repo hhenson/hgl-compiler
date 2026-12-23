@@ -24,7 +24,8 @@
   reaches #2
 --- plan examples.services.desk test `timing` `eval under(value: [7, 200])`
   bind 0 examples.services.desk::desk `bind desk`
-  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1 arrives fed back, #2 arrives fed back response fed back
+  order 0
   #0 by graph 0
   #1 by graph 0, not called
   #2 by graph 0, not called
@@ -33,7 +34,8 @@
     reaches #0
 --- plan examples.services.desk test `timing` `eval looked_up(key: [3])`
   bind 0 examples.services.desk::desk `bind desk`
-  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1 arrives fed back, #2 arrives fed back response fed back
+  order 0
   #0 by graph 0, not called
   #1 by graph 0
   #2 by graph 0, not called
@@ -42,7 +44,8 @@
     reaches #1
 --- plan examples.services.desk test `timing` `eval asked(value: [1, _, 5])`
   bind 0 examples.services.desk::desk `bind desk`
-  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1 arrives fed back, #2 arrives fed back response fed back
+  order 0
   #0 by graph 0, not called
   #1 by graph 0, not called
   #2 by graph 0
@@ -51,7 +54,8 @@
     reaches #2
 --- plan examples.services.desk test `timing` `eval sent(value: [1])`
   bind 0 examples.services.desk::desk `bind desk`
-  graph 0 of bind 0 examples.services.desk::desk serves #0, #1, #2
+  graph 0 of bind 0 examples.services.desk::desk serves #0, #1 arrives fed back, #2 arrives fed back response fed back
+  order 0
   #0 by graph 0, not called
   #1 by graph 0, not called
   #2 by graph 0

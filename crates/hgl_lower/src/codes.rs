@@ -23,12 +23,22 @@ pub mod local {
     /// A native adaptor bound in a run written `eval` (SVC-28).
     pub const NATIVE_SIMULATED: &str = "admission.native_simulated";
 
+    /// Adaptors that call in a cycle with a call on it that is of no
+    /// `request` (SVC-39 item 4).
+    pub const CALL_CYCLE: &str = "admission.call_cycle";
+
+    /// A run whose feedbacks, or whose cycle, only the building of its
+    /// graph decides: not written yet, and no failure of admission.
+    pub const WIRED_TIMING: &str = "services.wired_timing";
+
     /// Every local code of this stage.
-    pub const ALL: [&str; 5] = [
+    pub const ALL: [&str; 7] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
         BURST_ABOVE_PENDING,
         NATIVE_SIMULATED,
+        CALL_CYCLE,
+        WIRED_TIMING,
     ];
 }
