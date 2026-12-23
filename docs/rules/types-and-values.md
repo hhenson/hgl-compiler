@@ -250,7 +250,7 @@ hgraph: partial
   endpoint `TS<S>`. A struct, a list or a tuple holds one too, beside a `Box<S>`
   in the same program (#2593). Left: a struct whose tuple field holds one,
   `part: tuple<i64, Box<atomic<S>>>`, is reported, as hgraph's `projected_bundle`
-  takes no such field.
+  takes no such field (#2732).
 - Writes an atomic growing list, `atomic<list<T>>`, as hgraph's `TS` of the whole list, of scalars, enums, bundled structs, a `result` of a scalar or an enum, or such lists: a `burst`'s result (SVC-16), a node's input and result, a constant and a trace.
 - Writes a dictionary of atomic structs, `dict<K, atomic<S>>`, nested in a
   dictionary too, as hgraph's `TSD` of each entry's `TS<S>`; its delta holds each
