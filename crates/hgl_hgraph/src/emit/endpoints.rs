@@ -22,7 +22,9 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Local, Stmt, Value};
+use hgl_analyser::hir::{
+    EndpointOperation, Expr, ExprKind, Local, Node, Stmt, Value, walk_statement_nodes,
+};
 use hgl_analyser::{DeclarationKind, Detail, Injectable, NamedKind, Program, Type};
 
 use super::Emitter;
@@ -222,8 +224,15 @@ impl Family for Endpoints {
                 let at = emitter.source_location(value.at);
                 scope.read = true;
                 scope.acted = true;
+                // TIME-9: this read is admitted, as one at a selector known
+                // when it runs is a `CheckedChild` below (ERR-14).
+                let native = if optional_child(emitter, scope, value) {
+                    "admitted_result"
+                } else {
+                    "checked_whole_result"
+                };
                 Some(format!(
-                    "::{lib}::read_bound_child(::{lib}::checked_whole_result({view}), {at})"
+                    "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
             ExprKind::ChildEndpointOf(child) if bound_child(child) => {
@@ -696,6 +705,45 @@ impl Emitter<'_> {
         };
         self.temporal_delta(&ty, &view, checked, at)
     }
+}
+
+/// True where an admitted read of the child `value` is null while the child is
+/// not valid, and is written as `::hglrt::admitted_value` (TIME-9): its type
+/// is `T?` or `atomic<T?>` (TYPE-4). The mark of a signal's or a window's type
+/// affects omission alone (TYPE-14). A dictionary's own entry is left to its
+/// family: read whole, a dictionary leaves out a key whose entry is not valid
+/// (TIME-1), and holds no null for it.
+pub(super) fn optional_child(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    let optional = match declared_child(emitter, scope, value) {
+        Some(Type::Nullable(held)) => !matches!(*held, Type::Signal | Type::RollingWindow { .. }),
+        Some(Type::Atomic(held)) => matches!(*held, Type::Nullable(_)),
+        _ => false,
+    };
+    optional && !dictionary_entry(scope, value)
+}
+
+/// True where the last step to the child `value` is a dictionary's key, as
+/// written or where an inferred `let` bound it (ERR-14). A child a helper
+/// captured (FN-14) has no `let` in the helper's body, and is taken for none.
+fn dictionary_entry(scope: &Scope, value: &Expr) -> bool {
+    let local = match &value.kind {
+        ExprKind::Index { base, .. } => return matches!(base.ty, Type::Dict { .. }),
+        ExprKind::BoundChild(local) => *local,
+        _ => return false,
+    };
+    let mut entry = false;
+    walk_statement_nodes(&scope.body.statements, &mut |node| {
+        if let Node::Statement(Stmt::Declare {
+            local: held,
+            value: Some(value),
+        }) = node
+            && *held == local
+            && let ExprKind::ChildEndpointOf(child) = &value.kind
+        {
+            entry = dictionary_entry(scope, child);
+        }
+    });
+    entry
 }
 
 /// The type the child `value` of an input, of `out` or of a bound child is
