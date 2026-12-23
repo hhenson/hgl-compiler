@@ -934,7 +934,9 @@ const fn show() -> str => format(P, 1)
         &mut diagnostics,
     );
     let reports = super::Reports::default();
-    typer.results.reports = Some(&reports);
+    typer
+        .results
+        .observe(Some(&reports), crate::selections::Part::Body);
     let expected = Type::Scalar(Scalar::Str);
     let mark = typer.mark();
     let (_, clean) = typer.trial_expression(&call, &expected).unwrap();

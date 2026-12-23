@@ -203,13 +203,13 @@ impl Typer<'_> {
         let closes = specialization.is_some() || (direct_call.is_some() && self.closes_direct());
         // CTRL-5: a return belongs to this function alone.
         let keyed = self.check_capability_captures(function);
-        let record_keys = !keyed.is_empty() && self.results.capture_key_reads.is_none();
+        let record_keys = !keyed.is_empty() && self.results.capture_key_reads().is_none();
         if record_keys {
-            self.results.capture_key_reads = Some(Vec::new());
+            self.results.audit_capture_keys();
         }
         let mut mark = self.mark();
         let selections_before = self.results.selections().len();
-        let capture_keys_before = self.results.capture_key_reads.as_ref().map_or(0, Vec::len);
+        let capture_keys_before = self.results.capture_key_reads().map_or(0, <[_]>::len);
         let first_local = mark.flow.locals.len();
         let immediate_values = direct_call
             .filter(|_| self.modes.graph && !self.modes.type_query)

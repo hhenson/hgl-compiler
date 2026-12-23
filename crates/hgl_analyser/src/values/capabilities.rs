@@ -69,7 +69,7 @@ impl<'a> Typer<'a> {
             let literal = name.parent().and_then(|pair| pair.parent()).unwrap();
             let at = literal.at();
             let role = |typer: &Self| {
-                let mut roles = typer.results.capture_key_reads.as_deref()?[start..]
+                let mut roles = typer.results.capture_key_reads()?[start..]
                     .iter()
                     .filter_map(|(read, field)| (*read == at).then_some(*field));
                 let first = roles.next()?;

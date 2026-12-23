@@ -329,8 +329,7 @@ impl<'a> Typer<'a> {
         // GEN-6, GEN-7: independent defaults are decided once at their
         // declaration. Generic bodies still await their instances.
         if self.env.signature.generics.is_empty() || part == Part::Default {
-            self.results.reports = reports;
-            self.results.part = part;
+            self.results.observe(reports, part);
         }
         self
     }
@@ -347,7 +346,7 @@ impl<'a> Typer<'a> {
     ) -> crate::hir::Expr {
         let Some(reports) = self
             .results
-            .reports
+            .reports()
             .filter(|_| !self.env.signature.generics.is_empty())
         else {
             return self.expression_use(written, Some(expected));
@@ -356,9 +355,10 @@ impl<'a> Typer<'a> {
         {
             return self.expression_use(written, Some(expected));
         }
-        self.results.reports = None;
+        let part = self.results.part();
+        self.results.observe(None, part);
         let value = self.expression_use(written, Some(expected));
-        self.results.reports = Some(reports);
+        self.results.observe(Some(reports), part);
         self.report_default_slots(reports, written, declared);
         value
     }
@@ -408,7 +408,7 @@ impl<'a> Typer<'a> {
             identity: name,
             kind,
             role: callable.then(|| owner.kind.role()).flatten(),
-            part: self.results.part,
+            part: self.results.part(),
             signature: callable.then(|| self.env.signature.clone()),
         }
     }
@@ -416,7 +416,7 @@ impl<'a> Typer<'a> {
     /// GEN-7: a call relying on an enclosing generic parameter or
     /// requirement has no single lexical decision.
     pub(super) fn report_per_instance(&self, at: Location) {
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.push(Event::PerInstance(at));
         }
     }
@@ -429,7 +429,7 @@ impl<'a> Typer<'a> {
         fixed: &[Option<Binding>],
         pack: Option<&TypePackArgument>,
     ) {
-        if self.results.reports.is_none() || self.env.signature.generics.is_empty() {
+        if self.results.reports().is_none() || self.env.signature.generics.is_empty() {
             return;
         }
         let own = self.env.generic_locations();
@@ -455,7 +455,7 @@ impl<'a> Typer<'a> {
         form: Form,
         expected: Option<&Type>,
     ) {
-        if let Some(reports) = self.results.reports {
+        if let Some(reports) = self.results.reports() {
             reports.push(Event::Site(Rc::new(
                 self.report_header(operator, call, at, form, expected),
             )));
