@@ -324,7 +324,7 @@ pub const WIRE_BLOCK: Reason = Reason {
     issue: None,
 };
 
-/// FN-3: a connection where ordinary code stands, or that nothing takes.
+/// FN-3: a statement of a graph that is a connection nothing takes.
 pub const CONNECTION_HERE: Reason = Reason {
     name: "CONNECTION_HERE",
     text: "a connection here",

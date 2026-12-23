@@ -1353,6 +1353,6 @@ impl Family for Graphs {
         value: &Expr,
     ) -> Option<String> {
         (emitter.kind() == Some(Kind::Graph) && value.is_connection())
-            .then(|| emitter.missing_reason(value.at, &lowering::CONNECTION_HERE))
+            .then(|| emitter.missing_reason(value.at, &reasons::CONNECTION_HERE))
     }
 }
