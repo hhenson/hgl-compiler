@@ -42,8 +42,9 @@ analyser: partial
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
 - SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
 
-lowering: done
+lowering: partial
 
+- Left: item 2, a `path` from a constant that a call computes past `let`s and one `return` (UNIT-13). A run that reaches one is refused (local `admission.path_unread`).
 - Items 3 and 4, SVC-3b item 2: numbers each instance of the program, an interface with its generic arguments, types and values, at its path or at none (`hgl_lower::services`).
 - SVC-3b items 4 to 6: a generic binding has one graph for each set of generic arguments in use in a run. A binding written for them specialises. Two of one instance, or two generic ones at one path, fail admission (local `admission.bound_twice`).
 
@@ -146,12 +147,14 @@ analyser: partial
 - A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42). An open one is held to them for each set of arguments a run uses, its options too.
 - Left: an instance that a type pack gives.
 
-lowering: done
+lowering: partial
 
 - Items 1, 2 and 10: each run has its `bind`s in the order written, a graph for each whether or not anything calls it, and what serves each instance (`hgl_lower::services`).
 - Item 7: an instance called and not bound fails admission at the call (local `admission.not_bound`), in the entry's graph, in a child composed under way or in the body of a bound adaptor.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
-- `hgl check` reports both, and the reports of SVC-13, SVC-16, SVC-28 and SVC-35.
+- A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
+- Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
+- `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: planned
 
@@ -260,9 +263,11 @@ hgraph: planned
 
 ## SVC-23
 
-lowering: planned
+lowering: partial
 
+- Item 1: `services::flow` says which of the outputs an adaptor assigns depend on which of its inputs, through the graphs and the services it calls. Where the building of the graph decides, a dependence is possible and not certain.
 - Inserts feedback edges on client-to-adaptor inputs only where an output depends on the input; the result assigned for a served channel is not judged (item 2).
+- Left: the feedbacks of a run's plan (items 2 and 3, #1998).
 
 ## SVC-24
 
@@ -272,9 +277,10 @@ analyser: planned
 
 ## SVC-25
 
-analyser: planned
+lowering: partial
 
-- Treats channel outputs as cycle-independent of channel inputs.
+- Treats channel outputs as cycle-independent of channel inputs: in `services::flow` nothing reaches what a channel call gives, nor a channel's `status` and `error`.
+- Left: the cycle check that reads it (SVC-39, #1998).
 
 ## SVC-27
 
@@ -369,9 +375,11 @@ analyser: done
 
 ## SVC-39
 
-lowering: planned
+lowering: partial
 
+- Items 1 to 3: `services::flow` gives the steps of one graph, an entry's or an adaptor's: what reaches each output and each key, request or value sent.
 - Rejects connection cycles across the combined graph of entry and bound adaptors once feedback is placed. Separately, rejects any cycle of calls among adaptors containing a `feed`, `subscribe` or `publish` even when feedback breaks every connection cycle (item 4).
+- Left: joining the graphs of a run, the cycle check and the cycle of calls (item 4, #1998).
 
 ## SVC-40
 

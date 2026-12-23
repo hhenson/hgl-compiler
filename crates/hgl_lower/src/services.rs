@@ -24,6 +24,9 @@
 //!
 //! A run that fails admission (RUN-2) is reported where it is found, and
 //! has no plan.
+//!
+//! [`flow`] stands beside these: which connections reach which in a graph
+//! that calls or serves services (SVC-23, SVC-25, SVC-39).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,6 +37,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 mod admission;
 mod bodies;
+pub mod flow;
 
 pub use bodies::{
     BodyId, ChannelCall, Child, ChildKind, Client, Composed, GraphCall, Id, Input, Output,
@@ -313,7 +317,8 @@ impl Services {
     /// The number of the instance that a call of `callee` with `arguments`
     /// names: in a body or an entry's call, or `callee` given as a
     /// function, with no arguments then (SVC-3a). `None` where it is no
-    /// interface, and for a channel call that writes no `path`, whose
+    /// interface, where its `path` is not known ([`Sites::unread`]), which
+    /// no run with a plan reaches, and for a channel call that writes no `path`, whose
     /// graph says it ([`ServicePlan::sends`], SVC-12).
     pub fn named(
         &self,

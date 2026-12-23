@@ -23,12 +23,17 @@ pub mod local {
     /// A native adaptor bound in a run written `eval` (SVC-28).
     pub const NATIVE_SIMULATED: &str = "admission.native_simulated";
 
+    /// A `path` that is a constant the compiler does not work out, of a
+    /// `bind` or of a call the run reaches (SVC-3 item 2, UNIT-13).
+    pub const PATH_UNREAD: &str = "admission.path_unread";
+
     /// Every local code of this stage.
-    pub const ALL: [&str; 5] = [
+    pub const ALL: [&str; 6] = [
         NOT_BOUND,
         BOUND_TWICE,
         CHANNEL_CALLERS,
         BURST_ABOVE_PENDING,
         NATIVE_SIMULATED,
+        PATH_UNREAD,
     ];
 }

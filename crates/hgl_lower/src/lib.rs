@@ -44,7 +44,8 @@
 //!   TST-5, TST-8, UNIT-14, RUN-1, RUN-6);
 //! * [`services`]: the instances of a program's services, and for each
 //!   run what serves each, or why the run is not admitted (SVC-3, SVC-11
-//!   to SVC-13);
+//!   to SVC-13), and which connections reach which in a graph that calls
+//!   or serves them (SVC-23, SVC-25, SVC-39);
 //! * [`types`]: what a type of the program holds: a struct's fields and
 //!   descendants, and whether a value of it is read whole only where it
 //!   is all valid (TYPE-3, TYPE-4, TIME-1).
