@@ -217,7 +217,7 @@ before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
 This source tree writes for hgraph 0.9.38 (`HGRAPH_TAG`), locked to public
-commit `42afa6a607eb3ed1e35fad08b3cb55fa73988ab3` (`HGRAPH_COMMIT`), whose
+commit `2dcd0ab5a941295cb7c7d93e301bd4f1eb4e7ab1` (`HGRAPH_COMMIT`), whose
 files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
 its C++ SDK without Arrow from that commit, and records the tag and commit in
 the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release
