@@ -81,6 +81,8 @@ mod assemble;
 mod body;
 pub mod call_inputs;
 pub mod canonical;
+mod channel_sites;
+mod channels;
 mod const_inputs;
 mod constant;
 mod constant_terms;
@@ -140,9 +142,9 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use declared::substitute_within;
 pub use program::{
-    Binding, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode, INTERFACE_PATH,
-    Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile, NameUse,
-    OperatorRef, PartEquality, Phase, PreludeName, Program, Role, Test,
+    Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
+    INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
+    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, Role, Test,
 };
 pub use types::{
     Argument, CallArguments, Constant, ConstantValue, DeclinedExpansion, Detail, EnumMember,
@@ -706,10 +708,6 @@ pub mod codes {
         /// (GEN-10).
         pub const LENGTH_LIMIT: &str = "generic.length_limit";
 
-        /// A channel, a native adaptor or a `bind` (SVC-11, SVC-13,
-        /// SVC-30): read, and not checked yet. See issue #1996.
-        pub const SERVICES_UNSUPPORTED: &str = "services.unsupported";
-
         /// A module's constant or default selects another candidate in one
         /// application of the program than in another (UNIT-14, GEN-5).
         /// This compiler keeps one value of it.
@@ -761,13 +759,40 @@ pub mod codes {
         /// there (SVC-10).
         pub const ADAPTOR_MEMBER: &str = "adaptor.member";
 
+        /// The status of a channel assigned other than once, by
+        /// `name.status = expression`, in the body itself of an adaptor
+        /// that serves it (SVC-49).
+        pub const ADAPTOR_STATUS: &str = "adaptor.status";
+
+        /// The implementation of a native adaptor that lists other than
+        /// the hooks its channel needs (SVC-30).
+        pub const ADAPTOR_IMPLEMENTATION: &str = "adaptor.implementation";
+
+        /// A type a channel does not carry (SVC-41).
+        pub const CHANNEL_TYPE: &str = "channel.type";
+
+        /// A channel called outside an adaptor's body, or twice in one
+        /// (SVC-13, SVC-40).
+        pub const CHANNEL_CALL: &str = "channel.call";
+
+        /// `burst` or `conflate` given what is no channel call with a
+        /// result, or a `max_burst` that is no constant expression or not
+        /// more than zero (SVC-16).
+        pub const CHANNEL_RECEIVING: &str = "channel.receiving";
+
+        /// A `bind` of what is no adaptor (SVC-11).
+        pub const BIND_ADAPTOR: &str = "bind.adaptor";
+
+        /// A bound on a queue that the adaptor has not, or that is not
+        /// more than zero (SVC-20, SVC-44).
+        pub const BIND_BOUND: &str = "bind.bound";
+
         /// Every local code of this stage.
-        pub const ALL: [&str; 18] = [
+        pub const ALL: [&str; 24] = [
             LOOP_CARRIED,
             SCHEMAS_FORM,
             CHOICE_LIMIT,
             LENGTH_LIMIT,
-            SERVICES_UNSUPPORTED,
             APPLICATION_VALUE,
             INTERFACE_FORM,
             INTERFACE_PARAMETER,
@@ -781,6 +806,13 @@ pub mod codes {
             ADAPTOR_BODY,
             ADAPTOR_OUTPUT,
             ADAPTOR_MEMBER,
+            ADAPTOR_STATUS,
+            ADAPTOR_IMPLEMENTATION,
+            CHANNEL_TYPE,
+            CHANNEL_CALL,
+            CHANNEL_RECEIVING,
+            BIND_ADAPTOR,
+            BIND_BOUND,
         ];
     }
 }

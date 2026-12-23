@@ -13,10 +13,6 @@
 //! [`faults`] lists each, and [`Counts`] counts the first three for the
 //! stats line. The workspace's corpus test runs it over every accepted
 //! program that parses cleanly.
-//!
-//! What a native adaptor or a `bind` holds is left out: the builder
-//! lowers each to a gap on purpose, and the analyser reports it as not
-//! supported yet (`crate::services`, hgl-compiler#1996).
 
 use std::collections::HashSet;
 
@@ -77,20 +73,9 @@ pub(crate) fn counts(store: &BodyStore) -> Counts {
                 _ => {}
             }
         }
-        counts.gaps += gaps(body)
-            .filter(|term| !in_service(store, body, body.origin(body.term_site(*term)).span))
-            .count();
+        counts.gaps += gaps(body).count();
     }
     counts
-}
-
-/// True when `span` of `body`'s file lies in a native adaptor or a `bind`
-/// (`FileHeader::services`).
-fn in_service(store: &BodyStore, body: &OwnerBody, span: Span) -> bool {
-    store.files[body.key.file as usize]
-        .services
-        .iter()
-        .any(|construct| construct.span.start <= span.start && span.end <= construct.span.end)
 }
 
 /// Every fault of `store`, owner by owner, in origin order.
@@ -130,7 +115,6 @@ pub(crate) fn faults(store: &BodyStore) -> Vec<Fault> {
                 }
             }
         }
-        found.retain(|fault| !in_service(store, body, fault.span));
         found.sort_by_key(|fault| (fault.origin, fault.span.start));
         out.extend(found);
     }

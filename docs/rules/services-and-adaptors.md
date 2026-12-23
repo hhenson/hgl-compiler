@@ -4,9 +4,9 @@
 
 ## SVC-1
 
-analyser: planned
+analyser: done
 
-- Distinguishes adaptors serving channels from adaptors serving feeds, subscribes and requests.
+- Distinguishes a channel, which an adaptor calls, from a service, which a client calls (SVC-13), and an adaptor that serves either.
 
 ## SVC-2
 
@@ -20,7 +20,13 @@ analyser: partial
 
 - Items 1 to 3 and 5: each kind's parameters, result type and options. A form the kind does not have is the local `interface.form`.
 - Item 6: private unless exported, one name with every other declaration of the module.
-- Left: item 4, a `channel` (#1996), and item 8, `publish` (#2009).
+- Item 4: a `channel` as SVC-13 to SVC-15 say.
+- Item 7: a test declares an adaptor and no native one.
+- Left: item 8, `publish` (#2009).
+
+hgraph: planned
+
+- A program that reaches a service, by a call or a `bind`, is refused once (`SERVICES`, #1997). One that only declares interfaces and adaptors is written.
 
 ## SVC-3
 
@@ -34,7 +40,8 @@ analyser: partial
 - Items 1, 2 and 5: identity is `(module, name)`; a call is a temporal function's, in composition only (`call.role`), with the option `path`, a compile-time constant (local `service.path`), which no interface declares; a key named `path` is given in parentheses and the option in braces (EXPR-10).
 - SVC-3a: a service fits a function type by its name or with its options; `const fn` is `type.mismatch`; a channel, and options on another function or on a function parameter, are the local `service.reference`.
 - SVC-3b items 1, 3 and 7: generic calls, a `serves` with the adaptor's parameters or one instantiation, and `requires` at both (`requires.unmet`), an interface's with no generic parameter among them. A `serves` is held to what a call is of its type queries (TYPE-18), the `delta` operands (TYPE-16) and the pack members (GEN-17b) its arguments give.
-- Left: a `bind`'s own generic arguments (SVC-3b item 8; #1996); the instances a run calls and which bound adaptor serves each (items 3 and 4, SVC-3b items 2 and 4 to 6; #1997).
+- SVC-3b item 8: a `bind` with generic arguments is checked where it is written, called or not (SVC-11).
+- Left: the instances a run calls and how a `bind` chooses among generic adaptors (items 3 and 4, SVC-3b items 2, 4 to 6; #1997).
 
 ## SVC-4
 
@@ -88,7 +95,8 @@ hgraph: planned
 analyser: partial
 
 - Types `keys`, `requests` and the output of a `feed`, a `subscribe` and a `request` by the table and item 5, with a generic interface's arguments in place before the key's value type is taken.
-- Left: what is sent on a channel and its output (#1996), and a `publish`'s member (#2009).
+- Item 6: what is sent on a served channel is its parameter's member and its output has the result type. A channel with no result type is assigned no output.
+- Left: a `publish`'s member (#2009).
 
 ## SVC-10
 
@@ -99,49 +107,54 @@ parser: done
 
 analyser: partial
 
-- Items 1 to 8 for the three services: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
-- Left: a channel's `status`, `error` and output (#1996), and a `publish` (#2009).
+- Items 1 to 8 for each interface: options fixed when the graph is built; a composition body (local `adaptor.body`); members, read in the body alone (local `adaptor.member`), and outputs, each named as `serves` writes it and assigned once (local `adaptor.output`); what `serves` names (local `adaptor.serves`); an adaptor is no function (local `adaptor.use`).
+- A channel is served as a service is. Its members are SVC-48's and its status SVC-49's.
+- Left: a `publish` (#2009).
 
 ## SVC-11
 
-parser: partial
+parser: done
 
 - Parses `bind{options} target<...>{options} at path` (`BindStmt`, `BindTarget`) where a top-level item begins and where a test's statement begins, when a name follows the word on its line, or its braces across at most one line break (LEX-10, LEX-5). `bind(x)` and `bind{a: 1}(x)` stay calls. In a function body `bind` is a name (item 3).
 - A test's `bind` after its other statements, or with its `}` on its line, is reported (TST-3).
-- Left: a `bind` among a module's items is read as one for the analyser to reject (`application.statement`, #1996).
+- A `bind` among a module's items is read as one, which the analyser rejects.
 
-analyser: planned
+analyser: partial
 
-- Validates `bind` selection and uniqueness per instance in applications and tests.
+- Items 1, 2 and 9: a `bind` stands after an application's declarations and before its run statement (`application.statement`), or in a test. It names an adaptor (local `bind.adaptor`).
+- Item 4: each option once, of its type and value code (`argument.unknown`, `argument.duplicate`, `argument.missing`, `call.role`). The path is a compile-time `str` (local `service.path`).
+- A generic adaptor is bound open, or with arguments, which its `requires` and each instance it serves are held to (SVC-41, SVC-42).
+- Left: admission (#1997), which judges the instances the bindings of a run serve, an option of an open binding whose type names a generic parameter, and an instance a type pack gives.
 
 ## SVC-12
 
 analyser: planned
 
-- Resolves unpathed channel calls inside an adaptor to the path the adaptor is bound at.
+- Resolves unpathed channel calls inside an adaptor to the path the adaptor is bound at (#1997).
 
 ## SVC-13
 
-analyser: planned
+analyser: partial
 
-- Restricts channel calls to adaptors serving interfaces or other channels.
+- Items 1 and 3: a channel is called in an adaptor's body itself, and in no function, anonymous ones and tests included (local `channel.call`; `call.role` in value code).
+- Item 2: a second site of one channel is rejected, a site in a loop counted once for each pass where the source writes the number of passes, a literal range or a list of a written size.
+- Left: a loop whose passes only the building of the graph shows (RUN-4), and one caller for each instance (item 4; #1997).
 
 ## SVC-14
 
-parser: partial
+parser: done
 
 - Parses `channel` declarations with an optional parameter and an optional result type.
-- Left: at most one parameter is the analyser's (#1996).
 
-analyser: planned
+analyser: done
 
-- Checks channel call arity and statement/connection usage by direction.
+- At most one parameter (local `interface.form`). A call of a channel with none takes no argument, and one of a channel with no result is a statement.
 
 ## SVC-15
 
-analyser: planned
+analyser: done
 
-- Disallows configuration parameters on `channel` declarations.
+- A `channel` declares no configuration parameter (local `interface.form`).
 
 ## SVC-16
 
@@ -149,15 +162,17 @@ parser: done
 
 - `burst(...)`, `burst{max_burst: n}(...)` and `conflate(...)` are calls with configuration (EXPR-10); nothing new is parsed.
 
-analyser: planned
+analyser: partial
 
-- Checks channel call reception options and resulting connection types: `burst` has one form and gives `atomic<list<delta<R>>>`, a member for each arrival taken; no `merge`.
+- Items 1 and 3 to 6: in an adaptor's body `burst` and `conflate` are the forms whatever else binds the name, each of one channel call written in it (local `channel.receiving`). `conflate` and a plain call have type R, and `burst` has `atomic<list<delta<R>>>`. An R with no delta is `delta.unsupported_shape` (TYPE-16).
+- Item 2: `max_burst`, of `burst` alone, is an `i64` more than zero, a constant expression that may read the adaptor's options.
+- Left: a `max_burst` that an option given by a `bind` or a call decides is judged when the graph is built (#1997).
 
 ## SVC-17
 
-analyser: planned
+analyser: done
 
-- Exposes channel link status as `channel_status` on the calling adaptor.
+- `wire.status` is a connection of `channel_status` in the body that calls `wire` (SVC-48).
 
 ## SVC-18
 
@@ -176,6 +191,10 @@ hgraph: planned
 parser: done
 
 - `max_pending` is an entry of the `bind`'s own braces, before the target.
+
+analyser: done
+
+- `bind`'s option `max_pending` is an `i64` more than zero, value code, of a native adaptor alone (local `bind.bound`); it has no option but this and SVC-44's. One whose value the analyser does not work out is not judged.
 
 hgraph: planned
 
@@ -231,14 +250,15 @@ runner: planned
 
 ## SVC-30
 
-parser: partial
+parser: done
 
 - Parses `native adaptor` declarations, `export` on the bodiless form only, and the part's implementation with a native contract body (`NativeAdaptorDecl`). A test reports one (TST-1).
-- Left: one served channel, the hooks, and `{}` as no implementation are the analyser's (#1996).
 
-analyser: planned
+analyser: done
 
-- Validates `native adaptor` signatures and served channels.
+- A native adaptor serves exactly one channel (local `adaptor.serves`).
+- Its implementation lists `start` and `stop` once each, `when` once where the channel has a parameter, and injects nothing (local `adaptor.implementation`; `native.duplicate_hook` for a second).
+- Item 4: it completes the declaration whose options, channel and generic arguments it repeats (`native.missing_declaration`, `native.signature`, NATIVE-2).
 
 ## SVC-31
 
@@ -248,15 +268,15 @@ hgraph: planned
 
 ## SVC-32
 
-analyser: planned
+analyser: done
 
-- Binds a channel's parameter member on its name inside an HGL adaptor serving that channel.
+- In an adaptor that serves a channel, the parameter's name is a member of it: a connection of what is sent.
 
 ## SVC-33
 
-analyser: planned
+analyser: done
 
-- Exposes `<channel>.error` as an `error` connection on the calling adaptor.
+- `wire.error` is a connection of `error` in the body that calls `wire`.
 
 ## SVC-34
 
@@ -301,58 +321,58 @@ lowering: planned
 
 ## SVC-40
 
-analyser: planned
+analyser: partial
 
-- Allows channel calls in temporal `if`/`switch` branches and rejects them in `map` callback functions.
+- Items 1 to 3: a channel call may stand in a temporal `if` or `switch`; two sites reject in two branches of one as anywhere else (local `channel.call`), and none stands in a `map`'s function (SVC-13). Members are read anywhere in the body.
+- Left: items 4 and 5, what a branch that is not selected sends, are core's (CSVC-19, #1997).
 
 ## SVC-41
 
-analyser: planned
+analyser: done
 
-- Rejects `rolling_window`, `signal` (outside a `delta` argument), and non-ordinary `T?` nullables in channel parameter and result types.
+- No `rolling_window` and no `signal` at any depth of a parameter or result, a `delta`'s argument aside, and no parameter `T?` of a T that is no ordinary value (local `channel.type`; `signal.position` for a `signal` result). Each instantiation a call, a `serves` or a `bind` gives is tested.
 
 ## SVC-42
 
-analyser: partial
+analyser: done
 
-- Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call or a `serves` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
-- Left: an instantiation a `bind` gives (item 5; #1996).
+- Items 1 to 6: `key.unstable`, `nullable.key` and `type.not_ordinary` for a key no set is written with, and the local `interface.parameter` otherwise, where it is declared and for each instantiation a call, a `serves` or a `bind` gives. A key past the type-size bound is `generic.instance_limit` (GEN-13).
 
 ## SVC-43
 
-analyser: partial
+analyser: done
 
-- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name `serves` writes alone or an alias that qualifies one (local `adaptor.hides_served`).
-- Left: the name and alias of a channel the body calls (#1996).
+- No generic parameter, option or binding of the body, those of its blocks and anonymous functions among them, takes a name that `serves` writes, or a channel is called by, alone, or an alias that qualifies one (local `adaptor.hides_served`).
 
 ## SVC-44
 
-analyser: planned
+analyser: done
 
-- Checks `bind{max_status_pending: ...}` as a positive `i64` constant.
+- `bind`'s option `max_status_pending` is held to what SVC-20's is (local `bind.bound`).
 
 ## SVC-47
 
-analyser: planned
+analyser: done
 
-- Checks `reset` on a channel call as a `signal`-mode connection parameter.
+- Every channel call takes `{reset: again}`, as a `signal` parameter takes a connection. No declaration writes it.
 
 ## SVC-48
 
-analyser: planned
+analyser: done
 
-- Rejects a channel parameter named `status` at declaration (`subscribe` and `request` parameters may still be named `status`).
+- A channel's parameter is not named `status` (local `interface.form`); that of a `subscribe` or a `request` may be.
+- `status` and `error` are of the channel the adaptor calls, and the parameter's member of the one it serves; any other rejects (local `adaptor.member`).
 
 ## SVC-49
 
-parser: partial
+parser: done
 
 - `wire.status = x` and `m::wire.status = x` are `AssignStmt`s whose place is a member of a name, qualified or not. A qualified place takes one member and `=` only (`m::x.y.z = v` is rejected).
-- Left: whether one is a `status_assignment` or EXPR-3's assignment (item 1) is the analyser's (#1996).
 
-analyser: planned
+analyser: partial
 
-- Admits `wire.status = value` in an HGL adaptor serving channel `wire`.
+- Items 1 to 3, 5, 6 and 8: `wire.status = link`, told by what the name resolves to, takes a `result<channel_status, error>`, once, in the body itself, for a channel the adaptor serves (local `adaptor.status`). It counts for no output.
+- Left: item 7, that it is no step of a cycle (#1998).
 
 ## SVC-50
 

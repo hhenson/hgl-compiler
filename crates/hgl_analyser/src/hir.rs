@@ -472,6 +472,51 @@ pub enum ValueCategory {
     Unsettled,
 }
 
+/// `bind{max_pending: 10} fix{host: "h"} at "venue.b"` (SVC-11). Each
+/// value in it is value code, evaluated once before the run's graph is
+/// built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bind {
+    /// The adaptor: its module and its declaration there.
+    pub adaptor: (usize, usize),
+    /// The adaptor applied to the generic arguments and the options the
+    /// `bind` writes: a call of it with an argument for each option. Of a
+    /// generic binding ([`Bind::generic`]) the callee is not read.
+    pub call: Expr,
+    /// True for a `bind` of an adaptor with generic parameters that writes
+    /// no arguments for them: it binds every instantiation (SVC-3b item 4).
+    pub generic: bool,
+    /// The path after `at`, a compile-time constant; `None` for the
+    /// default instance (SVC-3).
+    pub path: Option<Expr>,
+    /// The option `max_pending` of `bind` itself (SVC-20).
+    pub max_pending: Option<Expr>,
+    /// The option `max_status_pending` of `bind` itself (SVC-44).
+    pub max_status_pending: Option<Expr>,
+    /// Where the statement is written.
+    pub at: Location,
+}
+
+impl Bind {
+    /// The expressions the statement holds, in written order.
+    pub fn values(&self) -> impl Iterator<Item = &Expr> {
+        self.max_pending
+            .iter()
+            .chain(&self.max_status_pending)
+            .chain(std::iter::once(&self.call))
+            .chain(&self.path)
+    }
+
+    /// [`Bind::values`], each of which may be changed.
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        self.max_pending
+            .iter_mut()
+            .chain(&mut self.max_status_pending)
+            .chain(std::iter::once(&mut self.call))
+            .chain(&mut self.path)
+    }
+}
+
 /// One statement.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
@@ -485,6 +530,19 @@ pub enum Stmt {
         /// Where the statement is written.
         at: Location,
     },
+    /// An adaptor's assignment of the status of a channel it serves
+    /// (SVC-49): `wire.status = link`.
+    ChannelStatus {
+        /// The channel: its module and its declaration there.
+        interface: (usize, usize),
+        /// What is assigned, a connection of
+        /// `result<channel_status, error>`.
+        value: Expr,
+        /// Where the statement is written.
+        at: Location,
+    },
+    /// A `bind` (SVC-11), the one statement of its body.
+    Bind(Box<Bind>),
     /// `let name = value`, `var name: T = value`, `var name: T`: the
     /// local begins, with its first value when one is written.
     Declare {
@@ -819,21 +877,63 @@ pub enum IfInference {
     Otherwise,
 }
 
-/// The members an adaptor reads of a service it serves (SVC-9).
+/// The members an adaptor reads through an interface's name (SVC-9,
+/// SVC-17, SVC-32, SVC-33).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceMember {
     /// `keys` of a `subscribe`: the keys in use, a set.
     Keys,
     /// `requests` of a `request`: the outstanding ones, a dictionary.
     Requests,
+    /// What is sent on a channel the adaptor serves, a connection of its
+    /// parameter's type. It is written with the parameter's name (SVC-32).
+    Sent,
+    /// `status` of a channel the adaptor calls: core's `channel_status`.
+    Status,
+    /// `error` of a channel the adaptor calls: that of the last failure
+    /// delivered (SVC-33).
+    Error,
 }
 
 impl ServiceMember {
-    /// The member's name.
+    /// The member's name; for [`ServiceMember::Sent`], which each channel
+    /// names itself, a word for it.
     pub fn as_str(self) -> &'static str {
         match self {
             ServiceMember::Keys => "keys",
             ServiceMember::Requests => "requests",
+            ServiceMember::Sent => "what is sent",
+            ServiceMember::Status => "status",
+            ServiceMember::Error => "error",
+        }
+    }
+}
+
+/// The forms that take a channel call and say how its arrivals are
+/// received (SVC-16). The call alone, one arrival in a cycle, is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceivingForm {
+    /// `burst(wire(x))`: all that is pending, a delta for each arrival.
+    Burst,
+    /// `conflate(wire(x))`: the pending arrivals merged as one.
+    Conflate,
+}
+
+impl ReceivingForm {
+    /// The form `name` is as the callee of a call in an adaptor's body.
+    pub fn of(name: &str) -> Option<Self> {
+        match name {
+            "burst" => Some(ReceivingForm::Burst),
+            "conflate" => Some(ReceivingForm::Conflate),
+            _ => None,
+        }
+    }
+
+    /// The form's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReceivingForm::Burst => "burst",
+            ReceivingForm::Conflate => "conflate",
         }
     }
 }
@@ -841,6 +941,16 @@ impl ServiceMember {
 /// What an expression is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
+    /// A channel call under a receiving form (SVC-16):
+    /// `burst{max_burst: 500}(wire(x))`.
+    Receive {
+        /// The form.
+        form: ReceivingForm,
+        /// The option `max_burst`, when it is written (SVC-16 item 2).
+        max_burst: Option<Box<Expr>>,
+        /// The channel call it takes.
+        call: Box<Expr>,
+    },
     /// A member of an interface an adaptor serves, read in its body
     /// (SVC-10 item 3): `quotes.keys`, `place.requests`.
     ServiceMember {
@@ -2127,6 +2237,7 @@ pub enum Value {
 /// | `@2026-09-03T09:30` | yes | yes | | | `civil_datetime` |
 /// | `@2026-09-03T09:30Z` | yes | yes | yes | | `datetime` |
 /// | `@2026-09-03T09:30+01:00[Europe/London]` | yes | yes | yes | yes | `zoned_datetime` |
+/// | `@2026-09-03T09:30[Europe/London]` | yes | yes | | yes | `zoned_datetime` |
 /// | `@09:30` | | yes | | | `time` |
 /// | `@09:30[Europe/London]` | | yes | | yes | `zoned_time` |
 /// | `@[Europe/London]` | | | | yes | `timezone` |
@@ -2141,6 +2252,16 @@ pub struct Temporal {
     pub offset: Option<i16>,
     /// The zone's name without its brackets, where one is written.
     pub zone: Option<String>,
+}
+
+impl Temporal {
+    /// True for a `zoned_datetime` written without its offset. LEX-12: it
+    /// "takes it from its zone, which the provider finds where the literal
+    /// is evaluated", so its value "is not known where the program is
+    /// compiled".
+    pub fn leaves_out_offset(&self) -> bool {
+        self.date.is_some() && self.time.is_some() && self.offset.is_none() && self.zone.is_some()
+    }
 }
 
 /// A date of the Gregorian calendar (TYPE-2: years 1 to 9999).
@@ -2221,6 +2342,14 @@ impl Expr {
             | ExprKind::StaticCallable(_)
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
+            ExprKind::Receive {
+                max_burst, call, ..
+            } => {
+                if let Some(limit) = max_burst {
+                    limit.walk_nodes_at(child, visit)?;
+                }
+                call.walk_nodes_at(child, visit)?;
+            }
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
                     input.walk_nodes_at(child, visit)?;
@@ -2397,6 +2526,14 @@ impl Expr {
             | ExprKind::StaticCallable(_)
             | ExprKind::ServiceMember { .. }
             | ExprKind::Unread => {}
+            ExprKind::Receive {
+                max_burst, call, ..
+            } => {
+                if let Some(limit) = max_burst {
+                    limit.walk_nodes_mut(visit);
+                }
+                call.walk_nodes_mut(visit);
+            }
             ExprKind::PackedEndpoint { inputs, .. } => {
                 for input in inputs {
                     input.walk_nodes_mut(visit);
@@ -2626,8 +2763,14 @@ pub fn walk_statement_nodes_mut(statements: &mut [Stmt], visit: &mut dyn FnMut(N
                     value.walk_nodes_mut(visit);
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
-                value.walk_nodes_mut(visit)
+            Stmt::Assign { value, .. }
+            | Stmt::Output { value, .. }
+            | Stmt::ChannelStatus { value, .. }
+            | Stmt::Expr(value) => value.walk_nodes_mut(visit),
+            Stmt::Bind(bind) => {
+                for value in bind.values_mut() {
+                    value.walk_nodes_mut(visit);
+                }
             }
             Stmt::Assert { condition, .. } => condition.walk_nodes_mut(visit),
             Stmt::AssignPlace { place, value, .. } => {
@@ -2752,8 +2895,14 @@ fn walk_statement_nodes_if_at<'a, E>(
                     value.walk_nodes_at(child, visit)?;
                 }
             }
-            Stmt::Assign { value, .. } | Stmt::Output { value, .. } | Stmt::Expr(value) => {
-                value.walk_nodes_at(child, visit)?
+            Stmt::Assign { value, .. }
+            | Stmt::Output { value, .. }
+            | Stmt::ChannelStatus { value, .. }
+            | Stmt::Expr(value) => value.walk_nodes_at(child, visit)?,
+            Stmt::Bind(bind) => {
+                for value in bind.values() {
+                    value.walk_nodes_at(child, visit)?;
+                }
             }
             Stmt::Assert { condition, .. } => condition.walk_nodes_at(child, visit)?,
             Stmt::AssignPlace { place, value, .. } => {

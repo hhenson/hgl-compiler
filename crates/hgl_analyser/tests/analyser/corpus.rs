@@ -203,21 +203,6 @@ const PENDING_MODULES: &[(&str, &str, &str)] = &[
         "examples.date_parts",
         "TYPE-2, GEN-19, IDX-8: the date and clock properties (#2499)",
     ),
-    (
-        "hgl_spec/explanations/services-and-adaptors.md",
-        "market",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "examples.services.desk",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
-    (
-        "hgl_spec/spec/language/services-and-adaptors.md",
-        "examples.services.wire",
-        "SVC-1 to SVC-31: services and adaptors syntax",
-    ),
 ];
 
 /// The rejection cases of core the compiler does not yet reject, each as

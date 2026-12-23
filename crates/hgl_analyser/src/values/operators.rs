@@ -3092,7 +3092,7 @@ impl<'a> Typer<'a> {
                 )
             {
                 self.results.diagnostics.emit(report);
-            } else if let Some(why) = Self::not_constant(&read) {
+            } else if let Some(why) = self.not_constant(&read, node.view()) {
                 let name = &generic.name;
                 self.results.diagnostics.emit(error(
                     Category::Type,

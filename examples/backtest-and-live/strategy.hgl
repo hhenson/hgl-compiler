@@ -90,6 +90,18 @@ test a_selected_quote_reads_the_run_store {
     assert eval configured(enabled: [false, true, false], price: [100.0, 100.0, 100.0]) == [100.0, 100.5, 100.0]
 }
 
+/** When the desk opens, by London's clock: the zone gives the offset. */
+const opens: zoned_datetime = @2026-10-26T08:00[Europe/London]
+
+/** When it closes. */
+const closes: zoned_datetime = opens + 8h30m
+
+test the_desk_keeps_londons_hours {
+    assert opens == @2026-10-26T08:00+00:00[Europe/London]
+    assert closes == @2026-10-26T16:30[Europe/London]
+    assert opens =={utc: true} @2026-10-26T04:00[America/New_York]
+}
+
 /** How many lines a run's blotter trace holds. */
 const fn published(seen: list<tuple<datetime, str>>) -> i64 {
     var count = 0

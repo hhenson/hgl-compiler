@@ -1,0 +1,83 @@
+// Integration test of the services an HGL adaptor serves (services.h): one run
+// in real time. It ends as the last response is delivered, so it waits on that
+// and on no clock of its own; its length only ends a run that hangs.
+#include "service_nodes.h"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <string_view>
+
+namespace {
+
+namespace services = hglrt::services;
+using namespace std::chrono_literals;
+using hglrt::i64;
+using hglrt_test::Outcomes;
+using hglrt_test::replayed;
+using hglrt_test::Requests;
+using hglrt_test::ResponseTS;
+
+constexpr std::string_view doubled = "test::doubled";
+
+/// Replies to a request of 1, a millisecond later, and to no other.
+struct Desk {
+    static constexpr auto name = "test::slow_desk";
+
+    static void start(hgraph::State<hglrt::request_key> owed) { owed.set(hglrt::request_key{}); }
+    static void eval(hgraph::In<"requests", Requests> requests, hgraph::State<hglrt::request_key> owed,
+                     hgraph::NodeScheduler scheduler, hgraph::Out<Outcomes> out) {
+        if (scheduler.is_scheduled_now()) {
+            hglrt::keyed_publish(
+                out, hglrt::dict_delta<hglrt::request_key, hglrt::result<i64>, hglrt::result<i64>>{
+                         {{owed.get(), hglrt::result<i64>{2}}}, {}});
+        }
+        if (!requests.modified()) {
+            return;
+        }
+        for (const auto& [key, request] : hglrt::fn_delta_value(requests).updated) {
+            if (request == 1) {
+                owed.set(key);
+                scheduler.schedule(1ms, "reply");
+            }
+        }
+    }
+};
+
+/// Ends the run once both calls have a response.
+struct StopAfterBoth {
+    static constexpr auto name = "test::stop_after_both";
+
+    static void eval(hgraph::In<"one", ResponseTS>, hgraph::In<"other", ResponseTS>, hgraph::NodeView node) {
+        node.graph().executor().request_stop();
+    }
+};
+
+TEST_CASE("a reply and a time-out arrive in real time (CSVC-7, CSVC-16, CSVC-25)") {
+    const hglrt_test::Ran seen = hglrt_test::ran(
+        [](hgraph::Wiring& wiring) {
+            const auto requests =
+                services::open_request<i64, i64>(wiring, doubled, {.request = true, .response = true});
+            services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Desk>(wiring, requests));
+            const auto call = [&](i64 argument, hglrt::duration timeout) {
+                const auto response = services::request<ResponseTS, i64, i64>(
+                    wiring, doubled, hglrt::constant<i64>(wiring, argument), timeout);
+                hgraph::wire<hglrt_test::Got>(wiring, response);
+                return response;
+            };
+            const auto answered = call(1, 1h);
+            const auto timed_out = call(2, 1ms);
+            hgraph::wire<StopAfterBoth>(wiring, answered, timed_out);
+            services::close(wiring, doubled);
+        },
+        1min, hgraph::GraphExecutorMode::RealTime);
+    // The times are the host's, and no order of the two is stated.
+    std::vector<std::string> lines;
+    for (const std::string& line : seen.lines) {
+        lines.push_back(line.substr(line.find(' ') + 1));
+    }
+    std::ranges::sort(lines);
+    CHECK(lines == std::vector<std::string>{"got 1 -> 2", "got 2 -> request.timeout"});
+}
+
+} // namespace

@@ -1162,7 +1162,8 @@ fn evaluate_deferred_declared(
                     expr_at,
                     format!(
                         "{place} is a generic value parameter, and this is no compile-time \
-                         constant: this compiler does not work out its value"
+                         constant: {}",
+                        crate::constant::unknown_reason(program, (node.owner, node.used))
                     ),
                     "GEN-8",
                 ));

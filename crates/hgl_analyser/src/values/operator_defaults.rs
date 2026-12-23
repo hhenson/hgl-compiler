@@ -59,12 +59,7 @@ pub(super) fn check(
                 hir::walk_statements(&body.statements, &mut visit);
             }
         }
-        for body in module
-            .test_bodies
-            .iter()
-            .flatten()
-            .chain(&module.store_body)
-        {
+        for body in module.statement_bodies() {
             hir::walk_statements(&body.statements, &mut visit);
         }
         if let Some(run) = &module.run_body {

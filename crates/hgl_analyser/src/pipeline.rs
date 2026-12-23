@@ -16,9 +16,9 @@ use hgl_source::Span;
 
 use crate::ParsedFile;
 use crate::{
-    Program, assemble, body, cycles, declare, declared, documentation, error_codes, forms, imports,
-    key_types, laws, phases, read, resolve, selections, services, signatures, store_keys,
-    test_candidates, values,
+    Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
+    forms, imports, key_types, laws, phases, read, resolve, selections, services, signatures,
+    store_keys, test_candidates, values,
 };
 
 /// Analyses a program: every file of every module it is made of.
@@ -145,8 +145,6 @@ fn analyse_store(
     reports: Option<&values::Reports>,
 ) -> Program {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
-    // Services: what the parser reads and no pass checks yet.
-    services::unsupported(store, omitted, diagnostics);
     for module in &mut program.modules {
         declare::declare(module, store, omitted, diagnostics);
     }
@@ -190,6 +188,9 @@ fn analyse_store(
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, diagnostics);
+    // SVC-13, SVC-40: asked of the typed program, where a branch and a
+    // loop are what they compose.
+    channel_sites::check(&program, diagnostics);
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
     store_keys::key_types(&program, store_key_uses, diagnostics);

@@ -68,9 +68,6 @@ impl Lower<'_> {
     /// Every node kind's lowering.
     pub(super) fn dispatch(&mut self, node: &SyntaxNode) -> Use {
         use SyntaxKind as K;
-        if super::service_kind(node).is_some() {
-            return self.unsupported(node);
-        }
         match node.kind() {
             K::Literal => self.literal(node),
             K::NameExpr => self.name(node),
@@ -91,6 +88,7 @@ impl Lower<'_> {
             K::TypedConstructor | K::DeltaConstructor | K::TypeCall => self.construction(node),
             K::UndecidedConstructor => self.construction(node),
             K::FunctionReference | K::InterfaceReference => self.function_reference(node),
+            K::BindTarget => self.bind_target(node),
             K::TypeOfExpr => self.type_query(node),
             K::FnExpr => self.lambda(node),
             K::IfExpr => self.conditional(node),
@@ -501,6 +499,60 @@ impl Lower<'_> {
         match kids.kind(SyntaxKind::ArgList) {
             Some(arguments) => inputs.extend(self.arguments(&arguments)),
             None => inputs.push(positional(self.missing(node, node.span().end))),
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Callable(callee),
+                inputs,
+            },
+        );
+        self.finish(node, Use { term: id, at: site }, kids)
+    }
+
+    /// `bind{max_pending: 1} fix{host: "h"} at "p"` (SVC-11): `bind`'s
+    /// own options, the adaptor applied to its own, and the path.
+    pub(super) fn bind(&mut self, node: &SyntaxNode, kids: &mut Kids) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let mut inputs = Vec::new();
+        if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
+            inputs.extend(self.configuration(&config));
+        }
+        let target = match kids.kind(SyntaxKind::BindTarget) {
+            Some(target) => self.lower(&target),
+            None => self.missing(node, node.span().end),
+        };
+        inputs.push(operand(Operand::Target, ReadMode::Value, target));
+        if let Some(path) = kids.take(|_| true) {
+            let path = self.lower(&path);
+            inputs.push(operand(Operand::Value, ReadMode::Value, path));
+        }
+        self.set(
+            id,
+            Term::Apply {
+                head: Head::Primitive(Primitive::Bind),
+                inputs,
+            },
+        );
+        Use { term: id, at: site }
+    }
+
+    /// The adaptor a `bind` names, applied to the generic arguments and
+    /// the options written after it, as a call with no argument list is.
+    fn bind_target(&mut self, node: &SyntaxNode) -> Use {
+        let site = self.origin(node);
+        let id = self.reserve(site);
+        let mut kids = Kids::of(node);
+        let callee = self.written_callee(node, &mut kids);
+        let mut inputs = Vec::new();
+        if let Some(generics) = kids.kind(SyntaxKind::GenericArgs) {
+            inputs.extend(self.generic_arguments(&generics));
+        }
+        if let Some(config) = kids.kind(SyntaxKind::OperatorConfig) {
+            self.body.origins[site.index()].has_configuration = true;
+            inputs.extend(self.configuration(&config));
         }
         self.set(
             id,

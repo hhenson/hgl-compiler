@@ -4,7 +4,9 @@ mod common;
 
 mod adaptors;
 mod assembly;
+mod binds;
 mod body_tree;
+mod channels;
 mod core;
 mod corpus;
 mod declared;
@@ -15,6 +17,7 @@ mod field_types;
 mod forms;
 mod interfaces;
 mod name_comparisons;
+mod native_adaptors;
 mod pass_order;
 mod resolution;
 mod rules;
