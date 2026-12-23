@@ -154,7 +154,7 @@ lowering: partial
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
 - Left: a client in a generic graph that has no instance, as a value argument is such a constant, is not seen (#2585).
-- `hgl check` reports both, and the reports of SVC-13, SVC-16, SVC-28 and SVC-35.
+- `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
 hgraph: planned
 
