@@ -1,0 +1,50 @@
+module notes.desk
+
+/** What each order costs beside its price: one stream for every client. */
+export feed fee() -> i64
+
+/** The price of `symbol`: a stream for each symbol. */
+export subscribe price(symbol: str) -> i64
+
+/** Asks to spend `cost`. The reply is what the limit leaves, or a refusal. */
+export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
+
+/** The price of each symbol that a client reads. */
+const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
+    var quotes: dict<str, i64> = {:}
+    for symbol in symbols { quotes[symbol] = prices[symbol] }
+    return quotes
+}
+
+const fn checked(cost: i64, limit: i64) -> result<i64, error> {
+    if cost > limit { return err(error(message: "over the limit")) }
+    return ok(limit - cost)
+}
+
+/** An office with fixed prices, which approves each order up to `limit`. */
+export adaptor office{prices: dict<str, i64>, limit: i64} serves fee, price, approve {
+    fee = 5
+    price = quoted(price.keys, prices)
+    approve = map(fn(cost: i64) => checked(cost, limit), approve.requests)
+}
+
+const fn said(cost: i64, outcome: result<i64, error>) -> str {
+    if is_ok(outcome) { return format("{} approved, {} to spare", cost, outcome.value) }
+    return format("{} refused: {}", cost, outcome.error.message)
+}
+
+/** Prices each order and asks for its approval. */
+export fn order(symbol: str, quantity: i64) -> str {
+    let reply = approve(price(symbol) * quantity + fee())
+    return said(reply.request, reply.outcome)
+}
+
+test an_order_is_approved {
+    bind office{prices: ["VOD.L": 70], limit: 1_000}
+    assert eval order(symbol: ["VOD.L"], quantity: [10]) == [_, _, _, "705 approved, 295 to spare"]
+}
+
+test an_order_is_over_the_limit {
+    bind office{prices: ["VOD.L": 70], limit: 500}
+    assert eval order(symbol: ["VOD.L"], quantity: [10]) == [_, _, _, "705 refused: over the limit"]
+}

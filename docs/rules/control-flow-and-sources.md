@@ -72,7 +72,9 @@ hgraph: partial
 - A child with fallible ordinary composition work is built when selected, and an
   unselected child does not evaluate that work (#896, #1501, #2070, #2125, FN-9, ERR-5). Pass-through,
   projected and forwarding results terminate at a child-owned forwarding node, as hgraph
-  requires of deferred children.
+  requires of deferred children. One that gives what a selection in it gives says
+  on its boundary that it may forward, so it can stand beside a branch that
+  computes its result (CTRL-13, #2683).
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
@@ -351,6 +353,8 @@ hgraph: partial
   producer. A publication in that cycle is the same tick. A repeated condition,
   and a result that holds no value, give no sample. A sample passes through an
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
+- A branch may give a part of what an inner selection gives, at any depth of
+  structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
 - Core's `debug_print_dates_both_entries` still expects no tick from a change of

@@ -284,6 +284,7 @@ hgraph: done
 
 runner: done
 
+- A test with a run that fails admission (RUN-2) is not run, and is given the report.
 - An integration test and its rejection case are selected only when asked for. `--integration` adds integration cases, `--test` names one, and `--integration-only` selects only integration cases.
 - Debugger launches use the same selectors. Their integration tests can pause at a breakpoint without a host-clock limit.
 

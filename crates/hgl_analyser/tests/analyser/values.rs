@@ -602,6 +602,61 @@ fn an_inferred_anonymous_result_ends_every_path_in_a_value() {
     }
 }
 
+/// FN-7, TYPE-8: a declared `any` is given on every path, as any other
+/// result is: that its typing is left to a later pass does not make the
+/// value optional. An `any?` ends as other `T?` results do, and a result
+/// that is not known reports nothing more (ERR-9).
+#[test]
+fn a_result_of_any_is_given_on_every_path() {
+    let missing: &[&str] = &["type/return.missing FN-7"];
+    for (declaration, expected) in [
+        (
+            "const fn f(c: bool) -> any { if c { return \"a\" } }",
+            missing,
+        ),
+        ("fn f(c: bool) -> any { if c { return \"a\" } }", missing),
+        (
+            "const fn f(c: bool) -> any { for i in 0..<3 { return i } }",
+            missing,
+        ),
+        ("const fn f() -> any {}", missing),
+        (
+            "const fn f(c: bool) { (fn(v: bool) -> any { if v { return 1 } })(c) }",
+            missing,
+        ),
+        // The body alone says the result is an `any`.
+        (
+            "const fn f(box: any, c: bool) { (fn(v) { if v { return box } })(c) }",
+            missing,
+        ),
+        (
+            "const fn f(c: bool) -> any { if c { return \"a\" } else { return 1 } }",
+            &[],
+        ),
+        (
+            "const fn f(c: bool) -> any { if c { return \"a\" }\n 1 }",
+            &[],
+        ),
+        ("const fn f(c: bool) -> any? { if c { return \"a\" } }", &[]),
+        (
+            "const fn f(c: bool) -> any? { for i in 0..<3 { return i } }",
+            missing,
+        ),
+        (
+            "const fn f(c: bool) -> Unbound { if c { return \"a\" } }",
+            &["name/name.unknown UNIT-10"],
+        ),
+    ] {
+        let checked = module(&format!("{declaration}\n"));
+        let found: Vec<_> = checked
+            .summary()
+            .iter()
+            .map(|line| line.split_once(' ').expect("a place").1.to_string())
+            .collect();
+        assert_eq!(found, expected, "{declaration}: {}", checked.report);
+    }
+}
+
 /// FN-14 permits a `let` capture in the anonymous body's checked scope
 /// and rejects a `var` capture.
 #[test]

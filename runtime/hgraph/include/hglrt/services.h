@@ -356,6 +356,10 @@ struct Shared {
 /// serves (SVC-12).
 enum class Kind { feed, subscribe, request, channel };
 
+/// What a run holds of a channel instance, whatever its types
+/// (service_channels.h).
+class LinkBook;
+
 /// An instance as a run is composed: the objects its nodes hold, and the nodes
 /// that `close` ranks.
 struct Instance {
@@ -370,6 +374,8 @@ struct Instance {
     /// `max_burst` its call says (SVC-16).
     std::shared_ptr<void> channel{};
     std::optional<i64> max_burst{};
+    /// The same book, without its types.
+    std::shared_ptr<LinkBook> link{};
     std::shared_ptr<OutputBook> output{};
     /// The adaptor's output, from `serve` to `close`.
     std::optional<hgraph::WiringPortRef> served{};

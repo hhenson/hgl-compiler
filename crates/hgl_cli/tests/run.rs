@@ -342,3 +342,32 @@ fn an_application_the_target_cannot_write_is_not_run() {
         "not run: the hgraph target does not write all that demo.app needs yet\n"
     );
 }
+
+/// RUN-2, SVC-11 item 7: an application whose run fails admission is not
+/// run, with the report `hgl check` gives and the status of a rejected
+/// program.
+#[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
+#[test]
+fn an_application_that_fails_admission_is_not_run() {
+    let root = scratch("not_admitted");
+    let module = "module m\nexport feed ticks() -> i64\nexport fn read() -> i64 => ticks()\n";
+    let file = write(&root, "m.hgl", module);
+    write(
+        &root,
+        "a.hgl",
+        "application a\nuse m as m\neval m::read()\n",
+    );
+    let output = hgl(&["run", &argument(&root)]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stderr),
+        format!(
+            "{file}:3:28: the default instance of `ticks` is called, and no `bind` of the run \
+             serves it\n"
+        )
+    );
+    assert_eq!(
+        text(&output.stdout),
+        "not run: the run of a fails admission\n"
+    );
+}

@@ -13,6 +13,7 @@ channel pairs(send: Pair)
 channel lists(send: list<i64>)
 channel quotes(send: dict<i64, tuple<i64, i64>>)
 channel ticks() -> i64
+channel gate() -> bool
 channel book() -> dict<str, i64>
 channel book_whole() -> atomic<dict<str, i64>>
 channel parts() -> Pair
@@ -22,6 +23,7 @@ feed told() -> str
 feed sent() -> str
 feed link_state() -> str
 feed several() -> atomic<list<i64>>
+feed gates() -> atomic<list<bool>>
 feed held() -> atomic<dict<str, i64>>
 
 fn hears() -> i64 => heard()
@@ -29,6 +31,7 @@ fn reads() -> str => told()
 fn gets() -> str => sent()
 fn sees() -> str => link_state()
 fn groups_of() -> atomic<list<i64>> => several()
+fn gates_of() -> atomic<list<bool>> => gates()
 fn holds() -> atomic<dict<str, i64>> => held()
 
 # ---- One call, and one arrival for each take (SVC-14, SVC-16, SVC-19) ----------------
@@ -56,6 +59,15 @@ test a_burst_that_is_live {
     bind counter
     bind burster
     assert eval groups_of() == [_, [1], [2], [3]]
+}
+
+# A list of deltas that are `bool` holds bits.
+adaptor gated serves gate { gate = opens() }
+adaptor gate_burster serves gates { gates = burst(gate()) }
+test a_burst_of_bool_that_is_live {
+    bind gated
+    bind gate_burster
+    assert eval gates_of() == [_, [true], [false], _, _, _, [true]]
 }
 
 # ---- A call in a temporal child (SVC-16, SVC-40, CSVC-11, CSVC-12, CSVC-19) ----------
