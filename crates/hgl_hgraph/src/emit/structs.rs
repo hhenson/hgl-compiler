@@ -134,7 +134,7 @@ fn bundles(program: &Program, ty: &Type, depth: usize, checked: &mut Vec<(Type, 
                 && !read
                     .members
                     .iter()
-                    .all(|member| generic_extents(&member.ty)))
+                    .all(|member| generic_maximums(&member.ty)))
     {
         return false;
     }
@@ -251,16 +251,13 @@ fn bundle_field(
         {
             None
         }
-        // TYPE-11: hgraph's held schema of a window is a list of its
-        // maximum tick count, or a growing list for a duration window.
+        // TYPE-11: hgraph holds a window as the growing list of its live
+        // samples, for a tick count as for a duration (hgraph#2163).
         Type::RollingWindow { value, maximum, .. } => {
             let element = bundle_field(program, value, depth, checked)?;
             match maximum.value {
-                ConstantValue::Int(count) if count > 0 => Some(format!(
-                    "::{}::list_value<{element}, {count}>",
-                    runtime::NAMESPACE
-                )),
-                ConstantValue::Duration(_) => {
+                ConstantValue::Int(count) if count <= 0 => None,
+                ConstantValue::Int(_) | ConstantValue::Duration(_) => {
                     Some(format!("::{}::list_value<{element}>", runtime::NAMESPACE))
                 }
                 _ => None,
@@ -286,11 +283,10 @@ fn bundle_field(
 
 /// TYPE-9: the held schema of a field of type `ty` of a generic struct,
 /// written in the struct's template (`queries` as `cpp_type_in` has them):
-/// the library's `bundle_value` of its C++ type, but for a window, whose
-/// C++ type is the list of its samples and keeps no extent
+/// the library's `bundle_value` of its C++ type, but for a window
 /// ([`generic_window_field`]), and a tuple, each of whose positions keeps
-/// its own, a window's among them, and whose position that names a type
-/// pack (GEN-10) stands for each of the pack's types. Each concrete
+/// its own schema, a window's among them, and whose position that names a
+/// type pack (GEN-10) stands for each of the pack's types. Each concrete
 /// instance holds the schema [`bundle_field`] writes for the same field.
 fn generic_field(program: &Program, ty: &Type, queries: &[ConstantValue]) -> Option<String> {
     let ns = runtime::NAMESPACE;
@@ -319,10 +315,9 @@ fn generic_field(program: &Program, ty: &Type, queries: &[ConstantValue]) -> Opt
 
 /// TYPE-11, TYPE-9: the held schema of a window field of a generic
 /// struct, written in the struct's template where its value type or its
-/// maximum may be the struct's own parameter (hgl-compiler#1504): a list
-/// of the element's value schema, of the window's tick count, or growing
-/// for a duration (`hglrt::window_positions` where the maximum is a
-/// parameter). Each concrete instance holds the schema [`bundle_field`]
+/// maximum may be the struct's own parameter (hgl-compiler#1504): the
+/// growing list of the element's value schema, whatever the maximum
+/// (hgraph#2163). Each concrete instance holds the schema [`bundle_field`]
 /// writes for the same window.
 fn generic_window_field(
     program: &Program,
@@ -332,41 +327,31 @@ fn generic_window_field(
 ) -> Option<String> {
     let ns = runtime::NAMESPACE;
     let element = cpp_type_in(program, value, Some(queries))?;
-    let element = format!("::{ns}::bundle_value<{element}>");
-    Some(match generic_extent(&maximum.value)? {
-        Some(positions) => format!("::{ns}::list_value<{element}, {positions}>"),
-        None => format!("::{ns}::list_value<{element}>"),
-    })
+    generic_maximum(&maximum.value)
+        .then(|| format!("::{ns}::list_value<::{ns}::bundle_value<{element}>>"))
 }
 
-/// TYPE-11: the tick count a generic struct's window of `maximum` keeps
-/// in the struct's template: a count, or the library's
-/// `window_positions` of a value parameter (a count, or growing for a
-/// duration), and `Some(None)` for a duration, which grows. `None` for a
+/// TYPE-11: true where a generic struct's bundle takes a window of
+/// `maximum`: a count, a duration or a value parameter. False for a
 /// maximum computed from a parameter (`N + 1`, `N * 1us`), which has no
 /// C++ spelling here yet.
-fn generic_extent(maximum: &ConstantValue) -> Option<Option<String>> {
+fn generic_maximum(maximum: &ConstantValue) -> bool {
     match maximum {
-        ConstantValue::Int(count) if *count > 0 => Some(Some(count.to_string())),
-        ConstantValue::Duration(_) => Some(None),
-        ConstantValue::Parameter { name, .. } => Some(Some(format!(
-            "::{}::window_positions<{}>",
-            runtime::NAMESPACE,
-            names::template_parameter(name)
-        ))),
-        _ => None,
+        ConstantValue::Int(count) => *count > 0,
+        ConstantValue::Duration(_) | ConstantValue::Parameter { .. } => true,
+        _ => false,
     }
 }
 
 /// True where each window of a generic struct's field of type `ty`, its
-/// own or a tuple position's, has an extent its template writes
-/// ([`generic_extent`]). An application of a struct with any other is
+/// own or a tuple position's, has a maximum its template takes
+/// ([`generic_maximum`]). An application of a struct with any other is
 /// not bundled (`bundles`), so no containing schema names the bundle
 /// trait its template lacks.
-fn generic_extents(ty: &Type) -> bool {
+fn generic_maximums(ty: &Type) -> bool {
     match ty {
-        Type::RollingWindow { maximum, .. } => generic_extent(&maximum.value).is_some(),
-        Type::Tuple(positions) => positions.iter().all(generic_extents),
+        Type::RollingWindow { maximum, .. } => generic_maximum(&maximum.value),
+        Type::Tuple(positions) => positions.iter().all(generic_maximums),
         _ => true,
     }
 }

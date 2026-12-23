@@ -54,7 +54,7 @@ impl Emitter<'_> {
         let (before, call) =
             Printer::callback(self, scope, reduction.child.steps, &combiner, &given, &[]);
         // TYPE-14, RED-5: the fold step selects the combiner in a switch of its
-        // own, and hgraph 0.9.36 checks a branch's physical terminal against
+        // own, and hgraph 0.9.36 checked a branch's physical terminal against
         // the switch's output (hgraph#2189). A `T?` accumulator's combiner
         // may give a widened view of a `T` producer, so it owns its terminal.
         let call = if matches!(accumulator.omission_removed(), Type::Nullable(_)) {

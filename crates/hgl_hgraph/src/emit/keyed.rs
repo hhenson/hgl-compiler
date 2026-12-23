@@ -518,11 +518,10 @@ impl Family for Keyed {
         let context = emitter.temporal.as_ref()?;
         let out = context.roles.iter().position(|role| *role == Role::Out)?;
         // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
-        // dictionaries. On hgraph 0.9.36 add/remove deltas cancel quietly
-        // (hgraph#2009), but atomic dictionaries need staging for whole
-        // writes and invalidation (hgraph#2199, hgraph#2198). Restoring
-        // an empty nested entry can tick (#1070), and so can a set's
-        // cancellation (hgraph#2188).
+        // dictionaries, whose add/remove deltas cancel quietly (hgraph#2009).
+        // Restoring an empty nested entry can tick (#1070). Sets and atomic
+        // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
+        // hgraph#2198, hgraph#2199) and keep it.
         let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
         if direct
             || !staged_shape(ty)

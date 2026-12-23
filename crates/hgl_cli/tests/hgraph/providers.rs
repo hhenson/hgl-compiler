@@ -5,19 +5,25 @@
 //! Each test has a project directory of its own and runs `hgl` in it, as a
 //! provider is found beside the manifest (LIB-12).
 
-use std::fs::{self, File, FileTimes};
+use std::fs;
+#[cfg(unix)]
+use std::fs::{File, FileTimes};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(unix)]
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
 use walkdir::WalkDir;
 
 use super::{scratch, sdk_named, text, write};
 
+#[cfg(unix)]
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// NATIVE-7: a declaration of each form the issue names, called as a value
 /// and lifted onto a connection (FN-6).
+#[cfg(unix)]
 const WORDS: &str = r#"module demo.words
 export native const fn shout(value: str) -> str
 export native const fn root(value: f64) -> f64
@@ -70,6 +76,7 @@ test expected {
 test fails { assert raises("numeric.out_of_range") { let x = root(-1.0) } }
 "#;
 
+#[cfg(unix)]
 const WORDS_CPP: &str = r#"#include "words.hpp"
 
 #include "help/upper.hpp"
@@ -111,6 +118,7 @@ namespace hgl_native::demo_hgl::words_hgl::n_
 "#;
 
 /// A header of the author's own, found from the provider directory.
+#[cfg(unix)]
 const UPPER: &str = "#pragma once\n#include <cctype>\n\
     namespace help { inline char upper(char c) { return static_cast<char>(std::toupper(c)); } }\n";
 
@@ -118,6 +126,7 @@ const UPPER: &str = "#pragma once\n#include <cctype>\n\
 /// values, in a source, and lifted onto the arguments that source had. They
 /// are, in order, of the forms #2354 names: a `str` result, an `f64` one, a
 /// `list<str>` one and a nullable one.
+#[cfg(unix)]
 fn forms(application: &str, module: &str, [text, number, parts, head]: [&str; 4]) -> String {
     format!(
         r#"application {application}
@@ -158,6 +167,7 @@ eval both(from: "a,b", square: 81.0)
 
 /// Runs an application of [`forms`] in `directory`: each kind of call gives
 /// `wanted`.
+#[cfg(unix)]
 fn runs(directory: &Path, application: &str, wanted: &str) {
     let (status, output, errors) = hgl(directory, &["run", "--application", application]);
     assert_eq!(status, Some(0), "{output}{errors}");
@@ -216,6 +226,7 @@ fn twice_project(name: &str) -> PathBuf {
 }
 
 /// Every file under `directory` with its bytes.
+#[cfg(unix)]
 fn files(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     WalkDir::new(directory)
         .sort_by_file_name()
@@ -680,7 +691,14 @@ fn a_build_that_no_longer_holds_is_not_reused() {
     fs::remove_file(&pick).unwrap();
     link("..", "demo/pick");
     let (passed, said) = tested(&root);
-    assert!(!passed && said.contains("demo.twice::probe"), "{said}");
+    // Built, and its check of the value fails: a build that failed lists
+    // the test as not run.
+    assert!(
+        !passed
+            && said.contains("FAILED   executable  demo.twice::probe\n")
+            && said.contains("0 passed, 1 failed, 0 not run"),
+        "{said}"
+    );
     fs::remove_file(&pick).unwrap();
     link(".", "demo/pick");
     passes();
@@ -697,6 +715,40 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         "{said}"
     );
     passes();
+}
+
+/// NATIVE-7, #2544: a link above the providers leads the scan into a build
+/// directory in the project. What the build writes there is no input: the
+/// first build succeeds, the next reuses it, and a header of the project's
+/// that the link reaches is still one.
+#[cfg(unix)]
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_build_directory_a_link_reaches_is_no_input() {
+    if !sdk_named() {
+        return;
+    }
+    let root = twice_project("providers/outputs");
+    write(&root, "value.hpp", "#define PICKED 2\n");
+    let picked = twice(TWICE_BODY).replace("2 *", "PICKED *");
+    write(
+        &root,
+        "native/hgraph/demo/twice.cpp",
+        &format!("#include \"../up/value.hpp\"\n{picked}"),
+    );
+    std::os::unix::fs::symlink("../..", root.join("native/hgraph/up")).unwrap();
+    let build = |reused: bool| {
+        let arguments = ["build", "--tests", "--format", "json", "--out", "build"];
+        let (status, output, errors) = hgl(&root, &arguments);
+        assert_eq!(status, Some(0), "{output}{errors}");
+        let built: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(built["reused"], reused, "{output}");
+    };
+    build(false);
+    build(true);
+    write(&root, "value.hpp", "#define PICKED (1 + 1)\n");
+    build(false);
+    build(true);
 }
 
 /// LIB-12, #519: roots given on the command line have no tree, and a native

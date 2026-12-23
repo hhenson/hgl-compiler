@@ -55,8 +55,9 @@ pub(super) const MANIFEST_HEADERS: [&str; 2] = [
     "# Written by hgl: the build of a program written by the cpp target.",
 ];
 
-/// The file a workspace's lock is taken on.
-const LOCK: &str = ".hgl-lock";
+/// The file a workspace's lock is taken on. It marks the directory as one
+/// the driver writes in.
+pub(super) const LOCK: &str = ".hgl-lock";
 
 const PREPARING: u8 = 0;
 const WAITING: u8 = 1;

@@ -7,10 +7,12 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::build::{MANIFEST_HEADERS, Workspace};
+use super::build::{LOCK, MANIFEST_HEADERS, Workspace};
 use super::stamp::PreviousBuild;
 
 const COMPILE_COMMANDS: &str = "compile_commands.json";
+const STAMP_FILES: [&str; 2] = [".hgl-built.json", ".hgl-previous-build.json"];
+const NINJA_FILES: [&str; 2] = [".ninja_log", ".ninja_deps"];
 
 /// The caller holds the workspace lock until the replacement build completes.
 pub(super) fn workspace(
@@ -69,6 +71,46 @@ fn is_recorded_product_name(dir: &str, name: &str) -> bool {
     }
 }
 
+/// Whether `name`, in the workspace's directory `dir`, is one of a
+/// generated C++ source or of a provider's `.inputs`.
+fn is_generated_source_name(dir: &str, name: &str) -> bool {
+    match dir {
+        "applications" => name.starts_with("app-") && name.ends_with(".cpp"),
+        "tests" => name.starts_with("test-") && name.ends_with(".cpp"),
+        "modules" => {
+            (name.starts_with("mod-") && (name.ends_with(".h") || name.ends_with(".cpp")))
+                || (name.starts_with("test-mod-") && name.ends_with(".cpp"))
+                || (name.starts_with("type-") && name.ends_with(".h"))
+                || (name.starts_with("prov-") && name.ends_with(".inputs"))
+                || (name.starts_with("check-") && name.ends_with(".cpp"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `path`, relative to a workspace, is where the driver or a tool
+/// it runs writes. Judged by name: the file need not be there yet.
+pub(super) fn is_output(path: &Path) -> bool {
+    let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
+    let Some((&name, directories)) = parts.as_deref().and_then(<[_]>::split_last) else {
+        return false;
+    };
+    let dir = directories.join("/");
+    let dir = dir.as_str();
+    match dir {
+        "" => {
+            // `results.txt` is a debugger's, `build.ninja` Ninja's manifest.
+            [LOCK, "build.ninja", COMPILE_COMMANDS, "results.txt"].contains(&name)
+                || STAMP_FILES.contains(&name)
+                || NINJA_FILES.contains(&name)
+        }
+        // A compiler's flags may add files of their own beside an object.
+        "obj" | "obj/modules" | "obj/tests" | "obj/applications" => true,
+        "debug-results" => name.ends_with(".txt"),
+        _ => is_generated_source_name(dir, name) || is_recorded_product_name(dir, name),
+    }
+}
+
 fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
     for path in paths {
         match fs::remove_file(path) {
@@ -123,14 +165,12 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => previous.is_some(),
         Err(e) => return Err(e),
     };
-    let stamp_files = [".hgl-built.json", ".hgl-previous-build.json"];
-    let ninja_files = [".ninja_log", ".ninja_deps"];
     // A failed first build may leave its directory empty. A foreign workspace
     // with colliding files must never be adopted by a clean.
     if !owned {
-        for name in stamp_files
+        for name in STAMP_FILES
             .into_iter()
-            .chain(ninja_files)
+            .chain(NINJA_FILES)
             .chain(std::iter::once(COMPILE_COMMANDS))
         {
             let path = root.join(name);
@@ -198,18 +238,7 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
             let path = entry.path();
-            let generated_name = match dir {
-                "applications" => name.starts_with("app-") && name.ends_with(".cpp"),
-                "tests" => name.starts_with("test-") && name.ends_with(".cpp"),
-                _ => {
-                    (name.starts_with("mod-") && (name.ends_with(".h") || name.ends_with(".cpp")))
-                        || (name.starts_with("test-mod-") && name.ends_with(".cpp"))
-                        || (name.starts_with("type-") && name.ends_with(".h"))
-                        || (name.starts_with("prov-") && name.ends_with(".inputs"))
-                        || (name.starts_with("check-") && name.ends_with(".cpp"))
-                }
-            };
-            if generated_name
+            if is_generated_source_name(dir, name)
                 && entry.file_type()?.is_file()
                 && has_header(&path, hgl_hgraph::GENERATED_HEADER)?
             {
@@ -218,14 +247,14 @@ fn clean(root: &Path, previous: Option<&PreviousBuild>) -> io::Result<()> {
         }
     }
     if owned {
-        generated_sources.extend(ninja_files.into_iter().map(|p| root.join(p)));
+        generated_sources.extend(NINJA_FILES.into_iter().map(|p| root.join(p)));
     }
 
     // Phase 3: ownership and provenance markers are removed last, only after
     // every product and generated source they vouch for has been dealt with.
     let mut markers = Vec::new();
     if owned {
-        markers.extend(stamp_files.into_iter().map(|p| root.join(p)));
+        markers.extend(STAMP_FILES.into_iter().map(|p| root.join(p)));
         markers.push(manifest);
     }
 
