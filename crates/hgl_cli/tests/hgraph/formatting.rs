@@ -722,9 +722,9 @@ fn value_debug_print_runs_on_the_sdk() {
     );
     let stdout = text(&report.stdout);
     assert!(report.status.success(), "{stdout}{}", text(&report.stderr));
-    // The file is core's and gains cases with the pin, so their number is not fixed here.
-    assert!(
-        stdout.ends_with(" passed, 0 failed, 0 not run\n"),
+    assert_eq!(
+        stdout.lines().last(),
+        Some("executable cases: 15 passed, 0 failed, 0 not run"),
         "{stdout}"
     );
 

@@ -163,7 +163,7 @@ const fn selected_if_has_context<...A>(items: ...A) -> i64 {
 const fn selected_if_lacks_context<...A>(items: ...A) -> i64 {
     let given = {for key in arg_keys(A): call_local(fn() {
         let value = if key == 1 { 5 }
-        return key
+        return if value == null { 3 } else { 4 }
     })}
     return combine(...given)
 }
